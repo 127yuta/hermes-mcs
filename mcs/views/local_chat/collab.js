@@ -276,21 +276,22 @@ function showCollab(options = {}) {
 
   const body = el("div", null, "collab-body");
   hcMain(body);
-  renderCollabBody(body, options.patientFilter);
+  const initial = renderCollabBody(body, options.patientFilter);
+  if (options.onOpened) return Promise.resolve(initial).then(options.onOpened);
 }
 
 function renderCollabBody(container, patientFilter = null) {
   if (!container || !container.isConnected) return;
   collabState.reloadList = null;
   if (collabState.tab === "notifications") mountNotificationsTab(container);
-  else if (["messages", "tasks"].includes(collabState.tab)) mountCollabFeed(container, collabState.tab, patientFilter);
+  else if (["messages", "tasks"].includes(collabState.tab)) return mountCollabFeed(container, collabState.tab, patientFilter);
   else if (collabState.tab === "handover") mountHandoverTab(container);
 }
 
 // ---------- Tab 1: Notifications ----------
 
 function mountNotificationsTab(container) {
-  const filterBar = el("div", null, "collab-toolbar");
+  const filterBar = el("div", null, "collab-toolbar inbox-toolbar");
   const modeWrap = el("div", null, "chips");
   const modeBtns = new Map();
 
@@ -300,7 +301,7 @@ function mountNotificationsTab(container) {
       btn.className = active ? "chip chip-info" : "chip chip-muted";
       btn.setAttribute("aria-pressed", String(active));
     }
-    readAllBtn.disabled = notifState.unreadTotal <= 0;
+    if (notifState.unreadTotal <= 0) readAllBtn.disabled = true;
   };
 
   for (const [mode, label] of [
@@ -334,42 +335,31 @@ function mountNotificationsTab(container) {
     loadList();
   };
 
-  const readAllBtn = el("button", null, "button", el("span", "未読をすべて既読"), {
-    type: "button",
-    disabled: notifState.unreadTotal <= 0,
-    onclick: async () => {
-      if (readAllBtn.disabled) return;
-      setButtonBusy(readAllBtn, true, "既読化中…");
-      try {
-        await markAllNotificationsRead(collabState.notifCategory);
-        loadList();
-      } catch (err) {
-        if (typeof showNotice === "function") showNotice(err?.message || "既読にできませんでした。", "warn");
-      } finally {
-        setButtonBusy(readAllBtn, false);
-        syncToolbarState();
-      }
-    },
-  });
+  const readAllBtn = notificationReadAllButton(() => loadList());
 
   const prefsSlot = el("div", null, "collab-prefs-slot");
   if (collabState.notifShowPrefs) prefsSlot.append(buildNotificationPrefsForm());
-  const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定");
+  const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定", "sr-only");
   const prefsToggle = el("button", null, "button", icon("sliders"), prefsLabel, {
     type: "button",
     onclick: () => {
       collabState.notifShowPrefs = !collabState.notifShowPrefs;
+      prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
       prefsLabel.textContent = collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定";
       if (collabState.notifShowPrefs) prefsSlot.replaceChildren(buildNotificationPrefsForm());
       else prefsSlot.replaceChildren();
     },
   });
 
+  prefsToggle.classList.add("inbox-prefs");
+  prefsToggle.title = "通知設定";
+  prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
   if (notifState.onDuty) filterBar.append(chip("現在当番中", "info"));
   filterBar.append(modeWrap, el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect), readAllBtn, prefsToggle);
 
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  const listBox = el("div", null, "collab-list");
+  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。"));
+  const listBox = el("div", null, "inbox-list");
   container.replaceChildren(filterBar, prefsSlot, filterMeta, listBox);
 
   const emptyMessage = () => ({
@@ -382,6 +372,8 @@ function mountNotificationsTab(container) {
   async function loadList({append = false, moreBtn = null} = {}) {
     if (!listBox.isConnected) return;
     const {req, signal} = beginCollabListFetch();
+    const actor = hc.actor;
+    if (!append) readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
     let progressBar = null;
     if (!append) {
       if (listBox.querySelectorAll(".notif-item").length > 0) {
@@ -399,19 +391,22 @@ function mountNotificationsTab(container) {
       if (collabState.notifCategory) params.category = collabState.notifCategory;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
       const data = await api("hc/notifications", params, {signal});
-      if (req !== collabState.request || !listBox.isConnected) return;
+      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
+      const fetched = notificationRows(data, actor);
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-      notifState.listLatestId = Math.max(notifState.listLatestId || 0, Number(data.latest_id || 0));
+      if (!append) {
+        notifState.listLatestId = Number(data.latest_id || 0);
+        readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory, data);
+      }
       notifState.pollEtag = "";
       updateBellBadge();
       syncToolbarState();
 
-      const fetched = data.items || [];
       const newlyAdded = [];
       if (append) {
         const seen = new Set(collabState.notifItems.map(i => i.notification_id));
@@ -427,11 +422,12 @@ function mountNotificationsTab(container) {
       }
       collabState.notifNextBefore = data.next_before || null;
 
+      const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
       const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory);
       if (hasFilter) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
-          el("span", `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`, "hc-quiet"),
+          el("span", filteredCount(), "hc-quiet"),
           el("button", "絞り込みを解除", "text-button", {
             type: "button",
             onclick: () => {
@@ -455,9 +451,10 @@ function mountNotificationsTab(container) {
       }
       const leavesFilter = collabState.notifFilter === "unread" || collabState.notifFilter === "snoozed";
       const handleRemoved = removedItem => {
-        if (removedItem?.notification_id != null) {
-          collabState.notifItems = collabState.notifItems.filter(n => n.notification_id !== removedItem.notification_id);
-        }
+        if (!listBox.isConnected || actor !== hc.actor || !collabState.notifItems.includes(removedItem)) return;
+        collabState.notifItems = collabState.notifItems.filter(i => i !== removedItem);
+        readAllBtn.restrictTo(collabState.notifItems[0]);
+        if (filterMeta.firstChild) filterMeta.firstChild.textContent = filteredCount();
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
@@ -505,12 +502,12 @@ function mountNotificationsTab(container) {
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !listBox.isConnected) return;
+      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       if (append) {
         setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
       } else {
-        listBox.replaceChildren(el("div", null, "read-problem", el("p", "通知を読み込めませんでした。")));
+        listBox.replaceChildren(notificationReadProblem(() => loadList()));
       }
     }
   }
@@ -1199,17 +1196,19 @@ function openBriefFeed(section, patient, id = null) {
   return setScreen("collab", {section, id, patientFilter});
 }
 
-async function acknowledgeCollab(messageId) {
+function acknowledgeCollab(messageId, notificationId) {
   const actor = hc.actor;
-  return hcPost("message.ack", {message_id: messageId, note: ""}, {quiet: true,
+  return hcPost("message.ack", {message_id: messageId, note: "", notification_id: notificationId}, {quiet: true,
     verify: data => data?.record?.message_id === messageId && data.record.staff_id === actor
       && Number.isFinite(data.record.acked_at) && data.record.acked_at > 0});
 }
 
-async function updateCollabTask(task, changes) {
-  return hcPost("task.update", {task_id: task.task_id, values: {...changes, version: task.version}}, {quiet: true,
+function updateCollabTask(task, changes, notificationId) {
+  const body = {task_id: task.task_id, values: {...changes, version: task.version}, notification_id: notificationId};
+  return hcPost("task.update", body, {quiet: true,
     verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
-      && (!changes.status || data.record.status === changes.status)});
+      && (!changes.status || data.record.status === changes.status)
+      && (!changes.assignee_staff_id || data.record.assignee_staff_id === changes.assignee_staff_id)});
 }
 
 function collabChanged() {

@@ -1597,7 +1597,7 @@ def _write_message_resolve(db, body, op, ctx):
 def _write_message_ack(db, body, op, ctx):
     with transaction(db):
         record = homecare_messages.ack_tx(
-            db, body.get("message_id"), actor=body.get("actor"),
+            db, body.get("message_id"), actor=body.get("actor"), notification_id=body.get("notification_id"),
             note=body.get("note", ""), allowed_projects=ctx.allowed)
     return {"record": record}
 
@@ -1628,7 +1628,7 @@ def _write_task_create(db, body, op, ctx):
 def _write_task_update(db, body, op, ctx):
     with transaction(db):
         record = homecare_tasks.update_tx(
-            db, body.get("task_id"), body.get("values"),
+            db, body.get("task_id"), body.get("values"), notification_id=body.get("notification_id"),
             actor=body.get("actor"), allowed_projects=ctx.allowed)
     return {"record": record}
 

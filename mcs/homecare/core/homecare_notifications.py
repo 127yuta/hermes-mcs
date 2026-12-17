@@ -9,7 +9,7 @@ import time
 import homecare_duties
 import homecare_links
 import homecare_records as records
-from homecare_store import audit, transaction
+from homecare_store import Conflict, audit, transaction
 from homecare_visits import SITE_TIME, site_today
 
 CATEGORIES = (
@@ -617,6 +617,23 @@ def _hydrate_notifications(db, rows, *, actor=None, now=None):
     return out
 
 
+def _inbox_ack_sql(actor):
+    """Require an intact original message. The calling inbox or write already scopes the project."""
+    visible, args = visible_threads_sql(actor, None)
+    return f"""
+        n.entity_type='tenant_message' AND n.title NOT LIKE '%…'
+        AND n.summary<>'' AND n.summary NOT LIKE '%…'
+        AND n.dedupe_key IN ('tmsg:'||n.entity_id||':mention', 'tmsg:'||n.entity_id||':broadcast')
+        AND EXISTS (
+          SELECT 1 FROM tenant_messages m
+           WHERE m.message_id=n.entity_id AND m.project_id IS n.project_id AND m.patient_id IS n.patient_id
+             AND m.created_at=n.created_at AND m.updated_at=m.created_at AND m.version=1
+             AND m.author_staff_id=n.actor_staff_id AND {visible} AND {UNACKED_MESSAGE_SQL}
+             AND NOT EXISTS (SELECT 1 FROM tenant_messages r WHERE r.parent_id=m.message_id)
+        )
+    """, (*args, actor, actor)
+
+
 def listing(
     db,
     *,
@@ -657,12 +674,38 @@ def listing(
         clauses.append("notification_id<?")
         args.append(int(before))
     where = " AND ".join(clauses)
+    # Join only the selected page. Both records must have the exact same (already
+    # scoped) patient and project as the notification, including null identities.
+    can_ack, ack_args = _inbox_ack_sql(actor)
     rows = db.execute(
-        f"SELECT * FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?",
-        (*args, limit + 1),
+        f"""
+        WITH inbox AS (
+          SELECT * FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?
+        )
+        SELECT n.*,
+               ({can_ack}) AS can_ack,
+               t.status AS task_status, t.version AS task_version, t.assignee_staff_id AS task_assignee,
+               CASE WHEN json_valid(t.checklist_json) THEN
+                 CASE WHEN json_type(t.checklist_json)='array' THEN json_array_length(t.checklist_json) END
+               END AS task_steps
+          FROM inbox n
+          LEFT JOIN tenant_tasks t ON n.entity_type='tenant_task' AND t.task_id=n.entity_id
+           AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id AND t.updated_at<=n.created_at
+           AND n.title NOT LIKE '%…' AND t.status IN ('open','in_progress')
+         ORDER BY n.notification_id DESC
+        """, (*args, limit + 1, *ack_args),
     ).fetchall()
     has_more = len(rows) > limit
     items = _hydrate_notifications(db, rows[:limit], actor=actor, now=now)
+    for item in items:
+        item["can_ack"] = bool(item["can_ack"])
+        item["quick_task"] = {
+            "task_id": item["entity_id"], "version": item.pop("task_version"),
+            "status": item.pop("task_status"), "assignee_staff_id": item.pop("task_assignee"),
+            "checklist_total": item.pop("task_steps"),
+        }
+        if item["quick_task"]["status"] is None:
+            item["quick_task"] = None
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
     return {
         "items": items,
@@ -801,6 +844,30 @@ def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_sno
         "quiet_active": in_quiet_hours(pref, now=now),
         "browser_notify": pref["browser_notify"],
     }
+
+
+def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notification_id=None):
+    """For an inbox action, consume only its current notification. Keep detail-view behavior."""
+    if not db.in_transaction:
+        raise RuntimeError("notification write outside transaction")
+    where = "recipient_staff_id=? AND entity_type=? AND entity_id=?"
+    args = [now, actor, entity_type, entity_id]
+    if notification_id is not None:
+        if type(notification_id) is not int or notification_id <= 0:
+            raise records.InvalidFields(["notification_id"])
+        where += (" AND notification_id=? AND dismissed_at IS NULL AND project_id IS ?"
+                  " AND patient_id IS ? AND created_at>=? AND title NOT LIKE '%…'")
+        args.extend((notification_id, record["project_id"], record["patient_id"], record["updated_at"]))
+        if entity_type == "tenant_message":
+            can_ack, ack_args = _inbox_ack_sql(actor)
+            where += f" AND ({can_ack})"
+            args.extend(ack_args)
+    cursor = db.execute(
+        f"UPDATE staff_notifications AS n SET read_at=COALESCE(read_at, ?), snoozed_until=NULL WHERE {where}",
+        args,
+    )
+    if notification_id is not None and not cursor.rowcount:
+        raise Conflict("version_conflict")
 
 
 def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):

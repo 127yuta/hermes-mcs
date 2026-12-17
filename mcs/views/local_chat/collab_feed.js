@@ -495,6 +495,7 @@ function mountCollabFeed(container, section, patient = null) {
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
         if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
         if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
+        if (selection === focus && rows.has(focus)) return selection;
       }
     } catch (err) {
       if (!current() || err.name === "AbortError") return;
@@ -507,5 +508,5 @@ function mountCollabFeed(container, section, patient = null) {
   }
   container.replaceChildren(controls.bar, notice, list);
   collabState.reloadList = load;
-  load();
+  return load();
 }

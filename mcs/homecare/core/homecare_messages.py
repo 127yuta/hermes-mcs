@@ -761,7 +761,7 @@ def resolve(db, message_id, resolved, *, actor, version, allowed_projects=None):
         return resolve_tx(db, message_id, resolved, actor=actor, version=version, allowed_projects=allowed_projects)
 
 
-def ack_tx(db, message_id, *, actor, note="", allowed_projects=None):
+def ack_tx(db, message_id, *, actor, note="", allowed_projects=None, notification_id=None):
     """Record explicit staff acknowledgement of a tenant message."""
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
@@ -778,16 +778,16 @@ def ack_tx(db, message_id, *, actor, note="", allowed_projects=None):
     ).fetchone()
     if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
+    if notification_id is not None and row["parent_id"] is not None:
+        raise Conflict("version_conflict")
     now = time.time()
+    notifications.mark_entity_read_tx(
+        db, actor=actor, entity_type="tenant_message", entity_id=row["parent_id"] or message_id,
+        record=row, now=now, notification_id=notification_id)
     db.execute(
         "INSERT INTO tenant_message_acks(message_id, staff_id, acked_at, note) VALUES(?,?,?,?) "
         "ON CONFLICT(message_id, staff_id) DO UPDATE SET acked_at=excluded.acked_at, note=excluded.note",
         (message_id, actor, now, clean_note),
-    )
-    db.execute(
-        "UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
-        "WHERE recipient_staff_id=? AND entity_type='tenant_message' AND entity_id=?",
-        (now, actor, row["parent_id"] or message_id),
     )
     audit(db, actor, "tenant_message.ack", message_id, None, {"note": clean_note})
     return {"message_id": message_id, "staff_id": actor, "acked_at": now, "note": clean_note}

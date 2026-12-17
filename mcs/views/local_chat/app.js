@@ -1359,6 +1359,7 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
       focusSearchTarget(position);
     } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
     await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null)]);
+    return current();
   } catch (error) {
     if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row, {hit})));
   }

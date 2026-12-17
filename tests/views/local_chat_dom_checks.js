@@ -6058,8 +6058,16 @@ async function checkTenantCollabAndNotifications() {
         }
         return {items: []};
       };
-      sandbox.hcPost = async (op, body) => {
-        if (op === "task.update") taskQuickPatch = body;
+      sandbox.hcPost = async (op, body, options) => {
+        if (op === "task.update") {
+          taskQuickPatch = body;
+          const record = {task_id: body.task_id, ...body.values, version: body.values.version + 1};
+          assert.ok(options.verify({record}));
+          for (const wrong of [{task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
+            assert.equal(options.verify({record: {...record, ...wrong}}), false);
+          }
+          return {record};
+        }
         return {ok: true};
       };
       await run('setScreen("collab", {section: "tasks"})');
@@ -6081,11 +6089,48 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
-      const quickCard = run('buildNotificationCard({notification_id: 70, category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task", entity_id: 321, read: false})');
+      const quickCard = run(`buildNotificationCard({notification_id: 70, recipient_staff_id: 1,
+        category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task",
+        entity_id: 321, quick_task: {task_id: 321, version: 1, status: "open", assignee_staff_id: null,
+        checklist_total: 0}, read: false})`);
+      panelView.append(quickCard);
       const quickStartBtn = findBtn(quickCard, "着手");
+      run("hc.actor = 2");
+      await quickStartBtn.onclick();
+      assert.equal(taskQuickPatch, null, "an earlier operator's visible button is inert");
+      run("hc.actor = 1");
       await quickStartBtn.onclick();
       assert.equal(taskQuickPatch.values.status, "in_progress");
+      assert.equal(taskQuickPatch.notification_id, 70);
+      assert.equal(taskQuickPatch.values.version, 1);
       assert.equal(taskQuickPatch.values.assignee_staff_id, 1, "starting an unclaimed task from notification assigns it to actor");
+
+      const checklistCard = run(`buildNotificationCard({notification_id: 71, recipient_staff_id: 1,
+        category: "task_assigned", title: "手順あり", entity_type: "tenant_task", entity_id: 322,
+        quick_task: {task_id: 322, version: 4, status: "in_progress", checklist_total: 1}})`);
+      assert.equal(findBtn(checklistCard, "完了"), undefined);
+      assert.ok(findBtn(checklistCard, "手順 1件"));
+      assert.throws(() => run('notificationRows({items:[{notification_id:1, recipient_staff_id:2}]}, 1)'), /宛先/);
+      const bulk = run("notificationReadAllButton(() => {})");
+      panelView.append(bulk);
+      const ids = [];
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, "notification.read-all");
+        ids.push(body.up_to_id);
+        assert.equal(body.category, "mention");
+        assert.ok(options.verify({updated: 0, read_at: 1800000000}));
+        assert.equal(options.verify({updated: 1}), false);
+        return {updated: 1, read_at: 1800000000};
+      };
+      bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
+        items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
+      run("notifState.latestId=95; notifState.listLatestId=99;");
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "a poll and a different inbox cannot advance this page's boundary");
+      bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "an empty page cannot mark unshown notices read");
+      run("notifState.latestId=60; notifState.listLatestId=55;");
     } finally {
       document.hidden = prevHidden2;
       sandbox.Notification = prevNotif2;
@@ -6297,12 +6342,12 @@ async function checkTenantCollabAndNotifications() {
           unreadPageCalls += 1;
           if (unreadPageCalls === 1) {
             return {
-              items: [{notification_id: 81, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
+              items: [{notification_id: 81, recipient_staff_id: 1, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
               next_before: 80, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
             };
           }
           return {
-            items: [{notification_id: 79, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
+            items: [{notification_id: 79, recipient_staff_id: 1, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
             next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
           };
         }

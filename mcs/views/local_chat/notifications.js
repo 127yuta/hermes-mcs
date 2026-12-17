@@ -653,7 +653,6 @@ function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
     notifState.latestId = reportedLatest;
     notifState.lastSyncedAt = Date.now();
   }
-  notifState.listLatestId = Math.max(notifState.listLatestId, reportedLatest);
   notifState.unreadTotal = Number(data.unread_total || 0);
   notifState.unreadUrgent = Number(data.unread_urgent || 0);
   notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -781,6 +780,14 @@ function startNotificationCenter() {
     };
   }
   bindActivityWatchers();
+  if (!notifEnabled() || notifState.actor !== hc.actor) {
+    if (typeof collabState !== "undefined") {
+      collabState.notifItems = [];
+      collabState.notifNextBefore = null;
+    }
+    notifState.items = [];
+    notifState.nextBefore = null;
+  }
   if (!notifEnabled()) {
     clearNotifPollTimer();
     notifState.actor = null;
@@ -893,236 +900,244 @@ document.addEventListener?.("visibilitychange", () => {
   }
 });
 
-async function markNotificationRead(notificationId) {
-  await hcPost("notification.read", {notification_ids: [notificationId]}, {quiet: true});
-  notifState.pollEtag = "";
-  broadcastNotifSync();
-  await pollNotifications({force: true});
+function notificationRows(data, actor) {
+  if (!Array.isArray(data?.items) || data.items.some((item, index) => item?.recipient_staff_id !== actor
+      || !Number.isSafeInteger(item.notification_id) || item.notification_id <= 0
+      || (index > 0 && item.notification_id >= data.items[index - 1].notification_id))) {
+    throw new Error("通知の宛先を照合できませんでした。");
+  }
+  return data.items;
 }
 
-async function markAllNotificationsRead(category = "") {
-  const payload = {};
-  if (category) payload.category = category;
-  const upTo = Math.max(notifState.latestId, notifState.listLatestId || 0);
-  if (upTo > 0) payload.up_to_id = upTo;
-  await hcPost("notification.read-all", payload, {quiet: true});
-  notifState.pollEtag = "";
-  broadcastNotifSync();
-  await pollNotifications({force: true});
+function notificationReadProblem(retry) {
+  return el("div", null, "read-problem", el("p", "通知を読み込めませんでした。"),
+    el("button", "再読み込み", "text-button", {type: "button", onclick: retry}));
+}
+
+function notificationReadResult(data) {
+  return Number.isSafeInteger(data?.updated) && data.updated >= 0 && Number.isFinite(data.read_at) && data.read_at > 0;
+}
+
+async function markNotificationRead(notificationId) {
+  return hcPost("notification.read", {notification_ids: [notificationId]}, {
+    quiet: true, verify: data => notificationReadResult(data) && data.updated === 1,
+  });
+}
+
+// Each view owns its first page. A poll, another view or an older page cannot
+// move the boundary forward while the operator is reading the current list.
+function notificationReadAllButton(refresh) {
+  const label = el("span", "すべて既読");
+  const button = el("button", null, "text-button notif-bulk", {type: "button", disabled: true}, label);
+  let scope = null;
+  button.dataset.action = "read-all";
+  button.bindPage = (mode, category, data) => {
+    button.hidden = !["all", "unread"].includes(mode);
+    const first = data?.items?.[0];
+    const id = first?.notification_id;
+    const count = category ? data?.unread_by_category?.[category] : data?.unread_total;
+    scope = !button.hidden && count > 0 && Number.isSafeInteger(id) && id > 0
+      && (!category || first.category === category) && first.recipient_staff_id === hc.actor
+      ? {actor: hc.actor, category, id} : null;
+    button.disabled = !scope || button.getAttribute("aria-busy") === "true";
+    label.textContent = category ? "この種別を既読" : "すべて既読";
+    button.title = "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";
+  };
+  button.restrictTo = first => {
+    if (!scope) return;
+    if (first) scope.id = Math.min(scope.id, first.notification_id);
+    else {scope = null; button.disabled = true;}
+  };
+  button.onclick = async () => {
+    if (!scope || button.disabled || scope.actor !== hc.actor || !button.isConnected) return;
+    const {actor, category, id} = scope;
+    setButtonBusy(button, true);
+    try {
+      await hcPost("notification.read-all", {up_to_id: id, ...(category && {category})},
+        {quiet: true, verify: notificationReadResult});
+      if (hc.actor === actor) await collabChanged();
+    } catch (err) {
+      if (actor === hc.actor) showNotice(err?.message || "既読にできませんでした。", "warn");
+    } finally {
+      setButtonBusy(button, false);
+      button.disabled = true;
+      if (button.isConnected && hc.actor === actor) refresh();
+    }
+  };
+  return button;
 }
 
 async function toggleItemBookmark(itemType, itemId) {
-  const res = await hcPost("bookmark.toggle", {item_type: itemType, item_id: itemId}, {quiet: true});
-  notifState.pollEtag = "";
-  broadcastNotifSync();
-  pollNotifications({force: true});
+  const actor = hc.actor;
+  const res = await hcPost("bookmark.toggle", {item_type: itemType, item_id: itemId}, {quiet: true,
+    verify: data => data?.item_type === itemType && data.item_id === itemId && typeof data.bookmarked === "boolean"});
+  if (hc.actor === actor && itemType !== "notification") collabChanged();
   return res;
 }
 
 async function openNotificationTarget(item) {
+  const actor = hc.actor;
+  if (item.recipient_staff_id !== actor) return;
   closeNotifDrawer();
-  let opened = true;
-  if (item.entity_type === "mcs_message" && item.project_id) {
-    await setScreen("patients", {view: "mcs", project: item.project_id});
-    if (item.mcs_message_id && typeof openLinkedMessage === "function") {
-      openLinkedMessage(item.project_id, item.mcs_message_id);
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openNotificationTarget(item));
+  let opened = false;
+  try {
+    if (item.entity_type === "mcs_message" && item.project_id && item.mcs_message_id) {
+      opened = await openLinkedMessage(item.project_id, item.mcs_message_id) === true;
+    } else if (["tenant_message", "tenant_task"].includes(item.entity_type) && item.entity_id) {
+      const section = item.entity_type === "tenant_message" ? "messages" : "tasks";
+      await setScreen("collab", {section, id: item.entity_id,
+        onOpened: id => { opened = id === item.entity_id; }});
+    } else if (item.patient_id) {
+      await openPatient(item.patient_id);
+      opened = hc.mode === "patients" && hc.patientView === "register" && hc.patientIdentity?.patient_id === item.patient_id;
     }
-  } else if (item.entity_type === "tenant_message") {
-    await setScreen("collab", {section: "messages", id: item.entity_id});
-  } else if (item.entity_type === "tenant_task") {
-    await setScreen("collab", {section: "tasks", id: item.entity_id});
-  } else if (item.patient_id) {
-    await openPatient(item.patient_id);
-  } else {
-    opened = false;
+  } catch {
+    if (actor === hc.actor) showNotice("通知の詳細を開けませんでした。");
+    return;
   }
-  if (opened && !item.read) {
-    markNotificationRead(item.notification_id).catch(() => {});
+  if (opened && !item.read && actor === hc.actor) {
+    try {
+      await markNotificationRead(item.notification_id);
+      if (actor === hc.actor) collabChanged();
+    } catch (err) {
+      if (actor === hc.actor) showNotice(err?.message || "通知の既読を確認できませんでした。");
+    }
   }
 }
 
+function notificationHeading(item, category) {
+  // Only remove exact generated prefixes that are already visible on this row.
+  let title = item.title || "";
+  if (item.entity_type === "tenant_task" && title.startsWith(category + ": ")) title = title.slice(category.length + 2);
+  if (item.patient_name && ["tenant_task", "tenant_message"].includes(item.entity_type)) {
+    const patient = "【" + item.patient_name + "】";
+    for (const prefix of ["", "返信: ", "【要返答】", "返信: 【要返答】"]) {
+      if (title.startsWith(prefix + patient)) return prefix + title.slice(prefix.length + patient.length) || item.title;
+    }
+  }
+  return title || item.title;
+}
+
 function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = null, compact = false} = {}) {
+  const actor = hc.actor;
+  const id = item.notification_id;
   const meta = NOTIF_CATEGORIES[item.category] || {label: "通知", tone: "info"};
-  const cardCls = `notif-item${item.read ? " is-read" : " is-unread"} notif-sev-${item.severity}`;
-  const card = el("article", null, cardCls);
-  card.dataset.notificationId = String(item.notification_id);
+  const card = el("article", null, "notif-item " + (item.read ? "is-read" : "is-unread") + " notif-sev-" + item.severity);
+  card.dataset.notificationId = String(id);
+  const live = () => actor === hc.actor && actor === item.recipient_staff_id && card.isConnected;
   const timeEl = el("span", notifTime(item.created_at), "notif-time");
   if (item.created_at) timeEl.title = postTime(item.created_at);
-  const top = el("div", null, "notif-item-head",
+  const task = item.entity_type === "tenant_task" ? item.quick_task : null;
+  const top = el("span", null, "notif-item-head",
     chip(meta.label, meta.tone),
-    item.snoozed_active ? chip(`後で ${postTime(item.snoozed_until)}`, "planned") : (!item.read ? chip("未読", "info") : null),
-    item.bookmarked ? chip("しおり", "info") : null,
-    item.patient_name ? chip(item.patient_name, "muted") : null,
+    item.snoozed_active ? chip("後で " + postTime(item.snoozed_until), "planned") : (!item.read ? chip("未読", "info") : null),
+    item.patient_name ? feedIdentity("notif-patient", item.patient_name, ledgerIdentity(item.patient_name, item.patient_id)) : null,
     timeEl,
   );
-  const title = el("h4", item.title, "notif-item-title");
-  const summary = item.summary ? el("p", item.summary, "notif-item-summary") : null;
+  const text = el("span", notificationHeading(item, meta.label), "notif-item-title");
+  const summary = item.summary ? el("span", item.summary, "notif-item-summary") : null;
+  const open = el("button", null, "notif-open", {type: "button", title: item.title,
+    onclick: () => live() && openNotificationTarget(item)},
+    top, el("span", null, "notif-copy", text, summary),
+    el("span", "を開く", "sr-only"), icon("chevron"));
   const actions = el("div", null, "notif-item-actions");
-  const status = el("span", "", "notif-item-status", {role: "status"});
-
-  const openBtn = el("button", "開く", "button", {type: "button"});
-  openBtn.onclick = () => openNotificationTarget(item);
-  actions.append(openBtn);
-
-  if (item.entity_type === "tenant_message") {
-    const ackBtn = el("button", "確認済みにする", "text-button", {type: "button"});
-    ackBtn.onclick = async () => {
-      setButtonBusy(ackBtn, true);
-      try {
-        await hcPost("message.ack", {message_id: item.entity_id, note: ""}, {quiet: true});
-        status.textContent = "確認済みを記録しました";
-        notifState.pollEtag = "";
-        broadcastNotifSync();
-        await pollNotifications({force: true});
-        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
-        else onChanged?.();
-      } catch (err) {
-        status.textContent = err.message || "更新できませんでした";
-        setButtonBusy(ackBtn, false);
-      }
+  const status = el("div", null, "notif-item-status", {role: "status"});
+  const controls = [];
+  let busy = false;
+  const run = async (control, write, success) => {
+    if (busy || !live() || !Number.isSafeInteger(id) || id <= 0) return;
+    busy = true;
+    status.replaceChildren();
+    const lock = value => {
+      for (const node of controls) node.disabled = value;
+      card.setAttribute("aria-busy", String(value));
     };
-    actions.append(ackBtn);
-  } else if (item.entity_type === "tenant_task" && item.category !== "task_completed") {
-    const startBtn = el("button", "着手", "text-button", {type: "button"});
-    const doneBtn = el("button", "完了にする", "text-button", {type: "button"});
-    const runTaskQuick = async (btn, nextStatus, label) => {
-      startBtn.disabled = doneBtn.disabled = true;
-      setButtonBusy(btn, true);
-      try {
-        const current = await api("hc/task", {actor: hc.actor, id: item.entity_id});
-        const rec = current.record;
-        if (!rec || rec.status === "done" || rec.status === "cancelled") {
-          status.textContent = "すでに終了しています";
-          await markNotificationRead(item.notification_id);
-          onChanged?.();
-          return;
-        }
-        await hcPost("task.update", {
-          task_id: rec.task_id,
-          values: {status: nextStatus, assignee_staff_id: rec.assignee_staff_id || hc.actor, version: rec.version},
-        }, {quiet: true});
-        status.textContent = label;
-        notifState.pollEtag = "";
-        broadcastNotifSync();
-        await pollNotifications({force: true});
-        onChanged?.();
-      } catch (err) {
-        status.textContent = err.message || "更新できませんでした";
-        setButtonBusy(btn, false);
-        startBtn.disabled = doneBtn.disabled = false;
+    lock(true);
+    try {
+      const saved = await write();
+      if (actor === hc.actor) await collabChanged();
+      if (live()) success(saved);
+    } catch (err) {
+      if (!live()) return;
+      const review = ["outcome_unknown", "version_conflict", "not_found"].includes(err?.code);
+      status.replaceChildren(el("span", err?.message || "更新できませんでした。"));
+      if (review) {
+        status.append(el("button", "再読み込み", "text-button", {
+          type: "button", onclick: () => live() && onChanged?.(),
+        }));
+      } else {
+        if (control.tagName === "SELECT") control.value = "";
+        busy = false;
       }
-    };
-    startBtn.onclick = () => runTaskQuick(startBtn, "in_progress", "進行中にしました");
-    doneBtn.onclick = () => runTaskQuick(doneBtn, "done", "完了にしました");
-    actions.append(startBtn, doneBtn);
+    } finally {
+      card.removeAttribute("aria-busy");
+      if (!busy) lock(false);
+    }
+  };
+  const change = () => onRemovedFromFilter
+    ? animateRemoveNode(card, () => onRemovedFromFilter(item)) : onChanged?.();
+  const add = (label, hint, write, done, symbol = "") => {
+    const button = el("button", null, "text-button" + (symbol ? " notif-symbol" : ""), {type: "button", title: hint},
+      symbol ? icon(symbol) : null, el("span", label, symbol ? "sr-only" : ""));
+    button.onclick = () => run(button, write, done);
+    controls.push(button);
+    actions.append(button);
+    return button;
+  };
+  if (item.entity_type === "tenant_message" && item.can_ack === true && item.summary) {
+    card.classList.add("can-confirm");
+    add("確認", "送信者に確認済みと伝える", () => acknowledgeCollab(item.entity_id, id), change);
+  } else if (task && task.task_id === item.entity_id && Number.isSafeInteger(task.version) && task.version > 0
+      && ["open", "in_progress"].includes(task.status)) {
+    if (task.checklist_total === 0) card.classList.add("can-confirm");
+    const update = next => updateCollabTask(task, {status: next, assignee_staff_id: task.assignee_staff_id || actor}, id);
+    if (task.status === "open") add("着手", "進行中にする", () => update("in_progress"), change);
+    if (task.checklist_total === 0) add("完了", "タスクを完了する", () => update("done"), change);
+    else if (task.checklist_total > 0) actions.append(el("button", "手順 " + task.checklist_total + "件", "text-button",
+      {type: "button", title: "手順を確認する", onclick: open.onclick}));
   }
+  const secondary = el("span", null, "notif-secondary", {"aria-hidden": "true"});
+  actions.append(secondary);
+  if (!item.read && !item.snoozed_active) add("既読", "この通知だけを既読にする", () => markNotificationRead(id), change);
 
-  if (!item.read && !item.snoozed_active) {
-    const readBtn = el("button", "既読", "text-button", {type: "button"});
-    readBtn.onclick = async () => {
-      setButtonBusy(readBtn, true);
-      try {
-        await markNotificationRead(item.notification_id);
-        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
-        else onChanged?.();
-      } catch {
-        setButtonBusy(readBtn, false);
-      }
-    };
-    actions.append(readBtn);
-  }
-
-  // Snooze / unsnooze control (Slack "Remind me later" style)
+  const snooze = spec => hcPost("notification.snooze", {notification_id: id, ...spec}, {quiet: true,
+    verify: data => data?.notification_id === id && (spec.until_ts ? data.snoozed_until === spec.until_ts
+      : spec.minutes ? Number.isFinite(data.snoozed_until) && data.snoozed_until > 0 : data.snoozed_until === null)});
   if (item.snoozed_active) {
-    const unsnoozeBtn = el("button", "スヌーズ解除", "text-button", {
-      type: "button",
-      onclick: async () => {
-        setButtonBusy(unsnoozeBtn, true);
-        try {
-          await hcPost("notification.snooze", {notification_id: item.notification_id}, {quiet: true});
-          notifState.pollEtag = "";
-          broadcastNotifSync();
-          await pollNotifications({force: true});
-          if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
-          else onChanged?.();
-        } catch {
-          setButtonBusy(unsnoozeBtn, false);
-        }
-      },
-    });
-    actions.append(unsnoozeBtn);
+    add("再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
   } else {
-    const canSnoozeEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
-    const snoozeOpts = [
-      new Option("後で再通知…", ""),
-      new Option("30分後", "30m"),
-      new Option("1時間後", "1h"),
-      canSnoozeEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
-      new Option("3時間後", "3h"),
-      new Option("明日の朝（09:00）", "morning"),
-    ];
-    const snoozeSelect = el("select", null, "notif-snooze-select", ...snoozeOpts);
-    snoozeSelect.setAttribute("aria-label", "この通知を後で再通知する");
-    snoozeSelect.onchange = async () => {
-      if (!snoozeSelect.value) return;
-      const spec = computeSnoozeTarget(snoozeSelect.value);
-      snoozeSelect.disabled = true;
-      try {
-        await hcPost("notification.snooze", {notification_id: item.notification_id, ...spec}, {quiet: true});
-        status.textContent = "後で再通知します";
-        notifState.pollEtag = "";
-        broadcastNotifSync();
-        await pollNotifications({force: true});
-        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
-        else onChanged?.();
-      } catch (err) {
-        status.textContent = err.message || "設定できませんでした";
-        snoozeSelect.value = "";
-        snoozeSelect.disabled = false;
-      }
+    const canEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
+    const select = el("select", null, "notif-snooze-select", {"aria-label": "この通知を後で再通知する", title: "再通知する時間"},
+      new Option("後で", ""), new Option("30分後", "30m"), new Option("1時間後", "1h"),
+      canEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
+      new Option("3時間後", "3h"), new Option("明日の朝（09:00）", "morning"));
+    select.onchange = () => {
+      if (select.value) return run(select, () => snooze(computeSnoozeTarget(select.value)), change);
     };
-    actions.append(snoozeSelect);
+    controls.push(select);
+    actions.append(select);
   }
 
-  // Personal bookmark ("しおり")
-  const bmLabel = el("span", item.bookmarked ? "しおり解除" : "しおり");
-  const bmBtn = el("button", null, "text-button", icon("bookmark"), bmLabel, {
-    type: "button",
-    "aria-pressed": String(Boolean(item.bookmarked)),
-    onclick: async () => {
-      setButtonBusy(bmBtn, true);
-      try {
-        const res = await toggleItemBookmark("notification", item.notification_id);
-        item.bookmarked = Boolean(res?.bookmarked ?? !item.bookmarked);
-        bmBtn.setAttribute("aria-pressed", String(item.bookmarked));
-        bmLabel.textContent = item.bookmarked ? "しおり解除" : "しおり";
-        setButtonBusy(bmBtn, false);
-        onChanged?.({inPlaceBookmark: true, item});
-      } catch {
-        setButtonBusy(bmBtn, false);
-      }
-    },
-  });
-  actions.append(bmBtn);
-
-  if (!compact) {
-    const dismissBtn = el("button", "一覧から隠す", "text-button", {type: "button"});
-    dismissBtn.onclick = async () => {
-      setButtonBusy(dismissBtn, true);
-      try {
-        await hcPost("notification.dismiss", {notification_id: item.notification_id}, {quiet: true});
-        notifState.pollEtag = "";
-        broadcastNotifSync();
-        await pollNotifications({force: true});
-        animateRemoveNode(card, () => onChanged?.({removed: true}));
-      } catch {
-        setButtonBusy(dismissBtn, false);
-      }
-    };
-    actions.append(dismissBtn);
+  function syncBookmark() {
+    const label = item.bookmarked ? "しおりを外す" : "しおりを付ける";
+    bookmark.setAttribute("aria-pressed", String(item.bookmarked));
+    bookmark.setAttribute("aria-label", label);
+    bookmark.title = label;
   }
-
-  card.append(...[top, title, summary, actions, status].filter(Boolean));
+  function bookmarkSaved(saved) {
+    item.bookmarked = saved.bookmarked;
+    syncBookmark();
+    busy = false;
+    onChanged?.({inPlaceBookmark: true, item});
+  }
+  const bookmark = add("しおり", "しおり", () => toggleItemBookmark("notification", id), bookmarkSaved, "bookmark");
+  syncBookmark();
+  if (!compact) add("一覧から隠す", "この通知を一覧から隠す", () =>
+    hcPost("notification.dismiss", {notification_id: id}, {quiet: true, verify: data =>
+      data?.notification_id === id && Number.isFinite(data.dismissed_at) && data.dismissed_at > 0}),
+    () => animateRemoveNode(card, () => onChanged?.({removed: true})), "close");
+  card.append(open, actions, status);
   return card;
 }
 
@@ -1240,7 +1255,7 @@ function syncDrawerHeaderChips() {
   for (const btn of bar.querySelectorAll("button")) {
     const key = btn.dataset?.filterKey;
     if (key && labels[key]) btn.textContent = labels[key];
-    if (btn.dataset?.action === "read-all") btn.disabled = notifState.unreadTotal <= 0;
+    if (btn.dataset?.action === "read-all" && notifState.unreadTotal <= 0) btn.disabled = true;
   }
 }
 
@@ -1250,6 +1265,9 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   const list = drawer.querySelector(".notif-drawer-list");
   if (!list) return;
   const req = ++notifState.drawerRequest;
+  const actor = hc.actor;
+  const bulk = drawer.querySelector(".notif-bulk");
+  if (!append) bulk?.bindPage(notifState.drawerFilter, notifState.category);
   let progressBar = null;
   if (!append) {
     const hasCards = list.querySelectorAll(".notif-item").length > 0;
@@ -1268,9 +1286,9 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     if (notifState.category) params.category = notifState.category;
     if (append && notifState.nextBefore) params.before = notifState.nextBefore;
     const data = await api("hc/notifications", params);
-    if (!notifState.open || req !== notifState.drawerRequest) return;
+    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
     progressBar?.remove();
-    const fetched = data.items || [];
+    const fetched = notificationRows(data, actor);
     const newlyAdded = [];
     if (append) {
       const seen = new Set(notifState.items.map(i => i.notification_id));
@@ -1289,7 +1307,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
     notifState.snoozedTotal = Number(data.snoozed_total || 0);
     notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-    notifState.listLatestId = Math.max(notifState.listLatestId || 0, Number(data.latest_id || 0));
+    if (!append) bulk?.bindPage(notifState.drawerFilter, notifState.category, data);
     notifState.pollEtag = "";
     updateBellBadge();
     syncDrawerHeaderChips();
@@ -1298,9 +1316,9 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
       return;
     }
     const handleRemovedFromFilter = removedItem => {
-      if (removedItem?.notification_id != null) {
-        notifState.items = notifState.items.filter(i => i.notification_id !== removedItem.notification_id);
-      }
+      if (!list.isConnected || actor !== hc.actor || !notifState.items.includes(removedItem)) return;
+      notifState.items = notifState.items.filter(i => i !== removedItem);
+      bulk?.restrictTo(notifState.items[0]);
       syncDrawerHeaderChips();
       if (!list.querySelectorAll(".notif-item").length) {
         if (notifState.nextBefore) {
@@ -1350,11 +1368,12 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     list.replaceChildren(...cards);
   } catch {
     progressBar?.remove();
+    if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
     if (append) {
       setButtonBusy(moreBtn, false);
       if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
     } else {
-      list.replaceChildren(el("p", "通知を読み込めませんでした。", "read-problem"));
+      list.replaceChildren(notificationReadProblem(() => loadNotifDrawer()));
     }
   }
 }
@@ -1410,32 +1429,15 @@ function renderNotifDrawer() {
     fBtn.dataset.filterKey = key;
     filterChips.append(fBtn);
   }
-  const readAllBtn = el("button", null, "text-button", el("span", "すべて既読"), {
-    type: "button",
-    disabled: notifState.unreadTotal <= 0,
-    onclick: async () => {
-      if (readAllBtn.disabled) return;
-      setButtonBusy(readAllBtn, true);
-      try {
-        await markAllNotificationsRead(notifState.category);
-        loadNotifDrawer();
-      } catch (err) {
-        if (typeof showNotice === "function") showNotice(err?.message || "既読にできませんでした。", "warn");
-      } finally {
-        setButtonBusy(readAllBtn, false);
-        syncDrawerHeaderChips();
-      }
-    },
-  });
-  readAllBtn.dataset.action = "read-all";
+  const readAllBtn = notificationReadAllButton(() => loadNotifDrawer());
   const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
   const list = el("div", null, "notif-drawer-list");
   const foot = el("div", null, "notif-drawer-foot",
-    el("button", "連絡・タスク画面", "button button-primary", {
+    el("button", "通知一覧", "button button-primary", {
       type: "button",
       onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications"});},
     }),
-    el("button", "テナント内連絡を書く", "button", {
+    el("button", "連絡を書く", "button", {
       type: "button",
       onclick: () => {closeNotifDrawer(); openQuickMessageDialog();},
     }),
@@ -1465,7 +1467,11 @@ function closeNotifDrawer(restoreFocus = false) {
   const drawer = $("notif-drawer");
   if (!drawer) return;
   notifState.open = false;
+  notifState.drawerRequest++;
+  notifState.items = [];
+  notifState.nextBefore = null;
   drawer.hidden = true;
+  drawer.replaceChildren();
   $("notif-bell")?.setAttribute("aria-expanded", "false");
   if (restoreFocus && notifState.opener?.isConnected) {
     notifState.opener.focus({preventScroll: true});

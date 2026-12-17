@@ -367,7 +367,7 @@ def create(db, values, *, actor, allowed_projects=None):
         return create_tx(db, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def update_tx(db, task_id, values, *, actor, allowed_projects=None):
+def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification_id=None):
     """Update a task's status, assignee, priority, checklist, due date, or details with version check."""
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
@@ -390,6 +390,10 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
     title = records.text_field(values, bad, "title", 160, required=True) if "title" in values else before["title"]
     detail = records.text_field(values, bad, "detail", 2000) if "detail" in values else before["detail"]
     status = values.get("status", before["status"])
+    if notification_id is not None:
+        if (before["status"] not in ("open", "in_progress") or status not in ("in_progress", "done")
+                or status == "done" and _parse_checklist(before["checklist_json"])):
+            raise Conflict("version_conflict")
     if status not in STATUSES:
         bad.append("status")
     priority = values.get("priority", before["priority"])
@@ -446,11 +450,9 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
           {"status": status, "priority": priority,
            "assignee_staff_id": assignee, "due_date": due_date})
 
-    db.execute(
-        "UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
-        "WHERE recipient_staff_id=? AND entity_type='tenant_task' AND entity_id=?",
-        (now, actor, task_id),
-    )
+    notifications.mark_entity_read_tx(
+        db, actor=actor, entity_type="tenant_task", entity_id=task_id,
+        record=before, now=now, notification_id=notification_id)
 
     row = _fetch_row(db, task_id)
     actor_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]

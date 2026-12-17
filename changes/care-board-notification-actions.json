@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "通知一覧の先頭が重なる問題と、操作中の新着まで既読になる問題を修正",
+  "summary": "ベルと「連絡・タスク」の通知を時系列に並べ、件名から詳細を開けるようにしました。一括既読は表示した一覧ごとに上限を決め、通知からの確認やタスク更新では押した通知だけを既読にします。",
+  "upgrade": "ケアボードを更新した後、開いている画面を読み直してください。",
+  "details": [
+    "返信や編集があった連絡と、省略された連絡は詳細を開いて確認します。既読と送信者に伝わる確認を区別しています。",
+    "手順付きのタスクは通知から詳細を開いて完了します。担当者や内容が変わった場合は更新を止めます。",
+    "職員や通知の照合が合わない場合は操作を止め、結果が不明な場合は再読み込みで確認できます。MCSの投稿の既読化や外部への通知には変更ありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/notifications.js",
+    "mcs/views/local_chat/collab.js",
+    "mcs/homecare/core/homecare_notifications.py",
+    "tests/homecare/test_homecare_notifications.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

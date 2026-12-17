@@ -116,6 +116,94 @@ def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_ti
     assert homecare_notifications.listing(db, actor=s2, now=after_due)["items"] == []
 
 
+def test_inbox_ack_requires_the_original_visible_unmodified_message(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+    ctx = SimpleNamespace(allowed={101})
+
+    def send(title, body="合成の本文"):
+        msg = homecare_messages.create(
+            db, {"channel": "patient", "patient_id": pid, "title": title, "body": body}, actor=author)
+        notice = homecare_notifications.listing(db, actor=me)["items"][0]
+        assert notice["entity_id"] == msg["message_id"]
+        return msg["message_id"], notice
+
+    def ack(mid, notice, actor=me):
+        return homecare_api._write_message_ack(
+            db, {"actor": actor, "message_id": mid, "notification_id": notice["notification_id"]},
+            "message.ack", ctx)["record"]
+
+    mid, original = send("合成の連絡")
+    changed, changed_notice = send("訂正する連絡")
+    clipped, clipped_notice = send("長い本文", "あ" * 401)
+    current, current_notice = send("新しい連絡")
+    assert original["can_ack"] and changed_notice["can_ack"] and current_notice["can_ack"]
+    assert not clipped_notice["can_ack"]
+    assert not homecare_notifications.listing(db, actor=me, allowed_projects=set())["items"]
+    homecare_messages.update(db, changed, {"version": 1, "body": "修正後の本文"}, actor=author)
+    homecare_messages.create(db, {"parent_id": mid, "body": "返信", "mentions": [me]}, actor=author)
+    reply = homecare_notifications.listing(db, actor=me)["items"][0]
+    assert reply["entity_id"] == mid and not reply["can_ack"]
+
+    for target, notice in ((current, original), (mid, original), (mid, reply),
+                           (changed, changed_notice), (clipped, clipped_notice)):
+        with pytest.raises(homecare_store.Conflict):
+            ack(target, notice)
+    with pytest.raises(homecare_store.Conflict):
+        ack(current, current_notice, actor=other)
+    assert not db.execute("SELECT 1 FROM tenant_message_acks").fetchone()
+    saved = ack(current, current_notice)
+    assert saved["message_id"] == current and saved["staff_id"] == me
+    with pytest.raises(homecare_store.Conflict):
+        ack(current, current_notice)
+    items = homecare_notifications.listing(db, actor=me)["items"]
+    assert not any(item["can_ack"] for item in items)
+    assert [item["notification_id"] for item in items if item["read"]] == [current_notice["notification_id"]]
+    # Explicitly confirming after reading the thread keeps the detail-view behavior.
+    homecare_messages.ack(db, mid, actor=me)
+    assert all(item["read"] for item in homecare_notifications.listing(db, actor=me)["items"]
+               if item["entity_id"] == mid)
+
+
+def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
+    author, me, _other, pid = _setup_tenant(db)
+    ctx = SimpleNamespace(allowed=None)
+
+    def assign(title, steps):
+        rec = homecare_tasks.create(
+            db, {"title": title, "patient_id": pid, "assignee_staff_id": me, "checklist": steps}, actor=author)
+        return rec["task_id"], homecare_notifications.listing(db, actor=me)["items"][0]
+
+    def update(task_id, notice, status="done", version=1):
+        return homecare_api._write_task_update(
+            db, {"task_id": task_id, "actor": me, "notification_id": notice["notification_id"],
+                 "values": {"status": status, "version": version}}, "task.update", ctx)["record"]
+
+    ready, original = assign("合成の割当", [])
+    task, steps = assign("手順がある割当", ["合成の手順"])
+    assert original["quick_task"] == {
+        "task_id": ready, "assignee_staff_id": me, "status": "open", "version": 1, "checklist_total": 0}
+    assert steps["quick_task"]["checklist_total"] == 1
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, steps)
+    with pytest.raises(homecare_store.Conflict):
+        update(task, steps)
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, original, version=2)
+    assert not db.execute("SELECT 1 FROM tenant_tasks WHERE version<>1").fetchone()
+    assert not db.execute("SELECT 1 FROM staff_notifications WHERE read_at IS NOT NULL").fetchone()
+
+    with homecare_store.transaction(db):
+        reminder, = homecare_notifications.emit_tx(
+            db, recipients=[me], category="task_overdue", severity="urgent", title="合成の期限",
+            entity_type="tenant_task", entity_id=ready, patient_id=pid, dedupe_key="example:due")
+    assert update(task, steps, "in_progress")["version"] == 2
+    assert update(ready, original)["status"] == "done"
+    notices = homecare_notifications.listing(db, actor=me)["items"]
+    assert not any(item["quick_task"] for item in notices)
+    assert [item["notification_id"] for item in notices if not item["read"]] == [reminder]
+
+
 def test_notification_prefs_quiet_hours_and_duty_override(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     p2 = patient(db, s1, name="合成患者2_未割当")["patient_id"]
