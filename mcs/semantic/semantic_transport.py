@@ -558,8 +558,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         provider.input_binding = payload_hash(provider.owner) if provider.owner.get('semantic_source') else None
         sent_before = provider.possibly_sent
         try:
+            # A summary call carries the local summary schema; the cloud unit sends it as
+            # structured output only when its profile does.
+            schema = ({"response_schema": _SUMMARY_RESPONSE_SCHEMA, "schema_name": _SUMMARY_SCHEMA_NAME}
+                      if _summary_target() else {})
             response = provider(prompt, deadline=min(deadline, time.monotonic() + (timeout or LLM_TIMEOUT)),
-                                max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS)
+                                max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS, **schema)
         except cloud_client.CloudNotSent as error:
             reason = cloud_client.not_sent_reason(error)
             held_before = provider.message_id in possibly_sent_targets
