@@ -11,6 +11,7 @@ import semantic_audit
 import semantic_policy
 import semantic_transport
 import contextlib
+import artifact_content
 import json
 
 import pytest
@@ -154,7 +155,7 @@ def test_no_follow_up_model_call_starts_after_the_transport_deadline(
 
 
 def _answer_body():
-    return json.dumps({"model": jev.JEV_MODEL,
+    return json.dumps({"model": jev.default_model(),
                        "answers": {"q": {"type": "noul", "noul": 0.5}},
                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
@@ -298,7 +299,7 @@ def test_a_jev_cutoff_in_the_re_audit_keeps_the_repaired_summary(
         _rerun(db, cfg, lane="backlog", max_jobs=1)
         assert _job(db)["state"] == "done"
         assert _audits(db, 1)[-1] == "PASS"
-        final = json.loads(db.artifacts("semantic_summary", message_id=1)[-1]["content"])
+        final = json.loads(artifact_content.text(db.artifacts("semantic_summary", message_id=1)[-1]["content"]))
         assert final["limitations"] == ["合成の修復済み"]
         assert repairs == [1]
         assert len(db.artifacts("semantic_repair", message_id=1)) == 1

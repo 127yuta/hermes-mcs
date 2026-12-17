@@ -193,3 +193,50 @@ def test_first_paired_missing_observation_after_gap_counts_towards_new_streak(mi
     for _ in range(remaining):
         assert missing_walk()[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
+
+
+def _reach_review(missing_walk):
+    for _ in range(frontier_retry.STRIKES):
+        assert missing_walk()[0] == ["probe", "backfill"]
+    for strike in range(frontier_retry.STRIKES + 1, frontier_retry.REVIEW_STRIKES + 1):
+        seen, result = missing_walk(advance=frontier_retry.WAIT_S)
+        assert seen == ["probe", "backfill"]
+        assert result.get("frontier_review") == ([1] if strike == frontier_retry.REVIEW_STRIKES else None)
+
+
+def test_long_missing_room_is_set_aside_for_review_without_incomplete_collection(db, missing_walk):
+    before = db.coverage_ts(1)
+    _reach_review(missing_walk)
+    for advance in (480, frontier_retry.WAIT_S, frontier_retry.FORGET_S + 1):
+        seen, result = missing_walk(advance=advance)
+        assert not seen and not result["errors"]
+        assert result["incomplete"] == [] and "frontier_waiting" not in result
+        verdict = health_report.collection(result)
+        assert verdict["collection"] == "ok"
+        # still unread and named for a person, never hidden
+        assert verdict["frontier_review"] == [1]
+    assert db.coverage_ts(1) == before and not db.probe_marker(1)
+    assert db.db.execute("SELECT is_archived FROM patients WHERE project_id=1").fetchone()[0] == 0
+    seen, result = missing_walk(listed=True, probe=None, history=None)
+    assert seen == ["probe", "backfill"] and "frontier_review" not in result
+    assert health_report.collection(result)["frontier_review"] == []
+
+
+def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk):
+    _reach_review(missing_walk)
+    assert missing_walk()[1]["frontier_review"] == [1]
+    with db.db:
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    seen, result = missing_walk()
+    assert not seen and "frontier_review" not in result
+    assert health_report.collection(result)["collection"] == "ok"
+    assert db.artifacts(frontier_retry.KIND)[-1]["content"] == "{}"
+
+
+def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
+    # An unusable listing (as after an outage) restarts the streaks, not a room already set aside.
+    _reach_review(missing_walk)
+    assert missing_walk(empty=True)[0] == ["probe", "backfill"]
+    seen, result = missing_walk()
+    assert not seen and result["frontier_review"] == [1]
+    assert health_report.collection(result)["collection"] == "ok"

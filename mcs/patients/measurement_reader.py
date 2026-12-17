@@ -8,11 +8,13 @@ import re
 import sqlite3
 import time
 
+import artifact_content
 import measurement_sources
 import measurement_timeline
 import semantic_policy
 from extraction_predicates import current_extract_pred, current_fact_pred
 from mcs_util import html_to_text
+from patient_artifact_scope import PATIENT_ARTIFACTS, POST_ARTIFACTS
 from patient_read_scope import patient_scope_valid as patient_scope_valid
 from site_time import JST
 
@@ -182,6 +184,12 @@ def _preflight(db, table, scope, params, columns, *, row_limit):
         field = '"' + name.replace('"', '""') + '"'
         limit = (_MAX_BODY_BYTES if table == "messages" and name == "body_text" else
                  _MAX_HTML_BYTES if table == "messages" and name == "body_html" else _MAX_FIELD_BYTES)
+        if table == "artifacts" and name == "content":
+            # A compressed analysis result counts and is bounded by its declared text length.
+            terms.append(f"COALESCE({artifact_content.stored_bytes_sql(field)},0)")
+            unsafe.append(f"CASE WHEN typeof({field}) NOT IN ('text','blob') THEN 0 "
+                          f"ELSE {artifact_content.unsafe_sql(field, limit)} END")
+            continue
         terms.append(f"COALESCE(octet_length({field}),0)")
         unsafe.append(f"CASE WHEN typeof({field}) NOT IN ('text','blob') THEN 0 "
                       f"WHEN octet_length({field})>{limit} THEN 1 "
@@ -270,7 +278,7 @@ def _read_snapshot(db, project_id, cfg, *, checkpoint=None, message_id=None):
         return _unknown("scope_unavailable")
     scopes = [
         ("messages", "project_id=?" + (" AND message_id=?" if message_id else ""), mid_params, _MAX_MESSAGES),
-        ("artifacts", (f"message_id IN ({mid_scope})" if message_id else f"project_id=? OR message_id IN ({mid_scope})"),
+        ("artifacts", POST_ARTIFACTS if message_id else PATIENT_ARTIFACTS,
          (mid_params if message_id else (project_id, project_id)), _MAX_ROWS),
         # dependency_loss.read materializes only previous revisions, not the
         # latest revision of every unrelated message in this patient.

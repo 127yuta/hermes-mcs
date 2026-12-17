@@ -1,4 +1,9 @@
-"""Bound repeat reads only for unlisted rooms with paired, first-page 404s."""
+"""Bound repeat reads only for unlisted rooms with paired, first-page 404s.
+
+A room still missing after REVIEW_STRIKES paired observations is set aside for a
+person to check: it is no longer read nor counted as unfinished collection, and
+is reported as unread under ``frontier_review`` until it is listed again or its
+patient is archived. Nothing here archives a room or deletes its posts."""
 import json
 
 from mcs_contract import UnreadSnapshot, valid_id
@@ -8,10 +13,12 @@ KIND = "frontier_missing_retry_v1"
 STRIKES = 3
 WAIT_S = 2 * 3600
 FORGET_S = 12 * 3600
+# STRIKES consecutive ticks, then one recheck every WAIT_S: about a day of 404s.
+REVIEW_STRIKES = STRIKES + 12
 
 
 def for_snapshot(ledger, snapshot, *, enabled=True):
-    """Reset the streak if either walk is disabled or the listing is unusable."""
+    """Reset the streaks if either walk is disabled or the listing is unusable; review holds stay."""
     if not isinstance(snapshot, UnreadSnapshot):
         return None
     row = ledger.db.execute(
@@ -20,9 +27,15 @@ def for_snapshot(ledger, snapshot, *, enabled=True):
     if (enabled and valid_id(snapshot.timestamp) and snapshot.listed_patients
             and all(valid_id(p.project_id) for p in snapshot.listed_patients)):
         return FrontierRetry(ledger, snapshot, row)
-    if row and row["content"] != "{}":
-        with ledger.db:
-            ledger.db.execute("UPDATE artifacts SET content='{}' WHERE artifact_id=?", (row["artifact_id"],))
+    if row:
+        # Only the streaks restart; a room already set aside for review stays set aside until it
+        # is listed again or archived, which a later usable walk observes.
+        kept = {pid: entry for pid, entry in (loads_dict(row["content"]) or {}).items()
+                if isinstance(entry, list) and len(entry) == 2 and entry[0] == REVIEW_STRIKES}
+        value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
+        if row["content"] != value:
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
     return None
 
 
@@ -48,11 +61,14 @@ class FrontierRetry:
                     and isinstance(entry, list) and len(entry) == 2):
                 continue
             count, at = entry
-            if (type(count) is int and 1 <= count <= STRIKES and valid_id(at)
-                    and 0 < self.at - at < FORGET_S and int(pid) not in self.listed):
+            # a room set aside for review is never rechecked, so its record does not expire
+            if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
+                    and 0 < self.at - at and (count == REVIEW_STRIKES or self.at - at < FORGET_S)
+                    and int(pid) not in self.listed):
                 self.previous[int(pid)] = (count, at)
         self.due = set()
         self.waiting = set()
+        self.review = set()
         self.probes = set()
         self.history = set()
 
@@ -61,10 +77,13 @@ class FrontierRetry:
         self.probes.clear()
         self.due.clear()
         self.waiting.clear()
+        self.review.clear()
         for row in order:
             pid = row["project_id"]
             count, at = self.previous.get(pid, (0, 0))
-            if count == STRIKES and self.at - at < WAIT_S:
+            if count == REVIEW_STRIKES:
+                self.review.add(pid)
+            elif count >= STRIKES and self.at - at < WAIT_S:
                 self.waiting.add(pid)
             else:
                 self.due.add(pid)
@@ -85,13 +104,20 @@ class FrontierRetry:
     def finish(self, result):
         # Reappearance clears the record even before this room's turn in the walk.
         # Any different, partial or missing observation in a due window starts over.
-        counts = {pid: value for pid, value in self.previous.items() if pid not in self.due}
+        # A patient the walk no longer visits (archived) needs no record.
+        active = {row["project_id"] for row in self.ledger.frontier_patients()}
+        counts = {pid: value for pid, value in self.previous.items()
+                  if pid not in self.due and pid in active}
         for pid in self.history & self.due:
             count = self.previous.get(pid, (0, 0))[0]
-            counts[pid] = (min(STRIKES, count + 1), self.at)
+            counts[pid] = (min(REVIEW_STRIKES, count + 1), self.at)
         if self.waiting:
             result["frontier_waiting"] = len(self.waiting)
             result["incomplete"].extend(sorted(self.waiting.difference(result["incomplete"])))
+        # unread rooms a person has to check; never part of the incomplete verdict
+        review = sorted(pid for pid, (count, _) in counts.items() if count == REVIEW_STRIKES)
+        if review:
+            result["frontier_review"] = review
         if not counts and not self._row:
             return
         value = json.dumps(counts, sort_keys=True, separators=(",", ":"))

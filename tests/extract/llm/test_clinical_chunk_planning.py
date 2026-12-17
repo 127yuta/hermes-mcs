@@ -188,7 +188,7 @@ def test_progress_reads_only_bound_empty_checkpoints_and_final_binding(db, monke
 def test_planner_source_digest_and_schema_preserve_safety_fields():
     assert len(extract_llm._LOADED_SOURCE_DIGESTS["clinical_chunking"]) == 64
     props = extract_schema.SCHEMA["schema"]["properties"]
-    assert props["meds"]["items"]["properties"]["negated"]["type"] == "boolean"
+    assert props["meds"]["items"]["properties"]["negated"]["type"] == ["boolean", "null"]
     assert set(props["patient_context"]["items"]["properties"]["category"]["enum"]) == CATEGORIES
     assert extract_llm.MAX_TOKENS == 1600 and extract_llm.TIMEOUT == 300
 

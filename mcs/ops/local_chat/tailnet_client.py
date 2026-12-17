@@ -63,13 +63,17 @@ def address(value):
     return ip
 
 
+class Unanswered(Exception):
+    """A local command (tailscale, ifconfig) gave no readable answer: neither the same device nor a change."""
+
+
 def tunnel(ips):
     """Require all advertised addresses to belong uniquely to the same active macOS tunnel."""
     if sys.platform != "darwin":
         return None
     result = run("/sbin/ifconfig", "-a", timeout=3)
     if result is None or result.returncode:
-        return None
+        raise Unanswered("ifconfig")
     blocks = re.split(r"(?m)^(?=[^\s])", result.stdout)
     names = set()
     for ip in ips:
@@ -165,9 +169,23 @@ def _members(status, suffix):
     return frozenset(peers)
 
 
-def device(cli, host):
-    """Resolve the approved MagicDNS name and exclusively owned interface. Never guess an address."""
-    status = response(run(cli, "status", "--json", timeout=5)) if cli else None
+def device(cli, host, *, unanswered=None):
+    """Resolve the approved MagicDNS name and exclusively owned interface. Never guess an address.
+
+    None when this Mac is not that device; ``unanswered`` (None unless given) when tailscale or ifconfig
+    did not answer, which proves neither."""
+    try:
+        return _device(cli, host)
+    except Unanswered:
+        return unanswered
+
+
+def _device(cli, host):
+    status = None
+    if cli:
+        status = response(run(cli, "status", "--json", timeout=5))
+        if status is None:
+            raise Unanswered("status")
     login = owner_login(status, host)
     if not login:
         return None

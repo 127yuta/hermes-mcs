@@ -5,11 +5,15 @@ import math
 import re
 
 from patient_context import CATEGORIES
-import patient_context_plan as context_plan
 from site_time import JST as _JST
 
 MAX_FACTS = 256
 MAX_SUMMARY = 12
+# Characters of summary reports in one summary prompt. It equals the former
+# scan input budget less its 2000-character envelope, and is the summary's own
+# value: a scan budget change never repacks summary inputs. Lower case keeps it
+# out of the semantic constants witness, as the inline expression was.
+_summary_report_chars = 12400
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # One 12-slot cycle: current 4, conflict 3, plan 2, unknown 2, history 1.
 _CYCLE = ("current", "conflict", "plan", "current", "unknown", "conflict",
@@ -111,7 +115,7 @@ def summary_reports(facts):
                     view_bucket=fact.get("view_bucket", "unknown"), temporal=fact.get("temporal"),
                     relations=fact.get("relations", []))
         size = len(json.dumps(item, ensure_ascii=False))
-        if used + size <= context_plan.MAX_PROMPT_CHARS - 2000:
+        if used + size <= _summary_report_chars:
             reports.append(item)
             used += size
     if not reports:

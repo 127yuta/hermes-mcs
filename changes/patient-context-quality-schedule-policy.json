@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "患者概況の品質確認やり直し判定に Jev 方針指紋を含める",
+  "summary": "患者概況の品質確認をやり直すか決める鍵（quality_schedule_key）と保留鍵に、Jev の方針指紋（policy_fingerprint）を含めました。設定ファイルを変えずに既定の Jev モデルや評価方針が変わった場合でも、確認がやり直されず概況が出ないまま止まる問題を防ぎます。",
+  "upgrade": "追加操作は不要です。この変更で既存の患者概況の quality_schedule_key が一度だけ不一致になり、再確認が1回予定されますが、Jev 方針が変わっていない環境では保存済みの品質合格レシートがそのまま再利用され、Jev への再送信は発生しません。品質確認の合格条件や候補指紋は変わりません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "patient_context_refresh_state に _quality_assessment_for_config() と _quality_schedule_key() を追加し、quality_schedule_key のハッシュ対象を [cfg, code] から [cfg, code, policy] に拡張しました。",
+    "patient_context_refresh_readiness._pending と patient_context_refresh_work._work_overview の双方が同じ _quality_schedule_key() を使うように統一しました。",
+    "ソース品質の保留鍵（_source_quality_hold_key）と概況品質の待機鍵（_summary_quality_state_key）にも policy を含め、既定 Jev 方針が変わったときに古い保留で止まらないようにしました。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_state.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_sources.py"
+  ]
+}

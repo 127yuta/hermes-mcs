@@ -566,7 +566,7 @@ def _judge_scope(sel, reader, pid, published, scope):
                 _note_generation_denial(sel.observed_out, quota)
             due['A'] = False
             sel.waiting += 1
-            if not any(due[lane] for lane in lanes):
+            if not any(due[lane] for lane in lanes) and not rescan_offered:
                 return
     ready = _scope_readiness(sel, reader, pid, candidate, scope_keys, lanes)
     patient_context_refresh_sources._scan_check(reader.db)

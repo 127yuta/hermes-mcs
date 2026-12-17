@@ -1,9 +1,28 @@
 """Own shared per-thread transport context and the process background slot."""
 import contextlib
+from contextvars import ContextVar
 import threading
 import bounded_http
 import cloud_inference
 import local_llm
+
+_wire_request = ContextVar("extract_wire_request", default=None)
+
+
+@contextlib.contextmanager
+def wire_request(*, system=None, history=None, user_prompt=None, slot=None):
+    """Attach optional local wire framing (system/history/slot) to one _llm_call."""
+    token = _wire_request.set({"system": system, "history": history,
+                               "user_prompt": user_prompt, "slot": slot})
+    try:
+        yield
+    finally:
+        _wire_request.reset(token)
+
+
+def active_wire_request():
+    """Current local wire framing for _llm_call, or None."""
+    return _wire_request.get()
 
 
 def _opener_request(endpoint: str, method: str, body, timeout: float,

@@ -205,10 +205,13 @@ class LateCardFilter:
 
     def execute(self, sql, *args):
         if 'WITH pending AS MATERIALIZED' in sql:
-            start = sql.index('LEFT JOIN notification_cards c USING(card_id)')
-            end = sql.index("AND p.kind!='card'", start)
-            join, where = sql[start:end].split("WHERE r.state='delivered' AND ")
-            candidates = sql[:start] + "WHERE r.state='delivered' " + sql[end:]
+            # Keep the delivered-render candidate filter; move only the card condition outside.
+            start = sql.index('LEFT JOIN notification_cards c ON c.card_id=r.card_id')
+            card = sql.index('AND (r.card_id IS NULL OR', start)
+            end = sql.index("AND p.kind!='card'", card)
+            join, kept = sql[start:card].split('WHERE ', 1)
+            where = sql[card + len('AND '):end]
+            candidates = sql[:start] + 'WHERE ' + kept + sql[end:]
             sql = f"SELECT r.* FROM ({candidates}) r {join} WHERE {where}"
             self.replayed = True
         return self.db.execute(sql, *args)

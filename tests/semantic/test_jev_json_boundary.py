@@ -15,7 +15,7 @@ def test_deep_response_retries_within_attempt_ceiling_and_recovers(monkeypatch, 
     deep = _deep_json()
     with pytest.raises(RecursionError):
         json.loads(deep)
-    valid = json.dumps({"model": jev.JEV_MODEL,
+    valid = json.dumps({"model": jev.default_model(),
                         "answers": {"q": {"type": "noul", "noul": .9}},
                         "usage": {"input_tokens": 2, "output_tokens": 1}}).encode()
     replies = iter([deep, valid])

@@ -244,6 +244,55 @@ def test_check_environment_flags_installed_but_unloaded_agent(
     assert any("接続できない" in w for w in warnings)
 
 
+# Synthetic `launchctl print gui/<uid>/<label>` bodies (top-level keys use one tab).
+_OS_REFUSED = ("local.mcs-cmd = {\n\tstate = not running\n\truns = 1\n"
+               "\tlast exit reason = OS_REASON_CODESIGNING\n\tendpoints = {\n\t\tstate = active\n\t}\n"
+               "\tproperties = inferred program | needs LWCR update | managed LWCR | has LWCR\n}\n")
+_ORDINARY_EXIT = ("local.mcs-int = {\n\tstate = not running\n\truns = 9\n"
+                  "\tlast exit code = 3\n\tproperties = inferred program | managed LWCR | has LWCR\n}\n")
+
+
+@pytest.mark.parametrize("body,expected", [
+    (_OS_REFUSED, "OS_REASON_CODESIGNING"),
+    (_OS_REFUSED.replace("\tlast exit reason = OS_REASON_CODESIGNING\n", ""), "needs_lwcr_update"),
+    (_ORDINARY_EXIT, None),
+    ("local.mcs-gw = {\n\tstate = running\n\tlast exit code = 75: EX_TEMPFAIL\n}\n", None),
+    ("", None)])
+def test_os_stop_reason_reads_only_os_refusals(body, expected):
+    assert service_launchd.os_stop_reason(body) == expected
+
+
+def test_check_environment_warns_on_loaded_agent_the_os_refuses(monkeypatch):
+    """A loaded LaunchAgent the OS refuses to start (code signing / launch
+    constraint) never runs again, yet `launchctl print` answers 0: the check
+    names it as a warning and never re-registers or restarts it."""
+    monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
+    monkeypatch.setattr(environment_diagnostics.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(environment_diagnostics.os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(environment_diagnostics.os, "access", lambda p, m: True)
+    monkeypatch.setattr(mcs_util.shutil, "which", lambda *a: "/x/hermes")
+    monkeypatch.setattr(local_llm, "bounded_request", lambda *a, **k: (200, {}, b"{}"))
+    monkeypatch.setattr(lifecycle_io.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    calls = []
+
+    def launchctl(argv, **_kwargs):
+        calls.append(list(argv))
+        body = (_OS_REFUSED if argv[-1].endswith("/local.mcs-cmd")
+                else _ORDINARY_EXIT if argv[:2] == ["launchctl", "print"] else "")
+        return SimpleNamespace(returncode=0, stdout=body, stderr="")
+    monkeypatch.setattr(lifecycle_io, "run_bounded", launchctl)
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, **_service_kwargs: True)
+    errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
+    # Fails without the fix: a loaded but OS-refused agent passed the check silently.
+    refused = [w for w in warnings if "local.mcs-cmd" in w and "OS_REASON_CODESIGNING" in w]
+    assert len(refused) == 1 and "人の判断" in refused[0]
+    assert not any("local.mcs-int" in w and "OSに起動を止められて" in w for w in warnings)
+    assert not any("OSに起動を止められて" in e for e in errors)
+    assert not any(argv[:2] == ["launchctl", "bootstrap"] or "kickstart" in argv
+                   or argv[:2] == ["launchctl", "bootout"] for argv in calls)
+
+
 def test_queue_warnings_distinguish_stall_from_lag(monkeypatch,
                                                    tmp_path):
     """Backfill lag is steady-state (Jev budget cap) — warn only on a

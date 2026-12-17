@@ -251,6 +251,7 @@ def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
             errors.append("ledger_invalid")
         else:
             errors.extend(open_ledger())
+    cfg = None
     try:
         cfg = mcs_util.load_config()
         errs, _ = _check_environment(cfg)
@@ -260,11 +261,12 @@ def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
         errors.extend("new_env_error: " + e for e in new)
     except Exception:
         errors.append("postcheck_unverifiable")
-    if mcs_util.load_config().get("runtime_mode") == "standalone":
-        errors.extend(_standalone_drainer_problems())
-    else:
-        errors.extend(f"drainer_not_running:{label}"
-                      for label in service_contract.RESIDENT_LABELS if _agent_pid(label) is None)
+    if cfg is not None:
+        if cfg.get("runtime_mode") == "standalone":
+            errors.extend(_standalone_drainer_problems())
+        else:
+            errors.extend(f"drainer_not_running:{label}"
+                          for label in service_contract.RESIDENT_LABELS if _agent_pid(label) is None)
     return errors
 
 

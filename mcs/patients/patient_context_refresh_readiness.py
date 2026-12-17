@@ -18,27 +18,9 @@ import patient_context_refresh_state
 
 
 def inference_coverage(db, pid, cfg):
-    """Prove source scan, audit and current summary completion on a borrowed connection."""
-    try:
-        from mcs_util import coverage_cfg_fingerprint
-        fingerprint = coverage_cfg_fingerprint(cfg)
-        row = None
-        if fingerprint is not None:
-            try:
-                row = db.execute("SELECT payload FROM patient_inference_coverage "
-                                 "WHERE project_id=? AND cfg_fingerprint=?", (pid, fingerprint)).fetchone()
-            except sqlite3.OperationalError as error:
-                if "no such table" not in str(error):
-                    raise
-        if row is not None:
-            try:
-                payload = json.loads(row[0])
-            except (ValueError, TypeError):
-                payload = None
-            if isinstance(payload, dict):
-                return payload
-    except sqlite3.Error:
-        raise
+    """Prove source scan, audit and current summary completion on a borrowed connection.
+
+    Always computed from the sources: no publish step or derived table carries this proof."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False)
         return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
@@ -109,14 +91,16 @@ def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, r
     return True
 
 
-def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cutoff=None):
-    """Revalidate a cloud summary's receipt and current promotion boundary."""
+def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cutoff=None, prior=False):
+    """Revalidate a cloud summary's receipt and current promotion boundary.
+
+    ``prior`` keeps an earlier scan generation's overview on its own route (``_publication_route``)."""
     import semantic_policy
     import semantic_runtime
     try:
         # Key availability controls new calls; cached evidence uses the configured scope.
         policy, errors = semantic_policy.semantic_config(cfg, key_present=True)
-        route = _publication_route(cfg, meta)
+        route = _publication_route(cfg, meta, prior=prior)
         if errors or route is None or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
             return False
         assessment = patient_context_refresh_state._quality_assessment(policy)
@@ -256,11 +240,15 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
+    # A display reader that pinned this snapshot to the overview's own earlier scan generation
+    # judges that overview on its route; the runtime route never accepts it as current.
+    prior = (snapshot["contract"] != patient_context_refresh_state._contract()
+             and snapshot["contract"] == meta.get("contract"))
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
     current = (meta.get("summary_checked") is True and overview_bound
-               and _publication_route(cfg, meta) is not None
+               and _publication_route(cfg, meta, prior=prior) is not None
                and (source_keys is None or len(sources) == len(source_keys))
                and _scans_unchanged(db, pid, meta, sources, scans,
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
@@ -271,7 +259,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                             db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
                             read_proof=read_proof))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
-                        cutoff=snapshot.get("publication_cutoff"))))
+                        cutoff=snapshot.get("publication_cutoff"), prior=prior)))
     if publication is not None:
         current = publication['summary']['current']
     scope = snapshot.get("scope") or {}
@@ -356,7 +344,10 @@ def _scans_unchanged(db, pid, meta, sources, scans, source_keys):
     recorded = meta.get("scan_facts_sig")
     if recorded is not None:
         return recorded == patient_context_refresh_sources._scan_facts_sig(sources, scans)
-    return meta.get("scan_sig") == patient_context_refresh_state._scan_sig(db, pid, source_keys=source_keys)
+    # An earlier scan generation's overview was digested before any later row existed.
+    prior = meta.get("contract") if patient_context_refresh_state._prior_scan_contract(meta.get("contract")) else None
+    return meta.get("scan_sig") == patient_context_refresh_state._scan_sig(
+        db, pid, source_keys=source_keys, contract=prior)
 
 
 def _saved_cloud_contract(provider):
@@ -367,7 +358,7 @@ def _saved_cloud_contract(provider):
     return contract if cloud_inference.is_supported_cloud_contract(contract) else None
 
 
-def _publication_route(cfg, meta):
+def _publication_route(cfg, meta, *, prior=False):
     """Accept a published generation by its stored provenance, not by the runtime route.
 
     A cloud generation stays acceptable while its provider contract is current:
@@ -375,10 +366,20 @@ def _publication_route(cfg, meta):
     generation (including a local fallback under a cloud route) is pinned to the
     configured local model; a snapshot reader without settings accepts the stored
     one, the scan signature still pinning every row read. Changing the local model
-    therefore hides a cloud generation only while its local fallback sources rebuild."""
+    therefore hides a cloud generation only while its local fallback sources rebuild.
+
+    ``prior`` is for display readers only: an overview made under an earlier scan
+    generation (``_prior_scan_contract``) keeps its own contract in the route, so it is
+    shown from the scans it was made from until a newer overview is published. The
+    caller's snapshot still compares the source signature, so an edited or deleted
+    source hides it at once. New work never reuses such a route."""
     contract = patient_context_refresh_state._contract()
-    if context_artifacts.provenance(meta) is None or meta.get("contract") != contract:
+    if context_artifacts.provenance(meta) is None:
         return None
+    if meta.get("contract") != contract:
+        if not (prior and patient_context_refresh_state._prior_scan_contract(meta.get("contract"))):
+            return None
+        contract = meta["contract"]
     provider = meta.get("provider") if meta.get("provider") is not None else meta.get("route_provider")
     if provider is not None and _saved_cloud_contract(provider) != provider:
         return None
@@ -521,7 +522,7 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     as_of = doc.get("as_of")
     if type(as_of) not in (float, int) or not math.isfinite(as_of):
         return None
-    pinned = _publication_route(cfg, meta)
+    pinned = _publication_route(cfg, meta, prior=True)
     if pinned is None:
         return None
     try:
@@ -568,12 +569,14 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     # returned explicitly as history, never substituted for the latest one.
     historical = {}
     scans = patient_context_refresh_sources._scans_from_read(db, pid, current["sources"], current["route"], cfg or {}, proof)
+    earlier = patient_context_refresh_sources._prior_scans(db, pid, current["sources"], current["route"], scans, cfg=cfg or {})
     for key, source in sources.items():
-        if not scans.get(key, {}).get("complete"):
+        scan, route = earlier.get(key, (scans.get(key, {}), current["route"]))
+        if not scan.get("complete"):
             continue
         if "body_text" not in source:
             source["body_text"] = patient_context_refresh_sources._hydrate_source_body(db, pid, source)
-        for fact in patient_context_refresh_sources._scan_facts(db, pid, source, current["route"], scans.get(key, {})):
+        for fact in patient_context_refresh_sources._scan_facts(db, pid, source, route, scan):
             if type(fact.get("found_at")) in (int, float) and fact["found_at"] <= as_of:
                 (historical if source.get("historical") else by_id).setdefault(fact["id"], fact)
     projection = context_state.project(dependency_loss.bind_facts(db, by_id.values()),
@@ -873,8 +876,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     if quality_required and meta.get("quality_audit_key"):
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
-        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest(
-            [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
+        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._quality_schedule_key(cfg)
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or reuse_route is None or not route_consistent
@@ -951,7 +953,7 @@ def pending_estimate(db, pid, cfg, *, now=None, route=None):
             continue
         split = saved.get("split", 0)
         split = split if type(split) is int and 0 <= split <= context_plan.MAX_SCAN_SPLIT else 0
-        width = context_plan.SCAN_CHUNK >> split
+        width = max(1, context_plan.SCAN_CHUNK >> split)
         estimated = max(1, math.ceil(size / width))
         chunks, cursor = saved.get("chunks", estimated), saved.get("cursor", 0)
         if type(chunks) is not int or not 1 <= chunks <= max(1, size):

@@ -8,6 +8,7 @@ from types import MappingProxyType
 import anthropic_errors
 import bounded_http
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
+from cloud_client import structured_schema
 from mcs_util import payload_hash
 
 AnthropicError = CloudError
@@ -88,11 +89,16 @@ SONNET_PRICES_20261115 = MappingProxyType({"input": "2", "output": "10", "long_i
     "cache_write_1h_multiplier": "2", "cache_read_multiplier": "0.05"})
 CURRENT_PRICE_VERSIONS = MappingProxyType({MODEL: PRICE_VERSION, SONNET_MODEL: SONNET_PRICE_VERSION})
 # Opt-in purpose profiles. A selection without a profile is the original
-# Haiku contract: effort None on the record, "low" on the wire.
+# Haiku contract: effort None on the record, "low" on the wire. A "-s" profile is
+# its base profile's model, effort and request contract, and also sends the
+# caller's response schema as structured output (structured_profile).
 PROFILE_DEFINITIONS = MappingProxyType({
     "haiku-medium": (MODEL, "medium"),
     "sonnet-medium": (SONNET_MODEL, "medium"),
     "sonnet-high": (SONNET_MODEL, "high"),
+    "haiku-medium-s": (MODEL, "medium"),
+    "sonnet-medium-s": (SONNET_MODEL, "medium"),
+    "sonnet-high-s": (SONNET_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
 DEFAULT_PROFILES = MappingProxyType({"backlog": "haiku-medium", "patient_context": "haiku-medium",
@@ -137,9 +143,26 @@ def legacy_request_effort(previous, current_body):
     return None
 
 
+def structured_profile(profile):
+    """Whether ``profile`` sends the caller's response schema (``output_config.format``)."""
+    return isinstance(profile, str) and profile.endswith("-s") and profile in PROFILE_DEFINITIONS
+
+
 def request_contract_error(body, selection):
-    """The refusal code when ``body`` does not carry the selection's effort, else None."""
-    if selection is not None and body.get("output_config") != {"effort": selection["effort"] or "low"}:
+    """The refusal code when ``body`` does not carry the selection's effort, or carries a
+    response schema the selection's profile does not send, else None. A structured
+    profile may also send without a schema (a call that has none)."""
+    config = body.get("output_config")
+    if selection is None:
+        return "cloud_profile_invalid" if isinstance(config, dict) and "format" in config else None
+    if not isinstance(config, dict) or config.get("effort") != (selection["effort"] or "low"):
+        return "cloud_profile_invalid"
+    if config.keys() == {"effort"}:
+        return None
+    output = config.get("format")
+    if (config.keys() != {"effort", "format"} or not structured_profile(selection.get("profile"))
+            or not isinstance(output, dict) or output.keys() != {"type", "schema"}
+            or output["type"] != "json_schema" or structured_schema(output["schema"]) != output["schema"]):
         return "cloud_profile_invalid"
     return None
 
@@ -247,7 +270,7 @@ class AnthropicClient(CloudClient):
     def failure_facts(self, status, raw, headers):
         return anthropic_errors.failure(status, raw, headers)
 
-    def body(self, prompt, max_tokens, cache_prefix):
+    def body(self, prompt, max_tokens, cache_prefix, response_format=None):
         content = prompt
         if cache_prefix:
             if not isinstance(cache_prefix, str) or not prompt.startswith(cache_prefix):
@@ -256,8 +279,11 @@ class AnthropicClient(CloudClient):
             if prompt[len(cache_prefix):]:
                 content.append({"type": "text", "text": prompt[len(cache_prefix):]})
         # The original contract (effort None) keeps its exact "low" wire body.
+        config = {"effort": self.effort or "low"}
+        if response_format is not None:
+            config["format"] = {"type": "json_schema", "schema": response_format["schema"]}
         return {"model": self.model, "max_tokens": max_tokens, "system": SYSTEM,
-                "output_config": {"effort": self.effort or "low"},
+                "output_config": config,
                 "messages": [{"role": "user", "content": content}]}
 
     def answer(self, obj, meta):

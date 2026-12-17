@@ -11,23 +11,31 @@ VISIT_SECTIONS = ("previsit", "changes", "background", "replies")
 ITEM_KEYS = ("group", "text", "quotes", "source", "message_id")
 
 
-def section(db, project_id, key, *, cfg, now, since=None, role="", page=0) -> dict:
-    """One card view (notify_views projection) reduced to plain, patient-scoped fields."""
+def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, evidence=None, talk=None,
+            care=None) -> dict:
+    """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
+    ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
+    snapshot (see ``visit_brief``)."""
     from patient_context_view import first_changes_baseline
-    if key not in notify_views.CONTEXT_SECTIONS or key == "measurements":
-        raise ValueError("unknown_section")
-    if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
-        raise ValueError("bad_arguments")
+    _check_section(key, role, page)
     baseline = first_changes_baseline(now) if since is None else since
     result = notify_views.patient_context_list(
         db, project_id, key, cfg=cfg, since=baseline, now=now, role=role, page=page,
-        first_view=since is None, keep_message_id=True, since_label="前回の訪問")
+        first_view=since is None, keep_message_id=True, since_label="前回の訪問", evidence=evidence,
+        talk=talk, care=care)
     # An attachment OCR record links to the post that carries the attachment.
     items = [{**{k: item.get(k) for k in ITEM_KEYS}, "message_id": item.get("message_id") or item.get("parent_message_id")}
              for item in result.get("items") or [] if item.get("project_id", project_id) == project_id]
     return {"key": key, "label": notify_views.CONTEXT_SECTIONS[key],
             **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages")},
             "items": items}
+
+
+def _check_section(key, role, page):
+    if key not in notify_views.CONTEXT_SECTIONS or key == "measurements":
+        raise ValueError("unknown_section")
+    if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
+        raise ValueError("bad_arguments")
 
 
 def open_signals(db, project_id, *, limit=50) -> dict:
@@ -69,8 +77,20 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
         raise ValueError("bad_since")
     if view.db.execute("SELECT 1 FROM patients WHERE project_id=?", (project_id,)).fetchone() is None:
         raise ValueError("unknown_project")
+    for key in sections:
+        _check_section(key, role, 0)
     now = view.meta["generated_at"]
+    # Every section projects the same immutable snapshot: read the patient's evidence (a scan of the room's
+    # sources and analysis) once instead of once per section.
+    # The request replies (訪問前の確認 and 連絡・返答の確認) and the care events (訪問前の確認, 全体像 and
+    # 経過) are likewise read once for every section that shows them.
+    import patient_context_view as pcv
+    ev = pcv.evidence(view.db, project_id, cfg=cfg) if any(key != "care_events" for key in sections) else None
+    talk = pcv.replies(view.db, project_id) if {"previsit", "replies"} & set(sections) else None
+    care = (pcv.care_events(view.db, project_id, cfg=cfg)
+            if {"previsit", "background", "timeline", "care_events"} & set(sections) else None)
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
-            "since": since, "sections": [section(view.db, project_id, key, cfg=cfg, now=now, since=since, role=role)
+            "since": since, "sections": [section(view.db, project_id, key, cfg=cfg, now=now, since=since, role=role,
+                                                 evidence=ev, talk=talk, care=care)
                                          for key in sections],
             "signals": open_signals(view.db, project_id)}

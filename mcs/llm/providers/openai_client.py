@@ -7,6 +7,7 @@ from types import MappingProxyType
 import bounded_http
 import openai_errors
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
+from cloud_client import response_format_valid
 from mcs_util import payload_hash
 
 AnthropicError = CloudError
@@ -30,8 +31,9 @@ SOL_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.1-sol"
 SOL_PRICES_20261031 = MappingProxyType({"input": "2", "output": "10", "cached_input": "0.10",
     "cache_write_30m": "2.50", "long_input_multiplier": "2", "long_output": "15",
     "reservation_input": "5", "reservation_output": "15"})
-# GPT-6.2 Sol is priced like GPT-6.1 Sol (checked on its model page, 2026-12-14).
-SOL62_PRICE_VERSION = "openai-gpt-6.2-sol-2026-12-14"
+# GPT-6.2 Sol is priced like GPT-6.1 Sol (checked on its model page, 2026-12-14 and
+# again 2026-12-17; the recheck aligns its deadline with the other tables).
+SOL62_PRICE_VERSION = "openai-gpt-6.2-sol-2026-12-17"
 SOL62_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.2-sol",
                        "https://developers.openai.com/api/docs/pricing")
 CURRENT_PRICE_VERSIONS = MappingProxyType({
@@ -42,6 +44,11 @@ PROFILE_DEFINITIONS = MappingProxyType({
     "sol-high": (SOL_MODEL, "high"),
     "sol62-medium": (SOL62_MODEL, "medium"),
     "sol62-high": (SOL62_MODEL, "high"),
+    # A "-s" profile is its base profile's model, effort and request contract, and
+    # also sends the caller's response schema as structured output (structured_profile).
+    "luna-medium-s": (MODEL, "medium"),
+    "sol62-medium-s": (SOL62_MODEL, "medium"),
+    "sol62-high-s": (SOL62_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
 DEFAULT_PROFILES = MappingProxyType({"backlog": "luna-medium", "patient_context": "luna-medium",
@@ -84,8 +91,16 @@ def select_profile(purpose, chosen, configured_model):
     return (profile, *PROFILE_DEFINITIONS[profile]) if profile in PROFILE_DEFINITIONS else None
 
 
+def structured_profile(profile):
+    """Whether ``profile`` sends the caller's response schema (``text.format``)."""
+    return isinstance(profile, str) and profile.endswith("-s") and profile in PROFILE_DEFINITIONS
+
+
 def legacy_request_effort(previous, current_body):
-    """"low" when the record is proven to be the old low-effort Responses envelope, else None."""
+    """"low" when the record is proven to be the old low-effort Responses envelope, else None.
+    A response schema is left out: the old envelope never carried one."""
+    if isinstance(current_body, dict):
+        current_body = {key: value for key, value in current_body.items() if key != 'text'}
     if (previous.get('model') != MODEL or 'effort' in previous or 'profile' in previous
             or not isinstance(current_body, dict)
             or set(current_body) != {'model', 'instructions', 'input', 'max_output_tokens', 'reasoning',
@@ -101,13 +116,26 @@ def legacy_request_effort(previous, current_body):
     return 'low' if payload_hash(old_body) == previous.get('request_fp') else None
 
 
+def _text_format_valid(text):
+    """Whether ``text`` is exactly one strict json_schema response format."""
+    output = text.get("format") if isinstance(text, dict) and text.keys() == {"format"} else None
+    return (isinstance(output, dict) and output.keys() == {"type", "name", "schema", "strict"}
+            and output["type"] == "json_schema" and output["strict"] is True
+            and response_format_valid({"name": output["name"], "schema": output["schema"]}))
+
+
 def request_contract_error(body, selection):
-    """The refusal code when ``body`` breaks the priced Responses contract, else None."""
+    """The refusal code when ``body`` breaks the priced Responses contract, or carries a
+    response schema the selection's profile does not send, else None. A structured
+    profile may also send without a schema (a call that has none)."""
     if selection is not None and body.get("reasoning") != {"effort": selection["effort"]}:
         return "cloud_profile_invalid"
     if (body.get("service_tier") != "default" or body.get("store") is not False
             or body.get("prompt_cache_options") != {"ttl": "30m"}):
         return "openai_price_contract_invalid"
+    if "text" in body and (selection is None or not structured_profile(selection.get("profile"))
+                           or not _text_format_valid(body["text"])):
+        return "cloud_profile_invalid"
     return None
 def _validate_usage_20261029(value):
     """Validate every billable counter, including automatic prompt-cache writes."""
@@ -180,8 +208,10 @@ PRICE_SNAPSHOTS = MappingProxyType({
         SOL_MODEL, "openai-gpt-6.1-sol-2026-12-05", "2026-12-05", "2027-01-04", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL_MODEL, SOL_PRICE_VERSION): _snapshot(
         SOL_MODEL, SOL_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, SOL_PRICE_SOURCES, SOL_PRICES_20261031),
+    (SOL62_MODEL, "openai-gpt-6.2-sol-2026-12-14"): _snapshot(
+        SOL62_MODEL, "openai-gpt-6.2-sol-2026-12-14", "2026-12-14", "2027-01-13", SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL62_MODEL, SOL62_PRICE_VERSION): _snapshot(
-        SOL62_MODEL, SOL62_PRICE_VERSION, "2026-12-14", "2027-01-13", SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
+        SOL62_MODEL, SOL62_PRICE_VERSION, "2026-12-17", PRICE_VALID_UNTIL, SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
 })
 
 
@@ -241,13 +271,17 @@ class OpenAIClient(CloudClient):
     def failure_facts(self, status, raw, headers):
         return openai_errors.failure(status, raw, headers)
 
-    def body(self, prompt, max_tokens, cache_prefix):
+    def body(self, prompt, max_tokens, cache_prefix, response_format=None):
         if cache_prefix and (not isinstance(cache_prefix, str) or not prompt.startswith(cache_prefix)):
             raise ValueError("cache_prefix_invalid")
-        return {"model": self.model, "instructions": SYSTEM, "input": prompt,
+        body = {"model": self.model, "instructions": SYSTEM, "input": prompt,
                 "max_output_tokens": max_tokens, "reasoning": {"effort": self.effort},
                 "store": False, "service_tier": "default",
                 "prompt_cache_options": {"ttl": "30m"}, "tools": []}
+        if response_format is not None:
+            body["text"] = {"format": {"type": "json_schema", "name": response_format["name"],
+                                       "schema": response_format["schema"], "strict": True}}
+        return body
 
     def wire(self, body, cache_prefix):
         """Mark the fixed head as its own cache block (explicit mode), so a later

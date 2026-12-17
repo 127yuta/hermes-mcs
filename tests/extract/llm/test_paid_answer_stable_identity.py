@@ -33,7 +33,7 @@ EDITED_SOURCES = ('inference_version', 'patient_state_context')
 # digest of the extraction_context.py v1.3.3 and v1.3.4 shipped, and the context contract both wrote.
 ERA_INFERENCE_SOURCE = '11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068'
 ERA_CONTEXT_SOURCE = '36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a'
-V133_CONTEXT_CONTRACT = '1319bc783559cfddf3d5d51e633ba8d00beef97cba7a02fcd9186a71793b530c'
+CURRENT_CONTEXT_CONTRACT = '272d85b9a3fdc06ce05e1466526051a1000e1e59e2ba9b51821341562e1fc94b'
 
 
 def _rows(ledger, kinds=PAID_KINDS):
@@ -166,7 +166,7 @@ def test_the_binding_is_the_one_the_byte_hashing_writers_stored(monkeypatch):
     stored = hashlib.sha256(json.dumps(era, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     _edit_sources(monkeypatch)
     assert worker._chunk_context(target, '合成の文脈', checkpoint=True) == stored
-    assert worker._context_contract() == V133_CONTEXT_CONTRACT
+    assert worker._context_contract() == CURRENT_CONTEXT_CONTRACT
     assert extract_llm_context._ERA_INFERENCE_SOURCE == ERA_INFERENCE_SOURCE
     assert extract_llm_context._ERA_CONTEXT_SOURCE == ERA_CONTEXT_SOURCE
 

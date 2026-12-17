@@ -50,6 +50,10 @@ def test_summary_length_stays_at_2048_and_becomes_terminal_without_long_retry(mo
 
 
 def test_legacy_level_one_summary_mark_is_terminal_before_the_budget_gate(monkeypatch, tmp_path):
+    import semantic_summary_chunks
+    # a generation-1 mark (its key spelling) stops generation-1 requests;
+    # a later generation is not stopped by it (test below)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
     bodies = []
     _fake_turn(monkeypatch, tmp_path, bodies)
     endpoint, model = semantic_transport.llm_conf()
@@ -157,3 +161,29 @@ def test_invalid_model_text_does_not_count_as_a_schema_rejection(monkeypatch, tm
     assert len(bodies) == 1
     assert bodies[0]["response_format"]["type"] == "json_schema"
     assert semantic_transport._SUMMARY_FMT_CACHE == {}
+
+
+def test_a_later_summary_generation_is_not_stopped_by_an_earlier_length_mark(monkeypatch, tmp_path):
+    import hashlib
+    import semantic_summary_chunks
+    bodies = []
+    _fake_turn(monkeypatch, tmp_path, bodies)
+    endpoint, model = semantic_transport.llm_conf()
+    monkeypatch.setattr(semantic_transport, "_SUMMARY_FMT_CACHE", {(endpoint, model): ("plain", time.monotonic())})
+    prompt = "synthetic summary prompt"
+    # A facts mark keeps its original spelling.
+    assert semantic_transport._long_key(model, prompt) == hashlib.sha256(
+        f"{model}\0{prompt}".encode()).hexdigest()
+    semantic_transport._long_mark(semantic_transport._long_key(model, prompt), 2)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+
+    def call():
+        return semantic_transport.llm_chat(prompt, timeout=900)
+
+    assert _summary_call(call) is None
+    assert len(bodies) == 1          # the earlier generation's mark did not stop the send
+    assert semantic_transport.llm_failure_state()[1] == "length_stop"
+    bodies.clear()
+    assert _summary_call(call) is None
+    assert bodies == []              # its own mark now stops the same request
+    assert semantic_transport.llm_failure_state()[1] == "long_ceiling"

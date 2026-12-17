@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,6 +33,37 @@ def agent_loaded(label: str, *, paths: ServicePaths, deadline=None) -> bool | No
     if r.returncode in (124, 127):
         return None
     return r.returncode == 0
+
+
+# `launchctl print` keys at the job's top level (one tab). launchd writes a
+# "last exit reason" only when the OS ended or refused the job (an ordinary
+# exit shows "last exit code"), and flags a job whose launch constraint must
+# be re-registered as "needs LWCR update" — such a job is loaded yet never
+# runs again until a person re-registers it.
+_OS_EXIT_REASON = re.compile(r"^\tlast exit reason = (OS_REASON_[A-Z0-9_]+)[ \t]*$", re.M)
+_PROPERTIES = re.compile(r"^\tproperties = (.*)$", re.M)
+
+
+def os_stop_reason(print_output: str) -> str | None:
+    """The OS refusal `launchctl print <label>` output reports, else None."""
+    match = _OS_EXIT_REASON.search(print_output)
+    if match:
+        return match.group(1)
+    props = _PROPERTIES.search(print_output)
+    if props and "needs LWCR update" in (p.strip() for p in props.group(1).split("|")):
+        return "needs_lwcr_update"
+    return None
+
+
+def agent_os_stop(label: str, *, paths: ServicePaths, deadline=None) -> str | None:
+    """Read-only probe: the OS refusal launchd records for a loaded `label`
+    (e.g. OS_REASON_CODESIGNING), or None when none is recorded or the probe
+    could not answer. Re-registering or restarting the job is a human step."""
+    r = lifecycle_io.run_bounded(['launchctl', 'print', f'gui/{paths.uid}/{label}'],
+                                 **({'timeout': 10} if deadline is None else {'deadline': deadline}))
+    if r.returncode != 0:
+        return None
+    return os_stop_reason(getattr(r, 'stdout', '') or '')
 
 
 def agent_absent(label: str, *, paths: ServicePaths) -> bool:

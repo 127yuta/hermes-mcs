@@ -82,7 +82,7 @@ def test_llm_extract_context_block_boundaries(monkeypatch):
     monkeypatch.setattr(extract_llm_errors, '_opener_request', extract_llm._opener_request)
     monkeypatch.setattr(extract_llm_provider, '_opener_request', extract_llm._opener_request)
     extract_llm.llm_extract("対象の本文", context="[看護師] 過去の投稿")
-    sent = json.loads(captured["req"].data.decode())["messages"][0]
+    sent = json.loads(captured["req"].data.decode())["messages"][-1]
     prompt = sent["content"]
     # the context BLOCK (not the mere word — the instruction text also
     # says 「参考コンテキスト」) sits before the target label
@@ -93,7 +93,7 @@ def test_llm_extract_context_block_boundaries(monkeypatch):
     assert "evidence引用は禁止" in prompt
 
     extract_llm.llm_extract("対象の本文")
-    sent = json.loads(captured["req"].data.decode())["messages"][0]
+    sent = json.loads(captured["req"].data.decode())["messages"][-1]
     assert "参考コンテキスト(同じスレッド" not in sent["content"]
 
 
@@ -358,7 +358,7 @@ def test_karte_block_changes_ctx_hash_and_prompt_placement(tmp_path, monkeypatch
     monkeypatch.setattr(extract_llm_errors, '_opener_request', extract_llm._opener_request)
     monkeypatch.setattr(extract_llm_provider, '_opener_request', extract_llm._opener_request)
     extract_llm.llm_extract("対象の本文", context=after)
-    prompt = json.loads(captured["req"].data.decode())["messages"][0]["content"]
+    prompt = json.loads(captured["req"].data.decode())["messages"][-1]["content"]
     k_at = prompt.index("患者連携サマリー(参照専用")
     ctx_at = prompt.index("参考コンテキスト(同じスレッド")
     tgt_at = prompt.index("対象本文(投稿日時: 不明):\n<<<\n対象の本文")
@@ -368,7 +368,7 @@ def test_karte_block_changes_ctx_hash_and_prompt_placement(tmp_path, monkeypatch
     root = db.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
     extract_llm.llm_extract("対象の本文",
                             context=extract_llm._thread_context(db.db, root))
-    prompt = json.loads(captured["req"].data.decode())["messages"][0]["content"]
+    prompt = json.loads(captured["req"].data.decode())["messages"][-1]["content"]
     assert "患者連携サマリー(参照専用" in prompt
     assert "参考コンテキスト(同じスレッド" not in prompt        # no empty fence
     db.close()

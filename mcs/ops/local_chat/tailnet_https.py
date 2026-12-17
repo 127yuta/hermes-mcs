@@ -27,9 +27,25 @@ TCPS_LISTEN = 1
 DAY = 86400
 
 
-def dedicated(cli):
-    """A browser's cookies are scoped to a host, not to a port. Require a dedicated name."""
-    return client.response(client.run(cli, "serve", "status", "--json", timeout=5)) == {}
+def dedicated(cli, *, unanswered=False):
+    """A browser's cookies are scoped to a host, not to a port. Require a dedicated name.
+
+    ``unanswered`` (False unless given) when ``tailscale serve status`` gave no readable answer."""
+    status = client.response(client.run(cli, "serve", "status", "--json", timeout=5))
+    return unanswered if status is None else status == {}
+
+
+# A check of the local Tailscale service that gets no answer refuses that connection but does not close
+# the listeners until the service stayed unanswered this many checks in a row, over at least this long:
+# launchd restarts the agent no sooner than its 30-second ThrottleInterval, so a shorter outage costs less
+# by waiting it out than by a restart. A real change of device or Serve configuration still stops at once.
+UNANSWERED_CHECKS = 3
+UNANSWERED_SPAN_S = 30
+# Stop reasons, as fixed codes for the exit record.
+STOP_DEVICE_CHANGED = "tailnet_device_changed"
+STOP_SERVE_CONFIGURED = "tailnet_serve_configured"
+STOP_UNANSWERED = "tailnet_unanswered"
+_UNANSWERED = object()
 
 
 # A first Let's Encrypt issuance can take this long before the socket listens.
@@ -105,6 +121,9 @@ class Gateway:
         self.context = certificate(cli, local.host)
         self.lock = threading.Lock()
         self.recheck_at = 0
+        self.answered = True
+        self.unanswered, self.unanswered_since = 0, None
+        self.stop_reason = None
         self.stopped = threading.Event()
         self.capacity = threading.BoundedSemaphore(16)
         self.listeners = ()
@@ -115,13 +134,31 @@ class Gateway:
             if self.stopped.is_set():
                 return False
             if time.monotonic() >= self.recheck_at:
-                updated = client.device(self.cli, self.local.host)
-                if updated != self.local or not dedicated(self.cli):
-                    self.stopped.set()
-                    return False
-                self.local = updated
-                self.recheck_at = time.monotonic() + 2
-        return True
+                updated = client.device(self.cli, self.local.host, unanswered=_UNANSWERED)
+                if updated is not _UNANSWERED and updated != self.local:
+                    return self._stop(STOP_DEVICE_CHANGED)
+                serve = _UNANSWERED if updated is _UNANSWERED else dedicated(self.cli, unanswered=_UNANSWERED)
+                if serve is False:
+                    return self._stop(STOP_SERVE_CONFIGURED)
+                now = time.monotonic()
+                self.recheck_at = now + 2
+                if serve is _UNANSWERED:
+                    # Never serve on the last answer: refuse until the service answers again.
+                    self.answered = False
+                    self.unanswered += 1
+                    self.unanswered_since = self.unanswered_since or now
+                    if (self.unanswered >= UNANSWERED_CHECKS
+                            and now - self.unanswered_since >= UNANSWERED_SPAN_S):
+                        return self._stop(STOP_UNANSWERED)
+                else:
+                    self.local, self.answered = updated, True
+                    self.unanswered, self.unanswered_since = 0, None
+            return self.answered
+
+    def _stop(self, reason):
+        self.stop_reason = reason
+        self.stopped.set()
+        return False
 
     def probe(self, raw, peer):
         """Use the real certificate on the private setup socket. Never impersonate a TCP peer."""
@@ -149,7 +186,9 @@ class Gateway:
         # A changed network or account closes the listeners. launchd re-resolves the pinned identity.
         refresh = time.monotonic() + DAY
         while not self.stopped.wait(300):
-            if not self.current():
+            # An unanswered check only refuses connections; only a stop (stopped is set) ends the loop.
+            self.current()
+            if self.stopped.is_set():
                 return
             if time.monotonic() >= refresh:
                 try:
@@ -217,6 +256,7 @@ class Listener(socketserver.ThreadingTCPServer):
 
 
 def serve(workspace, cli, handler):
+    """Serve until the gateway stops; returns its stop reason (a fixed code)."""
     local = client.device(cli, workspace.tailnet_host)
     gateway = Gateway(cli, workspace, local, handler)
     with ExitStack() as stack:
@@ -228,3 +268,4 @@ def serve(workspace, cli, handler):
             stack.callback(server.shutdown)
         stack.callback(gateway.stopped.set)
         gateway.maintain()
+    return gateway.stop_reason

@@ -297,6 +297,9 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         result[key] = {**doc, "_source_meta":meta,
                        "_binding": _binding(meta),
                        **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+    if not result:
+        # No header matched this generation, so no chunk or receipt can contribute.
+        return result
     # Coverage and content digests are batched; fact JSON is decoded only
     # when the caller consumes a completed source.
     ranges, units, proofs = {}, {}, {}
@@ -582,7 +585,7 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
     most ``SUMMARY_QUALITY_WAIT_MAX_S`` later for a hold or an unknown, on the next workday for a
     failure."""
     return patient_context_refresh_state._digest([
-        "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_code(), workday_id,
+        "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_for_config(cfg), workday_id,
         snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict])
 
 
@@ -611,12 +614,15 @@ def _scan_usable(scan):
 
 
 def _scan_dropped(scan):
-    """The count of source items a completed scan verifiably left out."""
+    """The count of source items a completed scan verifiably left out.
+
+    ``truncated`` counts single sentences whose answer still stopped at a limit:
+    their grounded items stay, and the source is shown as partly unread."""
     dropped = scan.get("dropped")
     if not isinstance(dropped, dict):
         return 0
     total = 0
-    for key in ("unsupported", "invalid"):
+    for key in ("unsupported", "invalid", "truncated"):
         value = dropped.get(key, 0)
         if type(value) is int and value > 0:
             total += value
@@ -688,25 +694,29 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
     import cloud_request_guard
     origins = []
     scans = _current_scans(ledger.db, pid, sources, route, cfg=cfg, check_quality=False)
-    for source in sources:
+    earlier = _prior_scans(ledger.db, pid, sources, route, scans, cfg=cfg)
+    # The earlier generation's scans the overview reads are checked like the current ones.
+    entries = [(source, scans.get(context_plan.source_key(source), {}), route) for source in sources]
+    entries += [(source, *earlier[context_plan.source_key(source)]) for source in sources
+                if context_plan.source_key(source) in earlier]
+    for source, scan, scan_route in entries:
         _scan_check(ledger.db)
         if patient_context_refresh_state.time.monotonic() >= deadline:
             raise ValueError('patient_context_cloud_source_unverified')
         key = context_plan.source_key(source)
-        scan = scans.get(key, {})
         if not scan.get('_provider_contract'):
             continue
         if not scan.get('complete'):
             raise ValueError('patient_context_cloud_source_unverified')
         # Accepted repairs retain their existing financial checks as well.
-        list(_source_chunks(ledger.db, pid, source, route, scan))
+        list(_source_chunks(ledger.db, pid, source, scan_route, scan))
         meta = scan['_source_meta']
         rows = context_artifacts.original_rows(ledger.db, pid, key, meta, scan,
             body_size=source.get('body_length'), current_only=True)
         selected = 0
         for row in rows:
             origin = context_artifacts.decode_document(row['meta'], metadata=True)
-            if (not _scan_piece_accepts(route, origin) or _binding(origin) != scan.get('_binding')):
+            if (not _scan_piece_accepts(scan_route, origin) or _binding(origin) != scan.get('_binding')):
                 continue
             selected += 1
             unit = 'scan:' + str(key)
@@ -724,6 +734,30 @@ def _scan_fact_excluded(scan):
     return bool(scan.get("failure") or scan.get("held")
                 or scan.get("_quality_block") or scan.get("_quality_held")
                 or scan.get("quality_state") in ("held", "failed"))
+
+
+def _prior_scans(db, pid, sources, route, scans, *, cfg=None):
+    """``{key: (scan, route)}``: a completed scan of an earlier scan generation for each usable
+    source whose current-generation scan is not complete (not yet made, running or failed).
+
+    The overview and the display read its facts until the current generation completes that
+    source, so a raised generation or a failed rescan never takes known facts away. The row
+    is selected and checked exactly as under its own contract (``_current_scans``); a current
+    scan that completed but was refused by an audit is never replaced by an earlier one."""
+    prior = {}
+    missing = [source for source in sources if context_plan.source_usable(source)
+               and not scans.get(context_plan.source_key(source), {}).get("complete")]
+    for contract in patient_context_refresh_state._prior_scan_contracts():
+        if not missing:
+            break
+        prior_route = {**route, "contract": contract}
+        found = _current_scans(db, pid, missing, prior_route, cfg=cfg)
+        for source in missing:
+            scan = found.get(context_plan.source_key(source))
+            if scan is not None and _scan_usable(scan):
+                prior[context_plan.source_key(source)] = (scan, prior_route)
+        missing = [source for source in missing if context_plan.source_key(source) not in prior]
+    return prior
 
 
 def _scan_facts(db, pid, source, route, scan):
@@ -810,6 +844,7 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
     facts = {}
     historical = {}
     scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
+    earlier = _prior_scans(db, pid, snapshot["sources"], snapshot["route"], scans, cfg=cfg)
     for source in snapshot["sources"]:
         if not context_plan.source_usable(source) or (source.get("historical") and not include_all):
             continue
@@ -824,6 +859,10 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
                 dest[fact["id"]] = context_state.with_temporal(fact, source["body_text"])
         for fact in _scan_facts(db, pid, source, snapshot["route"], scan):
             dest[fact["id"]] = fact
+        if context_plan.source_key(source) in earlier:
+            prior_scan, prior_route = earlier[context_plan.source_key(source)]
+            for fact in _scan_facts(db, pid, source, prior_route, prior_scan):
+                dest.setdefault(fact["id"], fact)
     state = context_state.project(dependency_loss.bind_facts(db, facts.values()),
                                   dependency_losses=snapshot["dependencies"]["losses"])
     bucket = {fid: group for group, ids in state["groups"].items() for fid in ids}

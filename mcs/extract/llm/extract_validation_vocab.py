@@ -58,11 +58,13 @@ EVENT_CUES = {
         r"|照会[^。、，,;；！？!?\n]{0,200}(?:処方|薬(?!剤師|局|師))"),
 }
 
-_MED_STATUSES = {"current", "past", "planned"}
+_KNOWN_SUBJECTS = {"patient", "family", "other"}
 
-_MED_SUBJECTS = {"patient", "family", "other"}
+_MED_STATUSES = {"current", "past", "planned", "conditional", "unknown"}
 
-_SYM_STATUSES = {"new", "ongoing", "resolved", "past"}
+_MED_SUBJECTS = {"patient", "family", "other", "unknown"}
+
+_SYM_STATUSES = {"new", "ongoing", "resolved", "past", "unknown"}
 
 # schema v4 detail fields — present-but-invalid enum drops the ITEM
 # (never normalize a guess); absent stays absent.

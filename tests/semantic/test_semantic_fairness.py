@@ -15,6 +15,7 @@ import semantic_job_run
 import semantic_scheduler_state
 import writer_lock
 import cloud_inference
+import artifact_content
 import json
 import time
 from datetime import datetime, timezone
@@ -255,11 +256,11 @@ def test_job_metrics_phase_split_and_cohort(tmp_path):
         "SELECT content FROM artifacts WHERE kind='semantic_drain_run'"
     ).fetchone()
     assert row is not None
-    run = json.loads(row["content"])
+    run = json.loads(artifact_content.text(row["content"]))
     assert run["lanes"] == {"arrival": 1, "backfill": 0}
     assert run["job_metrics"][0]["cohort"] == "arrival"
     # metrics never carry message body text (payload-hygiene rule)
-    assert "カロナール" not in row["content"]
+    assert "カロナール" not in artifact_content.text(row["content"])
     db.close()
 
 
@@ -394,8 +395,8 @@ def test_drain_run_records_its_wall_clock_observation(tmp_path):
     _job(db, 10, eligible=True)
     before = time.time()
     _due(db, max_jobs=1)
-    run = json.loads(db.db.execute(
-        "SELECT content FROM artifacts WHERE kind='semantic_drain_run'").fetchone()["content"])
+    run = json.loads(artifact_content.text(db.db.execute(
+        "SELECT content FROM artifacts WHERE kind='semantic_drain_run'").fetchone()["content"]))
     obs, metric = run["observation"], run["job_metrics"][0]
     assert obs["version"] == 1 and obs["complete"] is True and obs["lane"] is None
     assert obs["config_generation"] == semantic_drain.runtime.config_generation(_cfg("shadow", budget=100000))
@@ -483,8 +484,8 @@ def test_config_changes_and_reverts_within_a_pass_do_not_mix_rates(tmp_path, mon
     try:
         out = _due(db, cfg_path=str(cfg_path), max_jobs=3)
         assert out["done"] == completed == 3
-        run = json.loads(db.db.execute(
-            "SELECT content FROM artifacts WHERE kind='semantic_drain_run'").fetchone()[0])
+        run = json.loads(artifact_content.text(db.db.execute(
+            "SELECT content FROM artifacts WHERE kind='semantic_drain_run'").fetchone()[0]))
         assert run["observation"]["config_generation"] == semantic_drain.runtime.config_generation(cfg)
         assert run["observation"]["complete"] is False
         assert len(run["job_metrics"]) == 3

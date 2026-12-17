@@ -66,7 +66,7 @@ def test_request_rows_use_the_short_linked_date(ctx, monkeypatch):
 
 def test_previsit_marks_corrected_reports_and_does_not_repeat_the_heading(ctx, monkeypatch):
     item = {"message_id": 2, "quote": "残薬: 5日分", "posted_at_ts": T0 + 2 * DAY}
-    monkeypatch.setattr(pcv, "previsit", lambda db, ev, now: {
+    monkeypatch.setattr(pcv, "previsit", lambda db, ev, now, **_kw: {
         "recent": {"edited": [item], "deleted": []}, "written_checks": [],
         "unanswered": [{"message_id": 7, "text": "合成依頼", "reply": "返信記録なし", "posted_at_ts": T0}],
         "interventions": {"project_id":1,"records":[],"coverage":{"state":"unknown"}}})

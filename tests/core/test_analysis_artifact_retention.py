@@ -217,3 +217,28 @@ def test_daily_maintenance_deletes_scan_reference_after_completion(tmp_path, mon
         assert con.execute("SELECT 1 FROM artifacts WHERE artifact_id=?", (old,)).fetchone() is None
     finally:
         con.close()
+
+
+def test_summary_parts_age_out_only_after_a_summary_of_their_generation(tmp_path):
+    db = _ledger(tmp_path)
+    part = {**CUR, "summary_meaning_generation": 2, "part_key": "synthetic-part"}
+    finished = _row(db, "semantic_summary_chunk", message=30, meta=part)
+    summary = _row(db, "semantic_summary", message=30, meta={**CUR, "summary_meaning_generation": 2})
+    # resume state: no summary followed it yet, however old it is
+    resumable = _row(db, "semantic_summary_chunk", message=31, meta=part)
+    # only an earlier-generation summary follows: still the resume state
+    earlier = _row(db, "semantic_summary_chunk", message=32, meta=part)
+    _row(db, "semantic_summary", message=32, meta=CUR)
+    # replaced, but inside the comparison window
+    recent = _row(db, "semantic_summary_chunk", message=33, meta=part, age_days=5)
+    _row(db, "semantic_summary", message=33, meta={**CUR, "summary_meaning_generation": 2}, age_days=4)
+    # a summary of another post proves nothing for this one
+    other = _row(db, "semantic_summary_chunk", message=34, meta=part)
+    _row(db, "semantic_summary", message=35, meta={**CUR, "summary_meaning_generation": 2})
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    kept = _ids(db, "semantic_summary_chunk")
+    assert finished not in kept
+    assert {resumable, earlier, recent, other} <= kept
+    assert summary in _ids(db, "semantic_summary")
+    db.close()

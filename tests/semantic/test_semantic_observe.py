@@ -1,4 +1,5 @@
 """Current audit coverage excludes history, stale generations and orphan results."""
+import artifact_content
 import json
 import sqlite3
 import time
@@ -85,7 +86,7 @@ def test_changed_generation_or_inconsistent_pair_is_not_complete(tmp_path, chang
                 updated["target_revision"] = "obsolete"
                 column = "meta"
             else:
-                updated = json.loads(row["content"])
+                updated = json.loads(artifact_content.text(row["content"]))
                 updated["audit_status"] = "PENDING"
                 column = "content"
             with db.db:

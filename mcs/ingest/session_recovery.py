@@ -92,9 +92,13 @@ def attempt_relogin(adapter, ledger, result, where: str,
         import mcs_account
         import mcs_util
         try:
-            cfg = mcs_util.load_config()
-        except (OSError, ValueError):
-            cfg = {}
+            cfg = mcs_util.load_config_marked()
+        except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
+            cfg = mcs_util.UnreadableConfig()
+        if isinstance(cfg, mcs_util.UnreadableConfig):
+            attempt["state"] = "failed"
+            attempt["detail"] = "config_unreadable"
+            return "failed"
         if mcs_account.session_account_ok(adapter, cfg) is False:
             if "account_mismatch" not in result["errors"]:
                 result["errors"].append("account_mismatch")

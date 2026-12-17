@@ -19,6 +19,7 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
+from types import MappingProxyType
 import pytest
 import anthropic_client
 import cloud_backlog_pool
@@ -32,6 +33,7 @@ import cloud_inference
 import inference_dependency_loss
 import semantic_drain
 import semantic_job_summary
+import semantic_summary_chunks
 import semantic_transport as transport
 import writer_lock
 from semantic_testkit import _message, _patient, wire_prompt_text
@@ -49,6 +51,7 @@ def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, mon
             self.selection = {'provider': 'openai', 'model': purpose,
                               'effort': 'high' if purpose == 'quality_repair' else 'medium',
                               'max_tokens': 32768 if purpose == 'quality_repair' else 8192}
+            self.selection = MappingProxyType(self.selection)
             self.model = purpose
             self.contract = {'backend': 'openai', 'model': purpose, 'prompt': purpose}
             self.completed_reservations = []
@@ -56,7 +59,7 @@ def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, mon
             self.unit_key = unit_key
             created.append(self)
 
-        def __call__(self, prompt, *, deadline, max_tokens):
+        def __call__(self, prompt, *, deadline, max_tokens, **schema):
             calls.append((self.model, max_tokens))
             self.completed_reservations.append({'reservation_id': self.model})
             return {'status': 200, 'text': '{"facts": []}', 'finish_reason': 'stop'}
@@ -70,11 +73,16 @@ def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, mon
                                          lambda: True, direct) as chat:
             chat('normal')
             with pytest.raises(ValueError), transport.quality_repair():
+                assert transport.summary_output_cap() == transport.summary_output_cap(1200) == 32768
+                per_part = semantic_summary_chunks.facts_per_part(transport.summary_output_cap())
+                assert semantic_summary_chunks.plan_parts([{}] * 70, per_part) == [list(range(70))]
+                assert calls == [('backlog', 8192)]
                 chat('qc repair')
                 assert transport.inference_model() == 'quality_repair'
                 assert transport.inference_requests() == ['backlog', 'quality_repair']
                 raise ValueError('synthetic')
             assert transport.inference_model() == 'backlog'
+            assert transport.summary_output_cap() == 8192
             assert transport._inference_purpose.get() == 'backlog'
             chat('normal again')
     assert calls == [('backlog', 8192), ('quality_repair', 32768), ('backlog', 8192)]
@@ -395,7 +403,7 @@ def test_budget_refusal_keeps_settled_receipts_without_discard(cloud, monkeypatc
             self.discarded = False
             created.append(self)
 
-        def __call__(self, prompt, *, deadline, max_tokens):
+        def __call__(self, prompt, *, deadline, max_tokens, **schema):
             calls.append(prompt)
             if len(calls) == 1:
                 self.completed_reservations.append({'reservation_id': 'synthetic'})

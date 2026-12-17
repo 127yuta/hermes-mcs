@@ -652,7 +652,7 @@ class Actions:
                 "確認を開始した場所と送信元が一致しません。")
             return
         if suffix != "cancel" and scope_denial is None \
-                and not await self._interactive(str(interaction.channel_id)):
+                and not await self._interactive(pending["origin"].get("channel_id")):
             scope_denial = "interactive_off"
         # decided before the publish await: a racing cancel sees in_flight
         taken = self._reg.take_confirm(confirm_id, suffix == "cancel",
@@ -739,7 +739,7 @@ class Actions:
                 or not isinstance(pids, list) or not pids
                 or record.get("application_id") != s.get("application_id")):
             return False
-        if not _same_origin(origin, s):
+        if not routes.owns(s, "discord", origin):
             return False
         chats = {str(c) for c in s.get("allowed_chat_ids") or []}
         return (origin.get("channel_id") in chats

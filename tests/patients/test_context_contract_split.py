@@ -53,9 +53,21 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
 BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
-    # Only readback of malformed facts changed. Scans still copy the original source IDs and spans.
-    'scan': {1: 'b5859f9b465931a410fc61febf45d1383b7acad6266b41f5a1673d546a8d14f4'},
-    'summary': {1: '9eb56a20e3b0125d7897dd481614cc585aad09249de609b570901bd42c26c127'},
+    # The input budget is a literal of the same value and the slot size comes from the transport's
+    # equal constant: chunk plans, prompts and quote checks are unchanged.
+    'scan': {1: 'f2fcb7d3925279952ea239d9a119116060f96e1eff869931e8c9eb8fb6cd92dd',
+             # Generation 2: the answer names numbered sentences and returns only new facts, the
+             # fixed part is a system message, schemas are bounded and a stopped chunk is halved
+             # by sentences down to one sentence, recorded as a gap. Stored scans change.
+             2: 'c10ccf500aa32e27635da35c8830bd223ec593211e9ccad8b531872817fcdc0d',
+             # Generation 3: full detail arrays trigger re-planning or a recorded gap.
+             3: '7f93070e52171858ffecbb86d0a3cc4485bd966a284ed847b566a0de054fee9b',
+             # Generation 4: clipped detail values trigger re-planning or a recorded gap.
+             4: 'a96bd7e03b43d4cb5ab7ad0875461b2863b03f30acb01032f77e641d291a3c05',
+             # Generation 5: known attributes include their grounded values.
+             5: 'e33cf79c9ef8ce8a77e10973daceac275aababa13e6d0ecdf236a815bd91071e'},
+    # Summary reports keep the same 12400-character budget as their own value.
+    'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }
 
 
@@ -328,3 +340,16 @@ def test_completed_scan_reuse_is_cross_origin_but_contract_and_invalidation_stil
     led.db.execute('UPDATE artifacts SET meta=json_set(meta,\'$.invalidated\',1) WHERE kind=? AND project_id=1', (state.SCAN,))
     led.db.commit()
     assert sources._current_scans(led.db, 1, snapshot['sources'], cloud_route, cfg=CFG) == {}
+
+
+def test_scan_answer_echo_dedup_distinguishes_subjects_on_the_same_sentence():
+    sentence = '本人と妻はいずれも歩行に介助が必要。'
+    known = [{'category': 'adl', 'subject': 'patient', 'evidence': sentence, 'details': []}]
+    answer = {'new': [
+        {'u': [0], 'category': 'adl', 'subject': 'patient', 'details': []},
+        {'u': [0], 'category': 'adl', 'subject': 'family', 'details': []},
+    ]}
+    restored, capped, echo, cut, origin = context_plan.scan_answer(answer, [sentence], known)
+    assert not capped and cut == 0 and echo == 1 and origin == [1]
+    assert len(restored['patient_context']) == 1
+    assert restored['patient_context'][0]['subject'] == 'family'

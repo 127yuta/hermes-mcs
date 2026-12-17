@@ -25,9 +25,9 @@ LOCK_WAIT_S = 120     # a wedged holder must not stall every service behind this
 BLOCK = 65536
 MAX_STATE = 262144
 # Unreferenced copies rotate() keeps in BACKUPS, newest first. Rotation
-# archives the log at 5 MiB (maintenance.LOG_MAX); at the ~17 MB a day seen
-# in production that is about three a day, so 100 copies (~500 MiB) hold
-# roughly four weeks of logs. Copies the state still names are never counted.
+# archives the log at 5 MiB (maintenance.LOG_MAX); at the 11-30 MB a day seen
+# in production (2026-12) that is two to six a day, so 100 copies (~500 MiB)
+# hold roughly two to six weeks of logs. Copies the state still names are never counted.
 ARCHIVE_KEEP = 100
 LEGACY_NAMES = tuple(name + suffix for name in (
     "run.log", "extract_drain.log", "extract_drain_2.log", "cloud_backlog.log", "extract_llm.log",

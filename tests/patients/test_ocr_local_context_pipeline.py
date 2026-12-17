@@ -15,6 +15,7 @@ import local_llm
 import mcs_queries
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from anthropic_context_testkit import cloud, runtime
 from test_context_cloud_update_identity import finish, real_cloud, receipts
 from test_patient_context_refresh import CFG as BASE_CFG, _raw_proof, _semantic_proof, seed, step
@@ -73,7 +74,8 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
     def local_chat(_owner, prompt, **kwargs):
         assert not ledger.db.in_transaction
         local_calls.append(prompt)
-        assert OCR_TEXT in prompt
+        first = kwargs['history'][0]['content'] if kwargs.get('history') else prompt
+        assert OCR_TEXT in first
         return {'status': 200, 'finish_reason': 'stop',
                 'text': json.dumps({'symptoms': [], 'summary': LOCAL_SUMMARY})}
 
@@ -100,7 +102,7 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
     _semantic_proof(ledger, 1, 1, cfg=cfg)
     finish(runtime, cfg)
     ocr_posts = [payload for payload in posts if payload.get('source_identity', {}).get('key') == key]
-    assert ocr_posts and ''.join(payload['source'] for payload in ocr_posts) == OCR_TEXT
+    assert ocr_posts and ''.join(scan_wire_testkit.scan_text(payload) for payload in ocr_posts) == OCR_TEXT
     assert ''.join(page['text'] for payload in ocr_posts for page in payload.get('derived_summaries', [])
                    if page['kind'] == 'attachment_extract_local') == LOCAL_SUMMARY
     reserves = ledger.artifacts('cloud_usage_reserve')
@@ -147,13 +149,11 @@ def test_ready_ocr_page_publishes_scoped_context_while_parent_chat_pending(
             payload = json.loads(text)
         except ValueError:
             payload = None
-        if isinstance(payload, dict) and ('reports' in payload or 'source' in payload):
+        if isinstance(payload, dict) and ('reports' in payload or scan_wire_testkit.is_scan(payload)):
             if 'reports' in payload:
                 answer = {'fact_ids': [r['id'] for r in payload['reports'][:12]]}
             else:
-                body = payload['source']
-                answer = {'patient_context': [{'category': 'living', 'text': body,
-                    'evidence': body, 'subject': 'unspecified', 'details': []}]}
+                answer = scan_wire_testkit.whole_chunk_answer(payload)
         else:
             answer = {'symptoms': [], 'summary': LOCAL_SUMMARY}
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}

@@ -38,6 +38,7 @@ from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, QC_JOB_KIND, SCHED_KIND,
 from operational_progress import progress_reason_label
 from mcs_util import HOME, loads_dict  # noqa: E402 — honours MCS_ROOT
 import sql_deadline
+import artifact_content
 DB = os.path.join(HOME, "data", "ledger.db")
 
 
@@ -63,6 +64,18 @@ OBSERVE_MAX_CELL = 1024 * 1024
 
 class _ObservationLimit(Exception):
     """A complete snapshot could not be produced within its read budget."""
+
+
+def _decoded_cell(value):
+    """The text of a compressed cell, held to the same per-cell cap as a stored text cell."""
+    if not artifact_content.is_encoded(value):
+        return value
+    try:
+        return artifact_content.decode(value, OBSERVE_MAX_CELL)
+    except artifact_content.ContentError as error:
+        if str(error) == "artifact_content_oversize":
+            raise _ObservationLimit("observation_size_exceeded") from None
+        return None
 
 
 class _ReadBudget:
@@ -530,7 +543,7 @@ def _recent_runs(c, days: int = 14, *, now=None, checkpoint=lambda: None,
         tokens = []
         for (content,) in rows:
             checkpoint()
-            run = loads_dict(content)
+            run = loads_dict(_decoded_cell(content))
             if not isinstance(run, dict):
                 continue
             recent["runs"] += 1

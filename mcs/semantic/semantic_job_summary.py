@@ -8,6 +8,7 @@ import semantic_facts
 import semantic_publication as v4
 import semantic_runtime as runtime
 import semantic_store
+import semantic_summary_chunks
 import semantic_transport
 from semantic_policy import (KIND_AUDIT, KIND_CANDIDATE, KIND_REPAIR, KIND_SUMMARY,
                              KIND_SUMMARY_FORMAT_REPAIR, SCHEMA_VERSION)
@@ -34,7 +35,7 @@ def _bound_candidate(db, scfg, pid, mid, fp, policy, revision, facts):
     after its own reservation and stays usable."""
     candidate = current_artifact(db, KIND_CANDIDATE, mid, fp, policy, include_model=True)
     repair = semantic_store.current_row_id(db, KIND_REPAIR, mid, fp)
-    if candidate is None or (repair is not None and repair > semantic_store.current_row_id(
+    if candidate is None or not semantic_summary_chunks.row_current(candidate["meta"]) or (repair is not None and repair > semantic_store.current_row_id(
             db, KIND_CANDIDATE, mid, fp, policy)) or not semantic_store.built_over_current_facts(
             db, KIND_CANDIDATE, mid, fp, policy, candidate["meta"].get("claim_input_binding"),
             _claim_input_binding(pid, mid, fp, policy, revision, candidate["content"], facts),
@@ -71,6 +72,46 @@ def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summar
 # cloud request that failed returned no answer whose format could be repaired; another
 # paid send of the same summary would only fail the same way.
 _NO_FORMAT_REPAIR_FAILURES = frozenset({"length_stop", "long_ceiling", "cloud_failed"})
+
+
+def _format_repair_spent(db, mid, fp, policy) -> bool:
+    """Whether this summary meaning generation already reserved its one format repair."""
+    reserved = current_artifact(db, KIND_SUMMARY_FORMAT_REPAIR, mid, fp, policy)
+    return reserved is not None and semantic_summary_chunks.row_current(reserved["meta"])
+
+
+def _generation_repair_spent(db, mid, fp, policy, prev_audit) -> bool:
+    """Whether the summary of this meaning generation already spent its one audit repair.
+
+    A repair marker or audit written before this generation's first candidate
+    snapshot repaired a summary of an earlier generation, not this one."""
+    floor = _generation_floor(db, mid, fp, policy)
+    marker = semantic_store.current_row_id(db, KIND_REPAIR, mid, fp)
+    audit_id = semantic_store.current_row_id(db, KIND_AUDIT, mid, fp, policy)
+    return bool((marker is not None and (floor is None or marker > floor))
+                or (prev_audit and prev_audit["meta"].get("repair_count", 0) >= 1
+                    and (floor is None or (audit_id is not None and audit_id > floor))))
+
+
+def _generation_floor(db, mid, fp, policy):
+    """Row id that starts this summary meaning generation for one input.
+
+    None in generation 1 (every row counts, as before). From generation 2 on,
+    the first candidate snapshot of this generation; before it exists every
+    row belongs to an earlier generation (an id above all rows)."""
+    if semantic_summary_chunks.summary_meaning_generation() == 1:
+        return None
+    from inference_version import is_current
+    from mcs_util import loads_dict
+    for row in db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND message_id=? "
+                          "ORDER BY artifact_id", (KIND_CANDIDATE, mid)):
+        meta = loads_dict(row["meta"])
+        if (meta is not None and is_current(meta) and meta.get("fingerprint") == fp
+                and meta.get("policy_fingerprint") == policy
+                and semantic_summary_chunks.row_current(meta)):
+            return row["artifact_id"]
+    found = db.execute("SELECT MAX(artifact_id) FROM artifacts").fetchone()[0]
+    return (found or 0) + 1
 
 
 def _output_overlong_failure(error: dict) -> bool:
@@ -117,16 +158,18 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
         else:
             format_repair_id = None
             try:
+                part_store = semantic_summary_chunks.PartStore(
+                    ledger, pid, mid, fp, policy, revision, guard,
+                    publication_mode=scfg["summary_mode"])
                 (summary, summary_reason), producer = _summarize_observed(
                     llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
                     deadline=deadline, return_reason=True,
-                    error_out=summary_error)
+                    error_out=summary_error, part_store=part_store)
                 first_error_code = summary_error.get("code")
                 if summary is None and summary_reason == "model" \
                         and first_error_code \
                         and summary_error.get("llm_failure") not in _NO_FORMAT_REPAIR_FAILURES \
-                        and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
-                                     mid, fp, policy) is None:
+                        and not _format_repair_spent(ledger.db, mid, fp, policy):
                     if diagnostics.get("summary_validation_error") is None:
                         diagnostics["summary_validation_error"] = summary_error["code"]
                     guard("summary_format_repair_reservation")
@@ -136,12 +179,12 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                         project_id=pid, message_id=mid,
                         model=semantic_transport.llm_model(),
                         meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy,
-                              "repair_count": 1})
+                              "repair_count": 1, **semantic_summary_chunks.generation_meta()})
                     (summary, summary_reason), producer = _summarize_observed(
                         llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
                         format_repair=first_error_code,
                         deadline=deadline, return_reason=True,
-                        error_out=summary_error)
+                        error_out=summary_error, part_store=part_store)
                 if summary is None and summary_reason == "model" \
                         and _output_overlong_failure(summary_error):
                     import semantic_llm
@@ -193,8 +236,19 @@ def _prepare_target(run, mid, facts):
     ledger, scfg, pid, fp, policy = run.ledger, run.scfg, run.pid, run.fp, run.policy
     members = run.members
     existing = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy, include_model=True)
-    prev_audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    raw_prev_audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    prev_audit = raw_prev_audit
     if existing and existing["meta"].get("publication_mode") != scfg["summary_mode"]:
+        existing = None
+        prev_audit = None
+    superseded = False
+    superseded_summary_id = None
+    if existing is not None and not semantic_summary_chunks.row_current(existing["meta"]):
+        # A summary of an earlier meaning generation stays the current, shown
+        # result until its replacement is written. It is regenerated, never
+        # re-audited or reused, and its audit and spent repairs belong to it.
+        superseded = True
+        superseded_summary_id = semantic_store.current_row_id(ledger.db, KIND_SUMMARY, mid, fp, policy)
         existing = None
         prev_audit = None
     revision = members[mid]["revision"]
@@ -238,7 +292,8 @@ def _prepare_target(run, mid, facts):
     recovered, empty_reserved = _empty_repair_candidate(
         ledger.db, pid, mid, fp, policy, members[mid]['revision'], scfg['summary_mode'], facts,
         reason_out=empty_reason, fact_kind=_fact_kind(scfg), bundle=run.bundle,
-        generation=functools.partial(runtime.execution_generation, scfg))
+        generation=functools.partial(runtime.execution_generation, scfg),
+        min_repair_id=superseded_summary_id)
     if empty_reserved and recovered is None:
         _why(run.diagnostics, _fixed_stop_reason(empty_reason.get('code'), 'empty_repair_unverified'))
         run.held_empty_targets.add(mid)
@@ -261,7 +316,8 @@ def _prepare_target(run, mid, facts):
             return NEXT, None
         run.not_sent = sent_error
     if summary is None:
-        _record_summary_unavailable(run, mid, summary_reason, summary_error)
+        _record_summary_unavailable(run, mid, summary_reason, summary_error,
+                                    keep_shown=superseded)
         run.incomplete = True
         if run.not_sent is not None:
             return STOP, None         # the model is held — later targets too
@@ -284,19 +340,21 @@ def _prepare_target(run, mid, facts):
                   "target_revision": members[mid]["revision"],
                   "claim_input_binding": _claim_input_binding(pid, mid, fp, policy, revision, summary, facts),
                   "provider_provenance": _summary_provenance(producer, fp, policy,
-                                                              members[mid]["revision"], summary)})
+                                                              members[mid]["revision"], summary),
+                  **semantic_summary_chunks.generation_meta()})
     # Reserve before dispatch: a crash cannot refund the repair (INV-10).
-    repaired = bool(current_artifact(ledger.db, KIND_REPAIR, mid, fp)
-                    or (prev_audit
-                        and prev_audit["meta"].get("repair_count", 0) >= 1))
+    repaired = _generation_repair_spent(ledger.db, mid, fp, policy, prev_audit)
     summary["_facts"] = facts   # evidence context for the Jev audit
     return None, TargetAudit(run, mid, facts, revision, summary, producer, repaired,
-                             prev_audit=prev_audit, pass_unverified=pass_unverified,
-                             recovered=recovered)
+                             prev_audit=prev_audit, prior_audit=raw_prev_audit,
+                             pass_unverified=pass_unverified, recovered=recovered)
 
 
-def _record_summary_unavailable(run, mid, summary_reason, summary_error):
-    """Note why no summary arrived and record one PENDING audit for it."""
+def _record_summary_unavailable(run, mid, summary_reason, summary_error, *, keep_shown=False):
+    """Note why no summary arrived and record one PENDING audit for it.
+
+    ``keep_shown``: the current summary is of an earlier meaning generation
+    and stays shown; no PENDING audit is recorded over it."""
     ledger, fp, policy = run.ledger, run.fp, run.policy
     _why(run.diagnostics, f"summary_{summary_reason}")
     if run.diagnostics.get("summary_validation_error") is None:
@@ -306,6 +364,8 @@ def _record_summary_unavailable(run, mid, summary_reason, summary_error):
     # PENDING rows on every drain
     if summary_reason == "model":
         run.retryable_failure = True
+    if keep_shown:
+        return
     prev_a = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
     if not (prev_a
             and prev_a["meta"].get("technical_status")

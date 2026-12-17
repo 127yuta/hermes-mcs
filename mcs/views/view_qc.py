@@ -1,6 +1,7 @@
 """MCS snapshot 閲覧の qc ビュー（抽出チェック注記の集計と一覧）。"""
 import json
 
+import artifact_content
 from mcs_util import loads_dict
 
 def _artifact_json(r):
@@ -9,7 +10,7 @@ def _artifact_json(r):
     whole listing."""
     meta = loads_dict(r["meta"]) or {}
     try:
-        content = json.loads(r["content"])
+        content = json.loads(artifact_content.json_text(r["content"]))
     except (ValueError, TypeError, RecursionError):
         content = None
     if isinstance(content, dict):

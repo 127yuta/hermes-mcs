@@ -13,7 +13,7 @@ import semantic_jev_window
 
 
 def answer(body):
-    return 200, {}, json.dumps({"model": jev.JEV_MODEL,
+    return 200, {}, json.dumps({"model": jev.default_model(),
         "answers": {key: {"type": "noul", "noul": .9} for key in body["questions"]},
         "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
@@ -222,7 +222,7 @@ def test_reserved_evaluation_rechecks_current_authorization_before_post(tmp_path
                 current_source=lambda: semantic_store.thread_bundle(db.db, 1, 1)['source_fingerprint'],
                 stage=stage)
         actual_reserve = runtime.usage_reserver(db, token, kind='semantic_usage',
-            model=jev.JEV_MODEL, project_id=1, message_id=1, daily_request_budget=3000)
+            model=jev.default_model(), project_id=1, message_id=1, daily_request_budget=3000)
         def reserve(body, timeout):
             actual_reserve(body, timeout)
             if mutation == 'permission':
@@ -323,7 +323,7 @@ def test_midnight_after_committed_reservation_refuses_send_and_keeps_charge(tmp_
     try:
         row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
         reserve = (runtime.usage_reserver(db, runtime.JobToken.from_row(row), kind='semantic_usage',
-                   model=jev.JEV_MODEL, project_id=1, message_id=1, daily_request_budget=3000)
+                   model=jev.default_model(), project_id=1, message_id=1, daily_request_budget=3000)
                    if operation == 'scheduled' else
                    runtime.manual_usage_reserver(db, operation='jev_value', daily_request_budget=3000))
         def cross(body, timeout):

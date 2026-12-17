@@ -98,7 +98,7 @@ CALL_SECONDS = 300
 # edit that keeps that output keeps the generation, so stored scans and overviews
 # stay current across releases. tests/patients/test_context_contract_split.py
 # makes every edit of the bound modules state which of the two it is.
-SCAN_GENERATION = 1
+SCAN_GENERATION = 5
 SUMMARY_GENERATION = 1
 
 # Failure-retry handling generation, raised by hand when retry semantics change.
@@ -568,6 +568,22 @@ def _contract():
             "scan_code": _SCAN_CODE, "context": extract_llm.PATIENT_CONTEXT_VERSION}
 
 
+def _prior_scan_contracts():
+    """The scan contracts of the earlier scan generations, newest first.
+
+    Only ``scan_code`` differs from the current contract: a stored result of one stays
+    readable until the current generation replaces it. A different plan, fact or
+    item-derivation version is never among them."""
+    current = _contract()
+    return [{**current, "scan_code": _generation_code("scan", generation)}
+            for generation in range(SCAN_GENERATION - 1, 0, -1)]
+
+
+def _prior_scan_contract(contract):
+    """Whether ``contract`` is one of ``_prior_scan_contracts``."""
+    return isinstance(contract, dict) and contract in _prior_scan_contracts()
+
+
 def _summary_contract():
     """Summary contract: selection, read-time projection and dependency loss."""
     return {"version": SUMMARY_CONTRACT, "code": _SUMMARY_CODE}
@@ -676,6 +692,20 @@ def _quality_assessment_code_for_config(cfg):
     return _quality_assessment_code(scfg)
 
 
+def _quality_assessment_for_config(cfg):
+    """Read the configured judge's quality code and policy without probing provider credentials."""
+    import semantic_policy
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    return _quality_assessment(scfg)
+
+
+def _quality_schedule_key(cfg, assessment=None):
+    """Bind overview quality recheck scheduling to config, assessment code and judge policy."""
+    if assessment is None:
+        assessment = _quality_assessment_for_config(cfg)
+    return _digest([cfg, assessment["code"], assessment["policy"]])
+
+
 def _quality_assessment(scfg):
     """Bind quality-checking code and policy without spending or publication toggles."""
     import semantic_policy
@@ -687,7 +717,7 @@ def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
-    return _digest([cfg, _quality_assessment_code_for_config(cfg), scope, binding, source.get("first_seen"),
+    return _digest([cfg, _quality_assessment_for_config(cfg), scope, binding, source.get("first_seen"),
                     context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 
@@ -713,8 +743,11 @@ def _comparison_context(value, sources, *, facts=None, prefix_ids=()):
     return result
 
 
-def _scan_sig(db, pid, *, source_keys=None) -> str:
-    """Digest of the patient's per-source scan rows, read at the caller's observation point."""
+def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
+    """Digest of the patient's per-source scan rows, read at the caller's observation point.
+
+    ``contract`` keeps only the rows of that scan contract: an overview of an earlier
+    scan generation was digested when no row of a later one existed."""
     selected = None if source_keys is None else set(source_keys)
     keys = set()
 
@@ -724,9 +757,11 @@ def _scan_sig(db, pid, *, source_keys=None) -> str:
                 "SELECT message_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? AND "
                 + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id", (SCAN, CHUNK, pid)):
             row = tuple(row)
-            if selected is not None:
+            if selected is not None or contract is not None:
                 meta = loads_dict(row[2])
-                if meta is not None and meta.get('source_key', row[0]) not in selected:
+                if selected is not None and meta is not None and meta.get('source_key', row[0]) not in selected:
+                    continue
+                if contract is not None and (meta or {}).get('contract') != contract:
                     continue
             ref = (loads_dict(row[1]) or {}).get("accepted_candidate_ref")
             if isinstance(ref, dict) and valid_hash(ref.get("repair_input_key")):

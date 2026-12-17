@@ -6,6 +6,7 @@ comparison identity; the CCO operation writes the adoption record in its
 receipt transaction.
 """
 from __future__ import annotations
+import artifact_content
 import semantic_store
 
 import difflib
@@ -25,7 +26,7 @@ def _json_object(value, code: str) -> dict:
 
 
 def _artifact(row, kind: str) -> dict:
-    content = _json_object(row["content"], f"{kind}_malformed")
+    content = _json_object(artifact_content.json_text(row["content"]), f"{kind}_malformed")
     meta = _json_object(row["meta"], f"{kind}_meta_malformed")
     return {"artifact_id": row["artifact_id"], "content": content,
             "meta": meta, "current": False}

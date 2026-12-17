@@ -27,6 +27,7 @@ from extract_validation_vocab import (
     EVENT_CUES,
     POINT_MAX_CHARS,
     SUMMARY_MAX_CHARS,
+    _KNOWN_SUBJECTS,
     _LAB_FLAGS,
     _MED_STATUSES,
     _MED_SUBJECTS,
@@ -92,9 +93,12 @@ class Validator(EvidenceChecks):
                     # Only the supplied S-map may turn model output into a source identity.
                     detail.pop("refers_to", None)
                     matches = [entry for entry in raw if isinstance(entry, dict)
-                        and entry.get("key") == detail["key"] and entry.get("value") == detail["value"]
-                        and locate_quote_span(self.body, entry.get("evidence"))
-                        == locate_quote_span(self.body, detail["evidence"]) and "refers_to" in entry] \
+                        and entry.get("key") == detail["key"]
+                        and isinstance(entry.get("value"), str)
+                        and patient_context._resolve_contained_text(entry["value"], detail["evidence"])
+                        == detail["value"]
+                        and locate_quote_span(self.body, entry.get("evidence"), dashes=True)
+                        == locate_quote_span(self.body, detail["evidence"], dashes=True) and "refers_to" in entry] \
                         if isinstance(raw, list) else []
                     if not matches:
                         continue
@@ -140,6 +144,7 @@ class Validator(EvidenceChecks):
                          or (isinstance(m.get("action"), str)
                              and m["action"] in _RX_ACTS))
                     and ("negated" not in m
+                         or m.get("negated") is None
                          or type(m.get("negated")) is bool)
                     and ("prn" not in m
                          or type(m.get("prn")) is bool)
@@ -159,7 +164,7 @@ class Validator(EvidenceChecks):
                 dose = None
             item = {"name": m["name"], "dose": dose,
                     "action": m.get("action"),
-                    "negated": m.get("negated", False)}
+                    "negated": m["negated"] if "negated" in m else False}
             if rt:
                 item["route"] = rt
             freq = _clean_text(m.get("freq"), 30)
@@ -175,7 +180,10 @@ class Validator(EvidenceChecks):
                 item["status"] = st
             if sj:
                 item["subject"] = sj
-            if st is None or sj is None or "negated" not in m:
+            if (st in (None, "unknown", "conditional")
+                    or sj in (None, "unknown")
+                    or "negated" not in m
+                    or m.get("negated") is None):
                 item["unverified"] = True
             self.ev(item, m)
             quote = item.get("evidence")
@@ -190,23 +198,23 @@ class Validator(EvidenceChecks):
                                    "人物名と薬剤名を区別して再抽出してください。")
                     continue
                 scope = clinical_values.patient_item_scope(item, self.body, surface=item["name"], default="unknown")
-                wrong_person = sj in _MED_SUBJECTS and scope in _MED_SUBJECTS and scope != sj
+                wrong_person = sj in _KNOWN_SUBJECTS and scope in _KNOWN_SUBJECTS and scope != sj
                 missing_name = flat_text(item["name"]) not in flat_text(quote)
-                if missing_name and sj in _MED_SUBJECTS:
-                    span = locate_quote_span(self.body, quote)
+                if missing_name and sj in _KNOWN_SUBJECTS:
+                    span = locate_quote_span(self.body, quote, dashes=True)
                     # A reference at the quote's start must not mask a later explicit drug owner.
                     scopes = [clinical_scope.patient_source_scope(self.body, span[0] + word.start(),
                                                            span[0] + word.end(), default="unknown")
                               for word in re.finditer(r"薬(?!剤師|局)|剤(?!師)|処方", quote)]
                     if scopes:
-                        wrong_person = any(s in _MED_SUBJECTS and s != sj for s in scopes)
+                        wrong_person = any(s in _KNOWN_SUBJECTS and s != sj for s in scopes)
                 if wrong_person:
                     self.uncertain(item, "subject")
                     if self.drops is not None and len(self.drops.setdefault("reasons", [])) < 5:
                         self.drops["reasons"].append(f"meds[{index}].subjectと引用の対象者が一致しません。原文の服用者を確認してください。")
                 if missing_name and re.search(r"同薬|同剤|当該薬|その薬|あの薬|上記", quote):
                     # Preserve a possible stop/reference, without confirming an unproved identity.
-                    self.miss(quote)
+                    self.attr(quote)
                     item["unverified"] = True
                 elif missing_name:
                     self.drop_item("meds", f"meds[{index}].evidenceにnameが含まれていません。"
@@ -269,7 +277,7 @@ class Validator(EvidenceChecks):
                                 and item["action"] != source_action:
                             # The target's affirmative source action is known, but
                             # the model's different action remains unverified.
-                            self.miss(item["action"])
+                            self.attr(item["action"])
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
@@ -301,13 +309,14 @@ class Validator(EvidenceChecks):
                     and isinstance(s.get("text"), str)
                     and s["text"].strip()
                     and ("negated" not in s
+                         or s.get("negated") is None
                          or type(s.get("negated")) is bool)
                     and st is not False and sj is not False
                     and sv is not False):
                 self.drop_item("symptoms")
                 continue
             item = {"text": s["text"],
-                    "negated": s.get("negated", False)}
+                    "negated": s["negated"] if "negated" in s else False}
             if st:
                 item["status"] = st
             if sj:
@@ -321,7 +330,8 @@ class Validator(EvidenceChecks):
             if duration:
                 item["duration"] = duration
             self.unlift(item, ("onset", "duration"))
-            if st is None or sj is None or "negated" not in s:
+            if (st in (None, "unknown") or sj in (None, "unknown")
+                    or "negated" not in s or s.get("negated") is None):
                 item["unverified"] = True
             self.ev(item, s)
             terms = [term for term in (*clinical_scope.SYMPTOMS, "頭痛", "腹痛", "胸痛", "腰痛")
@@ -480,7 +490,7 @@ class Validator(EvidenceChecks):
                     else:
                         item["unverified"] = True
                 cond = _clean_text(r.get("condition"), 60)
-                inner = locate_quote_span(quote, cond) if cond else None
+                inner = locate_quote_span(quote, cond, dashes=True) if cond else None
                 phase = clinical_scope.source_axes(self.body, assertion[1], assertion[2])[1]
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
@@ -492,7 +502,7 @@ class Validator(EvidenceChecks):
                 if phase == "unknown":
                     item["unverified"] = True
                 due_text = _clean_text(r.get("due_text"), 60)
-                if due_text and locate_quote_span(quote, due_text) is not None:
+                if due_text and locate_quote_span(quote, due_text, dashes=True) is not None:
                     item["due_text"] = due_text
                 elif due_text:
                     item["unverified"] = True
@@ -564,7 +574,7 @@ class Validator(EvidenceChecks):
                 and item["evidence"].strip()):
             self.drop_item("vital_readings")
             return []
-        span = locate_quote_span(self.body, item["evidence"])
+        span = locate_quote_span(self.body, item["evidence"], dashes=True)
         if span is None:
             self.drop_item("vital_readings")
             return []

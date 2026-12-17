@@ -8,13 +8,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit, transaction
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
 # Provisional ceilings until the owner decides (#649 preparation task): 10 MiB a file, 20 live files a patient.
-MAX_SIZE = 10 * 1024 * 1024
 MAX_PER_PATIENT = 20
 
 def root_for(db):
@@ -196,9 +196,9 @@ def _store(root, digest, data):
     of the same content never collide and a reader never sees half a file."""
     path = root / digest
     try:
-        if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            return
-    except FileNotFoundError:
+        read_verified(root, digest, len(data))
+        return
+    except ValueError:
         pass
     fd, temporary = tempfile.mkstemp(dir=root, prefix=f".{digest}.")  # created 0600
     try:
@@ -257,11 +257,7 @@ def serve_tx(db, file_id, *, actor):
     row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    path = root_for(db) / row["sha256"]
-    try:
-        content = path.read_bytes()
-    except OSError:
-        raise ValueError("file_missing") from None
+    content = read_verified(root_for(db), row["sha256"], row["size"])
     audit(db, actor, "file.view", file_id, None, {"patient_id": row["patient_id"]})
     return dict(row), content
 

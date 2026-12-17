@@ -106,8 +106,7 @@ def _live_read_snapshot(snapshot, tmp_path):
     db = _sqlite3.connect(copy)
     try:
         with db:
-            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup",
-                          "patient_inference_coverage"):
+            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup"):
                 db.execute(f"DROP TABLE IF EXISTS {table}")
     finally:
         db.close()
@@ -275,8 +274,12 @@ def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_req
     assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == []
     assert all(row["state"] != "not_computed" for row in by.values())
     for pid in by:
-        assert by[pid] == chat.response(counted, None, "counts", f"project={pid}")["replies"]   # the same reading
+        # The same counts as the heading; the list never judges the analysis, so they stay a lower bound.
+        assert by[pid] == {**chat.response(counted, None, "counts", f"project={pid}")["replies"], "state": "partial"}
     assert by[1]["state"] == "partial" and by[1]["requests"] == 0 and builds == []
+    # Once a room was opened in this generation, its row shows the opened reading.
+    again = {item["project_id"]: item["replies"] for item in chat.response(counted, None, "patients", "")["items"]}
+    assert all(again[pid] == chat.response(counted, None, "counts", f"project={pid}")["replies"] for pid in by)
 
     # Without counts built ahead the list uses the one-version fallback: build each visible patient once,
     # never showing an uncomputed row as 0.
@@ -289,6 +292,26 @@ def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_req
     assert opened["requests"] == 0 and sorted(builds) == [1, 2, 3, 4]
     again = {item["project_id"]: item["replies"] for item in chat.response(live, None, "patients", "")["items"]}
     assert again[1] == opened and sorted(builds) == [1, 2, 3, 4]
+
+
+def test_patient_list_never_proves_analysis_coverage_per_row(snapshot, monkeypatch, tmp_path):
+    # A snapshot without publish-time coverage rows: the list must not run the per-patient coverage proof
+    # (one per row was minutes on a 60-row page); opening a room judges it once for the generation.
+    import patient_context_refresh
+    live = _live_read_snapshot(snapshot, tmp_path)
+    calls = []
+    real = patient_context_refresh.inference_coverage
+    monkeypatch.setattr(patient_context_refresh, "inference_coverage",
+                        lambda db, pid, cfg: calls.append(pid) or real(db, pid, cfg))
+    for sort in ("activity", "waiting", "name"):
+        items = chat.response(live, None, "patients", f"sort={sort}")["items"]
+        assert items and all(item["replies"]["state"] in ("partial", "failed") for item in items)
+    assert calls == []
+    opened = chat.response(live, None, "counts", "project=1")["replies"]
+    chat.response(live, None, "counts", "project=1")
+    assert calls == [1]
+    listed = next(i for i in chat.response(live, None, "patients", "")["items"] if i["project_id"] == 1)
+    assert listed["replies"] == opened and calls == [1]
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
@@ -796,8 +819,9 @@ def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch, t
     monkeypatch.setattr(patient_context_refresh, "inference_coverage", coverage)
 
     def readings():
-        listed = next(i for i in chat.response(snapshot, None, "patients", "")["items"] if i["project_id"] == 1)
+        # The list shows the judged state of a room opened in this generation (here by its heading).
         heading = chat.response(snapshot, None, "counts", "project=1")["replies"]
+        listed = next(i for i in chat.response(snapshot, None, "patients", "")["items"] if i["project_id"] == 1)
         tab = chat.response(snapshot, None, "panel", "project=1&section=replies")["panel"]
         return listed["replies"]["state"], heading["state"], any(n.startswith("解析未完了") for n in tab["notes"])
     assert readings() == ("partial", "partial", True)

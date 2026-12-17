@@ -300,17 +300,32 @@ def thin_cue_gaps(v: dict, body: str) -> list[str]:
 
 
 # closed set of repair-trigger codes for the meta histogram: the drops
-# buckets (incl. the legacy vitals key) plus the three non-drop triggers
-_ISSUE_KEYS = ("ev", "items", "reasons", "labs", "events", "vitals",
+# buckets (incl. ambiguous quotes, stated conflicts, unconfirmed attributes and
+# the legacy vitals key) plus the three non-drop triggers
+_ISSUE_KEYS = ("ev", "ev_ambiguous", "conflict", "attr",
+               "items", "reasons", "labs", "events", "vitals",
                "structure", "completeness", "thin")
+
+
+def repair_drops(drops: dict) -> bool:
+    """Whether validation left a failure a repair can be asked to fix. A
+    value the located quote leaves open ("attr") alone is not one: the
+    validator already removed it or kept the item unverified."""
+    return any(values for key, values in drops.items() if key != "attr")
 
 
 def repair_issues(drops: dict, v: dict | None) -> list[str]:
     """Concrete failure list for the repair prompt — evidence quotes
-    that failed to locate plus fields whose items violated the schema.
-    Empty means nothing actionable to fix (e.g. transport failure)."""
+    that failed to locate or located more than once, values the quote
+    states otherwise, plus fields whose items violated the schema. Values
+    the quote leaves open ("attr") are never listed. Empty means nothing actionable to fix (e.g. transport
+    failure)."""
     issues = [f"evidence「{q}」は対象本文に一致しません(完全一致引用に修正)"
               for q in drops.get("ev") or []]
+    issues += [f"evidence「{q}」は対象本文の複数箇所に一致します(前後を含めて一意に定まる完全一致引用に修正)"
+               for q in drops.get("ev_ambiguous") or []]
+    issues += [f"{c} は引用の原文の記載と矛盾します(原文の記載に合わせて修正)"
+               for c in drops.get("conflict") or []]
     issues += [f"{s} (vitalsのキーは本文の測定名に合わせてください)"
                for s in drops.get("vitals") or []]
     issues += list(drops.get("labs") or [])

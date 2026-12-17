@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "人の判断を1日以上待っている通知を、新しい不具合と分けて稼働状態に表示",
+  "summary": "人の承認付きの操作でしか解消できない通知（保留中の送信と、送信結果が不明・未送信・保留の本文や添付）が24時間以上そのままの場合、それだけでは稼働状態を「劣化」にせず、監視の通知も繰り返しません。これらは消さずに、health.json の notify.human_wait に件数（保留中の送信・未完了パート・結果不明のパート）と最も古いものの経過秒数を残します。新しく起きたもの（24時間未満）や自動で処理されるはずの未送信パートは、これまでどおり劣化として扱います。",
+  "upgrade": "設定変更は不要です。保留中の送信や未完了パートを自動で解決・削除・再送することはありません。解消には、これまでどおり人の確認（--confirm-human と理由）が必要な操作を使ってください。",
+  "details": [
+    "経過時間は、パートは最後の更新時刻（無ければ送信の作成時刻）、保留中の送信は保留した時刻から数えます。時刻が読めないものは新しい不具合として扱います。",
+    "notify.held、notify.incomplete_parts の件数は従来どおりすべてを数えます。notification_held と notification_parts_incomplete の理由コードは、24時間未満のものがあるときだけ付きます。",
+    "健全性の監視（health_watch）も同じ規則で、24時間以上の人の判断待ちだけでは劣化にしません。"
+  ],
+  "refs": ["mcs/notify/notify_delivery_health.py", "mcs/ingest/health_report.py", "mcs/ingest/health_watch.py", "mcs/core/runtime/health_policy.py", "tests/notify/test_incomplete_part_health.py", "tests/ingest/test_run_check_health.py"]
+}

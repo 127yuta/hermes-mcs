@@ -743,7 +743,11 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
+    const nav = hc.navRequest;
     const data = await api("followups", scopeParams(params));
+    // The nav bar's 今日 count comes from this answer, even if the reader has already left the screen,
+    // unless the scope changed or a write re-read the count meanwhile.
+    if (nav === hc.navRequest) showFollowupCount(data);
     if (!host.isConnected) return;
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
