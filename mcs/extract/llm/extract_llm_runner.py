@@ -470,6 +470,20 @@ class _ExtractPass:
         target = self.defer_reasons if settled is None else settled.setdefault("defer_reasons", {})
         target[reason] = target.get(reason, 0) + count
 
+    def _count_defer(self, reason, settled=None):
+        """Count one deferred row in the pass and, when given, in the settled carry."""
+        self.deferred += 1
+        self._defer_note(reason, settled)
+        if settled is not None:
+            settled["deferred"] += 1
+
+    def _count_prepare_blocked(self, reasons, blocked):
+        """Count rows the preparation refused, by named reason and the unnamed rest."""
+        self.deferred += blocked
+        for reason, count in reasons.items():
+            self._defer_note(reason, count=count)
+        self._defer_note("prepare_blocked", count=blocked - sum(reasons.values()))
+
     def _feed_breaker(self):
         """One breaker observation per contiguous outage, not per queued row."""
         if not self.breaker_fed:
@@ -540,10 +554,7 @@ class _ExtractPass:
             self.selected_count += len(candidates)
             self.fresh_selected = (None if self.fresh_selected is None or extra_fresh is None
                                    else self.fresh_selected + extra_fresh)
-        self.deferred += self.context_blocked
-        for reason, count in prepare_reasons.items():
-            self._defer_note(reason, count=count)
-        self._defer_note("prepare_blocked", count=self.context_blocked - sum(prepare_reasons.values()))
+        self._count_prepare_blocked(prepare_reasons, self.context_blocked)
 
     def _start_workers(self):
         """Create the checkpoint queue, slots and pool width for the prepared jobs."""
@@ -966,18 +977,12 @@ class _ExtractPass:
                 r["_cloud_guard"]()
             except cloud_inference.CloudObservationIncomplete:
                 r["_commit_hold"] = True
-                self.deferred += 1
-                self._defer_note("cloud_guard", settled)
-                if settled is not None:
-                    settled['deferred'] += 1
+                self._count_defer("cloud_guard", settled)
                 return False
             except cloud_inference.CloudFallback:
                 if r.get("_cloud_discard"):
                     r["_cloud_discard"]()
-                self.deferred += 1
-                self._defer_note("cloud_guard", settled)
-                if settled is not None:
-                    settled['deferred'] += 1
+                self._count_defer("cloud_guard", settled)
                 return False
         # QC-flagged/thin/human-reported rows already hold a current
         # artifact — replacing it is the point of the feedback pass.
@@ -1008,12 +1013,9 @@ class _ExtractPass:
                 if settled is not None:
                     settled["held_prior"] += 1
             elif outcome != "current":
-                self.deferred += 1
                 reason = r.get("_commit_reject_reason")
-                self._defer_note(reason if type(reason) is str and reason in cloud_backlog_codes._COMMIT_REJECTION_CODES
-                            else "commit_rejected", settled)
-                if settled is not None:
-                    settled["deferred"] += 1
+                self._count_defer(reason if type(reason) is str and reason in cloud_backlog_codes._COMMIT_REJECTION_CODES
+                                  else "commit_rejected", settled)
             return False
         self.done += 1
         if settled is not None:
@@ -1038,8 +1040,7 @@ class _ExtractPass:
 
         Without a lease the wait is written as the prepare path writes its refusals; with one
         it is _release's exact-owner CAS. A changed body ends it at the next selection."""
-        self.deferred += 1
-        self._defer_note("quality_checkpoint_unverified")
+        self._count_defer("quality_checkpoint_unverified")
         if lease is None:
             if time.monotonic() < self.deadline and _writer_current(full=True):
                 _claim(self.ledger, r, _PREPARE_HOLD_S)
@@ -1058,8 +1059,7 @@ class _ExtractPass:
             if not _owns_current_source(self.ledger, r, lease):
                 if r.get("_cloud_discard"):
                     r["_cloud_discard"]()
-                self.deferred += 1
-                self._defer_note("currentness_unverified")
+                self._count_defer("currentness_unverified")
                 if (self.cloud_only or r.get("_cloud_owned")) \
                         and not _source_provably_changed(self.ledger, r):
                     # An unverifiable currentness keeps the bounded claim:
@@ -1154,8 +1154,7 @@ class _ExtractPass:
                     # wait the short hold instead of re-heading the next pass (a longer one is
                     # decided below).
                     r["_commit_hold"] = True
-                self.deferred += 1
-                self._defer_note(hold_reason or "other")
+                self._count_defer(hold_reason or "other")
                 # Keep the existing finite claim for an unresolved paid unit;
                 # repeated refusals must not monopolize a single-job cloud pass.
                 # An unverifiable unit whose refusal basis was just proven keeps a long
@@ -1326,14 +1325,12 @@ class _ExtractPass:
             if r["thin_src"] and qc is None and not r["human_src"]:
                 content = _thin_retry_content(self.ledger, r)
                 if content is None:
-                    self.deferred += 1
-                    self._defer_note("prior_unavailable")
+                    self._count_defer("prior_unavailable")
                     return
                 prior_row = _prior_extract(self.ledger.db, r)
                 if (prior_row is None or prior_row["artifact_id"] != r["thin_src"]
                         or prior_row["content"] != content):
-                    self.deferred += 1
-                    self._defer_note("prior_unavailable")
+                    self._count_defer("prior_unavailable")
                     return
                 try:
                     prior = json.loads(content)
@@ -1404,10 +1401,7 @@ class _ExtractPass:
                         blocked_reasons=row_reasons, blocked_rows=row_refused)
                     self.skipped += row_skipped
                     self.context_blocked += row_blocked
-                    self.deferred += row_blocked
-                    for reason, count in row_reasons.items():
-                        self._defer_note(reason, count=count)
-                    self._defer_note("prepare_blocked", count=row_blocked - sum(row_reasons.values()))
+                    self._count_prepare_blocked(row_reasons, row_blocked)
                     if not prepared:
                         self._hold_refused_heads(row_refused, _CLOUD_PREPARE_HOLDS)
                         if self.prioritize_patients and time.monotonic() < self.deadline:
@@ -1418,8 +1412,7 @@ class _ExtractPass:
                     self.jobs.append(candidate)
                     self.metas.append(None)
                     if time.monotonic() >= self.deadline:
-                        self.deferred += 1
-                        self._defer_note("deadline")
+                        self._count_defer("deadline")
                         break
                 r, ctx, saved, hints, qc = candidate
                 prefiltered = "_prefilter_prior" in r
@@ -1784,8 +1777,7 @@ class _ExtractPass:
                     else:
                         if r.get("_cloud_discard") and not _owns_current_source(self.ledger, r, lease):
                             r["_cloud_discard"]()
-                        self.deferred += 1
-                        self._defer_note("write_unavailable" if not held else "currentness_unverified")
+                        self._count_defer("write_unavailable" if not held else "currentness_unverified")
                         if held and (self.cloud_only or r.get("_cloud_owned")):
                             self.keep_claims.add(id(r))
 

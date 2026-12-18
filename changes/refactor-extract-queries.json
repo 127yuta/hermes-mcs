@@ -7,11 +7,13 @@
   "details": [
     "抽出対象の選択で、承認済みの再抽出を足したときの新着件数の数え方と、分担の条件を共通化しました。",
     "失敗した抽出の再試行回数・混雑による免除回数・定期的な再開回数を読む照会と、再開対象を選ぶ照会と件数の条件を共通化しました。",
-    "抽出の進み具合を確かめる処理で、修正の適用失敗の判定と、処理待ち・要確認を調べる条件を1件ずつの確認とまとめた確認で共通化しました。"
+    "抽出の進み具合を確かめる処理で、修正の適用失敗の判定と、処理待ち・要確認を調べる条件を1件ずつの確認とまとめた確認で共通化しました。",
+    "1回の抽出処理で、後回しにした件数と理由を数える処理を1か所にまとめました。数える件数と理由の分類は変わりません。"
   ],
   "refs": [
     "mcs/extract/llm/extract_llm_selection.py",
     "mcs/extract/llm/extract_llm_errors.py",
-    "mcs/extract/llm/extract_llm_progress.py"
+    "mcs/extract/llm/extract_llm_progress.py",
+    "mcs/extract/llm/extract_llm_runner.py"
   ]
 }
