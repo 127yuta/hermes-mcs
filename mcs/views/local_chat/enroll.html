@@ -165,9 +165,10 @@ function openWorkspace() {
     const channel = new BroadcastChannel("mcs-resident");
     channel.postMessage("registered"); channel.close();
   } catch { /* Other tabs also verify the session with their next request. */ }
-  // A fragment change alone would leave the enrollment form open at /.
-  history.replaceState(null, "", "./" + item);
-  location.reload();
+  // Always start a fresh same-origin navigation, even when / already shows the login
+  // form. A reload can repeat the original cookie context; a hash alone won't load /.
+  history.replaceState(null, "", "./enroll");
+  location.replace("./" + item);
 }
 // The exchange uses a single-use code. A lost response calls for a session
 // check, never an automatic repeat of the enrollment.
@@ -410,6 +411,11 @@ async function usePasskey(action, code) {
       message.textContent = "ログインを確認できません。Cookieを許可して固定URLから開き直してください。";
     }
   } catch (error) {
+    // Only the personal login *start* can signal an already verified session.
+    // The new request to / still has to pass the normal session and device checks.
+    if (mode === "personal" && !creating && !submitted && error.code === "screen_changed") {
+      return openWorkspace();
+    }
     if (error.name === "NotAllowedError" || error.name === "AbortError") {
       message.textContent = "本人確認が完了しませんでした。準備ができたら、もう一度お試しください。";
     } else if (error.name === "InvalidStateError") {

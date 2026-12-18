@@ -70,6 +70,14 @@ def _ceremony_cookie(handler):
 
 
 def _begin(db, handler, policy, body, cookie):
+    action = body.get("action")
+    # A stale login page may now send a valid personal session with this same-origin POST.
+    # Do not start a ceremony, renew the cookie or treat it as a failed assertion.
+    if action == "login" and handler.user is not None:
+        if policy.mode != "personal" or handler.user["staff_id"] != policy.staff_id:
+            raise ValueError("passkey_invalid")
+        handler._error(403, "screen_changed")
+        return
     server, peer = handler.server, handler.verified_peer
     rp = server.tailnet_host
     challenge = secrets.token_urlsafe(32)
@@ -77,10 +85,10 @@ def _begin(db, handler, policy, body, cookie):
     info = {}
     if policy.shared:
         opts["hints"] = ["hybrid", "security-key"]
-    if body.get("action") == "login" and handler.user is None:
+    if action == "login":
         # Discoverable credentials avoid exposing a list of staff members or credential IDs.
         opts.update(rpId=rp, userVerification="required")
-    elif body.get("action") == "register":
+    elif action == "register":
         invitation = None
         if policy.shared:
             token = body.get("code")

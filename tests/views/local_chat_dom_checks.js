@@ -6878,25 +6878,49 @@ async function checkDeviceGuide() {
   }
 }
 
+function enrollmentHistory(location, visits) {
+  const origin = location.origin || "https://site.example";
+  const target = path => {
+    const next = new URL(path, origin + location.pathname);
+    assert.equal(next.origin, origin);
+    assert.equal(next.search, "");
+    return next;
+  };
+  location.replace = path => {
+    const next = target(path);
+    assert.equal(location.pathname, "/enroll");
+    assert.equal(next.pathname, "/", "a new navigation must fetch the protected page, not just change the hash");
+    visits.push(next.pathname + next.hash);
+  };
+  return {replaceState(_state, _title, path) {
+    const next = target(path);
+    assert.equal(next.hash, "");
+    location.pathname = next.pathname;
+    location.hash = "";
+  }};
+}
+
 async function checkPasskeyLogin(source, item) {
   for (const device of ["personal", "shared"]) {
     const fields = {}, calls = [], visits = [], shared = device === "shared";
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
-    const history = {replaceState(_state, _title, path) {visits.push(path);}};
-    const location = {hash: item, search: "", pathname: "/", reload() {visits.push("reload");}};
-    let cancel = true;
+    const location = {hash: item, search: "", pathname: "/"};
+    const history = enrollmentHistory(location, visits);
+    let cancel = true, failure = null, prompts = 0;
     const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
       response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
     const navigator = {credentials: {create: async ({publicKey}) => {
       assert.deepEqual([...publicKey.excludeCredentials[0].id], [3]);
       return answer;
     }, get: async () => {
+      prompts++;
       if (cancel) throw Object.assign(Error("cancelled"), {name: "NotAllowedError"});
       return answer;
     }}};
     const fetch = async (path, options) => {
       const body = options.body && JSON.parse(options.body);
       calls.push({path, body, options});
+      if (failure && path.endsWith(failure.step)) return {ok: false, json: async () => ({error: failure.error})};
       if (path === "api/session") return {ok: true, json: async () => ({resident: true, user: {staff_id: 5}})};
       if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
         excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
@@ -6932,7 +6956,24 @@ async function checkPasskeyLogin(source, item) {
     assert.equal(calls[2].body.credential.userHandle, "BA");
     assert.equal(calls[2].options.credentials, "same-origin");
     assert.equal(calls[2].options.redirect, "error");
-    assert.deepEqual(visits, ["./" + item, "reload"]);
+    assert.deepEqual(visits, ["/" + item]);
+    visits.length = calls.length = 0;
+    failure = {step: ".finish", error: "screen_changed"};
+    await fields.passkey.onclick();
+    assert.deepEqual(visits, [], "never replace a failed assertion with a login");
+    assert.match(fields.m.textContent, /ログイン状態が変わり/);
+    failure = {step: ".begin", error: "passkey_invalid"};
+    await fields.passkey.onclick();
+    assert.deepEqual(visits, []);
+    assert.match(fields.m.textContent, /パスキーを確認できません/);
+    calls.length = 0;
+    failure = {step: ".begin", error: "screen_changed"};
+    await fields.passkey.onclick();
+    assert.deepEqual(calls.map(req => req.path), ["api/hc/passkey.begin"]);
+    assert.equal(prompts, 3);
+    assert.deepEqual(visits, shared ? [] : ["/" + item]);
+    if (shared) assert.match(fields.m.textContent, /ログイン状態が変わり/);
+    else assert.equal(fields.m.textContent, "");
   }
 }
 
@@ -6941,12 +6982,8 @@ async function checkEnrollmentRecovery(source, item) {
     const fields = {}, requests = [], navigations = [];
     const document = {getElementById: id => fields[id] ||= new Element("input")};
     const origin = "https://desk.example:8443";
-    const location = {origin, hash: item, search: "", pathname: "/", reload() {navigations.push(this.hash);}};
-    const history = {replaceState(_state, _title, url) {
-      const next = new URL(url, origin);
-      assert.equal(next.href, origin + "/" + item);
-      location.hash = next.hash;
-    }};
+    const location = {origin, hash: item, search: "", pathname: "/"};
+    const history = enrollmentHistory(location, navigations);
     const fetch = async (url, options) => {
       requests.push([url, options.method || "GET", options.body && JSON.parse(options.body)]);
       if (requests.length === 1) throw Error("response lost");
@@ -6981,7 +7018,7 @@ async function checkEnrollmentRecovery(source, item) {
       await submit();
       assert.deepEqual(requests.slice(2), requests.slice(0, 2));
     }
-    assert.deepEqual(navigations, [item]);
+    assert.deepEqual(navigations, ["/" + item]);
     assert.equal(fields.t.value, "");
   }
 }
@@ -6992,14 +7029,8 @@ async function checkEnrollmentSession(source) {
   for (const issue of ["no-cookie", "changed", "timeout", "malformed"]) {
     const fields = {}, calls = [], pages = [];
     const document = {getElementById: id => fields[id] ||= new Element("input")};
-    const location = {origin, hash, search: "", pathname: "/enroll", reload: () => pages.push(location.pathname)};
-    const history = {replaceState(_state, _title, url) {
-      const next = new URL(url, origin);
-      assert.equal(next.origin, origin);
-      assert.equal(next.search + next.hash, "");
-      location.pathname = next.pathname;
-      location.hash = "";
-    }};
+    const location = {origin, hash, search: "", pathname: "/enroll"};
+    const history = enrollmentHistory(location, pages);
     const fetch = async (url, options) => {
       if (options.method === "POST") {
         assert.equal(url, "api/hc/enroll");
@@ -7089,14 +7120,8 @@ async function checkEnrollmentFromNotification() {
   for (const fragment of [item, item + "&project=1", "#item=123", "#t=example", "#project=9", ""]) {
     const fields = {}, navigations = [], attempts = [];
     const document = {getElementById: id => fields[id] ||= new Element("input")};
-    const location = {pathname: fragment.startsWith("#t=") ? "/enroll" : "/", hash: fragment, search: "",
-      reload() {navigations.push(this.pathname + this.hash);}};
-    const history = {replaceState(_state, _title, url) {
-      const next = new URL(url, "https://site.example" + location.pathname);
-      assert.equal(next.origin, "https://site.example");
-      location.pathname = next.pathname;
-      location.hash = next.hash;
-    }};
+    const location = {pathname: fragment.startsWith("#t=") ? "/enroll" : "/", hash: fragment, search: ""};
+    const history = enrollmentHistory(location, navigations);
     const fetch = async (url, options) => {
       if (url === "api/session") {
         assert.equal(attempts.length, 2);

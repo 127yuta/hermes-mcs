@@ -260,6 +260,23 @@ class PasskeyTests(unittest.TestCase):
         devices.approve(self.db, PERSONAL, shared=False)
         self.assertFalse(self.personal.request("/api/session")["authenticated"])
 
+    def test_personal_login_form_with_a_live_session_does_not_start_or_renew_a_login(self):
+        # A navigation can show the login page before same-origin requests include the cookie.
+        tab = Browser(self.server, PERSONAL)
+        self.assertIn(b'data-device="personal"', tab.request("/", expect=403, extra=[("Accept", "text/html")]))
+        tab.cookies = self.personal.cookies.copy()
+        before = tab.request("/api/session")["device"]
+        expiry = self.db.execute("SELECT expires_at FROM staff_sessions").fetchall()
+        self.assertEqual(tab.request(BEGIN, {"action": "login"}, expect=403), {"error": "screen_changed"})
+        self.assertFalse(tab.headers)
+        self.assertFalse(self.server.ceremonies.pending)
+        self.assertEqual(tab.request("/api/session")["device"], before)
+        self.assertEqual(self.db.execute("SELECT expires_at FROM staff_sessions").fetchall(), expiry)
+        self.assertIn(b"workspace.js", tab.request("/"))
+        self.db.execute("UPDATE staff_sessions SET expires_at=1")
+        self.assertIn(b'data-device="personal"', tab.request("/", expect=403, extra=[("Accept", "text/html")]))
+        self.assertIn("publicKey", tab.request(BEGIN, {"action": "login"}))
+
     def test_registration_excludes_only_the_members_live_keys_and_backfills_old_ids(self):
         key = self.register(self.personal)
         self.register(self.shared, code=self.pair())
@@ -300,6 +317,7 @@ class PasskeyTests(unittest.TestCase):
         second = self.register(self.shared, code=self.pair(2))
         self.shared.login(first, remember=True)
         self.assertTrue(all("Max-Age" not in value for _, value in self.shared.headers))
+        self.assertEqual(self.shared.request(BEGIN, {"action": "login"}, expect=403), {"error": "passkey_invalid"})
         before = self.shared.request("/api/session")
         self.assertTrue(before["staff_admin"])
         self.assertLessEqual(before["device"]["idle_seconds"], 300)
