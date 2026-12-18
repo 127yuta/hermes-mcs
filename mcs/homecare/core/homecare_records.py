@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import math
 import re
 import time
 
@@ -177,6 +178,27 @@ def record_id(value):
     if not positive(value):
         raise ValueError("bad_request")
     return value
+
+
+def parse_page_cursor(value, *, secondary):
+    """Return a legacy anchor ID or the two list-specific keys, timestamp and ID of the last row."""
+    try:
+        if isinstance(value, str) and ":" in value:
+            rank, key, stamp, row_id = value.split(":")
+            updated_at = float(stamp)
+            if not math.isfinite(updated_at):
+                raise ValueError
+            return int(rank), secondary(key), updated_at, record_id(int(row_id))
+        if type(value) is bool:
+            raise ValueError
+        return record_id(int(value))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("bad_request") from None
+
+
+def encode_page_cursor(rank, secondary, updated_at, row_id):
+    """Preserve the exact timestamp and use the row ID to break ties."""
+    return f"{int(rank)}:{secondary}:{float(updated_at)!r}:{int(row_id)}"
 
 
 def actor_is_admin(db, actor) -> bool:

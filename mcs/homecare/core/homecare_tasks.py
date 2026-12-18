@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 
 import homecare_notifications as notifications
@@ -547,6 +546,38 @@ def detail(db, task_id, *, actor, allowed_projects=None):
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
+_TASK_RANK = (
+    "CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
+    "     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
+    "     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
+    "     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
+    "     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
+)
+_TASK_DUE = "COALESCE(t.due_date, '9999-12-31')"
+
+
+def _task_cursor(db, before, today, scope_sql, scope_args):
+    cursor = records.parse_page_cursor(before, secondary=str)
+    if isinstance(cursor, int):
+        anchor = db.execute(
+            f"SELECT ({_TASK_RANK}), {_TASK_DUE}, t.updated_at, t.task_id "
+            f"FROM tenant_tasks t WHERE t.task_id=? AND {scope_sql}",
+            (today, today, cursor, *scope_args),
+        ).fetchone()
+        if anchor is None:
+            return " WHERE task_id<?", (cursor,)
+        cursor = tuple(anchor)
+    elif cursor[0] not in range(6) or not records.calendar_date(cursor[1]):
+        raise ValueError("bad_request")
+    # Rank and due date ascend, while updates and the ID tie-breaker descend.
+    rank, due, stamp, task_id = cursor
+    return (
+        " WHERE (sort_rank, sort_due) > (?, ?) "
+        "OR ((sort_rank, sort_due) = (?, ?) AND (updated_at, task_id) < (?, ?))",
+        (rank, due, rank, due, stamp, task_id),
+    )
+
+
 def listing(
     db,
     *,
@@ -629,67 +660,15 @@ def listing(
         clauses.append("(t.title LIKE ? OR t.detail LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
 
-    rank_expr = (
-        "CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        "     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
-        "     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
-        "     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
-        "     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
-    )
-    cursor_where = ""
-    cursor_args = []
+    cursor_where, cursor_args = "", ()
     if before is not None:
-        cursor_tuple = None
-        if isinstance(before, str) and ":" in before:
-            parts = before.split(":")
-            if len(parts) != 4:
-                raise ValueError("bad_request")
-            try:
-                ar, ad, au, atid = int(parts[0]), parts[1], float(parts[2]), int(parts[3])
-            except ValueError as exc:
-                raise ValueError("bad_request") from exc
-            if ar not in range(6) or not math.isfinite(au) or (ad != "9999-12-31" and not records.calendar_date(ad)) or atid <= 0:
-                raise ValueError("bad_request")
-            cursor_tuple = (ar, ad, au, atid)
-        else:
-            try:
-                btid = int(before)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("bad_request") from exc
-            if type(before) is bool or btid <= 0:
-                raise ValueError("bad_request")
-            anchor = db.execute(
-                f"SELECT t.task_id, ({rank_expr}) AS sort_rank, "
-                f"COALESCE(t.due_date, '9999-12-31') AS sort_due, t.updated_at "
-                f"FROM tenant_tasks t WHERE t.task_id=? AND {scope_sql}",
-                (today, today, btid, *scope_args),
-            ).fetchone()
-            if anchor is not None:
-                cursor_tuple = (
-                    int(anchor["sort_rank"]),
-                    str(anchor["sort_due"]),
-                    float(anchor["updated_at"]),
-                    int(anchor["task_id"]),
-                )
-            else:
-                cursor_where = " WHERE task_id<?"
-                cursor_args = [btid]
-        if cursor_tuple is not None:
-            ar, ad, au, atid = cursor_tuple
-            cursor_where = (
-                " WHERE (sort_rank > ? "
-                "OR (sort_rank = ? AND sort_due > ?) "
-                "OR (sort_rank = ? AND sort_due = ? AND updated_at < ?) "
-                "OR (sort_rank = ? AND sort_due = ? AND updated_at = ? AND task_id < ?))"
-            )
-            cursor_args = [ar, ar, ad, ar, ad, au, ar, ad, au, atid]
-
+        cursor_where, cursor_args = _task_cursor(db, before, today, scope_sql, scope_args)
     where = " WHERE " + " AND ".join(clauses)
     raw_rows = db.execute(
         f"WITH ranked AS ("
         f"  SELECT t.*, a.name AS assignee_name, c.name AS creator_name, "
         f"  d.name AS completed_by_name, p.name AS patient_name, "
-        f"  ({rank_expr}) AS sort_rank, COALESCE(t.due_date, '9999-12-31') AS sort_due "
+        f"  ({_TASK_RANK}) AS sort_rank, {_TASK_DUE} AS sort_due "
         f"  FROM tenant_tasks t "
         f"  LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
         f"  JOIN staff c ON c.staff_id=t.created_by "
@@ -705,10 +684,8 @@ def listing(
     next_cursor = None
     if has_more and page_raw:
         last_r = page_raw[-1]
-        next_cursor = (
-            f"{int(last_r['sort_rank'])}:{last_r['sort_due']}:"
-            f"{repr(float(last_r['updated_at']))}:{int(last_r['task_id'])}"
-        )
+        next_cursor = records.encode_page_cursor(
+            last_r["sort_rank"], last_r["sort_due"], last_r["updated_at"], last_r["task_id"])
     clean_rows = [
         {k: r[k] for k in r.keys() if k not in ("sort_rank", "sort_due")}
         for r in page_raw

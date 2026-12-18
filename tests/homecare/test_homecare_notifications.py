@@ -1095,6 +1095,27 @@ def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
     assert 0 < steps(200, 2000) < 3 * initial
 
 
+@pytest.mark.parametrize("entity", ["message", "task"])
+def test_page_cursor_keeps_legacy_anchors_and_rejects_unbindable_ids(db, entity):
+    actor, *_ = _setup_tenant(db)
+    if entity == "message":
+        listing = homecare_messages.listing
+        for i in range(3):
+            homecare_messages.create(db, {"body": f"合成投稿{i}"}, actor=actor)
+    else:
+        listing = homecare_tasks.listing
+        for i in range(3):
+            homecare_tasks.create(db, {"title": f"合成作業{i}", "assignee_staff_id": actor}, actor=actor)
+    page = listing(db, actor=actor, limit=1)
+    cursor = page["next_before"]
+    first = page["items"][0][f"{entity}_id"]
+    assert listing(db, actor=actor, before=cursor) == listing(db, actor=actor, before=str(first))
+    prefix, _ = cursor.rsplit(":", 1)
+    for invalid in (True, str(2**63), f"{prefix}:{2**63}", f"{prefix}:0"):
+        with pytest.raises(ValueError, match="bad_request"):
+            listing(db, actor=actor, before=invalid)
+
+
 def test_message_keyset_pagination_and_reply_edit(db):
     s1, s2, _s3, _p1 = _setup_tenant(db)
 

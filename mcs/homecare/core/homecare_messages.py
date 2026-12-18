@@ -1,7 +1,6 @@
 """テナント内メッセージ: 全体・患者・個別連絡、@氏名/@当番/@全員メンション、リアクションスタンプ、編集、解決状態、しおり。"""
 from __future__ import annotations
 
-import math
 import time
 
 import homecare_notifications as notifications
@@ -797,6 +796,25 @@ def detail(db, message_id, *, actor, allowed_projects=None):
     return _hydrate(db, [row], actor=actor, include_replies=True, allowed_projects=allowed_projects)[0]
 
 
+_UNRESOLVED = "(m.needs_resolution=1 AND m.resolved_at IS NULL)"
+
+
+def _message_cursor(db, before, visible, visible_args):
+    cursor = records.parse_page_cursor(before, secondary=int)
+    if isinstance(cursor, int):
+        anchor = db.execute(
+            f"SELECT m.pinned, {_UNRESOLVED}, m.updated_at, m.message_id "
+            f"FROM tenant_messages m WHERE m.message_id=? AND {visible}",
+            (cursor, *visible_args),
+        ).fetchone()
+        if anchor is None:
+            return "m.message_id<?", (cursor,)
+        cursor = tuple(anchor)
+    elif cursor[0] not in (0, 1) or cursor[1] not in (0, 1):
+        raise ValueError("bad_request")
+    return f"(m.pinned, {_UNRESOLVED}, m.updated_at, m.message_id) < (?, ?, ?, ?)", cursor
+
+
 def listing(
     db,
     *,
@@ -846,7 +864,7 @@ def listing(
         clauses.append(notifications.UNACKED_MESSAGE_SQL)
         args.extend([actor, actor])
     if unresolved_only:
-        clauses.append("m.needs_resolution=1 AND m.resolved_at IS NULL")
+        clauses.append(_UNRESOLVED)
     if bookmarked_only:
         clauses.append(
             "EXISTS(SELECT 1 FROM staff_bookmarks bm WHERE bm.staff_id=? "
@@ -858,55 +876,13 @@ def listing(
         clauses.append("(m.title LIKE ? OR m.body LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
     if before is not None:
-        cursor_tuple = None
-        if isinstance(before, str) and ":" in before:
-            parts = before.split(":")
-            if len(parts) != 4:
-                raise ValueError("bad_request")
-            try:
-                ap, au, at, am = int(parts[0]), int(parts[1]), float(parts[2]), int(parts[3])
-            except ValueError as exc:
-                raise ValueError("bad_request") from exc
-            if ap not in (0, 1) or au not in (0, 1) or not math.isfinite(at) or am <= 0:
-                raise ValueError("bad_request")
-            cursor_tuple = (ap, au, at, am)
-        else:
-            try:
-                bid = int(before)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("bad_request") from exc
-            if type(before) is bool or bid <= 0:
-                raise ValueError("bad_request")
-            anchor = db.execute(
-                f"SELECT m.message_id, m.pinned, (m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres, m.updated_at "
-                f"FROM tenant_messages m "
-                f"WHERE m.message_id=? AND {visible}",
-                (bid, *visible_args),
-            ).fetchone()
-            if anchor is not None:
-                cursor_tuple = (
-                    int(bool(anchor["pinned"])),
-                    int(bool(anchor["unres"])),
-                    float(anchor["updated_at"]),
-                    int(anchor["message_id"]),
-                )
-            else:
-                clauses.append("m.message_id<?")
-                args.append(bid)
-        if cursor_tuple is not None:
-            ap, au, at, am = cursor_tuple
-            unres_expr = "(m.needs_resolution=1 AND m.resolved_at IS NULL)"
-            clauses.append(
-                f"(m.pinned < ? "
-                f"OR (m.pinned = ? AND {unres_expr} < ?) "
-                f"OR (m.pinned = ? AND {unres_expr} = ? AND m.updated_at < ?) "
-                f"OR (m.pinned = ? AND {unres_expr} = ? AND m.updated_at = ? AND m.message_id < ?))"
-            )
-            args.extend([ap, ap, au, ap, au, at, ap, au, at, am])
+        clause, cursor_args = _message_cursor(db, before, visible, visible_args)
+        clauses.append(clause)
+        args.extend(cursor_args)
     where = " AND ".join(clauses)
     rows = db.execute(
         f"{_MESSAGE_WITH_NAMES} WHERE {where} "
-        f"ORDER BY m.pinned DESC, (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, "
+        f"ORDER BY m.pinned DESC, {_UNRESOLVED} DESC, "
         f"m.updated_at DESC, m.message_id DESC LIMIT ?",
         (*args, limit + 1),
     ).fetchall()
@@ -916,11 +892,9 @@ def listing(
     next_cursor = None
     if has_more and items:
         last = items[-1]
-        next_cursor = (
-            f"{int(bool(last['pinned']))}:"
-            f"{int(bool(last['needs_resolution'] and not last['resolved']))}:"
-            f"{repr(float(last['updated_at']))}:{int(last['message_id'])}"
-        )
+        next_cursor = records.encode_page_cursor(
+            last["pinned"], int(last["needs_resolution"] and not last["resolved"]),
+            last["updated_at"], last["message_id"])
     return {
         "items": items,
         "next_before": next_cursor,
