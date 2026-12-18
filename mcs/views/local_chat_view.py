@@ -57,19 +57,37 @@ def _current_reply_rows(view, project_ids, digest):
         return {}
 
 
+_MISSING = object()
+_MAX_IDENTITY_ENTRIES = 512
+_MAX_REPLY_STATS_ENTRIES = 512
+_MAX_REPLIES_ENTRIES = 512
+
+
 def _preload_reply_rows(view, project_ids, cfg):
     """Read one page's valid reply-count rows with one query."""
     if cfg is None:
         return
-    store = _generation_store(view)
+    gen = _generation_id(view)
     import patient_list_stats
     digest = patient_list_stats.settings_digest(cfg)
-    ids = [pid for pid in project_ids if ("reply-stats", pid, digest) not in store]
+    ids = [pid for pid in project_ids
+           if generation_store.get(gen, ("reply-stats", pid, digest), _MISSING) is _MISSING]
     if not ids:
         return
     rows = _current_reply_rows(view, ids, digest)
-    for pid in ids:
-        store[("reply-stats", pid, digest)] = rows.get(pid)
+
+    def _put_all(bucket):
+        for pid in ids:
+            key = ("reply-stats", pid, digest)
+            value = rows.get(pid)
+            if key in bucket:
+                bucket.pop(key)
+            bucket[key] = value
+        group_keys = [k for k in bucket if type(k) is tuple and k[:1] == ("reply-stats",)]
+        for old in group_keys[:max(0, len(group_keys) - _MAX_REPLY_STATS_ENTRIES)]:
+            bucket.pop(old, None)
+
+    generation_store.update(gen, _put_all)
 
 
 class ReadDeadline(Exception):
@@ -96,9 +114,8 @@ def _patient_query(view, scope, rooms, pairs, settings, sort, filters, station, 
     message_join = (" LEFT JOIN patient_message_stats ms ON ms.project_id=p.project_id"
                     if has_message_stats else "")
     params = []
-    store = _generation_store(view)
-    if "reply-stats-table" not in store:
-        store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+    has_reply_stats_table = generation_store.get_or_set(
+        _generation_id(view), "reply-stats-table", lambda: table_exists(view.db, "patient_list_stats"))
     stats_joins = ""
     summary_seen_sql = "0"
     summary_current_sql = "0"
@@ -113,7 +130,7 @@ def _patient_query(view, scope, rooms, pairs, settings, sort, filters, station, 
     if needs_waiting and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
-    if settings[0] is not None and store["reply-stats-table"]:
+    if settings[0] is not None and has_reply_stats_table:
         import patient_list_stats
         params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0]), now])
         proof = patient_list_stats.current_proof_sql("proof")
@@ -291,11 +308,9 @@ def _patients(view, allowed, *, query, cursor, sort, filters, station, focus, ho
 
 def _reply_counts_expire(view):
     """Whether this snapshot's publish-time reply counts carry their expiry (older ones are not used)."""
-    store = _generation_store(view)
-    if "reply-counts-expire" not in store:
-        store["reply-counts-expire"] = any(
-            row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)"))
-    return store["reply-counts-expire"]
+    return generation_store.get_or_set(
+        _generation_id(view), "reply-counts-expire",
+        lambda: any(row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)")))
 
 
 def _chunked(ids, size=500):
@@ -393,27 +408,26 @@ def _patient(view, row, signals, settings, pairs):
 
 def _snapshot_table_exists(view, name):
     """Table existence on an immutable snapshot, read once per generation instead of per patient."""
-    store = _generation_store(view)
-    key = ("table_exists", name)
-    if key not in store:
-        store[key] = table_exists(view.db, name)
-    return store[key]
+    return generation_store.get_or_set(
+        _generation_id(view), ("table_exists", name), lambda: table_exists(view.db, name))
 
 
 def _identity(view, pid):
     """(heading, identity) of one room, read once per snapshot generation."""
-    store = _generation_store(view)
+    gen = _generation_id(view)
     key = ("identity", pid)
-    if key not in store:
-        row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
-                               (pid,)).fetchone()
-               if _snapshot_table_exists(view, "patient_list_identity") else None)
-        if row is not None:
-            store[key] = (row[0], {"group": bool(row[1]), "group_name": row[2]})
-        else:
-            store[key] = (patient_heading(view.db, pid),
-                          project_identity(view.db, pid) or {"group": False, "group_name": ""})
-    return store[key]
+    cached = generation_store.get(gen, key, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
+                           (pid,)).fetchone()
+           if _snapshot_table_exists(view, "patient_list_identity") else None)
+    if row is not None:
+        value = (row[0], {"group": bool(row[1]), "group_name": row[2]})
+    else:
+        value = (patient_heading(view.db, pid),
+                 project_identity(view.db, pid) or {"group": False, "group_name": ""})
+    return generation_store.set_bounded(gen, key, value, group="identity", limit=_MAX_IDENTITY_ENTRIES)
 
 
 def _text(value, cap):
@@ -421,20 +435,20 @@ def _text(value, cap):
 
 
 # Values derived from one published snapshot alone (open signals, reply checks, room headings), kept for the
-# latest generation read only: a new snapshot starts empty. Failed reads are not kept. The store is shared
+# latest generations read only: a new snapshot starts empty. Failed reads are not kept. The store is shared
 # with the patient-context evidence read (generation_store), so one reset clears both.
 _CACHE = generation_store._CACHE
 
 
-def _generation_store(view):
-    return generation_store.store(view.meta["generation_id"])
+def _generation_id(view):
+    return view.meta["generation_id"]
 
 
 def _signal_counts(view):
     """``({project_id: open signals}, reason)`` of this snapshot, reason None when every detector finished a
     run and every stored state is readable, else "unreadable" or "pending"; ``(None, None)`` when unreadable."""
     import mcs_signals
-    store = _generation_store(view)
+    gen = _generation_id(view)
     cfg = _settings()[0]
     table = _snapshot_table_exists(view, "patient_signal_stats")
     complete = None
@@ -447,8 +461,9 @@ def _signal_counts(view):
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return None, None      # not kept: a later request may read it
     key = ("signals", table, digest, complete)
-    if key in store:
-        return store[key]
+    cached = generation_store.get(gen, key, _MISSING)
+    if cached is not _MISSING:
+        return cached
     stored = None
     if cfg is not None and table:
         try:
@@ -456,9 +471,7 @@ def _signal_counts(view):
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return None, None      # not kept: a later request may read it
     if stored is not None:
-        cached = (stored, None)
-        store[key] = cached
-        return cached
+        return generation_store.set(gen, key, (stored, None))
     try:
         found = mcs_signals.current_open(view.db, limit=2**31)
     except (sqlite3.Error, ValueError, TypeError, KeyError):
@@ -467,9 +480,7 @@ def _signal_counts(view):
     for signal in found["items"]:
         counts[signal["project_id"]] = counts.get(signal["project_id"], 0) + 1
     reason = "unreadable" if found["errors"] else "pending" if found["pipeline_last_run_at"] is None else None
-    cached = (counts, reason)
-    store[key] = cached
-    return cached
+    return generation_store.set(gen, key, (counts, reason))
 
 
 def _open_signals(signals, project):
@@ -989,11 +1000,12 @@ def _stored_reply_row(view, project, cfg):
         return None
     import patient_list_stats
     digest = patient_list_stats.settings_digest(cfg)
-    store = _generation_store(view)
+    gen = _generation_id(view)
     key = ("reply-stats", project, digest)
-    if key not in store:
-        store[key] = _current_reply_rows(view, [project], digest).get(project)
-    row = store[key]
+    row = generation_store.get(gen, key, _MISSING)
+    if row is _MISSING:
+        row = _current_reply_rows(view, [project], digest).get(project)
+        generation_store.set_bounded(gen, key, row, group="reply-stats", limit=_MAX_REPLY_STATS_ENTRIES)
     # The generation can outlive the row's expiry; an expired row is not a count.
     return row if row is not None and time.time() < row["valid_until"] else None
 
@@ -1005,25 +1017,29 @@ def _replies(view, project, settings, *, judge_analysis=True):
     The patient list passes ``judge_analysis=False``: proving the analysis complete is a per-patient
     scan of the room's sources that no derived row carries, so a list row keeps its counts as a lower
     bound (``partial``) until the room is opened in this generation, then shows the opened reading."""
-    store = _generation_store(view)
+    gen = _generation_id(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
-    if key in store and time.time() < store[key][1]:
-        return store[key][0]
+    cached_replies = generation_store.get(gen, key)
+    if cached_replies is not None and time.time() < cached_replies[1]:
+        return cached_replies[0]
     counted = ("reply-counts", project, settings[1])
-    if counted in store and time.time() < store[counted][1]:
-        counts, valid_until = store[counted]
+    cached_counts = generation_store.get(gen, counted)
+    if cached_counts is not None and time.time() < cached_counts[1]:
+        counts, valid_until = cached_counts
     else:
         counts, kept, valid_until = _count_replies(view, project, settings[0])
         if not kept:
             return counts
-        store[counted] = (counts, valid_until)
+        generation_store.set_bounded(gen, counted, (counts, valid_until),
+                                     group="reply-counts", limit=_MAX_REPLIES_ENTRIES)
     if counts["state"] == "failed" or not judge_analysis:
         return counts
     pending, kept = _analysis_pending(view, project, settings[0])
     replies = {**counts, "state": "partial" if pending else "observed"}
     if kept:
-        store[key] = (replies, valid_until)
+        generation_store.set_bounded(gen, key, (replies, valid_until),
+                                     group="replies", limit=_MAX_REPLIES_ENTRIES)
     return replies
 
 

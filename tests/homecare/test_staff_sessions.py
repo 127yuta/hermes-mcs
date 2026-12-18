@@ -171,3 +171,35 @@ def test_revoke_staff_requires_admin(db):
     with _pytest.raises(ValueError):
         homecare_api.write(conn, "session.revoke_staff", {"actor": staff["staff_id"], "staff_id": staff["staff_id"]},
                            registry=registry, allowed=None, mcs_patients=list)
+
+
+def test_resolve_throttles_last_used_writes_and_skips_write_when_invalid(db):
+    conn, registry = db
+    _, (session, _staff) = _first_admin(conn, registry)
+    t0 = 1_700_000_000.0
+    conn.execute("UPDATE staff_sessions SET created_at=?, expires_at=?, last_used_at=NULL",
+                 (t0, t0 + homecare_sessions.SESSION_TTL))
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid", now=t0 + 10) is not None
+    assert conn.execute("SELECT last_used_at FROM staff_sessions").fetchone()[0] == t0 + 10
+    # Within LAST_USED_TOUCH_INTERVAL no write occurs even if another writer holds the lock.
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid", now=t0 + 20) is not None
+    assert conn.execute("SELECT last_used_at FROM staff_sessions").fetchone()[0] == t0 + 10
+    # After the interval elapses, last_used_at is updated.
+    later = t0 + 10 + homecare_sessions.LAST_USED_TOUCH_INTERVAL
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid", now=later) is not None
+    assert conn.execute("SELECT last_used_at FROM staff_sessions").fetchone()[0] == later
+    # Expired or unknown sessions return None without touching last_used_at.
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid",
+                                     now=t0 + homecare_sessions.SESSION_TTL + 1) is None
+    assert conn.execute("SELECT last_used_at FROM staff_sessions").fetchone()[0] == later
+
+
+def test_revoke_on_staff_change_revokes_sessions_when_admin_changes(db):
+    conn, registry = db
+    _, (session, staff) = _first_admin(conn, registry)
+    homecare_sessions.revoke_on_staff_change(
+        conn, staff["staff_id"], active=True, login_changed=False, admin_changed=False, actor=staff["staff_id"])
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid") is not None
+    homecare_sessions.revoke_on_staff_change(
+        conn, staff["staff_id"], active=True, login_changed=False, admin_changed=True, actor=staff["staff_id"])
+    assert homecare_sessions.resolve(conn, session, "admin@example.invalid") is None
