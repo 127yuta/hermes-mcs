@@ -128,16 +128,24 @@ def _send_blocked(reason):
         pass
 
 
-def _current_cloud_settings():
+def _live_config():
+    cfg = load_config()
+    if not isinstance(cfg, dict) or not cfg:
+        raise CloudObservationIncomplete("cloud_config_unverified")
+    return cfg
+
+
+def _read_settings(resolve):
     try:
-        cfg = load_config()
-        if not isinstance(cfg, dict) or not cfg:
-            raise CloudObservationIncomplete("cloud_config_unverified")
-        return resolve_cloud_settings(cfg)
+        return resolve(_live_config())
     except CloudFallback:
         raise
     except Exception:
         raise CloudObservationIncomplete("cloud_config_unverified") from None
+
+
+def _current_cloud_settings():
+    return _read_settings(resolve_cloud_settings)
 
 
 # One fresh-snapshot retry of a transiently busy history read is a bounded
@@ -363,6 +371,135 @@ def _pin_refusal(live, pin, state):
     return None
 
 
+class _UnitGuard:
+    """Recheck the original grant before sending or adopting a paid answer."""
+
+    def __init__(self, unit, changed_scope, current, dispatch_current, updater, *, fixed_selection):
+        self.unit = unit
+        self.ledger, self.route, self.purpose = unit.ledger, unit.route, unit.purpose
+        self.pin, self.project_id, self.deadline = unit.pin, unit.project_id, unit.deadline
+        self.changed_scope = changed_scope
+        self.current = current
+        self.dispatch_current = dispatch_current
+        self.updater = updater
+        self.fixed_selection = fixed_selection
+        self.reserved_caps = {}
+
+    def _pinned(self, live, *, inference):
+        state, saved = _resolve_pin(live, self.pin, self.route, self.purpose)
+        if state.state == "usable":
+            return state.settings, state.key, state.selection
+        code = _pin_refusal(live, self.pin, state)
+        if inference:
+            if code is None:
+                raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+            self.unit._refuse("pre_send", code)
+            raise CloudFallback("cloud_send_blocked")
+        # Recovery makes no transfer. A paid answer remains readable if we
+        # can reproduce its original scope, even if new sends have stopped.
+        recovered = state.selection or saved
+        if state.settings is None or recovered is None:
+            raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+        return state.settings, state.key, recovered
+
+    def current_settings(self):
+        if self.pin is None:
+            return _current_cloud_settings()
+        return _read_settings(lambda live: self._pinned(live, inference=True)[0])
+
+    def _live_profile(self, live, inference):
+        if live.get("provider_unavailable"):
+            # A provider-file mismatch is not an owner's stop.
+            raise CloudObservationIncomplete("cloud_provider_unverified")
+        if isinstance(live.get("cloud_llm"), dict) and live["cloud_llm"].get("mode") == "off":
+            self.unit._refuse("pre_send", "mode_off")
+            self.unit._denial_proven = True
+            raise CloudFallback("cloud_unit_changed")
+        if self.pin is not None:
+            now, live_key, chosen = self._pinned(live, inference=inference)
+        else:
+            now = resolve_cloud_settings(live)
+            chosen, errors = cloud_profile_contract.resolve_runtime_profile(
+                live, route=self.route, purpose=self.purpose, root=HOME, ledger=self.ledger)
+            # Use the key of this unit's provider, even if auto would now choose another.
+            live_key = cloud_policy.provider_key(self.unit.selection.get("provider"), HOME)
+        loss = cloud_request_guard.terminal_loss_code(
+            live, root=HOME, provider=self.unit.selection.get("provider"), settings=now,
+            key_present=bool(live_key))
+        if loss is not None and inference:
+            self.unit._refuse("pre_send", loss)
+            raise CloudFallback("cloud_send_blocked")
+        if self.pin is None and (errors or chosen is None) and loss is None:
+            raise CloudObservationIncomplete("cloud_profile_unverified")
+        if not live_key and loss is None:
+            raise CloudObservationIncomplete("cloud_key_unverified")
+        return now, live_key, chosen
+
+    def _refresh_selection(self, chosen, inference):
+        # Transient prices may change. The client and body require the same
+        # provider and model contract. Historical selections stay fixed.
+        selected = self.unit.selection
+        if self.fixed_selection or dict(chosen) == dict(selected) or chosen["provider"] != selected["provider"]:
+            return
+        keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
+        if all(chosen.get(k) == selected.get(k) for k in keys):
+            self.unit.selection = chosen
+        elif inference:
+            raise CloudObservationIncomplete("cloud_profile_changed")
+
+    def _admit_send(self, now):
+        # Only a new POST (including a retry) needs a live owner, time and budget.
+        try:
+            waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= self.deadline
+                       or cloud_send_admission.tightened(self.reserved_caps, cloud_send_admission.caps(now))
+                       or cloud_policy.setting_block_reason(now)
+                       or cloud_policy.block_reason(self.ledger, now, self.route, self.project_id,
+                                                    model=self.unit.model, owner=self.unit.owner))
+        except Exception:
+            raise CloudObservationIncomplete("cloud_admission_unverified") from None
+        if waiting:
+            raise CloudObservationIncomplete("cloud_admission_unavailable")
+
+    def _checkpoint(self):
+        try:
+            allowed = self.dispatch_current() is True
+        except Exception:
+            allowed = False
+        if not allowed:
+            self.unit._refuse("pre_send", "checkpoint_unverified")
+            raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
+
+    def __call__(self, *, inference=True):
+        if self.unit.final_disposition is not None:
+            # Restoring the old source or scope cannot revive a discarded answer.
+            raise CloudFallback("cloud_unit_changed")
+        try:
+            live = _live_config()
+            now, live_key, chosen = self._live_profile(live, inference)
+            changed = self.changed_scope(now, live_key)
+            denied = changed or writer_lock.updater_state() != self.updater or self.updater[0]
+            if denied:
+                try:
+                    if not cloud_policy.in_scope(now, self.route, self.project_id):
+                        self.unit._refuse("pre_send", self.unit._blocked_code("scope", live))
+                except Exception:
+                    pass   # naming the stop never changes the refusal
+            else:
+                self._refresh_selection(chosen, inference)
+                if inference:
+                    self._admit_send(now)
+                denied = not self.current()
+        except CloudFallback:
+            raise
+        except Exception:
+            raise CloudObservationIncomplete("cloud_guard_unverified") from None
+        if denied:
+            self.unit._denial_proven = changed
+            raise CloudFallback("cloud_unit_changed")
+        if inference and self.dispatch_current is not None:
+            self._checkpoint()
+
+
 class CloudInferenceUnit:
     """Bind one unit's guarded HTTP attempts to the ledger's owning thread."""
 
@@ -395,38 +532,6 @@ class CloudInferenceUnit:
         # Keep the approved route, scope and profile fixed for the callbacks.
         pin, resolved = self.pin, self.selection
         refuse = self._refuse
-
-        def pinned(live, inference=True):
-            state, saved = _resolve_pin(live, pin, route, purpose)
-            if state.state == "usable":
-                return state.settings, state.key, state.selection
-            code = _pin_refusal(live, pin, state)
-            if inference:
-                if code is None:
-                    raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
-                refuse("pre_send", code)
-                raise CloudFallback("cloud_send_blocked")
-            # No transfer occurs in recovery. A paid answer remains readable
-            # while its original scope can be reproduced, even if sends stop.
-            recovered = state.selection or saved
-            if state.settings is None or recovered is None:
-                raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
-            return state.settings, state.key, recovered
-
-        def current_settings():
-            # every new attempt (retry, repair, next chunk) is judged under the settings in force now
-            if pin is None:
-                return _current_cloud_settings()
-            try:
-                live = load_config()
-                if not isinstance(live, dict) or not live:
-                    raise CloudObservationIncomplete("cloud_config_unverified")
-                return pinned(live)[0]
-            except CloudFallback:
-                raise
-            except Exception:
-                raise CloudObservationIncomplete("cloud_config_unverified") from None
-        self._current_settings = current_settings
 
         def answer_current(contract):
             # A prior answer of this request is judged under the configuration in force now.
@@ -476,107 +581,22 @@ class CloudInferenceUnit:
         self._denial_proven = False
         self._retryable_rejections = []
 
-        reserved_caps = {}
+        def changed_scope(now, live_key):
+            # Compare to the original approval. Keep the key out of the guard's fields.
+            return (live_key != key or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
+                    or not cloud_policy.in_scope(now, route, project_id))
 
-        def guard(*, inference=True):
-            # A denial observed after the response is sticky for this unit:
-            # restoring the old source/scope cannot make its response current.
-            if self.final_disposition is not None:
-                raise CloudFallback("cloud_unit_changed")
-            try:
-                live = load_config()
-                if not isinstance(live, dict) or not live:
-                    raise CloudObservationIncomplete('cloud_config_unverified')
-                if live.get('provider_unavailable'):
-                    # A provider-file mismatch is not the owner's stop: hold, keep any response.
-                    raise CloudObservationIncomplete('cloud_provider_unverified')
-                if isinstance(live.get('cloud_llm'), dict) and live['cloud_llm'].get('mode') == 'off':
-                    refuse('pre_send', 'mode_off')
-                    self._denial_proven = True
-                    raise CloudFallback('cloud_unit_changed')
-                if pin is not None:
-                    now, live_key, chosen = pinned(live, inference=inference)
-                else:
-                    now = resolve_cloud_settings(live)
-                    chosen, errors = cloud_profile_contract.resolve_runtime_profile(
-                        live, route=route, purpose=purpose, root=HOME, ledger=ledger)
-                    # The unit never migrates providers: judge the key of the
-                    # provider its selection carries, not the provider auto
-                    # would choose now.
-                    live_key = cloud_policy.provider_key(self.selection.get('provider'), HOME)
-                loss = cloud_request_guard.terminal_loss_code(
-                    live, root=HOME, provider=self.selection.get('provider'), settings=now,
-                    key_present=bool(live_key))
-                # Terminal loss ends new sends (and their retries), but a paid
-                # result that already arrived is still judged by scope, not the clock.
-                if loss is not None and inference:
-                    refuse('pre_send', loss)
-                    raise CloudFallback('cloud_send_blocked')
-                if pin is None and (errors or chosen is None) and loss is None:
-                    raise CloudObservationIncomplete('cloud_profile_unverified')
-                if not live_key and loss is None:
-                    raise CloudObservationIncomplete('cloud_key_unverified')
-                # The run window gates each new POST (retries included); a result that
-                # already arrived is still judged only by scope, not by the clock.
-                # The unit keeps its provider: a changed profile of the same provider is
-                # adopted below; another provider's selection never is (that provider's key
-                # and contract are not this unit's). A pinned unit's live selection differs
-                # at most in its price table.
-                changed_scope = (live_key != key
-                                 or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
-                                 # A paid result is kept while its scope holds, even if the send window closes.
-                                 or not cloud_policy.in_scope(now, route, project_id))
-                denied = (changed_scope or writer_lock.updater_state() != updater
-                          or updater[0])
-                if denied:
-                    try:
-                        if not cloud_policy.in_scope(now, route, project_id):
-                            refuse('pre_send', self._blocked_code('scope', live))
-                    except Exception:
-                        pass   # naming the stop never changes the refusal
-                if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
-                        and chosen["provider"] == self.selection["provider"]):
-                    contract_keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
-                    same_contract = all(chosen.get(k) == self.selection.get(k) for k in contract_keys)
-                    if same_contract:
-                        self.selection = chosen
-                    elif inference:
-                        # self.client and the request body were built for self.selection; a changed
-                        # model/effort/max_tokens/profile must start a fresh unit instead of mutating in place.
-                        raise CloudObservationIncomplete("cloud_profile_changed")
-                if not denied and inference:
-                    try:
-                        waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= deadline
-                                   or cloud_send_admission.tightened(reserved_caps, cloud_send_admission.caps(now)) or cloud_policy.setting_block_reason(now)
-                                   or cloud_policy.block_reason(ledger, now, route, project_id, model=self.model, owner=self.owner))
-                    except Exception:
-                        raise CloudObservationIncomplete("cloud_admission_unverified") from None
-                    if waiting:
-                        raise CloudObservationIncomplete("cloud_admission_unavailable")
-                denied = denied or not current()
-            except CloudObservationIncomplete:
-                raise
-            except CloudFallback:
-                raise
-            except Exception:
-                raise CloudObservationIncomplete("cloud_guard_unverified") from None
-            if denied:
-                self._denial_proven = changed_scope
-                raise CloudFallback("cloud_unit_changed")
-            if inference and dispatch_current is not None:
-                try:
-                    allowed = dispatch_current() is True
-                except Exception:
-                    allowed = False
-                if not allowed:
-                    refuse('pre_send', 'checkpoint_unverified')
-                    raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
+        guard = _UnitGuard(self, changed_scope, current, dispatch_current, updater,
+                           fixed_selection=history_selection is not None)
+        self._current_settings = guard.current_settings
         self.guard = lambda: dispatch(guard)
+
         def commit_guard():
             dispatch(lambda: guard(inference=False), result=True)
             for child in self._children:
                 child.commit_guard()
         self.commit_guard = commit_guard
+
         def spawn_quality_repair():
             self._effect_started = True   # a started repair is work, even before its child sends
             if route != "reextract" or purpose != "backlog":
@@ -598,19 +618,20 @@ class CloudInferenceUnit:
             self._children.append(child)
             return child
         self.spawn_quality_repair = spawn_quality_repair
+
         def reserve(body, timeout):
             self._effect_started = True   # before anything can commit and then fail to return
             # every new attempt (retry, repair, next chunk) is judged against the
             # budget in force now, not the one the unit started under
             try:
-                current_cfg = {"cloud_llm": current_settings()}
+                current_cfg = {"cloud_llm": guard.current_settings()}
                 current_caps = cloud_send_admission.caps(current_cfg["cloud_llm"])
             except CloudFallback:
                 raise
             except Exception:
                 raise CloudObservationIncomplete("cloud_config_unverified") from None
-            reserved_caps.clear()
-            reserved_caps.update(current_caps)
+            guard.reserved_caps.clear()
+            guard.reserved_caps.update(current_caps)
             hook = {"on_reserved_tx": on_reserved_tx} if on_reserved_tx is not None else {}
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
