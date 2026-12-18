@@ -33,7 +33,7 @@
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
-`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors` の9つは宣言の枠で、core は名前空間の検査と画面への一覧（`describe`）だけを行う。見込み日・お知らせ・予定チェック・取込・候補・下書き・帳票を実際に動かす読取りはまだなく、各 issue が実装する（`event_kinds` と `unavailable_events` は職員の予定で使う）。
+これら9つの宣言（`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors`）のうち、`event_kinds` と `unavailable_events` は職員の予定（`homecare_schedule`）で、`system_actors` は `system_audit` の検証で使う。予定チェックは `homecare_checks.py` が共通規則に加えて各モジュールの `api.schedule_checks`（薬局は `pharmacy_checks.py`）を呼び出して実行する。お知らせは `homecare_notices.py` が共通規則を計算し（複数モジュール時は `visit_kinds` ごとに分離）、候補作成は `homecare_post_suggestions.py`、取込は `homecare_mcs_import.py` と `pharmacy_cooperation_import.py` が担う。`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs` の辞書宣言自体は、現時点では名前空間の検査と画面への一覧（`describe`）に用いる。
 
 ## 人でない実行者
 
@@ -41,7 +41,7 @@
 - 監査の行は職員か仕組みのどちらか一方だけを持つ。`homecare_store.audit` は整数の職員IDだけを受け、`system_audit` は職員IDを空にする。
 - 仕組みの監査は `homecare_store.system_audit` を通す。`audit_events.actor_staff_id` は空、`system_code` に宣言済みの符号、`source_json` に元になった取込や候補の識別子を残す。
 - 仕組みの入口は画面の `homecare_api.write` から直接呼べない場所に置く。要求の値で仕組みを名乗らせない（`{"actor": "core.import"}` は職員IDでないので拒まれる）。
-- 現時点で `system_audit` を呼ぶ本番の処理はなく、取込や候補作成の入口もまだない。これは後続の機能が使う土台である。
+- 本番処理では、`homecare_mcs_import.py`・`homecare_records.py` が `core.import` として MCS 患者・部屋の自動取込と保留を、`pharmacy_cooperation_import.py` が `pharmacy.cooperation_import` として在宅協力薬局の定型投稿取込を `system_audit` に記録している。候補作成は `homecare_post_suggestions.py` が担い、採用や確定は人の操作として扱う。
 - 候補の確定・却下、患者とMCSの部屋を結ぶ操作、職員・権限・設定の変更、訪問の実績は、人の操作として扱う。
 
 ## 台帳書込みとトランザクション
