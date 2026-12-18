@@ -719,6 +719,11 @@ def test_presend_expiry_after_sent_retry_is_not_free_defer(monkeypatch, phase):
         provider.complete("synthetic", deadline=10.0, reserve_fn=reserve,
                           after_result=lambda r, meta, **_answer: results.append((r, meta)))
     assert not isinstance(caught.value, cloud_client.CloudNotSent)
+    assert (caught.value.kind, caught.value.status) == (
+        ("rate_limited", 429) if phase == "reservation" else ("budget_exceeded", 0))
+    assert len(calls) == (1 if phase == "reservation" else 2)
+    assert [reservation for reservation, _ in results] == [1, 2]
+    assert [meta["error_kind"] for _, meta in results] == ["rate_limited", "budget_exceeded"]
     assert [meta["http_class"] for _, meta in results] == ["http_429", "not_sent"]
 
 
