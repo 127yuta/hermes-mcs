@@ -5,7 +5,11 @@
   "upgrade": "追加操作や保存済みの投稿・添付の再解析は不要です。",
   "meaning_contract": "unchanged",
   "details": [
-    "抽出対象の選択で、承認済みの再抽出を足したときの新着件数の数え方と、分担の条件を共通化しました。"
+    "抽出対象の選択で、承認済みの再抽出を足したときの新着件数の数え方と、分担の条件を共通化しました。",
+    "失敗した抽出の再試行回数・混雑による免除回数・定期的な再開回数を読む照会と、再開対象を選ぶ照会と件数の条件を共通化しました。"
   ],
-  "refs": ["mcs/extract/llm/extract_llm_selection.py"]
+  "refs": [
+    "mcs/extract/llm/extract_llm_selection.py",
+    "mcs/extract/llm/extract_llm_errors.py"
+  ]
 }

@@ -177,6 +177,32 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
     return False
 
 
+def _exhausted_error_rows() -> str:
+    """FROM/WHERE of revive_failed: exhausted current-version error rows past the cooldown.
+
+    The caller appends its comparison against the per-input revival cap."""
+    return ("FROM artifacts WHERE kind=? "
+            "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
+            "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id)) "
+            "AND typeof(content)='text' AND length(content)<=262144 "
+            "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
+            "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND json_valid(meta) AND json_extract(meta,'$.error')=1 "
+            "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
+            "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
+            "AND COALESCE(json_extract(meta,'$.attempts'),0)>=5 "
+            "AND created_at<=? AND " + _AUTO_RETRY_SQL)
+
+
+def _current_error_rows(safe: str) -> str:
+    """FROM/WHERE of the current-version error rows of one message body."""
+    return ("FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
+            "WHERE a.kind=? AND a.message_id=? "
+            + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
+            + f" AND json_extract({safe},'$.error')=1 "
+            f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
+            f"AND json_extract({safe},'$.hash')=?")
+
+
 def revive_failed(ledger, now: float | None = None) -> dict:
     """Re-open exhausted current-version error rows for one more try."""
     now = time.time() if now is None else now
@@ -186,30 +212,12 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     # capped rows are excluded BEFORE the LIMIT — selecting them first
     # let a capped prefix starve every eligible row behind it
     rows = ledger.db.execute(
-        "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model FROM artifacts WHERE kind=? "
-        "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-        "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id)) "
-        "AND typeof(content)='text' AND length(content)<=262144 "
-        "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
-        "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND json_valid(meta) AND json_extract(meta,'$.error')=1 "
-        "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
-        "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
-        "AND COALESCE(json_extract(meta,'$.attempts'),0)>=5 "
-        "AND created_at<=? AND " + _AUTO_RETRY_SQL + "<? "
-        "ORDER BY created_at LIMIT ?",
+        "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model "
+        + _exhausted_error_rows() + "<? ORDER BY created_at LIMIT ?",
         (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
          REVIVE_PER_INPUT, REVIVE_MAX * 4)).fetchall()
     out["skipped_cap"] = ledger.db.execute(
-        "SELECT COUNT(*) FROM artifacts WHERE kind=? "
-        "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-        "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id)) "
-        "AND typeof(content)='text' AND length(content)<=262144 "
-        "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
-        "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND json_valid(meta) AND json_extract(meta,'$.error')=1 "
-        "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
-        "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
-        "AND COALESCE(json_extract(meta,'$.attempts'),0)>=5 "
-        "AND created_at<=? AND " + _AUTO_RETRY_SQL + ">=?",
+        "SELECT COUNT(*) " + _exhausted_error_rows() + ">=?",
         (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
          REVIVE_PER_INPUT)).fetchone()[0]
     for row in rows:
@@ -259,13 +267,7 @@ def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
     mirroring _error_attempts."""
     safe = json_or_null("a.meta")
     return ledger.db.execute(
-        exemption_count_select(
-            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id ", safe)
-        + "WHERE a.kind=? AND a.message_id=? "
-        + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
-        + f" AND json_extract({safe},'$.error')=1 "
-        f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
-        f"AND json_extract({safe},'$.hash')=?",
+        exemption_count_select(_current_error_rows(safe), safe),
         (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0] or 0
 
 
@@ -360,12 +362,7 @@ def _error_auto_retry(ledger, mid: int, content_hash) -> int:
     return ledger.db.execute(
         f"SELECT COALESCE(MAX(CASE WHEN json_type({safe},'$.auto_retry')='integer' "
         f"THEN json_extract({safe},'$.auto_retry') ELSE 0 END),0) "
-        "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-        "WHERE a.kind=? AND a.message_id=? "
-        + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
-        + f" AND json_extract({safe},'$.error')=1 "
-        f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
-        f"AND json_extract({safe},'$.hash')=?",
+        + _current_error_rows(safe),
         (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0] or 0
 
 
@@ -379,12 +376,7 @@ def _error_attempts(ledger, mid: int, content_hash) -> int:
     return ledger.db.execute(
         f"SELECT COALESCE(MAX(CASE WHEN json_type({safe},'$.attempts')='integer' "
         f"AND json_extract({safe},'$.attempts')>=0 THEN json_extract({safe},'$.attempts') ELSE 0 END),0) "
-        "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-        "WHERE a.kind=? AND a.message_id=? "
-        + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
-        + f" AND json_extract({safe},'$.error')=1 "
-        f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
-        f"AND json_extract({safe},'$.hash')=?",
+        + _current_error_rows(safe),
         (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0]
 
 
