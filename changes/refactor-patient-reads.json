@@ -7,13 +7,15 @@
   "details": [
     "患者の経過まとめの内容指紋（content_fingerprint）を、保存・更新・最新判定の3か所で同じ関数から計算します。計算方法と保存する値は変わりません。",
     "ケアの出来事と測定値の読取りで別々に書いていた、承認済み（canonical）の解析結果の検証（方針・原文との結び付き・スレッドの指紋・再投影・原文の版・引用の位置）を一つの関数 measurement_sources.canonical_source_chain にまとめました。検証の順序と、失敗時に結果を使わない扱いは変わりません。",
-    "ケアの出来事の読取りで、確認する投稿（1人あたり最大200件）ごとに行っていた承認済み解析結果の有無の照会を、同じ読取りの中の1回の照会にまとめました。数える件数と表示は変わりません。"
+    "ケアの出来事の読取りで、確認する投稿（1人あたり最大200件）ごとに行っていた承認済み解析結果の有無の照会を、同じ読取りの中の1回の照会にまとめました。数える件数と表示は変わりません。",
+    "通知カードを描くときの測定値の推移の保存確認で、スレッドの投稿ごとに2回ずつ行っていた照会（原文と解析結果の識別、保存済みの推移）を、それぞれ1回の照会にまとめました。保存する推移と再保存の条件は変わりません。"
   ],
   "refs": [
     "mcs/patients/rollup.py",
     "mcs/patients/rollup_coverage.py",
     "mcs/patients/rollup_scan.py",
     "mcs/patients/measurement_sources.py",
-    "mcs/patients/care_event_sources.py"
+    "mcs/patients/care_event_sources.py",
+    "mcs/patients/measurement_trend.py"
   ]
 }
