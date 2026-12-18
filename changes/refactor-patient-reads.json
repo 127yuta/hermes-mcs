@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "患者の経過まとめと患者情報の読取りの重複処理を整理",
+  "summary": "患者の経過まとめ・測定値・患者概況の読取りで重複していた処理を共通の関数にまとめました。表示・通知・保存する内容、解析の結果と再解析の条件は変わりません。",
+  "upgrade": "追加操作は不要です。意味の解釈を変えないため、候補の再承認は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "患者の経過まとめの内容指紋（content_fingerprint）を、保存・更新・最新判定の3か所で同じ関数から計算します。計算方法と保存する値は変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/rollup.py", "mcs/patients/rollup_coverage.py", "mcs/patients/rollup_scan.py"
+  ]
+}

@@ -1,5 +1,4 @@
 """作り直しが必要な患者ロールアップを走査し、公平な順で選ぶ。"""
-import hashlib
 import json
 import math
 import sqlite3
@@ -10,7 +9,7 @@ import rollup_builder
 import rollup_source_pages
 from drug_map import KIND as REF_KIND, generation_signature
 from mcs_util import loads_dict, strict_json
-from rollup_coverage import _content_identity, config_generation
+from rollup_coverage import config_generation, content_fingerprint
 from rollup_source_signature import _REF_SIG_SQL, _message_source_signature
 from semantic_projection import PROJECTION_VERSION
 
@@ -284,7 +283,7 @@ def _config_current(db, project_id, cfg):
                 and type(stamp) in (int, float) and math.isfinite(stamp)
                 and type(generated) in (int, float) and 0 <= generated <= stamp
                 and meta.get('next_med_period_check') == content.get('_next_med_period_check')
-                and meta.get('content_fingerprint') == hashlib.sha256(_content_identity(content).encode()).hexdigest())
+                and meta.get('content_fingerprint') == content_fingerprint(content))
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return False
 
