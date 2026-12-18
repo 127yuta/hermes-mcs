@@ -215,25 +215,16 @@ class LedgerCaptureMixin:
                                 AND excluded.url <> attachments.url
                            THEN NULL ELSE attachments.error END
             """, (m.message_id, a.file_id, a.name, a.url, now, has_payload))
-        # reconcile the set only when the response enumerated `files`
-        # (complete list, possibly empty) or the post is deleted —
-        # a response that simply omitted the key must not withdraw rows
-        if not getattr(m, "files_present", False) \
-                and not deleted:
-            attachment_ocr.record_dependencies_tx(self.db, dependencies)
-            return
-        keep = [a.file_id for a in m.attachments if not deleted]
-        if keep:
-            self.db.execute(f"""
-              UPDATE attachments SET state='withdrawn'
-              WHERE message_id=? AND state NOT IN ('withdrawn')
-                AND file_id NOT IN ({','.join('?' * len(keep))})
-            """, (m.message_id, *keep))
-        else:
+        # An omitted list cannot withdraw files. A deletion overrides even a
+        # partial list. Bind one array so a large post fits SQLite's variable
+        # limit, retaining the TEXT comparison used by the file_id column.
+        if deleted or getattr(m, "files_present", False):
+            keep = [] if deleted else [a.file_id for a in m.attachments]
             self.db.execute("""
               UPDATE attachments SET state='withdrawn'
               WHERE message_id=? AND state != 'withdrawn'
-            """, (m.message_id,))
+                AND file_id NOT IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+            """, (m.message_id, json.dumps(keep)))
         attachment_ocr.record_dependencies_tx(self.db, dependencies)
 
     def _save_tree(self, m, new_ids: list, now: float,

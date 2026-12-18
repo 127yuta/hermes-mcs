@@ -258,6 +258,25 @@ def test_attachment_set_reconciles_on_complete_listing(tmp_path):
     db.close()
 
 
+def test_attachment_listing_larger_than_sqlite_variable_limit(tmp_path):
+    with closing(_ledger(tmp_path)) as store:
+        store.db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+        message = _message()
+        message.files_present = True
+        ids = [str(i) for i in range(100)] + ["012", "添付", 'a"b', ""]
+        message.attachments = [_att(key) for key in ids]
+        store.save_messages([message])
+        message.attachments = message.attachments[15:]
+        store.save_messages([message])
+        states = dict(store.db.execute("SELECT file_id,state FROM attachments WHERE message_id=1"))
+        assert states == {key: "withdrawn" if i < 15 else "pending" for i, key in enumerate(ids)}
+
+        message.attachments = []
+        store.save_messages([message])
+        assert store.db.execute("SELECT count(*) FROM attachments WHERE message_id=1 "
+                                "AND state='withdrawn'").fetchone()[0] == len(ids)
+
+
 def test_attachment_absent_files_key_never_withdraws(tmp_path):
     """A response that omitted `files` must not retract stored rows —
     absence of the key is not an empty set."""
