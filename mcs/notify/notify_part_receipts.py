@@ -1,12 +1,13 @@
 """通知パート単位の配送受領を検証し、決着させる。"""
 from __future__ import annotations
 
+import json
 import time
 import notify_cards as cards
 import notify_parts
 from notify_scope import card_row, render_row
 from notify_transport_settle import (
-    _sealed_echo, _settle_discord_group_members, _settle_file_group_members,
+    _matched_file_ids, _sealed_echo, _settle_discord_group_members, _settle_file_group_members,
     _settle_group_dependents, files_echo_error, receipt_successor, settle_thread_binding,
     transport_transaction,
 )
@@ -41,11 +42,14 @@ def _discord_group_part_error(db, render, part, req) -> str | None:
             return "file_group_anchor_required"
         else:
             return None
-        surface = db.execute(
+        # Read the surface and its bounded member set together. Validation
+        # still follows the sealed order, including missing member rows.
+        ids = [anchor["surface"], *anchor["members"]]
+        rows = {row["part_id"]: row for row in db.execute(
             "SELECT * FROM notification_render_parts WHERE delivery_id=? "
-            "AND part_id=?",
-            (render["delivery_id"], anchor["surface"])
-        ).fetchone()
+            "AND part_id IN (SELECT value FROM json_each(?))",
+            (render["delivery_id"], json.dumps(ids)))}
+        surface = rows.get(anchor["surface"])
         if surface is None or surface["state"] != "delivered" \
                 or not isinstance(surface["remote_id"], str) \
                 or not surface["remote_id"]:
@@ -55,11 +59,7 @@ def _discord_group_part_error(db, render, part, req) -> str | None:
             return "file_group_identity_unverified"
         for mid in anchor["members"]:
             member = by_id.get(mid)
-            row = db.execute(
-                "SELECT * FROM notification_render_parts "
-                "WHERE delivery_id=? AND part_id=?",
-                (render["delivery_id"], mid)).fetchone() \
-                if member is not None else None
+            row = rows.get(mid)
             if member is None or row is None \
                     or member.get("kind") != "attachment_part" \
                     or row["kind"] != "attachment_part" \
@@ -77,11 +77,7 @@ def _discord_group_part_error(db, render, part, req) -> str | None:
             if files_echo_error({"files": evidence}):
                 return "file_group_identity_unverified"
             members = [by_id[mid] for mid in anchor["members"]]
-            from adapters.common.spec import discord_file_name
-            if len(evidence) != len(members) or any(
-                    f["part_id"] != member["part_id"] or f["bytes"] != member["bytes"]
-                    or f["wire_name"] != discord_file_name(member)
-                    for f, member in zip(evidence, members)):
+            if _matched_file_ids(members, evidence) is None:
                 return "file_group_identity_unverified"
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "file_group_identity_unverified"

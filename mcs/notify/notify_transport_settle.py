@@ -96,6 +96,48 @@ def _not_sent_state(db, card, render, error_code):
     return cur, False
 
 
+def _file_group(render, key, value):
+    """Resolve the ordered members of a sealed group by surface or anchor id."""
+    try:
+        manifest = json.loads(render["spec_json"])["parts"]["manifest"]
+    except (KeyError, TypeError, ValueError):
+        return None, []
+    group = next((p for p in manifest
+                  if p.get("kind") == "file_group" and p.get(key) == value), None)
+    # Cancelled sends cannot settle a surface. An explicit resolution
+    # addresses the anchor by part_id and has its own authorization checks.
+    if group is None or (key == "surface" and render["state"] == "cancelled"):
+        return None, []
+    by_id = {p["part_id"]: p for p in manifest}
+    return group, [by_id[mid] for mid in group.get("members") or () if mid in by_id]
+
+
+def _matched_file_ids(members, files):
+    """Map sealed part ids to unique remote ids only for an exact ordered echo."""
+    from adapters.common.spec import discord_file_name
+    if not isinstance(files, list) or len(files) != len(members):
+        return None
+    matched, seen = {}, set()
+    for member, evidence in zip(members, files):
+        if not isinstance(evidence, dict):
+            return None
+        fid = evidence.get("remote_file_id")
+        if (evidence.get("part_id") != member["part_id"]
+                or evidence.get("bytes") != member.get("bytes")
+                or evidence.get("wire_name") != discord_file_name(member)
+                or not isinstance(fid, str) or not fid or fid in seen):
+            return None
+        matched[member["part_id"]] = fid
+        seen.add(fid)
+    return matched
+
+
+# Only a pending part, this attempt's unresolved part, or an unclaimed
+# revocation hold may take a surface outcome.
+_SURFACE_PART_SQL = ("(state='pending' OR (state IN ('held','unknown') AND attempt_id=?) "
+                     "OR (state='held' AND error_code='card_revoked' AND attempt_id IS NULL))")
+
+
 def _settle_file_group_members(db, render, surface, remote_id,
                                attempt_id, files, now) -> bool:
     """Discord file_group fan-out inside the caller's transaction: the
@@ -105,45 +147,18 @@ def _settle_file_group_members(db, render, surface, remote_id,
     re-verified against the sealed manifest: exact member set, order,
     bytes, wire-name binding and unique file ids; malformed evidence
     settles the group unknown, never delivered."""
-    try:
-        manifest = json.loads(render["spec_json"])["parts"]["manifest"]
-    except (KeyError, TypeError, ValueError):
-        manifest = []
-    group = next((p for p in manifest
-                  if p.get("kind") == "file_group"
-                  and p.get("surface") == surface), None)
+    group, members = _file_group(render, "surface", surface)
     if group is None:
         return False
-    if render["state"] == "cancelled":
-        return False
-    by_id = {p["part_id"]: p for p in manifest}
-    members = [by_id[m] for m in group.get("members") or () if m in by_id]
-    ok = isinstance(files, list) and len(files) == len(members)
-    from adapters.common.spec import discord_file_name
-    seen_files = set()
-    if ok:
-        for m, f in zip(members, files):
-            fid = f.get("remote_file_id") if isinstance(f, dict) else None
-            if (not isinstance(f, dict)
-                    or f.get("part_id") != m["part_id"]
-                    or f.get("bytes") != m.get("bytes")
-                    or f.get("wire_name") != discord_file_name(m)
-                    or not isinstance(fid, str) or not fid
-                    or fid in seen_files):
-                ok = False
-                break
-            seen_files.add(fid)
+    file_ids = _matched_file_ids(members, files)
     pids = [m["part_id"] for m in members] + [group["part_id"]]
-    if ok:
+    if file_ids is not None:
         for pid in pids:
-            file_id = next((f["remote_file_id"] for f in files if f["part_id"] == pid), None)
             db.execute(
                 "UPDATE notification_render_parts SET state='delivered',error_code=NULL,"
                 "remote_id=?,remote_file_id=?,attempt_id=?,updated_at=? "
-                "WHERE delivery_id=? AND part_id=? AND "
-                "(state='pending' OR (state IN ('held','unknown') AND attempt_id=?) "
-                "OR (state='held' AND error_code='card_revoked' AND attempt_id IS NULL))",
-                (remote_id, file_id, attempt_id, now, render["delivery_id"], pid, attempt_id))
+                "WHERE delivery_id=? AND part_id=? AND " + _SURFACE_PART_SQL,
+                (remote_id, file_ids.get(pid), attempt_id, now, render["delivery_id"], pid, attempt_id))
         return all(db.execute(
             "SELECT state='delivered' AND remote_id=? AND attempt_id=? "
             "FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
@@ -164,27 +179,15 @@ def _settle_group_dependents(db, render, surface, result, attempt_id,
     inside this transaction — ``unknown`` stays human-resolvable (the
     settling attempt id is recorded), ``not_sent`` is honest — instead
     of pending forever with no wire attempt of their own."""
-    try:
-        manifest = json.loads(render["spec_json"])["parts"]["manifest"]
-    except (KeyError, TypeError, ValueError):
-        return
-    group = next((p for p in manifest
-                  if p.get("kind") == "file_group"
-                  and p.get("surface") == surface), None)
+    group, members = _file_group(render, "surface", surface)
     if group is None:
         return
-    if render["state"] == "cancelled":
-        return
-    by_id = {p["part_id"]: p for p in manifest}
-    pids = [m for m in group.get("members") or () if m in by_id]
-    pids.append(group["part_id"])
+    pids = [m["part_id"] for m in members] + [group["part_id"]]
     for pid in pids:
         db.execute(
             "UPDATE notification_render_parts SET state=?,remote_id=NULL,remote_file_id=NULL,"
             "error_code=?,attempt_id=?,updated_at=? "
-            "WHERE delivery_id=? AND part_id=? AND (state='pending' "
-            "OR (state IN ('unknown','held') AND attempt_id=?) "
-            "OR (state='held' AND error_code='card_revoked' AND attempt_id IS NULL))",
+            "WHERE delivery_id=? AND part_id=? AND " + _SURFACE_PART_SQL,
             (result, error_code, attempt_id, now,
              render["delivery_id"], pid, attempt_id))
 
@@ -193,21 +196,10 @@ def _settle_discord_group_members(db, render, group_part_id, result,
                                   remote_id, attempt_id, error_code, now):
     """Fan a resolved discord group anchor out to its members inside the
     caller's transaction. ``delivered`` requires the surface-verified
-    remote id checked by ``_discord_group_anchor_error``; ``not_sent``
+    remote id checked by ``_discord_group_part_error``; ``not_sent``
     marks members honestly unsent so the next render can re-plan."""
-    try:
-        manifest = json.loads(render["spec_json"])["parts"]["manifest"]
-    except (KeyError, TypeError, ValueError):
-        return
-    group = next((p for p in manifest
-                  if p.get("kind") == "file_group"
-                  and p.get("part_id") == group_part_id), None)
-    if group is None:
-        return
-    by_id = {p["part_id"]: p for p in manifest}
-    for mid in group.get("members") or ():
-        if mid not in by_id:
-            continue
+    _, members = _file_group(render, "part_id", group_part_id)
+    for member in members:
         db.execute(
             "UPDATE notification_render_parts SET state=?,remote_id=?,"
             "error_code=?,attempt_id=?,updated_at=? "
@@ -215,7 +207,7 @@ def _settle_discord_group_members(db, render, group_part_id, result,
             "AND state IN ('pending','unknown','held')",
             (result, remote_id if result == "delivered" else None,
              error_code, attempt_id, now,
-             render["delivery_id"], mid))
+             render["delivery_id"], member["part_id"]))
 
 
 def settle_attempt_tx(db, attempt, render, result, now,
