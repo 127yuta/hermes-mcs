@@ -100,7 +100,7 @@ def _codec(db):
 
 
 class SeedReader:
-    """Reuse schema checks only within one seed transaction. Never cache job or hold data."""
+    """Reuse schema checks only within one transaction. Never cache job or hold data."""
 
     def __init__(self, db):
         self.db = db

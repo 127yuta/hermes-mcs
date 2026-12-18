@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者概況の作成前に行う取り込み状況の確認を整理",
+  "summary": "患者概況の作成や進捗の表示で、同じ読み取り中に繰り返していたデータベースの索引確認をまとめました。取り込みを保留した投稿や、保存に失敗した投稿を除外する条件は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "本文と添付から読み取った情報について、対象の投稿ごとに保留と保存失敗の記録を確認します。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_readiness.py", "mcs/patients/patient_context_progress.py"]
+}
