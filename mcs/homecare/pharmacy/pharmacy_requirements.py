@@ -158,6 +158,9 @@ def check(db, registry, patient_id, month, *, office=None):
         items.append({"code": "building_unconfirmed", "level": "note",
                       "label": f"同一建物の可能性がある患者が{len(unconfirmed)}人います。確かめは人が行います",
                       "candidates": unconfirmed})
+    if office is None:
+        import homecare_settings as settings
+        office = settings.office_coordinates(db, registry)
     distance = distance_km(db, patient_id, office)
     if distance is None:
         distance_status = "unknown"
@@ -174,6 +177,7 @@ def check(db, registry, patient_id, month, *, office=None):
             "per_kind": counts["per_kind"], "monthly_kinds": list(decl.visit_counting["pharmacy.monthly"]),
             "staff_week": staff_week, "has_count_exception": has_exception,
             "filing": filing, "building_candidates": candidates,
+            "office_coordinates_configured": office is not None,
             "distance_km": distance, "distance_status": distance_status, "items": items,
             "note": "確認の補助です。算定の可否・点数の計算はしません"}
 

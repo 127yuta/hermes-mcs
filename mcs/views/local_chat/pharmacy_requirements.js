@@ -52,9 +52,12 @@ function requirementFacts(req) {
   if (rest.length) totals.append(el("p", "月の集計対象外", "hc-quiet"),
     kv(rest.map(([kind, count]) => [kindLabel(kind), `${count}回`])));
   const filing = req.filing;
+  const distanceText = req.distance_km != null ? `${req.distance_km} km` :
+    req.office_coordinates_configured === false ? "未設定（事業所設定で座標を登録すると表示）" :
+    acquisitionLabel("not_fetched");
   summary.append(totals, kv([[`${req.month}-01 時点の例外`, req.has_count_exception ? "あり" : "登録なし"],
     ["届出の記録", filing.filed ? ["届出済み", filing.filed_on, filing.destination].filter(Boolean).join(" ・ ") : "届出済みの記録なし。状況を要確認"],
-    ["薬局からの直線距離", req.distance_km == null ? acquisitionLabel("not_fetched") : `${req.distance_km} km`]]));
+    ["薬局からの直線距離", distanceText]]));
   if (filing.needs_review) summary.append(el("p", "届出の見直し日は未登録です。", "hc-quiet"));
   return summary;
 }

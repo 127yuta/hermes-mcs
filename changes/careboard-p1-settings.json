@@ -1,0 +1,27 @@
+{
+  "category": "added",
+  "title": "事業所の設定タブと設定変更履歴・運用構成サマリを追加し、事業所座標と報告書固定文言を実機能へ接続",
+  "summary": "事業所画面に「設定」タブを追加し、管理者が共通・薬局設定の確認と理由付き一括保存、変更履歴確認、非秘密JSON書き出しを行えるようにしました。事業所座標を16km距離確認と急な訪問の距離順並べ替えへ、報告書固定文言を報告書出力へ接続し、「システムの状態」に運用構成サマリと確認コマンド案内を追加しました。未接続設定は画面上で明示し、事業所全体設定を管理者限定に統一しました。",
+  "upgrade": "常駐ケアボードを利用中の場合は、更新後にケアボードサービスを再起動して画面アセットを反映してください。新設の事業所プロフィール項目（core.office.name・lat・lon・open_hour・close_hour、pharmacy.cooperation.default_backup_pharmacy_name）は既定値（名称・協力薬局名は空欄、座標は未設定、営業時間は9時〜18時）で動作するため、移行作業は不要です。",
+  "details": [
+    "homecare_settings.py のスキーマに min/max/max_length/format/nullable/multiline/implemented を追加し、日付のYYYY-MM-DD検証・文字列最大長・制御文字禁止・有限数値検証を実装。",
+    "core.schedule.generation_horizon_days の不要な reload フラグを外し、届出・報告書フッター・先読み日数・配達確認・既定期限日数・事業所プロフィール項目を admin_only に統一。",
+    "pharmacy.report.footer_note を報告書HTML出力へ接続し、core.office.lat / lon を算定要件確認の16km距離チェックと急な訪問の予定案作成（origin_lat / origin_lon）へ接続。",
+    "事業所画面に settings.js（設定タブ・変更履歴・JSONエクスポート）と api/hc/settings-history を追加。",
+    "api/ops/system.status と office_status.js に非秘密の運用構成サマリ（収集間隔・通知種別・緊急再通知・まとめ配信・クラウドLLM費用上限・有効モジュール・validate_config 警告件数）とCLI案内を追加。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/settings.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/local_chat/pharmacy_requirements.js",
+    "mcs/views/local_chat/urgent.js"
+  ]
+}

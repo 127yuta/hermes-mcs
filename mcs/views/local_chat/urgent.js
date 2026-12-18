@@ -100,7 +100,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const result = el("section", null, "urgent-result", {tabIndex: -1, "aria-label": "訪問の予定案"});
   const progress = el("p", null, "urgent-status", {role: "status"});
   const sequence = [];
-  let patients = null, busy = false, turn = 0;
+  let patients = null, busy = false, turn = 0, officeOrigin = null;
   const reset = () => {
     turn++; plan.disabled = false;
     if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
@@ -122,8 +122,15 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     busy = true;
     loading.textContent = "患者情報を読み込んでいます…";
     try {
-      const rows = await readPatientRows();
+      const [rows, settingsData] = await Promise.all([
+        readPatientRows(),
+        api("hc/settings", {module: "core"}).catch(() => null),
+      ]);
       if (!current()) return;
+      const lat = settingsData?.settings?.["core.office.lat"]?.value;
+      const lon = settingsData?.settings?.["core.office.lon"]?.value;
+      officeOrigin = typeof lat === "number" && Number.isFinite(lat) && typeof lon === "number" && Number.isFinite(lon) ?
+        {lat, lon} : null;
       patients = rows;
       loading.textContent = patients.length ? "" : "選択した範囲に患者がいません。";
       filter();
@@ -179,6 +186,10 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     const scope = hc.scope, actor = hc.actor;
     const values = {day: day.value, depart_time: time.value, kind: kind.value, staff: staff.value,
       patients: sequence.map(row => row.patient_id).join(",")};
+    if (officeOrigin) {
+      values.origin_lat = String(officeOrigin.lat);
+      values.origin_lon = String(officeOrigin.lon);
+    }
     const valid = () => serial === turn && current() && hc.scope === scope && hc.actor === actor;
     plan.disabled = true;
     progress.textContent = "予定案を作成しています…";
