@@ -148,6 +148,32 @@ def has_unstored_root(db, project_id, root):
     return unstored_root_check(db)(project_id, root)
 
 
+def _scope_unknown(db, project_id, name):
+    """A project failure with no surviving root markers blocks every root."""
+    if not _project_epoch(db, project_id, name):
+        return False
+    return db.execute(
+        f'SELECT 1 FROM main.fetch_jobs INDEXED BY "{name}" '
+        'WHERE kind=? AND project_id=? LIMIT 1',
+        (UNSTORED_ROOT_KIND, project_id)).fetchone() is None
+
+
+def has_unstored_roots(db, project_id, roots):
+    """Check a bounded notification's exact roots in the marker transaction."""
+    roots = tuple(roots)
+    if not roots:
+        return False
+    if any(type(root) is not int or not -(2**63) <= root < 2**63 for root in roots):
+        raise sqlite3.DatabaseError('semantic_intake_unstored_unverified')
+    name = unstored_unique_index(db)
+    found = db.execute(
+        f'SELECT 1 FROM main.fetch_jobs INDEXED BY "{name}" '
+        'WHERE kind=? AND project_id=? AND message_id IN '
+        '(SELECT value FROM json_each(?)) LIMIT 1',
+        (UNSTORED_ROOT_KIND, project_id, json.dumps([0, *roots]))).fetchone()
+    return found is not None or _scope_unknown(db, project_id, name)
+
+
 def unstored_root_check(db):
     """Verify the index once for a batch, but consult live markers on each call."""
     name = unstored_unique_index(db)
@@ -157,10 +183,7 @@ def unstored_root_check(db):
         if db.execute(query + 'WHERE kind=? AND project_id=? AND message_id IN (0,?) LIMIT 1',
                       (UNSTORED_ROOT_KIND, project_id, root)).fetchone():
             return True
-        if not _project_epoch(db, project_id, name):
-            return False
-        return db.execute(query + 'WHERE kind=? AND project_id=? LIMIT 1',
-                          (UNSTORED_ROOT_KIND, project_id)).fetchone() is None
+        return _scope_unknown(db, project_id, name)
 
     return check
 

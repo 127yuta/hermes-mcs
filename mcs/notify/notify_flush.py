@@ -428,6 +428,52 @@ def _base_render_gate_ok(ledger, ev, render_state, in_progress,
     return True
 
 
+def _intake_epoch(db, project_id):
+    import semantic_intake_hold
+    import semantic_intake_unstored
+
+    return (semantic_intake_hold.hold_epoch(db, project_id),
+            semantic_intake_unstored.unstored_project_epoch(db, project_id))
+
+
+def _render_roots(db, project_id, render_state):
+    """Use the whole project's epoch when the bounded render cannot prove all its roots."""
+    if len(render_state) > 64:
+        return None
+    mids = sorted({entry[0] for entry in render_state})
+    rows = db.execute(
+        'SELECT COALESCE(NULLIF(parent_id,0),message_id) root '
+        'FROM messages WHERE project_id=? AND message_id IN '
+        '(SELECT value FROM json_each(?))',
+        (project_id, json.dumps(mids))).fetchall()
+    if len(rows) != len(mids):
+        return None
+    return sorted({str(row['root']) for row in rows})
+
+
+def _check_render_intake(db, project_id, epoch, roots):
+    """Revalidate a rendered summary inside the transaction that marks each send."""
+    import semantic_intake_hold
+    import semantic_intake_unstored
+
+    try:
+        if roots is None:
+            changed = _intake_epoch(db, project_id) != epoch
+        else:
+            semantic_intake_hold.validate_indexes(db)
+            changed = db.execute(
+                "SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
+                "WHERE kind='semantic_intake_hold_v1' AND project_id=? AND model IN "
+                "(SELECT value FROM json_each(?)) LIMIT 1",
+                (project_id, json.dumps(roots))).fetchone() is not None
+            if not changed:
+                changed = semantic_intake_unstored.has_unstored_roots(db, project_id, map(int, roots))
+    except sqlite3.Error:
+        changed = True
+    if changed:
+        raise _IntakeSnapshotChanged()
+
+
 def _send_text(ledger, ev, cfg, argv, target, res, deadline) -> None:
     owned = dict(ev)
     try:
@@ -460,6 +506,7 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
                 res["skipped"] = res.get("skipped", 0) + 1
             return
     import notify_urgent
+    render_hold_epoch = render_roots = None
     if ev["kind"] == "new_messages":
         if ledger.db.in_transaction:
             raise ValueError('new_messages_render_transaction_active')
@@ -475,32 +522,14 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             finally:
                 _RENDER_CONFIG.reset(config_token)
             render_state = semantic_send_gate.semantic_render_state(ledger.db, ev, render_cfg)
-            render_roots = None
             if render_state:
-                import semantic_intake_hold
-                import semantic_intake_unstored
-                render_hold_epoch = (semantic_intake_hold.hold_epoch(ledger.db, ev['project_id']),
-                                     semantic_intake_unstored.unstored_project_epoch(ledger.db, ev['project_id']))
-                # Keep marker-time work bounded. For larger notices use the
-                # conservative per-project epoch instead of a root scan.
-                if len(render_state) <= 64:
-                    mids = sorted({entry[0] for entry in render_state})
-                    roots = ledger.db.execute(
-                        'SELECT message_id,COALESCE(NULLIF(parent_id,0),message_id) root '
-                        'FROM messages WHERE project_id=? AND message_id IN '
-                        '(SELECT value FROM json_each(?))',
-                        (ev['project_id'], json.dumps(mids))).fetchall()
-                    if len(roots) == len(mids):
-                        render_roots = sorted({str(row['root']) for row in roots})
-            else:
-                render_hold_epoch = None
+                render_hold_epoch = _intake_epoch(ledger.db, ev['project_id'])
+                render_roots = _render_roots(ledger.db, ev['project_id'], render_state)
             if urgency:
                 notify_urgent.capture_initial(ledger, cfg, ev, now=time.time())
     else:
         content, files = _format_event(ledger, ev)
         render_state = ()
-        render_hold_epoch = None
-        render_roots = None
     attachment_pins = None
     if notify_sender.hermes_free(cfg, target):
         attachment_pins = {}
@@ -596,26 +625,7 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
                 semantic_send_gate.marker_source_gate(ledger.db, ev['project_id'], payload,
                                                        in_progress=bool(start or i), cfg=marker_cfg)
             elif render_hold_epoch is not None:
-                import semantic_intake_hold
-                import semantic_intake_unstored
-                try:
-                    if render_roots is None:
-                        changed = (semantic_intake_hold.hold_epoch(ledger.db, ev['project_id']),
-                                   semantic_intake_unstored.unstored_project_epoch(ledger.db, ev['project_id'])) != render_hold_epoch
-                    else:
-                        semantic_intake_hold.validate_indexes(ledger.db)
-                        changed = ledger.db.execute(
-                            "SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
-                            "WHERE kind='semantic_intake_hold_v1' AND project_id=? AND model IN "
-                            "(SELECT value FROM json_each(?)) LIMIT 1",
-                            (ev['project_id'], json.dumps(render_roots))).fetchone() is not None
-                        if not changed:
-                            changed = any(semantic_intake_unstored.has_unstored_root(
-                                ledger.db, ev['project_id'], int(root)) for root in render_roots)
-                except sqlite3.Error:
-                    changed = True
-                if changed:
-                    raise _IntakeSnapshotChanged()
+                _check_render_intake(ledger.db, ev['project_id'], render_hold_epoch, render_roots)
 
         def send_once(files):
             try:
