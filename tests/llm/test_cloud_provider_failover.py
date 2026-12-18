@@ -703,3 +703,32 @@ def test_only_proven_unsent_reservations_release_the_distributed_provider(world,
     resumed = unit()
     assert resumed.selection["provider"] == ("anthropic" if settled else "openai")
     assert not openai_calls and not anthropic_calls
+
+
+@pytest.mark.parametrize("bad", [[], {}, None, "unknown", "anthropic"])
+def test_unverifiable_context_pin_holds_the_unit_without_replacing_it(world, monkeypatch, bad):
+    import cloud_inference
+
+    db, cfg, key, _, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    pin = cloud_profile_contract.route_contract(
+        cfg, {"provider": "openai"}, route="patient_context", purpose="patient_context",
+        root=cloud_inference.HOME)
+
+    def unit():
+        return cloud_inference.CloudInferenceUnit(
+            db, cfg, route="patient_context", project_id=1, unit_key=key, pin=pin,
+            deadline=time.monotonic() + 60, current=lambda: True,
+            dispatch=lambda fn, **kw: fn(), input_binding="synthetic-input")
+
+    first = unit()
+    first.reserve(first.client.body("synthetic prompt", first.selection["max_tokens"], None), 30)
+    assert unit().pin == pin
+    damaged = {**pin, "quality_repair": {**pin["quality_repair"], "provider": bad}}
+    with db.db:
+        db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.pin',json(?)) "
+                      "WHERE kind='cloud_usage_reserve'", (json.dumps(damaged),))
+    before = db.db.total_changes
+    with pytest.raises(cloud_inference.CloudObservationIncomplete, match="cloud_profile_unverified"):
+        unit()
+    assert db.db.total_changes == before and not db.db.in_transaction
+    assert not openai_calls and not anthropic_calls

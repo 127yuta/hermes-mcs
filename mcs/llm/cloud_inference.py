@@ -271,18 +271,17 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
                 provider, purpose)
             if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
         stored = meta.get("pin")
-        purposes = cloud_profile_contract.route_purposes(route)
-        if (route == "patient_context" and isinstance(stored, dict) and set(stored) == set(purposes)
-                and all(isinstance(stored[name], dict)
-                        and set(stored[name]) == set(cloud_profile_contract.CONTRACT_FIELDS)
-                        for name in purposes)
-                and len({stored[name].get("provider") for name in purposes}) == 1
-                and next(iter({stored[name].get("provider") for name in purposes})) == provider):
+        if route == "patient_context" and stored is not None:
+            stored_provider = cloud_profile_contract.contract_provider(stored, route=route, purpose=purpose)
+            if stored_provider is None or stored_provider != provider:
+                # An explicit, unreadable pin is not a legacy reservation.
+                # Never replace it with today's preferred provider.
+                raise CloudObservationIncomplete("cloud_profile_unverified")
             # Row-level evidence: the exact contract this reservation was written under.
             # The configuration's own resolution cannot reproduce it once the profiles
             # have moved on; the stored pin can. Only the scope is reproduced here --
             # whether the contract may still send is resolve_contract's judgment.
-            stored_pin = {name: dict(stored[name]) for name in purposes}
+            stored_pin = {name: dict(stored[name]) for name in cloud_profile_contract.route_purposes(route)}
             state = cloud_profile_contract.resolve_contract(cfg, stored_pin, route=route, purpose=purpose,
                                                             root=HOME, wait=False)
             if state.settings is not None:
