@@ -305,7 +305,9 @@ function roundCard(round) {
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.append(visitChip(visit));
     link.onclick = () => openPatient(visit.patient_id);
-    item.append(link); rows.append(item);
+    item.append(link);
+    if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: round.round_date}));
+    rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
@@ -617,15 +619,23 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
-function visitMoveWrap(visit, reload) {
+function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const wrap = el("div", null, "visit-wrap", visitCard(visit));
-  if (visit.status !== "planned" || hc.readOnly) return wrap;
+  const tools = el("div", null, "schedule-buttons");
+  // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
+  if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
+  const movable = allowMove && visit.status === "planned" && !hc.readOnly;
+  if (!movable) {
+    if (tools.children.length) wrap.append(tools);
+    return wrap;
+  }
   const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
   button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
   button.setAttribute("aria-haspopup", "dialog");
   const status = el("div", null, "visit-result", {role: "status"});
   button.onclick = () => changeVisit(visit, button, status, reload);
   wrap.append(button, status);
+  if (tools.children.length) wrap.append(tools);
   return wrap;
 }
 // Preserve the actual start time within each half-hour row, including early and late appointments.
@@ -788,7 +798,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...separate.map(visit => ({time: visit.start_time, card: visit.round_id && partial ? visitCard(visit) : visitMoveWrap(visit, () => showDay(date))})),
+      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => showDay(date), {allowMove: !(visit.round_id && partial)})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
     entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);

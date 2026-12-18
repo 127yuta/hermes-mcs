@@ -20,6 +20,14 @@ CATEGORIES = (
 )
 SEVERITIES = ("info", "normal", "important", "urgent")
 SORT_MODES = ("newest", "oldest", "severity")
+SEVERITY_ORDER_SQL = (
+    "CASE severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 "
+    "WHEN 'normal' THEN 2 ELSE 3 END"
+)
+SEVERITY_RANKS = {"urgent": 0, "important": 1, "normal": 2, "info": 3}
+# The severity page cursor is opaque to clients: the rank of the last row's severity
+# and its notification id, so paging never skips or repeats rows sharing one rank.
+_SEVERITY_CURSOR = re.compile(r"^s([0-3])x([1-9][0-9]{0,18})$")
 ENTITY_TYPES = ("mcs_message", "tenant_message", "tenant_task", "patient", "system")
 BOOKMARK_TYPES = ("notification", "message", "task")
 MAX_SNOOZE_SECONDS = 14 * 86400
@@ -756,20 +764,30 @@ def listing(
         )
         args.extend([like, like, like])
     if before is not None:
-        if sort_mode == "oldest":
-            clauses.append("notification_id>?")
+        cursor = str(before)
+        if sort_mode == "severity":
+            match = _SEVERITY_CURSOR.match(cursor)
+            if not match:
+                raise ValueError("bad_request")
+            rank, cursor_id = int(match.group(1)), int(match.group(2))
+            clauses.append(
+                f"({SEVERITY_ORDER_SQL} > ? OR ({SEVERITY_ORDER_SQL} = ? AND notification_id < ?))"
+            )
+            args.extend([rank, rank, cursor_id])
         else:
-            clauses.append("notification_id<?")
-        args.append(int(before))
+            if not cursor.isdigit() or not 0 < int(cursor) < 2**63:
+                raise ValueError("bad_request")
+            if sort_mode == "oldest":
+                clauses.append("notification_id>?")
+            else:
+                clauses.append("notification_id<?")
+            args.append(int(cursor))
     where = " AND ".join(clauses)
     if sort_mode == "oldest":
         inner_order = "notification_id ASC"
         outer_order = "n.notification_id ASC"
     elif sort_mode == "severity":
-        inner_order = (
-            "CASE severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 "
-            "WHEN 'normal' THEN 2 ELSE 3 END, notification_id DESC"
-        )
+        inner_order = f"{SEVERITY_ORDER_SQL}, notification_id DESC"
         outer_order = (
             "CASE n.severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 "
             "WHEN 'normal' THEN 2 ELSE 3 END, n.notification_id DESC"
@@ -810,9 +828,16 @@ def listing(
         if item["quick_task"]["status"] is None:
             item["quick_task"] = None
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
+    next_before = None
+    if has_more and items:
+        last = items[-1]
+        if sort_mode == "severity":
+            next_before = f"s{SEVERITY_RANKS.get(last['severity'], 3)}x{last['notification_id']}"
+        else:
+            next_before = last["notification_id"]
     return {
         "items": items,
-        "next_before": items[-1]["notification_id"] if has_more and items else None,
+        "next_before": next_before,
         "unread_total": counts["total"],
         "unread_urgent": counts["urgent"],
         "snoozed_total": counts["snoozed"],

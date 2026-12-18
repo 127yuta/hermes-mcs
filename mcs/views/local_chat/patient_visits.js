@@ -111,7 +111,14 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       memo.classList.toggle("memo-dirty", dirty);
     };
     return expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
-      () => el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload)), 5);
+      () => {
+        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
+        if (notifEnabled()) {
+          editor.prepend(el("div", null, "schedule-buttons",
+            visitQuickTaskButton({patient_id: patient.patient_id, ...visit, patient_name: patient.name})));
+        }
+        return editor;
+      }, 5);
   };
   if (!data.items.length) body.append(emptyRow(date ? "指定した日の訪問の記録はありません。" : "訪問の記録はまだありません。", 5));
   const update = el("button", "訪問を読み直す", "text-button", {type: "button"});

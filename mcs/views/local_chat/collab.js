@@ -40,8 +40,11 @@ function freshMessageDraft() {
 const collabState = {
   tab: "notifications",
   focusId: null,
-  notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked"
+  notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked" | "dismissed"
   notifCategory: "",
+  notifSeverity: "",
+  notifQuery: "",
+  notifSort: "newest", // "newest" | "oldest" | "severity"
   notifShowPrefs: false,
   notifNextBefore: null,
   notifItems: [],
@@ -300,6 +303,7 @@ function mountNotificationsTab(container) {
     ["unread", "未読のみ"],
     ["snoozed", "後で再通知"],
     ["bookmarked", "しおり"],
+    ["dismissed", "非表示"],
   ]) {
     const btn = el("button", label, collabState.notifFilter === mode ? "chip chip-info" : "chip chip-muted", {
       type: "button", "aria-pressed": String(collabState.notifFilter === mode),
@@ -326,6 +330,37 @@ function mountNotificationsTab(container) {
     loadList();
   };
 
+  const sevSelect = el("select", null, "",
+    new Option("すべての重要度", ""),
+    new Option("緊急", "urgent"),
+    new Option("重要", "important"),
+    new Option("通常", "normal"),
+    new Option("情報", "info"),
+  );
+  sevSelect.value = collabState.notifSeverity;
+  sevSelect.onchange = () => {
+    collabState.notifSeverity = sevSelect.value;
+    collabState.notifNextBefore = null;
+    loadList();
+  };
+
+  const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
+    new Option("新しい順", "newest"),
+    new Option("古い順", "oldest"),
+    new Option("重要度順", "severity"),
+  );
+  sortSelect.value = collabState.notifSort;
+  sortSelect.onchange = () => {
+    collabState.notifSort = sortSelect.value;
+    collabState.notifNextBefore = null;
+    loadList();
+  };
+
+  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", () => {
+    collabState.notifNextBefore = null;
+    loadList();
+  }, () => true);
+
   const readAllBtn = notificationReadAllButton(() => loadList());
 
   const prefsSlot = el("div", null, "collab-prefs-slot");
@@ -346,17 +381,22 @@ function mountNotificationsTab(container) {
   prefsToggle.title = "通知設定";
   prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
   if (notifState.onDuty) filterBar.append(chip("現在当番中", "info"));
-  filterBar.append(modeWrap, el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect), readAllBtn, prefsToggle);
+  filterBar.append(modeWrap,
+    el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
+    el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
+    el("label", null, "collab-inline-select", sortSelect),
+    readAllBtn, prefsToggle);
 
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。"));
+  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
   const listBox = el("div", null, "inbox-list");
-  container.replaceChildren(filterBar, prefsSlot, filterMeta, listBox);
+  container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, listBox);
 
   const emptyMessage = () => ({
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
+    dismissed: "非表示にした通知はありません。",
     all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
@@ -379,13 +419,17 @@ function mountNotificationsTab(container) {
       if (collabState.notifFilter === "unread") params.unread = "1";
       else if (collabState.notifFilter === "snoozed") params.snoozed = "1";
       else if (collabState.notifFilter === "bookmarked") params.bookmarked = "1";
+      else if (collabState.notifFilter === "dismissed") params.dismissed = "1";
       if (collabState.notifCategory) params.category = collabState.notifCategory;
+      if (collabState.notifSeverity) params.severity = collabState.notifSeverity;
+      if (collabState.notifQuery.trim()) params.q = collabState.notifQuery.trim();
+      if (collabState.notifSort && collabState.notifSort !== "newest") params.sort = collabState.notifSort;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
       const data = await api("hc/notifications", params, {signal});
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
-      const fetched = notificationRows(data, actor);
+      const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -414,7 +458,8 @@ function mountNotificationsTab(container) {
       collabState.notifNextBefore = data.next_before || null;
 
       const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
-      const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory);
+      const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory)
+        || Boolean(collabState.notifSeverity) || Boolean(collabState.notifQuery.trim());
       if (hasFilter) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
@@ -424,7 +469,11 @@ function mountNotificationsTab(container) {
             onclick: () => {
               collabState.notifFilter = "all";
               collabState.notifCategory = "";
+              collabState.notifSeverity = "";
+              collabState.notifQuery = "";
               catSelect.value = "";
+              sevSelect.value = "";
+              search.input.value = "";
               collabState.notifNextBefore = null;
               syncToolbarState();
               loadList();
@@ -1857,6 +1906,8 @@ function attachTodayCollabStrip(host) {
     const unread = metric("未読通知", "info", () => {
       collabState.notifFilter = "unread";
       collabState.notifCategory = "";
+      collabState.notifSeverity = "";
+      collabState.notifQuery = "";
       setScreen("collab", {section: "notifications"});
     });
     const items = el("div", null, "today-metrics", unread);

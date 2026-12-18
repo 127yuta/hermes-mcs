@@ -263,6 +263,26 @@ function freshTaskDraft() {
     assignee: "", dueDate: siteToday(), dueTime: ""};
 }
 
+// core.tasks.default_due_days is the office's explicitly saved default lead time. Only a stored
+// value (version > 0) inside its declared range applies; the schema fallback and invalid values
+// keep the long-standing initial due date (today), and a failed read is retried on the next open.
+let taskDueDaysRead = null;
+function taskDueDays() {
+  if (!taskDueDaysRead) {
+    taskDueDaysRead = api("hc/settings", {module: "core"}).then(data => {
+      const entry = data?.settings?.["core.tasks.default_due_days"];
+      const days = entry?.value;
+      if (entry && Number.isInteger(entry.version) && entry.version > 0
+          && Number.isInteger(days) && days >= 1 && days <= 90) return days;
+      return null;
+    }).catch(() => {
+      taskDueDaysRead = null;
+      return null;
+    });
+  }
+  return taskDueDaysRead;
+}
+
 function taskEditor(draft, patient, changed) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
   const assignee = el("select", null, "", {name: "assignee"}, new Option("未割当", ""),
@@ -319,6 +339,7 @@ function composeContext(preset) {
   if (preset.projectId) parts.push("MCS ID " + preset.projectId);
   if (preset.mcsMessageId) parts.push("投稿 #" + preset.mcsMessageId);
   if (preset.sourceMessageId) parts.push("元のメッセージ #" + preset.sourceMessageId);
+  if (preset.contextNote) parts.push(preset.contextNote);
   return parts.join(" · ");
 }
 
@@ -340,6 +361,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (task) {
       initial.detail = preset.defaultDetail || "";
       initial.dueDate = preset.dueDate || siteToday();
+      initial.dueTime = preset.dueTime || "";
     } else {
       initial.needsResolution = Boolean(preset.needsResolution);
       initial.channel = preset.channel || (related ? "patient" : "general");
@@ -501,6 +523,24 @@ function buildComposer(kind, {onCreated, preset = null}) {
   };
   for (const box of editor.shortcuts) bindCtrlEnterSubmit(box, form);
 
+  // The office's configured lead time upgrades only a pristine initial date. Anything the
+  // operator typed, a template set, or a preset (visit context) supplied is left untouched.
+  function upgradeDefaultDueDate() {
+    if (!task || preset?.dueDate) return;
+    const baseline = initial.dueDate;
+    taskDueDays().then(days => {
+      if (!days || !active()) return;
+      const date = shiftDay(siteToday(), days);
+      if (!date || date === baseline) return;
+      const input = form.querySelector('[name="due_date"]');
+      if (!input || input.value !== baseline || draft.dueDate !== baseline) return;
+      input.value = date;
+      draft.dueDate = initial.dueDate = date;
+      refresh();
+    }).catch(() => {});
+  }
+  upgradeDefaultDueDate();
+
   if (quick) {
     const context = composeContext(preset);
     const head = el("div", null, "review-header", el("h2", caption),
@@ -523,6 +563,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
         if (task && !draft.pending && !dirty()) {
           draft.dueDate = initial.dueDate = siteToday();
           editor.fill(draft);
+          upgradeDefaultDueDate();
         }
         patient?.restore();
       }
@@ -542,4 +583,32 @@ function openQuickMessageDialog(preset = {}) {
 
 function openQuickTaskDialog(preset = {}) {
   if (notifEnabled()) buildComposer("task", {preset, onCreated: preset.onCreated});
+}
+
+// Quick task creation from a planned or recorded visit: patient, due date and visit context
+// are prefilled, and the rest of the dialog behaves exactly like every other quick task.
+function openVisitTaskDialog(visit, {onCreated = null} = {}) {
+  const date = typeof visit.visit_date === "string" ? visit.visit_date : "";
+  const when = [date ? longDay(date) : "", visit.start_time || ""].filter(Boolean).join(" ");
+  const context = [when && `訪問 ${when}`, visit.kind ? kindLabel(visit.kind) : ""].filter(Boolean).join("・");
+  // A past visit keeps the usual initial due date (today); the visit day is still named in the context line.
+  const upcoming = date && date >= siteToday();
+  openQuickTaskDialog({
+    patientId: visit.patient_id,
+    patientName: visit.patient_name,
+    dueDate: upcoming ? date : "",
+    dueTime: upcoming ? (visit.start_time || "") : "",
+    contextNote: context,
+    onCreated,
+  });
+}
+
+function visitQuickTaskButton(visit, {onCreated = null} = {}) {
+  const who = ledgerIdentity(visit.patient_name, visit.patient_id);
+  return el("button", null, "button visit-task-open", {
+    type: "button",
+    title: `${who}の訪問からタスクを作成`,
+    "aria-label": `${who}の訪問からタスクを作成`,
+    onclick: () => openVisitTaskDialog(visit, {onCreated}),
+  }, icon("task"), el("span", "タスク作成"));
 }
