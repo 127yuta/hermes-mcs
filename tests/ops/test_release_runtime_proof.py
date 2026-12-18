@@ -4,6 +4,7 @@
 source・heartbeatは全てscripted fake。証拠不確実時はphaseを進めずholdする。
 """
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
@@ -160,6 +161,42 @@ def test_unknown_service_set_rejected(store):
         rt.advance_runtime(store, deps)
     assert e.value.code == 'SERVICE_SET_UNKNOWN'
     assert state.load(store)['active']['phase'] == 'APPLIED'
+
+
+@pytest.mark.parametrize('phase', ['APPLIED', 'CANDIDATE_READY', 'ACTIVATING'])
+@pytest.mark.parametrize('change', ['complete', 'unknown', 'revision', 'revoke', 'hold'])
+def test_runtime_rechecks_the_operation_after_waiting_for_locks(store, monkeypatch, phase, change):
+    _, deps = _applied(store)
+    owner = _advance_to(store, deps, phase)
+    launches, fences = list(deps.launches), list(deps.fence_calls)
+    load = state.load
+
+    @contextmanager
+    def wait(names):
+        assert names == rt.LOCK_SET
+        after = load(store)
+        if change == 'complete':
+            after['active'] = None
+        elif change == 'unknown':
+            after['active']['phase'] = 'UNKNOWN'
+        elif change == 'revision':
+            after['execution_revision'] += 1
+        elif change == 'revoke':
+            deps.revoke = True
+        else:
+            deps.holds_list.append('restore_hold')
+        with monkeypatch.context() as patch:
+            patch.setattr(state, 'load', lambda _store: after)
+            yield
+
+    monkeypatch.setattr(deps, 'acquire_locks', wait)
+    result = rt.advance_runtime(store, deps)
+    if change in ('revoke', 'hold'):
+        assert result == {'action': 'hold', 'phase': phase}
+    else:
+        assert result == {'action': 'observe_only'}
+    assert deps.launches == launches and deps.fence_calls == fences
+    assert load(store) == owner
 
 
 # --- CANDIDATE_READY → ACTIVATING -------------------------------------------

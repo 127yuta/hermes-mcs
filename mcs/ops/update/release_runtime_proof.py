@@ -298,19 +298,24 @@ def advance_runtime(store, deps):
 
     STARTED以前・UNKNOWNは触らない(観測的復旧の領域)。
     """
-    owner = auto_state.load(store)
-    active = owner['active']
-    if active is None or active['phase'] not in (
-            'APPLIED', 'CANDIDATE_READY', 'ACTIVATING'):
+    before = auto_state.load(store)
+    active = before['active']
+    steps = {
+        'APPLIED': _collect_service_proofs,
+        'CANDIDATE_READY': _begin_activation,
+        'ACTIVATING': _complete_verified,
+    }
+    if active is None or active['phase'] not in steps:
         return {'action': 'observe_only'}
     if deps.local_revoke() or deps.holds():
         return {'action': 'hold', 'phase': active['phase']}
     with deps.acquire_locks(LOCK_SET):
         owner = auto_state.load(store)
-        active = owner['active']
-        phase = active['phase']
-        if phase == 'APPLIED':
-            return _collect_service_proofs(store, deps, owner, active)
-        if phase == 'CANDIDATE_READY':
-            return _begin_activation(store, deps, owner, active)
-        return _complete_verified(store, deps, owner, active)
+        # Another tick can advance, retire or replace the operation while
+        # we wait. Never run the next step on the strength of the old read.
+        if (owner['execution_revision'] != before['execution_revision']
+                or owner['active'] != active):
+            return {'action': 'observe_only'}
+        if deps.local_revoke() or deps.holds():
+            return {'action': 'hold', 'phase': active['phase']}
+        return steps[active['phase']](store, deps, owner, owner['active'])
