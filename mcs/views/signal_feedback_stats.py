@@ -7,6 +7,7 @@ import statistics
 from typing import TypedDict
 
 from mcs_queries import DAY_S
+from mcs_util import loads_dict
 import stats_contract
 
 SIGNAL_FEEDBACK_MIN_N = 20  # #19 statistical floor, NOT a privacy k threshold
@@ -70,12 +71,7 @@ def _feedback_episodes(db, scope, types):
             "WHERE kind=? ORDER BY artifact_id", (ARTIFACT_KIND,)):
         if scope["project_id"] is not None and pid != scope["project_id"]:
             continue
-        try:
-            meta = json.loads(meta_s)
-        except (ValueError, TypeError, RecursionError):
-            invalid += 1
-            continue
-        key = meta.get("key") if isinstance(meta, dict) else None
+        key = (loads_dict(meta_s) or {}).get("key")
         if not isinstance(key, str) or not key:
             invalid += 1
             continue
@@ -196,11 +192,8 @@ def _feedback_suppression(db, scope, types):
     for pid, content_s in db.execute(
             "SELECT project_id,content FROM artifacts WHERE kind=?",
             (FEEDBACK_KIND,)):
-        try:
-            c = json.loads(content_s)
-        except (ValueError, TypeError, RecursionError):
-            continue
-        if (not isinstance(c, dict) or not isinstance(c.get("type"), str)
+        c = loads_dict(content_s)
+        if (c is None or not isinstance(c.get("type"), str)
                 or c["type"] not in types):
             continue
         if c.get("v") == 2:
