@@ -1941,7 +1941,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   width: min(26rem, calc(100vw - 24px)); max-height: calc(100dvh - 72px);
   display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto;
   border-radius: var(--radius); background: var(--bg); color: var(--ink);
-  box-shadow: 0 16px 40px rgb(16 47 60 / 24%);
+  /* Dim the page behind, as the patient list does, so the panel's lower edge stands apart from posts. */
+  box-shadow: 0 16px 40px rgb(16 47 60 / 24%), 0 0 0 100vmax #0d253763;
   overflow: hidden;
 }
 .notif-drawer-head {

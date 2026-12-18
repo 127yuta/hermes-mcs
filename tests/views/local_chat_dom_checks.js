@@ -2002,6 +2002,13 @@ async function checkScreenRegistryAndHash() {
   const path = require("node:path");
   const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
   assert.doesNotMatch(markup, /hc-patient-view|統合一覧/);
+  // The bell announces a dialog. The panel is one, named by its heading. A static aria-modal
+  // would match `[aria-modal="true"]` while hidden and stop page scrolling and reading restores.
+  const drawerTag = markup.match(/<[a-z]+ id="notif-drawer"[^>]*>/)[0];
+  assert.match(drawerTag, /^<div /);
+  assert.match(drawerTag, /role="dialog"/);
+  assert.match(drawerTag, /aria-labelledby="notif-drawer-title"/);
+  assert.doesNotMatch(drawerTag, /aria-modal/);
 
   sandbox.location.hash = "#screen=missing";
   await run("restoreScreenFromHash()");
