@@ -76,8 +76,9 @@ async function checkResidentSession({fresh = false} = {}) {
       }
       return true;
     } catch (error) {
-      // A temporary failure cannot establish that a session ended.
-      const answered = Number.isInteger(error?.status) && error.status !== 502 && error.status !== 504;
+      // A temporary failure cannot establish that a session ended: no reply, a proxy's 502/504, or the
+      // board's 503 while its ledger is briefly unavailable. The screen stays hidden while it retries.
+      const answered = Number.isInteger(error?.status) && ![502, 503, 504].includes(error.status);
       if (checkingSession === current) sessionUnreachable = !answered;
       return false;
     }

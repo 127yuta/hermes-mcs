@@ -3624,17 +3624,20 @@ async function checkSharedWorkstation() {
   assert.equal(ended.doc.body.children.length, 0);
   assert.deepEqual(visited, ["./enroll#expired"]);
   // The server answered, even without X-MCS-Session or with a reply that is not JSON: lock as before, after an
-  // earlier unanswered check too. Only a proxy's 502/504 while the board is stopped counts as no answer.
+  // earlier unanswered check too. Only a proxy's 502/504 while the board is stopped, or the board's 503 while
+  // its ledger is briefly unavailable, counts as no answer.
   const answers = [Object.assign(Error("refused"), {code: "login_not_allowed", status: 403}),
                    Object.assign(Error("not JSON"), {status: 200}), Object.assign(Error("not JSON"), {status: 500})];
   for (const answer of answers) {
     const refused = tab();
     visited.length = 0;
-    refused.context.api = async () => {throw Object.assign(Error("proxy"), {status: 502});};
-    await refused.context.verifySharedScreen();
-    assert.equal(refused.doc.cookie, "__Host-mcs_unlocked=one.proof", "a 502 is not the board's answer");
-    assert.equal(delays.get(refused.context.verifySharedScreen), 5000);
-    assert.deepEqual(visited, []);
+    for (const status of [502, 503]) {
+      refused.context.api = async () => {throw Object.assign(Error("unavailable"), {status});};
+      await refused.context.verifySharedScreen();
+      assert.equal(refused.doc.cookie, "__Host-mcs_unlocked=one.proof", `a ${status} does not end the session`);
+      assert.equal(delays.get(refused.context.verifySharedScreen), 5000);
+      assert.deepEqual(visited, []);
+    }
     refused.context.api = async () => {throw answer;};
     await refused.context.verifySharedScreen();
     assert.match(refused.doc.cookie, /Max-Age=0/, answer.message);
