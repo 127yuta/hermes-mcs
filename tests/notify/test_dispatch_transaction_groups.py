@@ -187,6 +187,37 @@ def test_transaction_body_can_borrow_without_publishing(led, monkeypatch):
     assert led.db.execute("SELECT spec_published FROM notification_renders").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("outcome", ["exception", "scope", "restore", "held"])
+@pytest.mark.parametrize("changed", ["payload", "accepted", "sealed"])
+def test_group_failure_does_not_reschedule_a_replaced_or_newly_sealed_item(led, monkeypatch, outcome, changed):
+    [event] = _events(led, 1)
+    _flush_config(monkeypatch)
+    saved = []
+
+    def dispatch(ledger, pending, cfg, **kwargs):
+        eid = pending[0]["event_id"]
+        with ledger.db:
+            if changed == "payload":
+                ledger.db.execute("UPDATE notify_outbox SET payload='{}' WHERE event_id=?", (eid,))
+            elif changed == "accepted":
+                ledger.db.execute("UPDATE notify_outbox SET state='accepted' WHERE event_id=?", (eid,))
+            else:
+                ledger.db.execute("""INSERT INTO notification_intent_batches
+                    (event_id,frozen_payload,payload_hash,route_epoch,sealed_at)
+                    VALUES(?, '{}', ?, 1, 1)""", (eid, "a" * 64))
+        saved.append(ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (eid,)).fetchone())
+        return [{"exception": OSError("synthetic"), "scope": {"error": "scope_mismatch"},
+                 "restore": {"restore_pending": True}, "held": {"error": "payload_invalid"}}[outcome]]
+
+    monkeypatch.setattr(cards, "dispatch_intents", dispatch)
+    result = notify_flush.flush(led)
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event["event_id"],)).fetchone()
+    assert saved == [row]
+    assert result["failed"] == int(outcome == "held")
+    assert result.get("publish_failed", 0) == int(outcome == "exception")
+    assert not led.db.in_transaction
+
+
 def test_group_rechecks_restore_marker_before_each_item(led, monkeypatch):
     events = _events(led)
     original = cards._dispatch_intent_tx

@@ -255,6 +255,11 @@ def _route_to_interactive(ledger, ev, cfg, res):
     return {**dict(ev), "route": "interactive"}
 
 
+def _is_sealed(db, event_id):
+    return db.execute("SELECT 1 FROM notification_intent_batches WHERE event_id=?",
+                      (event_id,)).fetchone() is not None
+
+
 def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     """Card-route intent. Sealed batches stay card-owned even with the
     switch off — a text send here could double-deliver, and begins are
@@ -264,9 +269,7 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     import notify_cards
     import notify_scope
     import notify_parts
-    sealed = ledger.db.execute(
-        "SELECT 1 FROM notification_intent_batches "
-        "WHERE event_id=?", (ev["event_id"],)).fetchone()
+    sealed = _is_sealed(ledger.db, ev["event_id"])
     text_mode = (not notify_scope.interactive_enabled(cfg)
                  or (ev["kind"] == "attachment_followup"
                      and not notify_parts.late_attachment_thread(cfg)))
@@ -298,9 +301,9 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
             # The event changed or was sealed. Its owner decides any retry.
             res["skipped"] += 1
             return True
-        _record_dispatch_outcome(ledger, ev, res, outcome)
-    except Exception:
-        _dispatch_raised(ledger, ev, res)
+    except Exception as error:
+        outcome = error
+    _record_dispatch_outcome(ledger, ev, cfg, res, outcome, sealed=sealed)
     return True
 
 
@@ -347,26 +350,46 @@ def _text_fallback_in_audience(cfg, ev, db) -> bool:
             return True
     return False
 
-def _record_dispatch_outcome(ledger, ev, res, outcome):
-    if outcome.get("parked"):
+
+def _same_dispatch(db, ev, sealed):
+    return (same_delivery_attempt(_outbox_event(db, ev["event_id"]), ev)
+            and (sealed is None or _is_sealed(db, ev["event_id"]) == sealed))
+
+
+def _record_dispatch_failure(ledger, ev, res, *, raised, sealed):
+    """Only a failure before commit can consume a retry of this attempt.
+
+    Publication can fail after dispatch commits. Leave its delivery state
+    intact so spool recovery can publish the already recorded specs.
+    """
+    with _outbox_write(ledger.db):
+        if not _same_dispatch(ledger.db, ev, sealed):
+            key = "publish_failed" if raised else "skipped"
+            res[key] = res.get(key, 0) + 1
+            return
+        if ev["attempts"] >= PRE_SEND_MAX_ATTEMPTS:
+            ledger.outbox_hold(ev["event_id"], "internal_failure" if raised else "dispatch_failed")
+        else:
+            ledger.outbox_mark(ev["event_id"], "failed", retry_in=3600)
+    res["failed"] += 1
+
+
+def _record_dispatch_outcome(ledger, ev, cfg, res, outcome, *, sealed):
+    if isinstance(outcome, Exception):
+        _record_dispatch_failure(ledger, ev, res, raised=True, sealed=sealed)
+    elif outcome.get("deadline"):
+        res["skipped"] += 1
+    elif outcome.get("restore_pending"):
+        _defer_restore(ledger, ev, res, sealed=sealed)
+    elif outcome.get("archived"):
+        _archive_dispatch(ledger, outcome["archived"], cfg, res)
+    elif outcome.get("parked"):
         res["parked"] += 1
-    elif outcome.get("held"):
-        res["failed"] += 1
-    elif outcome.get("error") in ("payload_invalid", "resend_exhausted"):
-        # dispatch already quarantined it — a malformed frozen
-        # payload cannot heal, so never re-arm an hourly retry
-        ledger.outbox_hold(ev["event_id"], outcome["error"])
+    elif outcome.get("held") or outcome.get("error") in ("payload_invalid", "resend_exhausted"):
+        # The dispatch transaction already quarantined it with its evidence.
         res["failed"] += 1
     elif outcome.get("error"):
-        # a sealed intent whose transport/scope no longer matches the
-        # config never heals on its own — quarantine like the
-        # exception path instead of failing hourly forever
-        if ev["attempts"] >= 4:
-            ledger.outbox_hold(ev["event_id"], "dispatch_failed")
-        else:
-            ledger.outbox_mark(ev["event_id"], "failed",
-                               retry_in=3600)
-        res["failed"] += 1
+        _record_dispatch_failure(ledger, ev, res, raised=False, sealed=sealed)
     elif outcome.get("batched"):
         res["batched"] += 1
     elif outcome.get("suppressed"):
@@ -375,33 +398,16 @@ def _record_dispatch_outcome(ledger, ev, res, outcome):
         res["dispatched"] = res.get("dispatched", 0) + 1
 
 
-def _dispatch_committed(ledger, ev) -> bool:
-    """A dispatch that raised after its commit already moved this row
-    (reseat, suppress, accept); a pre-commit failure left it as due."""
-    row = ledger.db.execute("SELECT state,next_try,attempts,progress FROM notify_outbox "
-                            "WHERE event_id=?", (ev["event_id"],)).fetchone()
-    return row is None or any(row[key] != ev[key] for key in ("state", "next_try", "attempts", "progress"))
-
-
-def _dispatch_raised(ledger, ev, res):
-    """A dispatch raised: only a pre-commit failure counts as an attempt.
-    After the commit the committed state stands and spool.recover
-    republishes its unpublished spec_json."""
-    if _dispatch_committed(ledger, ev):
-        res["publish_failed"] = res.get("publish_failed", 0) + 1
-    else:
-        _dispatch_failed(ledger, ev, res)
-
-
-def _dispatch_failed(ledger, ev, res):
-    if ev["attempts"] >= 4:
-        ledger.outbox_hold(ev["event_id"], "internal_failure")
-    else:
-        ledger.outbox_mark(ev["event_id"], "failed", retry_in=3600)
-    res["failed"] += 1
-
-
 RERENDER_RETRY_S = 60
+
+
+def _defer_restore(ledger, ev, res, *, sealed=None):
+    """Move still-pending content out of the due window so it cannot starve later alerts."""
+    with _outbox_write(ledger.db):
+        if _same_dispatch(ledger.db, ev, sealed):
+            ledger.outbox_defer(ev["event_id"], RERENDER_RETRY_S)
+    res["skipped"] += 1
+    res["restore_pending"] = res.get("restore_pending", 0) + 1
 
 
 def _defer_rerender(ledger, ev, res):
@@ -718,7 +724,7 @@ def _record_text_failure(ledger, ev, cfg, res, exc):
         # Retry hourly first — a transient fault self-heals; a
         # deterministic bug quarantines after 5 attempts instead of
         # looping forever.
-        if ev["attempts"] >= 4:
+        if ev["attempts"] >= PRE_SEND_MAX_ATTEMPTS:
             _hold_current_tx(ledger, ev, cfg, reason="internal_failure")
         else:
             ledger.outbox_mark(ev["event_id"], "failed",
@@ -849,23 +855,17 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             return
         pending = list(group)
         group.clear()
+        # Capture batch ownership once for the whole group. A row can be
+        # sealed by a different writer without changing its text receipt.
+        sealed = {row[0] for row in ledger.db.execute(
+            "SELECT event_id FROM notification_intent_batches WHERE event_id IN (SELECT value FROM json_each(?))",
+            (json.dumps([event["event_id"] for event in pending]),))}
         try:
             outcomes = notify_cards.dispatch_intents(ledger, pending, cfg, deadline=deadline)
         except Exception as error:
             outcomes = [error] * len(pending)
         for event, outcome in zip(pending, outcomes, strict=True):
-            if isinstance(outcome, Exception):
-                _dispatch_raised(ledger, event, res)
-            elif outcome.get("deadline"):
-                res["skipped"] += 1
-            elif outcome.get("restore_pending"):
-                ledger.outbox_defer(event["event_id"], RERENDER_RETRY_S)
-                res["skipped"] += 1
-                res["restore_pending"] = res.get("restore_pending", 0) + 1
-            elif outcome.get("archived"):
-                _archive_dispatch(ledger, outcome["archived"], cfg, res)
-            else:
-                _record_dispatch_outcome(ledger, event, res, outcome)
+            _record_dispatch_outcome(ledger, event, cfg, res, outcome, sealed=event["event_id"] in sealed)
 
     due = [e for e in due if not _drop_turned_off_notice(ledger, e, cfg, res)]
     if not exe_ok and not any(
@@ -904,11 +904,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                 if deadline is not None and time.monotonic() >= deadline:
                     res["skipped"] += len(due) - event_index
                     break
-                # move it out of the ORDER BY event_id window so held
-                # content can never starve a later alert (no attempt used)
-                ledger.outbox_defer(ev["event_id"], RERENDER_RETRY_S)
-                res["skipped"] += 1
-                res["restore_pending"] = res.get("restore_pending", 0) + 1
+                _defer_restore(ledger, ev, res)
                 continue
         if ev["kind"] in ("urgent_notice", "signal") and _route(ev) != "interactive":
             ev = _route_to_interactive(ledger, ev, cfg, res)
