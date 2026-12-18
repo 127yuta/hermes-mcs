@@ -212,6 +212,11 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   // Hoisting and folding run after the original has found its final place.
   chatHoistRequests(card, content);
+  // The save toggle is a card-level command, so it folds with the other operations in compact.
+  const save = chatSaveButton(row);
+  const commands = content.querySelector(".post-commands");
+  if (commands) commands.append(save);
+  else content.append(el("div", null, "post-commands", save));
   if (chatWorkspace.density === "compact") chatFoldTiers(card, content);
   return card;
 }
@@ -587,6 +592,53 @@ async function refreshChatDeck() {
   }
 }
 
+// ---------- saved posts: a session tray for later reads and side-by-side comparison ----------
+// The tray is memory-only like every other reading state: nothing about patients touches
+// browser storage. Saving keeps the row as it was when saved, so a refresh never rewrites
+// what the reader set aside.
+const chatSavedPosts = new Map();  // "project:message" -> {row, savedAt}
+// The same post can sit in the feed and a patient column at once: every mounted toggle is
+// registered, so one click syncs them all. Disconnected buttons drop out of the registry.
+const chatSaveButtons = new Set();
+function chatSaveKey(row) {return `${row.project_id}:${row.message_id}`;}
+function syncChatSaveButtons() {
+  for (const node of [...chatSaveButtons]) {
+    if (!node.isConnected) chatSaveButtons.delete(node);
+    else syncChatSaveButton(node);
+  }
+}
+function chatToggleSave(row, button) {
+  const key = chatSaveKey(row);
+  if (chatSavedPosts.has(key)) chatSavedPosts.delete(key);
+  else chatSavedPosts.set(key, {row: {...row}, savedAt: Date.now()});
+  syncChatSaveButtons();
+  syncChatSavedBadge();
+}
+function syncChatSaveButton(button) {
+  const on = chatSavedPosts.has(button.dataset.key);
+  button.setAttribute("aria-pressed", String(on));
+  button.classList.toggle("active", on);
+  button.title = on ? "あとで確認から外す" : "あとで確認に保存";
+  button.replaceChildren(icon("bookmark"), el("span", on ? "保存済み" : "あとで確認", "sr-only"));
+}
+function chatSaveButton(row) {
+  const button = el("button", null, "chat-save", {type: "button"});
+  button.dataset.key = chatSaveKey(row);
+  button.onclick = () => chatToggleSave(row, button);
+  syncChatSaveButton(button);
+  chatSaveButtons.add(button);
+  return button;
+}
+const chatSavedOpeners = new Set();
+function syncChatSavedBadge() {
+  for (const node of [...chatSavedOpeners]) {
+    if (!node.isConnected) {chatSavedOpeners.delete(node); continue;}
+    const count = chatSavedPosts.size;
+    node.replaceChildren(icon("bookmark"), el("span", count ? `保存 ${count}` : "保存"));
+    node.title = "あとで確認の投稿を開く";
+  }
+}
+
 // ---------- columns ----------
 function syncChatColumnHead(cs) {
   if (!cs.headEls) return;
@@ -772,7 +824,11 @@ function mountChatColumn(deck, cs) {
       syncCycle();
       for (const key of chatWorkspace.columns) renderChatPosts(chatColumn(key));
     };
-    head.append(cycle);
+    const savedOpen = el("button", null, "chat-feed-view chat-saved-open", {type: "button"});
+    savedOpen.onclick = () => openChatSavedTray();
+    chatSavedOpeners.add(savedOpen);
+    head.append(cycle, savedOpen);
+    syncChatSavedBadge();
   }
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link", {type: "button"});
@@ -1054,6 +1110,142 @@ function closeChatSwitcher() {
   sheet.remove();
   if (opener?.isConnected) opener.focus({preventScroll: true});
 }
+// ---------- the saved-posts tray and the side-by-side comparison ----------
+let chatTraySheet = null;
+function chatTraySnippet(row) {
+  const zone = (row.summary_zones || []).flatMap(z => z.items || []).map(item => item.text).find(Boolean);
+  const text = zone || (row.body_text || "").trim();
+  return Array.from(text).slice(0, 60).join("") + (Array.from(text).length > 60 ? "…" : "");
+}
+function openChatSavedTray() {
+  if (chatTraySheet) {closeChatSavedTray(); return;}
+  const opener = document.activeElement;
+  const sheet = el("div", null, "chat-switcher chat-tray", {id: "chat-tray"});
+  const panel = el("div", null, "chat-switcher-panel chat-tray-panel", {role: "dialog", "aria-label": "あとで確認の投稿"});
+  panel.append(el("h2", "あとで確認の投稿", "chat-switcher-title"));
+  const list = el("div", null, "chat-tray-list");
+  const picked = new Set();
+  const compareButton = el("button", "2件を比較する", "button chat-tray-compare", {type: "button", disabled: true});
+  const syncCompare = () => {
+    compareButton.disabled = picked.size !== 2;
+    compareButton.textContent = picked.size ? `${picked.size === 2 ? "2件" : picked.size + "件"}を比較する` : "比較する投稿を2件選んでください";
+  };
+  if (!chatSavedPosts.size) list.append(el("p", "保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
+  for (const [key, entry] of chatSavedPosts) {
+    const row = entry.row;
+    const item = el("div", null, "chat-tray-row");
+    const head = el("div", null, "chat-tray-row-head");
+    head.append(el("span", row.patient_name || `MCS ID ${row.project_id}`, "chat-tray-patient"),
+      el("time", postTime(row.posted_at_ts), "timestamp"));
+    item.append(head);
+    item.append(el("p", chatTraySnippet(row), "chat-tray-snippet"));
+    const actions = el("div", null, "chat-tray-actions");
+    const open = el("button", "詳細を開く", "text-button", {type: "button"});
+    open.onclick = () => {closeChatSavedTray(); openDetail(row);};
+    const pick = el("button", "比較に選ぶ", "text-button chat-tray-pick", {type: "button"});
+    pick.setAttribute("aria-pressed", "false");
+    pick.dataset.key = key;
+    pick.onclick = () => {
+      // Two picks at most; a third replaces the oldest, so the pair is always the latest choice.
+      if (picked.has(key)) picked.delete(key);
+      else {
+        if (picked.size >= 2) picked.delete(picked.keys().next().value);
+        picked.add(key);
+      }
+      for (const node of list.querySelectorAll(".chat-tray-pick")) {
+        const on = picked.has(node.dataset.key);
+        node.setAttribute("aria-pressed", String(on));
+        node.classList.toggle("active", on);
+      }
+      syncCompare();
+    };
+    const drop = el("button", "外す", "text-button", {type: "button"});
+    drop.onclick = () => {
+      chatSavedPosts.delete(key);
+      picked.delete(key);
+      syncChatSavedBadge();
+      syncChatSaveButtons();
+      item.remove();
+      if (!chatSavedPosts.size) {
+        list.replaceChildren(el("p", "保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
+      }
+      syncCompare();
+    };
+    actions.append(open, pick, drop);
+    item.append(actions);
+    list.append(item);
+  }
+  compareButton.onclick = () => {
+    if (picked.size !== 2) return;
+    const [a, b] = [...picked].map(key => chatSavedPosts.get(key));
+    closeChatSavedTray();
+    openChatCompare(a, b);
+  };
+  syncCompare();
+  panel.append(list, compareButton);
+  const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
+  close.onclick = () => closeChatSavedTray();
+  panel.append(close);
+  sheet.append(panel);
+  sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSavedTray();});
+  sheet.addEventListener("keydown", event => {if (event.key === "Escape") closeChatSavedTray();});
+  document.body.append(sheet);
+  setModal(panel, true);
+  sheet.opener = opener;
+  chatTraySheet = sheet;
+  panel.querySelector(".chat-tray-row button, .chat-switcher-close")?.focus({preventScroll: true});
+}
+function closeChatSavedTray() {
+  const sheet = chatTraySheet;
+  if (!sheet) return;
+  chatTraySheet = null;
+  setModal(sheet.querySelector(".chat-tray-panel"), false);
+  const opener = sheet.opener;
+  sheet.remove();
+  if (opener?.isConnected) opener.focus({preventScroll: true});
+}
+// Two saved posts next to each other: the full text is what a comparison reads, so originals
+// lead and the zone lines follow. The cards are the saved copies — a refresh cannot rewrite them.
+function chatCompareCard(entry) {
+  const row = entry.row;
+  const card = el("article", null, "chat-compare-card");
+  const head = el("div", null, "chat-compare-head");
+  head.append(el("strong", row.patient_name || `MCS ID ${row.project_id}`),
+    el("span", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-compare-sender"),
+    el("time", postTime(row.posted_at_ts), "timestamp"));
+  card.append(head);
+  card.append(el("p", row.body_text || "本文は未取得です。", "chat-compare-body"));
+  const zones = [];
+  for (const zone of row.summary_zones || []) {
+    for (const item of zone.items || []) {
+      if (item.text?.trim()) zones.push(`${zone.label || ""} ${item.text}`);
+    }
+  }
+  if (zones.length) {
+    const list = el("ul", null, "chat-compare-zones");
+    for (const text of zones.slice(0, 8)) list.append(el("li", text));
+    card.append(list);
+  }
+  return card;
+}
+function openChatCompare(a, b) {
+  const sheet = el("div", null, "chat-switcher chat-compare", {id: "chat-compare"});
+  const panel = el("div", null, "chat-switcher-panel chat-compare-panel", {role: "dialog", "aria-label": "投稿の比較"});
+  panel.append(el("h2", "投稿の比較", "chat-switcher-title"));
+  const grid = el("div", null, "chat-compare-grid");
+  grid.append(chatCompareCard(a), chatCompareCard(b));
+  panel.append(grid);
+  const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
+  close.onclick = () => {setModal(panel, false); sheet.remove();};
+  panel.append(close);
+  sheet.append(panel);
+  sheet.addEventListener("click", event => {if (event.target === sheet) {setModal(panel, false); sheet.remove();}});
+  sheet.addEventListener("keydown", event => {if (event.key === "Escape") {setModal(panel, false); sheet.remove();}});
+  document.body.append(sheet);
+  setModal(panel, true);
+  close.focus({preventScroll: true});
+}
+
 function updateChatMobileBar() {
   // On mobile the column head doubles as the switcher affordance; nothing else is needed.
   if (!chatMobile?.matches) closeChatSwitcher();

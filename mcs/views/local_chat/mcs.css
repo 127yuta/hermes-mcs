@@ -178,6 +178,29 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
   box-shadow: 0 2px 8px #102f3c33; white-space: nowrap;
 }
 .chat-new-pill:hover { filter: brightness(1.08); }
+.chat-save { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; cursor: pointer; color: var(--muted); padding: 4px; border-radius: 6px; }
+.chat-save:hover { color: var(--accent); }
+.chat-save.active, .chat-save[aria-pressed="true"] { color: var(--accent); }
+.chat-save .icon { inline-size: 15px; block-size: 15px; }
+.chat-tray-panel { min-width: min(520px, 92vw); }
+.chat-tray-list { display: grid; gap: 8px; max-block-size: 55vh; overflow-y: auto; }
+.chat-tray-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.chat-tray-row-head { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-s); }
+.chat-tray-patient { font-weight: 700; }
+.chat-tray-snippet { margin: 4px 0; font-size: var(--fs-s); color: var(--muted); }
+.chat-tray-actions { display: flex; gap: 10px; }
+.chat-tray-pick.active, .chat-tray-pick[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
+.chat-tray-compare { margin-block-start: 10px; }
+.chat-compare-panel { min-width: min(860px, 94vw); }
+.chat-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.chat-compare-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
+.chat-compare-head { display: grid; gap: 2px; font-size: var(--fs-s); margin-block-end: 6px; }
+.chat-compare-sender { color: var(--muted); }
+.chat-compare-body { white-space: pre-wrap; margin: 6px 0; }
+.chat-compare-zones { margin: 6px 0 0; padding-inline-start: 18px; font-size: var(--fs-s); color: var(--muted); }
+@media (max-width: 899px) {
+  .chat-compare-grid { grid-template-columns: 1fr; }
+}
 /* Mobile: exactly one column, no horizontal travel. The patient name in the head opens
    the switcher sheet instead of swiping past another patient's posts. */
 @media (max-width: 899px) {

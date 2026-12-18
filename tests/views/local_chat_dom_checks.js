@@ -10,7 +10,7 @@ class Element {
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
-  remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
+  remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
   after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
   before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode;} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
   insertBefore(node, ref) {
@@ -2322,6 +2322,69 @@ async function checkChatNewDiff() {
   await run("refreshChatDeck()");
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(!feedEl.querySelector(".chat-new-pill"), "no diff, no pill");
+  run('setScreen("patients", {view: "mcs"})');
+}
+
+async function checkChatSavedTray() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const day = 1793491200;
+  const post = (id, name) => ({project_id: 101, message_id: id, patient_name: name,
+    posted_at_ts: day + id, body_state: "full", body_text: `合成の本文 ${id}`, sender_name: "合成 職員",
+    summary_lines: [], summary_zones: [{key: "condition", label: "🩺", total: 1, items: [{text: `状態 ${id}`}]}],
+    confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  sandbox.api = async kind => kind === "chats" ? {items: [post(2, "合成 花子"), post(1, "合成 花子")], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []; chatSavedPosts.clear()');
+  await run('setScreen("chats")');
+  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const feedEl = byId("timeline").querySelector(".chat-feed");
+
+  // Every card offers the save toggle in its commands.
+  const saves = feedEl.querySelectorAll(".chat-save");
+  assert.equal(saves.length, 2, "each card can be saved");
+  saves[0].onclick();
+  saves[1].onclick();
+  assert.equal(run("chatSavedPosts.size"), 2, "saves register in memory");
+  assert.equal(saves[0].getAttribute("aria-pressed"), "true", "the toggle reflects the state");
+  const opener = feedEl.querySelector(".chat-saved-open");
+  assert.ok(opener, "the feed head opens the tray");
+  assert.match(content(opener), /保存 2/, "the opener counts the saved posts");
+
+  // The tray lists the saved posts and compares exactly two picks.
+  opener.onclick();
+  const tray = byId("chat-tray");
+  assert.ok(tray, "the tray opens");
+  const rows = tray.querySelectorAll(".chat-tray-row");
+  assert.equal(rows.length, 2, "the saved posts are listed");
+  assert.match(content(rows[0]), /状態 2/, "rows lead with their zone lines");
+  assert.match(content(rows[0]), /合成 花子/, "rows name their patient");
+  const compare = tray.querySelector(".chat-tray-compare");
+  assert.equal(compare.disabled, true, "comparison needs two picks");
+  const picks = tray.querySelectorAll(".chat-tray-pick");
+  picks[0].onclick();
+  assert.equal(compare.disabled, true, "one pick is not enough");
+  picks[1].onclick();
+  assert.equal(compare.disabled, false, "two picks enable the comparison");
+  compare.onclick();
+  const dialog = byId("chat-compare");
+  assert.ok(dialog, "the comparison opens");
+  const cards = dialog.querySelectorAll(".chat-compare-card");
+  assert.equal(cards.length, 2, "two cards side by side");
+  assert.match(content(cards[0]), /合成の本文/, "the full text leads the comparison");
+  assert.match(content(cards[0]), /状態/, "zone lines follow");
+  assert.equal(dialog.querySelectorAll(".chat-save").length, 0, "comparison cards are plain readings");
+  dialog.querySelector(".chat-switcher-close").onclick();
+  assert.ok(!byId("chat-compare").isConnected || !document.body.contains(byId("chat-compare")), "the comparison closes");
+
+  // Removing from the tray shrinks it; closing keeps the memory for the session.
+  opener.onclick();
+  const trayAgain = byId("chat-tray");
+  trayAgain.querySelectorAll(".chat-tray-row")[0].querySelectorAll("button").find(node => node.textContent === "外す").onclick();
+  assert.equal(run("chatSavedPosts.size"), 1, "dropping one shrinks the tray");
+  assert.match(content(feedEl.querySelector(".chat-saved-open")), /保存 1/, "the opener follows");
+  run("closeChatSavedTray()");
+  assert.equal(run("activeDialogs.size"), 0, "the tray does not leak as a modal");
   run('setScreen("patients", {view: "mcs"})');
 }
 
@@ -9325,7 +9388,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatSavedTray(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();
