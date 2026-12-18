@@ -1288,14 +1288,29 @@ def _measurements_panel(view, project, page, cfg):
             "page": cur, "pages": pages, "more": max(0, total - end)}
 
 
+def _fold_indexed(text):
+    """The whitespace-stripped casefold of ``text`` with, for each folded character, its index
+    in the original: folding removes and expands characters, so a match position in the folded
+    string is not a position in the display string without this map."""
+    import unicodedata
+
+    parts = []
+    positions = []
+    for idx, ch in enumerate(text):
+        for sub in unicodedata.normalize("NFKC", ch).casefold():
+            if sub.isspace():
+                continue
+            parts.append(sub)
+            positions.append(idx)
+    return "".join(parts), positions
+
+
 def _excerpt(text, terms, *, width=160):
     """Build a bounded plain-text excerpt around the first matched term."""
-    from mcs_util import search_fold
-
     clean = " ".join((text or "").split())
     if len(clean) <= width:
         return clean
-    folded = search_fold(clean)
+    folded, positions = _fold_indexed(clean)
     pos = -1
     for term in terms:
         idx = folded.find(term)
@@ -1303,7 +1318,10 @@ def _excerpt(text, terms, *, width=160):
             pos = idx
     if pos < 0:
         return clean[:width] + "…"
-    start = max(0, pos - width // 3)
+    # The match position belongs to the folded string; slice the display string at the
+    # mapped display position or the excerpt can miss the term it advertises.
+    display_pos = positions[pos]
+    start = max(0, display_pos - width // 3)
     end = min(len(clean), start + width)
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(clean) else ""
@@ -1329,9 +1347,6 @@ def _ocr_match_page(content, terms):
                 folded = search_fold(page_text)
                 if all(term in folded for term in terms):
                     return entry.get("page"), page_text
-        for entry in parsed["pages"]:
-            if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"].strip():
-                return entry.get("page"), entry["text"]
     return None, ""
 
 
@@ -1382,20 +1397,32 @@ def search_all(view, allowed, query, *, limit=50):
             "artifact_id": None,
         })
     ocr_truncated = False
-    if table_exists(view.db, "artifacts"):
-        from attachment_ocr import KIND as OCR_KIND
+    if table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
+        from attachment_ocr import KIND as OCR_KIND, SCHEMA as OCR_SCHEMA, RUNTIME_CONTRACT as OCR_RUNTIME, _STATES as OCR_STATES
         ocr_conds = " AND ".join("instr(mcs_fold(a.content), ?) > 0" for _ in terms)
+        # Currency is the reader's condition, word for word: only the artifact written from the
+        # attachment the message carries now. A replaced attachment leaves stale artifacts behind;
+        # returning them here would contradict what opening the result shows.
+        states_sql = ",".join("?" for _ in sorted(OCR_STATES))
         ocr_rows = view.db.execute(
             "SELECT a.artifact_id, a.project_id, a.message_id, a.content, "
             "m.sender_name, m.posted_at, m.posted_at_ts, p.patient_name "
             "FROM artifacts a "
             "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
             "JOIN patients p ON p.project_id = a.project_id "
-            "WHERE a.kind = ? AND m.body_state IS NOT 'deleted' "
+            "JOIN attachments att ON att.attachment_id = json_extract(a.content, '$.attachment_id') "
+            "AND att.message_id = a.message_id "
+            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
+            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
+            "WHERE a.kind = ? "
+            "AND json_extract(a.content, '$.schema') = ? "
+            "AND json_extract(a.content, '$.runtime_contract') = ? "
+            f"AND json_extract(a.content, '$.state') IN ({states_sql}) "
+            "AND m.body_state IS NOT 'deleted' "
             "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
             f"{scope_sql} AND {ocr_conds} "
             f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, a.artifact_id DESC LIMIT ?",
-            [OCR_KIND, *terms, limit + 1],
+            [OCR_KIND, OCR_SCHEMA, OCR_RUNTIME, *sorted(OCR_STATES), *terms, limit + 1],
         ).fetchall()
         ocr_truncated = len(ocr_rows) > limit
         for row in ocr_rows[:limit]:
