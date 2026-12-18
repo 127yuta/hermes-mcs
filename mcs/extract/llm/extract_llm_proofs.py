@@ -458,6 +458,22 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         return False
 
 
+def _bound_chunk_meta(row, r, binding):
+    """The meta of a live checkpoint row of this body, version and context binding, else None.
+
+    Callers compare the chunk size last, so a missing size is only read for an otherwise bound row."""
+    try:
+        meta = json.loads(row["meta"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (row["project_id"] not in (None, r["project_id"]) or not isinstance(meta, dict)
+            or meta.get("invalidated") not in (None, False, 0)
+            or not inference.is_current(meta, target=_INFERENCE_VERSION)
+            or meta.get("hash") != r["content_hash"] or meta.get("ver") != EXTRACT_VERSION
+            or meta.get("context") != binding):
+        return None
+    return meta
+
 def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
                        identity_only=False, proof_rows=None):
     """Newest bound node records; invalid parents cannot authorize child coverage."""
@@ -471,15 +487,8 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
     proof_lookup = ({row["artifact_id"]: row for row in proof_rows}
                     if proof_rows is not None else None)
     for a in rows:
-        try:
-            meta = json.loads(a["meta"] or "{}")
-        except (ValueError, TypeError, RecursionError):
-            continue
-        if (a["project_id"] not in (None, r["project_id"]) or not isinstance(meta, dict)
-                or meta.get("invalidated") not in (None, False, 0)
-                or not inference.is_current(meta, target=_INFERENCE_VERSION)
-                or meta.get("hash") != r["content_hash"] or meta.get("ver") != EXTRACT_VERSION
-                or meta.get("context") != binding or meta.get("chunk_size") != chunk_size):
+        meta = _bound_chunk_meta(a, r, binding)
+        if meta is None or meta.get("chunk_size") != chunk_size:
             continue
         key = meta.get("chunk")
         if type(key) is int and key >= 0 or isinstance(key, str):
@@ -1058,15 +1067,8 @@ def _delete_checkpoint_keys_tx(db, r, context, keys):
     binding = _chunk_context(r, context, checkpoint=True)
     deleted = []
     for row in mcs_queries.iter_artifacts(db, "extract_llm_chunk", message_id=r["message_id"]):
-        try:
-            meta = json.loads(row["meta"] or "{}")
-        except (ValueError, TypeError, RecursionError):
-            continue
-        if (row["project_id"] not in (None, r["project_id"]) or not isinstance(meta, dict)
-                or meta.get("invalidated") not in (None, False, 0)
-                or not inference.is_current(meta, target=_INFERENCE_VERSION)
-                or meta.get("hash") != r["content_hash"] or meta.get("ver") != EXTRACT_VERSION
-                or meta.get("context") != binding or meta.get("chunk_size") != r["_chunk_size"]):
+        meta = _bound_chunk_meta(row, r, binding)
+        if meta is None or meta.get("chunk_size") != r["_chunk_size"]:
             continue
         key = meta.get("chunk")
         if (type(key) is int or type(key) is str) and key in selected:
