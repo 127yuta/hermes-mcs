@@ -39,6 +39,7 @@ python3 ci/mine_gates.py --check
 ```
 
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
+- テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクでは mtime が秒精度に丸まり、provider_settings・update 系のテストが 100 件規模で偽の失敗を出す（2026-12-18に実測）。高速化の tmpdir を使うなら APFS かデフォルトの tmpdir のままにする。
 - ユーザー指示（2026-10-31）により、失敗項目を修正して再検証が通れば、既存結果と合わせて全体を合格扱いとし、全体 suite・同一SHAの全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（記録方法は `docs/development/RELEASE_NOTES.md`）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
   まとまった作業は実装グループ（`group/<名前>` ブランチとその worktree、main 向けの PR 1本）にまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
