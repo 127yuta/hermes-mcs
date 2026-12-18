@@ -163,12 +163,54 @@ body[data-mode="chats"] .date-divider::after { content: none; }
 body[data-mode="chats"] .chat-col-posts > .date-divider:first-child { margin-top: 4px; }
 body[data-mode="chats"] #timeline .post-heading > .timestamp { margin-left: auto; }
 body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: none; }
-@media (max-width: 720px) {
-  body[data-mode="chats"] #timeline { scroll-snap-type: x mandatory; gap: 10px; }
-  .chat-col { flex-basis: 86vw; }
-  .chat-invite { flex-basis: 70vw; }
-  body[data-mode="chats"] #timeline .post { padding: 11px 11px 10px; margin-bottom: 10px; }
+/* The active column carries a quiet emphasis so the focus target of keyboard and
+   sidebar activation is visible in a wide deck. */
+.chat-col { position: relative; }
+.chat-col-active .chat-col-head h2 { color: var(--accent-ink); }
+.chat-col-active .chat-col-posts { scrollbar-color: var(--accent) transparent; }
+/* Hidden columns (mobile inactive, desktop maximized others) leave the layout entirely. */
+.chat-col-hidden { display: none !important; }
+/* New posts arrived while reading: the pill offers the jump without moving the reader. */
+.chat-new-pill {
+  position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 8;
+  padding: 5px 16px; border: 0; border-radius: 999px; cursor: pointer;
+  background: var(--accent); color: var(--bg); font-size: var(--fs-xs); font-weight: 700;
+  box-shadow: 0 2px 8px #102f3c33; white-space: nowrap;
 }
+.chat-new-pill:hover { filter: brightness(1.08); }
+/* Mobile: exactly one column, no horizontal travel. The patient name in the head opens
+   the switcher sheet instead of swiping past another patient's posts. */
+@media (max-width: 899px) {
+  body[data-mode="chats"] #timeline { scroll-snap-type: none; gap: 0; overflow-x: hidden; }
+  body[data-mode="chats"] .chat-col { flex: 1 1 100%; min-width: 0; scroll-snap-align: none; }
+  body[data-mode="chats"] .chat-invite { display: none; }
+  body[data-mode="chats"] #timeline .post { padding: 11px 11px 10px; margin-bottom: 10px; }
+  .chat-col-title { cursor: pointer; border-bottom: 1px dashed var(--line-strong); }
+  .chat-col-title::after { content: " ▾"; font-size: var(--fs-xs); color: var(--muted); }
+}
+/* The switcher sheet: bottom-anchored on mobile, the single explicit way to change patients. */
+.chat-switcher {
+  position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center;
+  background: #102f3c55;
+}
+.chat-switcher-panel {
+  width: 100%; max-width: 480px; max-height: 72vh; display: flex; flex-direction: column;
+  background: var(--bg); border-radius: var(--radius) var(--radius) 0 0; padding: 16px 16px 22px;
+  box-shadow: 0 -4px 24px #102f3c26;
+}
+.chat-switcher-title { margin: 0 0 10px; font-size: var(--fs); font-weight: 700; }
+.chat-switcher-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.chat-switcher-row {
+  display: flex; align-items: center; gap: 10px; padding: 12px 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-sm); background: var(--bg); font-size: var(--fs); font-weight: 650;
+  cursor: pointer; text-align: left; min-height: 44px;
+}
+.chat-switcher-row .icon { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted); }
+.chat-switcher-row span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switcher-row.active { border-color: var(--accent); background: var(--accent-soft); }
+.chat-switcher-current { flex-shrink: 0; font-size: var(--fs-xs); font-weight: 650; color: var(--accent-ink); }
+.chat-switcher-hint { margin: 12px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
+.chat-switcher-close { align-self: stretch; }
 /* Short labels fit beside their value. A longer entry gets the full next line. */
 @container post (max-width: 30rem) {
   .zone { flex-wrap: wrap; gap: 0 8px; }

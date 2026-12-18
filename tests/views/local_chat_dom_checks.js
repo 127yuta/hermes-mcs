@@ -66,7 +66,15 @@ const document = {body: Object.assign(new Element("body"), {dataset: {}}), activ
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
+// Columns read lazily when scrolled into view; the mock viewport intersects everything.
+class IntersectionObserverMock {
+  constructor(callback) {this.callback = callback;}
+  observe(target) {this.callback([{isIntersecting: true, target}], this);}
+  unobserve() {}
+  disconnect() {}
+}
 const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
+  IntersectionObserver: IntersectionObserverMock,
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
@@ -2043,6 +2051,7 @@ async function checkChatScreen() {
     return {items: [], next_cursor: null};
   };
   sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
   await run('setScreen("chats")');
   assert.equal(run("hc.mode"), "chats");
   assert.equal(document.body.dataset.listKind, "mcs", "the deck keeps the MCS patient list");
@@ -2084,21 +2093,29 @@ async function checkChatScreen() {
   assert.equal(rowButton.className, "patient selected", "an open column keeps its row marked");
   assert.equal(params().get("cols"), "102,101", "columns open in click order");
 
-  // Clicking the marked patient again closes just that column.
+  // Clicking the marked patient again moves to the column; it never closes it.
   calls.length = 0;
   await rowButton.onclick();
-  assert.ok(!timeline.querySelector('.chat-col[data-project="101"]'), "the second click closes the column");
+  assert.ok(timeline.querySelector('.chat-col[data-project="101"]'), "the second click keeps the column open");
+  assert.ok(timeline.querySelector('.chat-col[data-project="102"]'), "other columns stay open");
+  assert.equal(params().get("cols"), "102,101", "focusing never rewrites the deck");
+  assert.equal(rowButton.className, "patient selected", "the open column keeps its row marked");
+  assert.equal(run('chatWorkspace.activeKey'), "p101", "the activation moves focus to the column");
+
+  // Only the explicit close control removes a column.
+  timeline.querySelector('.chat-col[data-project="101"]').querySelector('.chat-col-close').onclick();
+  assert.ok(!timeline.querySelector('.chat-col[data-project="101"]'), "the close control removes the column");
   assert.ok(timeline.querySelector('.chat-col[data-project="102"]'), "other columns stay open");
   assert.equal(params().get("cols"), "102");
   assert.equal(rowButton.className, "patient", "a closed column clears its row mark");
-
-  // The column's own close control removes it too.
   col102.querySelector('.chat-col-close').onclick();
   assert.equal(params().get("cols"), null);
   assert.ok(!timeline.querySelector('.chat-col[data-project="102"]'));
 
-  // The hash restores the deck; a single-project link opens the same column.
+  // The hash restores the deck; a single-project link opens the same column. A reload
+  // drops the in-memory state, so the restored columns read again.
   calls.length = 0;
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
   sandbox.location.hash = "#screen=chats&cols=101,102";
   await run("restoreScreenFromHash()");
   assert.equal(run("hc.mode"), "chats");

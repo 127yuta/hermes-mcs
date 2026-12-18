@@ -1,10 +1,47 @@
 // ---------- 「チャット」画面: a deck of newest-first columns ----------
-// The mixed feed is the permanent first column; clicking a patient in the sidebar or a
-// patient banner on a card opens that patient's column beside it, and a second click
-// closes it. Columns scroll and page independently, and the open set lives in the hash
-// so a reload or a shared link restores the same deck. Posts render through the
-// unchanged post() cards, so summaries, urgency, stamps and detail/thread reads behave
-// exactly as in the patient timeline.
+// The mixed feed is the permanent first column; patient columns open beside it. Columns
+// are identified by the patient's integrated channel, never by a single room, so the same
+// chart cannot appear twice. Activating an open patient scrolls to its column instead of
+// closing it; only the explicit close button removes a column. Column state (items, paging,
+// scroll anchor, expansions) lives in memory and survives screen transitions, so a round
+// trip into the patient timeline restores the same reading position. Reads go through a
+// small concurrency-limited loader: offscreen columns load lazily, closing a column cancels
+// its read, and a stale answer is always discarded. Posts render through the unchanged
+// post() cards, so summaries, urgency, stamps and detail/thread reads behave exactly as in
+// the patient timeline.
+
+// ---------- workspace state ----------
+const CHAT_READ_CONCURRENCY = 3;
+const chatWorkspace = {
+  columns: [],        // ordered keys; "feed" first, then "p<primary project id>"
+  activeKey: "feed",  // the visible column on mobile, the focused one on desktop
+  density: "standard",
+  maximized: null,
+};
+const chatColumnState = new Map();  // key -> column state, survives navigation within the session
+const chatMobile = globalThis.matchMedia?.("(max-width: 899px)");
+
+function chatKey(project) {
+  if (project == null) return "feed";
+  const row = chatPatientRow(project);
+  const ids = row ? channelIds(row) : [];
+  return "p" + (ids.length ? ids[0] : project);
+}
+function chatColumn(key) {
+  let cs = chatColumnState.get(key);
+  if (!cs) {
+    cs = {
+      key, feed: key === "feed", project: key === "feed" ? null : Number(key.slice(1)),
+      name: null, pinned: false,
+      items: [], cursor: null, exhausted: false, loaded: false, error: null,
+      loading: false, queued: false, controller: null, generation: null,
+      scrollTop: 0, expandedPosts: new Set(), newestKey: null, pendingNew: 0,
+      el: null, postsEl: null, headEls: null,
+    };
+    chatColumnState.set(key, cs);
+  }
+  return cs;
+}
 
 function chatDayLabel(ts) {
   const day = fmt(ts, {year: "numeric", month: "long", day: "numeric", weekday: "short"});
@@ -20,6 +57,10 @@ function writeChatCols(cols) {
   state.chatCols = cols;
   writeScreenHash({cols: cols.length ? cols.join(",") : null});
 }
+// The open set in column order, as project ids for the hash.
+function chatColsOrder() {
+  return chatWorkspace.columns.filter(key => key !== "feed").map(key => chatColumn(key).project);
+}
 
 function chatPatientRow(project) {
   if (project == null) return null;
@@ -29,26 +70,74 @@ function chatPatientName(project, fallback = null) {
   const row = chatPatientRow(project);
   return row && patientTitle(row) || fallback || `MCS ID ${project}`;
 }
+// A column's display name: the patient row when linked, else whatever the feed revealed.
+function chatColumnName(cs) {
+  if (cs.feed) return "すべての患者";
+  return cs.name || chatPatientName(cs.project, null);
+}
 
-// Opening a column for one of the feed cards' patients. The banner identifies whose post
-// it is in the mixed feed; activating it places the patient's own column beside the feed.
+// ---------- concurrency-limited loader ----------
+let chatReadsActive = 0;
+const chatReadQueue = [];
+function chatPumpReads() {
+  while (chatReadsActive < CHAT_READ_CONCURRENCY && chatReadQueue.length) {
+    const job = chatReadQueue.shift();
+    if (job.cs.queued !== job) continue;  // superseded or cancelled before it started
+    job.cs.queued = false;
+    chatReadsActive += 1;
+    job.run().finally(() => {chatReadsActive -= 1; chatPumpReads();});
+  }
+}
+function chatQueueRead(cs, run) {
+  if (cs.queued) {
+    // One queue entry per column: the newer request replaces the stale one.
+    const at = chatReadQueue.indexOf(cs.queued);
+    if (at >= 0) chatReadQueue.splice(at, 1);
+  }
+  const job = {cs, run};
+  cs.queued = job;
+  chatReadQueue.push(job);
+  chatPumpReads();
+}
+function chatCancelRead(cs) {
+  try {cs.controller?.abort();} catch {}
+  cs.controller = null;
+  cs.loading = false;
+  cs.postsEl?.removeAttribute("aria-busy");
+  if (cs.queued) {
+    const at = chatReadQueue.indexOf(cs.queued);
+    if (at >= 0) chatReadQueue.splice(at, 1);
+    cs.queued = false;
+  }
+}
+
+// ---------- rendering ----------
 function chatPatientChip(row) {
   if (!row.patient_name) return null;
   const jump = el("button", null, "chat-patient", {type: "button"});
   jump.append(icon("patients"), el("span", row.patient_name));
-  jump.title = "この患者の列を開く";
-  jump.setAttribute("aria-label", `${row.patient_name} の列を開く`);
-  jump.onclick = () => toggleChatColumn(row.project_id, {name: row.patient_name});
+  jump.title = "この患者の列を表示";
+  jump.setAttribute("aria-label", `${row.patient_name} の列を表示`);
+  jump.onclick = () => openOrFocusChatColumn(row.project_id, {name: row.patient_name});
   return jump;
 }
 
-function chatPost(row, {feed = false} = {}) {
+function chatPost(row, cs, {feed = false} = {}) {
   const card = post(row, false);
+  card.dataset.message = `${row.project_id}:${row.message_id}`;
   const content = card.querySelector(".post-content");
   if (!content) return card;
   const footer = content.querySelector(".post-footer");
-  const original = footer?.querySelector(".post-original");
-  if (original) content.insertBefore(original, footer);
+  const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
+  if (original) {
+    if (original.parentNode === footer) content.insertBefore(original, footer);
+    // The open/closed original is part of the column state: it survives navigation.
+    if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
+    original.addEventListener("toggle", () => {
+      if (original.open) cs.expandedPosts.add(card.dataset.message);
+      else cs.expandedPosts.delete(card.dataset.message);
+    });
+  }
   if (feed) {
     const patient = chatPatientChip(row);
     if (patient) content.prepend(patient);
@@ -56,97 +145,386 @@ function chatPost(row, {feed = false} = {}) {
   return card;
 }
 
-// One column of the deck: its own scroll, its own paging cursor, its own read lifetime.
-// The loader dies with the section, so leaving the screen or closing the column is enough.
-function openChatColumn(deck, project, {name = null, focus = false} = {}) {
-  const feed = project == null;
-  const section = el("section", null, feed ? "chat-col chat-feed" : "chat-col");
-  section.setAttribute("aria-label", feed ? "すべての患者の投稿" : `${chatPatientName(project, name)} の投稿`);
-  if (!feed) section.dataset.project = String(project);
+// Rebuild a column's posts from its cached items. Cheaper than it looks: pages arrive in
+// chunks of 50 and renders only happen on data change, never on scroll.
+function renderChatPosts(cs) {
+  const posts = cs.postsEl;
+  if (!posts) return;
+  const fragment = document.createDocumentFragment();
+  let lastDay = null;
+  for (const row of cs.items) {
+    const day = chatDayLabel(row.posted_at_ts);
+    if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
+    fragment.append(chatPost(row, cs, {feed: cs.feed}));
+  }
+  const status = el("p", null, "empty", {role: "status"});
+  const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
+  more.hidden = true;
+  posts.replaceChildren(fragment, status, more);
+  syncChatColumnTail(cs);
+  posts.scrollTop = cs.scrollTop;
+}
+// Status line, the paging button and the new-posts pill reflect the column state.
+function syncChatColumnTail(cs) {
+  const posts = cs.postsEl;
+  if (!posts) return;
+  const status = posts.querySelector(".empty");
+  const more = posts.querySelector(".chat-more");
+  const empty = cs.loaded && !cs.items.length && !cs.error;
+  if (!cs.loaded && (cs.loading || cs.queued)) {
+    status.hidden = false;
+    status.textContent = "投稿を読込中…";
+  } else if (empty) {
+    status.hidden = false;
+    status.textContent = cs.feed
+      ? "表示できる投稿はまだありません。収集が進むとここに並びます。"
+      : "この患者の保存済みの投稿はありません。";
+  } else if (!cs.error) {
+    status.hidden = true;
+  }
+  more.hidden = !cs.cursor;
+  more.disabled = false;
+  more.textContent = "さらに過去の投稿を表示";
+  more.onclick = () => {if (cs.cursor) chatReadColumn(cs, {page: true});};
+}
+
+// ---------- reads ----------
+// One read lifetime per column state. The answer is applied only when the column is still
+// mounted, still on the same snapshot generation, and the request was not superseded.
+async function chatPerformRead(cs, {page = false}) {
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  cs.controller = controller;
+  cs.loading = true;
+  // api() itself rejects a generation or scope change mid-read; what must not apply is an
+  // answer whose column was closed, superseded or thrown away while it was in flight.
+  const live = () => cs.controller === controller && !controller?.signal?.aborted &&
+    chatColumnState.get(cs.key) === cs;
+  try {
+    const params = scopeParams({cursor: page ? cs.cursor : null});
+    if (!cs.feed) params.project = cs.project;
+    const data = await api("chats", params, {signal: controller?.signal});
+    if (!live()) return;
+    const before = cs.items.length && !page ? cs.items[0] : null;
+    const rows = data.items || [];
+    if (page) {
+      cs.items = cs.items.concat(rows);
+    } else {
+      // Count genuinely new posts against the previous head for the new-posts pill.
+      if (before && rows.length) {
+        const key = item => `${item.project_id}:${item.message_id}`;
+        const at = rows.findIndex(item => key(item) === key(before));
+        const fresh = at < 0 ? rows.length : at;
+        if (fresh && cs.scrollTop > 80) cs.pendingNew += fresh;
+      }
+      cs.items = rows;
+    }
+    cs.cursor = data.next_cursor;
+    cs.exhausted = !data.next_cursor;
+    cs.loaded = true;
+    cs.error = null;
+    cs.generation = state.generation;
+    if (!cs.feed && !cs.name) {
+      const found = rows.find(item => item.patient_name)?.patient_name;
+      if (found) {cs.name = found; syncChatColumnHead(cs);}
+    }
+    if (cs.newestKey == null && rows.length) cs.newestKey = `${rows[0].project_id}:${rows[0].message_id}`;
+    if (!cs.postsEl) return;
+    if (page) {
+      // Paging appends below the fold; a plain re-render keeps the scroll offset valid.
+      renderChatPosts(cs);
+    } else {
+      renderChatPosts(cs);
+      if (cs.pendingNew) syncChatNewPill(cs);
+    }
+  } catch (error) {
+    if (!live()) return;
+    if (error?.name === "AbortError") return;
+    // A cursor that outlived its snapshot or scope is not a failure of the reader:
+    // drop it and start the column again from the newest page.
+    if (page && error?.code === "cursor_scope_or_generation_changed") {
+      cs.cursor = null; cs.items = []; cs.loaded = false;
+      chatReadColumn(cs, {});
+      return;
+    }
+    cs.error = error;
+    cs.loaded = true;
+    if (!cs.postsEl) return;
+    renderChatPosts(cs);
+    const posts = cs.postsEl, status = posts.querySelector(".empty");
+    status.hidden = false;
+    status.replaceChildren(readProblem(
+      page ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
+      error, () => chatReadColumn(cs, {page})));
+  } finally {
+    if (live() || cs.controller === controller) {
+      cs.loading = false;
+      cs.controller = null;
+      if (cs.postsEl) cs.postsEl.removeAttribute("aria-busy");
+    }
+  }
+}
+
+function chatReadColumn(cs, {page = false, restart = false} = {}) {
+  if (cs.loading || cs.queued) {
+    if (!restart) return;  // an equivalent read is already in flight or queued
+    chatCancelRead(cs);
+    cs.loading = false;
+  }
+  if (cs.postsEl) {
+    cs.postsEl.setAttribute("aria-busy", "true");
+    const status = cs.postsEl.querySelector(".empty");
+    if (status && !cs.loaded && !page) {status.hidden = false; status.textContent = "投稿を読込中…";}
+  }
+  chatQueueRead(cs, () => chatPerformRead(cs, {page}));
+}
+
+// ---------- columns ----------
+function syncChatColumnHead(cs) {
+  if (!cs.headEls) return;
+  const name = chatColumnName(cs);
+  cs.headEls.title.textContent = name || `MCS ID ${cs.project}`;
+  cs.el.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${cs.headEls.title.textContent} の投稿`);
+}
+
+function syncChatNewPill(cs) {
+  if (!cs.el) return;
+  let pill = cs.el.querySelector(".chat-new-pill");
+  if (!cs.pendingNew) {pill?.remove(); return;}
+  if (!pill) {
+    pill = el("button", null, "chat-new-pill", {type: "button"});
+    pill.onclick = () => {
+      cs.pendingNew = 0;
+      if (cs.postsEl) cs.postsEl.scrollTo({top: 0, behavior: "smooth"});
+      syncChatNewPill(cs);
+    };
+    cs.el.append(pill);
+  }
+  pill.textContent = `↑ 新しい投稿 ${cs.pendingNew}件`;
+}
+
+// Build a column's DOM. Reads do not start here: visibility decides that, so columns
+// outside the viewport (or inactive on mobile) cost nothing until they are shown.
+function mountChatColumn(deck, cs) {
+  const section = el("section", null, cs.feed ? "chat-col chat-feed" : "chat-col");
+  section.dataset.chatKey = cs.key;
+  if (!cs.feed) section.dataset.project = String(cs.project);
+  section.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${chatColumnName(cs) || "MCS ID " + cs.project} の投稿`);
   const head = el("div", null, "chat-col-head");
-  const title = el("h2", feed ? "すべての患者" : chatPatientName(project, name));
+  const title = el("h2", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`);
+  // On mobile the column name is the patient switcher; there is no horizontal travel.
+  title.classList.add("chat-col-title");
+  title.tabIndex = 0;
+  title.title = "表示を切り替える";
+  title.onclick = () => {if (chatMobile?.matches) openChatSwitcher();}
   head.append(title);
-  if (!feed) {
+  if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
-    full.onclick = () => setScreen("patients", {view: "mcs", project});
+    full.onclick = () => setScreen("patients", {view: "mcs", project: cs.project});
     const close = el("button", null, "chat-col-close", {type: "button"});
     close.append(icon("close"), el("span", "列を閉じる", "sr-only"));
-    close.setAttribute("aria-label", `${chatPatientName(project, name)} の列を閉じる`);
-    close.onclick = () => toggleChatColumn(project);
+    close.setAttribute("aria-label", `${chatColumnName(cs) || "この患者"} の列を閉じる`);
+    close.onclick = () => closeChatColumn(cs.project);
     head.append(full, close);
   }
   const posts = el("div", null, "chat-col-posts");
+  // Scroll position is column state: capture it continuously so any rebuild restores it.
+  posts.addEventListener("scroll", () => {
+    cs.scrollTop = posts.scrollTop;
+    if (!posts.scrollTop && cs.pendingNew) {cs.pendingNew = 0; syncChatNewPill(cs);}
+  }, {passive: true});
   const status = el("p", "投稿を読込中…", "empty", {role: "status"});
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
   section.append(head, posts);
   deck.append(section);
-  if (focus) section.scrollIntoView({behavior: "smooth", block: "nearest", inline: "end"});
-
-  let cursor = null, lastDay = null, named = feed || !title.textContent.startsWith("MCS ID");
-  const active = () => section.isConnected && hc.mode === "chats";
-  more.onclick = () => {if (cursor && active() && !more.disabled) return read();};
-  read();
+  cs.el = section;
+  cs.postsEl = posts;
+  cs.headEls = {title};
+  if (cs.items.length || cs.loaded) renderChatPosts(cs);
+  chatObserveColumn(cs);
   return section;
+}
 
-  async function read() {
-    const paging = Boolean(cursor);
-    more.disabled = true;
-    posts.setAttribute("aria-busy", "true");
-    status.textContent = paging ? "" : "投稿を読込中…";
-    status.hidden = paging;
-    more.textContent = "読み込み中…";
-    try {
-      const params = scopeParams({cursor});
-      if (!feed) params.project = project;
-      const data = await api("chats", params);
-      if (!active()) return;
-      const fragment = document.createDocumentFragment();
-      for (const row of data.items) {
-        const day = chatDayLabel(row.posted_at_ts);
-        if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
-        fragment.append(chatPost(row, {feed}));
-      }
-      cursor = data.next_cursor;
-      if (!named) {
-        named = true;
-        const found = data.items.find(item => item.patient_name)?.patient_name;
-        if (found) {
-          title.textContent = found;
-          section.setAttribute("aria-label", `${found} の投稿`);
-        }
-      }
-      if (paging) {
-        status.before(fragment);
-      } else {
-        posts.replaceChildren(fragment);
-        posts.append(status, more);
-      }
-      const empty = !posts.querySelector(".post");
-      status.hidden = !empty;
-      status.textContent = empty
-        ? feed ? "表示できる投稿はまだありません。収集が進むとここに並びます。" : "この患者の保存済みの投稿はありません。"
-        : "";
-      more.hidden = !cursor;
-      more.textContent = "さらに過去の投稿を表示";
-      if (!paging) posts.scrollTop = 0;
-      else if (!more.hidden) more.focus({preventScroll: true});
-    } catch (error) {
-      if (!active()) return;
-      status.hidden = false;
-      status.replaceChildren(readProblem(
-        paging ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
-        error, paging ? null : () => active() && read()));
-      more.textContent = "さらに過去の投稿を表示";
-    } finally {
-      if (active()) {
-        more.disabled = false;
-        posts.removeAttribute("aria-busy");
-      }
-    }
+// Lazy initial reads: a column reads its first page when it becomes visible, and never
+// while it is hidden (mobile's inactive columns stay unloaded until selected).
+let chatObserver = null;
+function chatObserveColumn(cs) {
+  if (!cs.el) return;
+  if (!globalThis.IntersectionObserver) {
+    if (!cs.loaded && !cs.loading && (cs.feed || chatWorkspace.activeKey === cs.key)) chatReadColumn(cs, {});
+    return;
   }
+  if (!chatObserver) {
+    chatObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const key = entry.target.dataset.chatKey;
+        const cs = chatColumnState.get(key);
+        if (cs && !cs.loaded && !cs.loading && !cs.error) chatReadColumn(cs, {});
+        chatObserver.unobserve(entry.target);
+      }
+    }, {root: $("timeline"), rootMargin: "0px 240px 0px 240px", threshold: 0.01});
+  }
+  chatObserver.observe(cs.el);
+  if (cs.loaded || cs.loading || cs.error) chatObserver.unobserve(cs.el);
+}
+
+// Mobile visibility: only the active column is shown; hidden columns must not be focusable.
+function syncChatMobileVisibility() {
+  const mobile = chatMobile?.matches;
+  const deck = $("timeline");
+  if (!deck || hc.mode !== "chats") return;
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumn(key);
+    if (!cs.el) continue;
+    const hide = (mobile && key !== chatWorkspace.activeKey) ||
+      (chatWorkspace.maximized && key !== chatWorkspace.maximized);
+    cs.el.classList.toggle("chat-col-hidden", Boolean(hide));
+    cs.el.inert = Boolean(hide);
+  }
+  const invite = deck.querySelector(".chat-invite");
+  if (invite) invite.classList.toggle("chat-col-hidden", Boolean(mobile && chatWorkspace.activeKey !== "feed" && chatWorkspace.columns.length > 1));
+  document.body.classList.toggle("chat-mobile", Boolean(mobile));
+  updateChatMobileBar();
+}
+
+function setActiveChatColumn(key, {scroll = false} = {}) {
+  chatWorkspace.activeKey = key;
+  chatWorkspace.columns.forEach(k => chatColumn(k).el?.classList.toggle("chat-col-active", k === key));
+  syncChatMobileVisibility();
+  const cs = chatColumn(key);
+  if (cs.el && scroll) cs.el.scrollIntoView({behavior: "smooth", block: "nearest", inline: "nearest"});
+  // An inactive column may never have loaded; becoming visible is its first read.
+  if (!cs.loaded && !cs.loading && !cs.error) chatReadColumn(cs, {});
+}
+function mobileColumns() {
+  return Boolean(chatMobile?.matches);
+}
+
+// ---------- column operations ----------
+// Opening is idempotent: an open patient scrolls into view instead of duplicating or closing.
+function openOrFocusChatColumn(project, {name = null, button = null} = {}) {
+  const key = chatKey(project);
+  if (chatWorkspace.columns.includes(key)) return focusChatColumn(project);
+  const cs = chatColumn(key);
+  if (name && !cs.name) cs.name = name;
+  chatWorkspace.columns.push(key);
+  writeChatCols(chatColsOrder());
+  const deck = $("timeline");
+  if (deck && hc.mode === "chats") {
+    const invite = deck.querySelector(".chat-invite");
+    mountChatColumn(deck, cs);
+    if (invite) deck.append(invite);
+    syncChatRows();
+  }
+  if (button) shell.openList(false);
+  setActiveChatColumn(key, {scroll: true});
+  updateChatHeading();
+  return Promise.resolve(cs.el);
+}
+function focusChatColumn(project) {
+  const key = chatKey(project);
+  const cs = chatColumn(key);
+  if (chatMobile?.matches) {
+    setActiveChatColumn(key);
+  } else {
+    setActiveChatColumn(key, {scroll: true});
+  }
+  shell.openList(false);
+  return Promise.resolve(cs.el);
+}
+// Only the close control removes a column. Reading state is kept in memory, so reopening
+// the patient within the session restores items, position and expansions instantly.
+function closeChatColumn(project) {
+  const key = chatKey(project);
+  const at = chatWorkspace.columns.indexOf(key);
+  if (at < 0) return Promise.resolve();
+  chatWorkspace.columns.splice(at, 1);
+  writeChatCols(chatColsOrder());
+  const cs = chatColumn(key);
+  chatCancelRead(cs);
+  const focusNext = cs.el?.contains(document.activeElement);
+  const neighborKey = chatWorkspace.columns[Math.max(0, at - 1)] || "feed";
+  cs.el?.remove();
+  cs.el = null; cs.postsEl = null; cs.headEls = null;
+  if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = neighborKey;
+  syncChatRows();
+  syncChatMobileVisibility();
+  updateChatHeading();
+  if (focusNext) {
+    const neighbor = chatColumn(neighborKey).el;
+    (neighbor?.querySelector(".chat-col-close") || neighbor?.querySelector("h2"))?.focus({preventScroll: true});
+  }
+  return Promise.resolve();
+}
+// Kept for the sidebar rows: the first activation opens, the next one focuses — never closes.
+function toggleChatColumn(project, {name = null, button = null} = {}) {
+  return openOrFocusChatColumn(project, {name, button});
+}
+
+function syncChatRows() {
+  const keys = new Set(chatWorkspace.columns);
+  for (const button of $("patients").querySelectorAll(".patient")) {
+    const project = Number(button.dataset.project);
+    if (Number.isSafeInteger(project)) markPatientRow(button, keys.has(chatKey(project)));
+  }
+}
+
+// ---------- mobile patient switcher ----------
+let chatSwitcherSheet = null;
+function openChatSwitcher() {
+  if (chatSwitcherSheet) {closeChatSwitcher(); return;}
+  const opener = document.activeElement;
+  const sheet = el("div", null, "chat-switcher", {id: "chat-switcher"});
+  const panel = el("div", null, "chat-switcher-panel", {role: "dialog", "aria-label": "患者を切り替える"});
+  panel.append(el("h2", "チャットの表示を切り替える", "chat-switcher-title"));
+  const list = el("div", null, "chat-switcher-list");
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumn(key);
+    const row = el("button", null, "chat-switcher-row" + (key === chatWorkspace.activeKey ? " active" : ""), {type: "button"});
+    row.append(icon(cs.feed ? "chat" : "patients"), el("span", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`));
+    if (key === chatWorkspace.activeKey) row.append(el("span", "表示中", "chat-switcher-current"));
+    row.onclick = () => {
+      closeChatSwitcher();
+      setActiveChatColumn(key);
+    };
+    list.append(row);
+  }
+  panel.append(list);
+  const hint = el("p", "ほかの患者の列は、左の患者一覧か投稿の患者名から追加できます。", "chat-switcher-hint");
+  const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
+  close.onclick = () => closeChatSwitcher();
+  panel.append(hint, close);
+  sheet.append(panel);
+  sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSwitcher();});
+  sheet.addEventListener("keydown", event => {if (event.key === "Escape") closeChatSwitcher();});
+  document.body.append(sheet);
+  setModal(panel, true);
+  sheet.opener = opener;
+  chatSwitcherSheet = sheet;
+  list.querySelector(".active")?.focus({preventScroll: true});
+}
+function closeChatSwitcher() {
+  const sheet = chatSwitcherSheet;
+  if (!sheet) return;
+  chatSwitcherSheet = null;
+  setModal(sheet.querySelector(".chat-switcher-panel"), false);
+  const opener = sheet.opener;
+  sheet.remove();
+  if (opener?.isConnected) opener.focus({preventScroll: true});
+}
+function updateChatMobileBar() {
+  // On mobile the column head doubles as the switcher affordance; nothing else is needed.
+  if (!chatMobile?.matches) closeChatSwitcher();
+}
+
+// ---------- heading ----------
+function updateChatHeading() {
+  if (hc.mode !== "chats") return;
+  const count = chatWorkspace.columns.length - 1;
+  shell.heading("チャット", count ? `新しい順 · すべての患者と ${count}人の列` : "新しい順 · 範囲内のすべての患者");
 }
 
 // The invite at the deck's end: the empty width is where patient columns open.
@@ -163,37 +541,7 @@ function chatDeckInvite(deck) {
   deck.append(invite);
 }
 
-function syncChatRows() {
-  const cols = new Set(state.chatCols || []);
-  for (const button of $("patients").querySelectorAll(".patient")) {
-    const project = Number(button.dataset.project);
-    if (Number.isSafeInteger(project)) markPatientRow(button, cols.has(project));
-  }
-}
-
-// A second activation closes the column again: patients toggle in and out of the deck.
-function toggleChatColumn(project, {name = null, button = null} = {}) {
-  const cols = [...(state.chatCols || [])];
-  const at = cols.indexOf(project);
-  const opening = at < 0;
-  if (opening) cols.push(project);
-  else cols.splice(at, 1);
-  writeChatCols(cols);
-  if (button) {
-    shell.openList(false);
-    markPatientRow(button, opening);
-  } else syncChatRows();
-  const timeline = $("timeline");
-  if (opening) {
-    const invite = timeline.querySelector(".chat-invite");
-    const section = openChatColumn(timeline, project, {name, focus: true});
-    if (invite) timeline.append(invite);
-    return Promise.resolve(section);
-  }
-  timeline.querySelector(`.chat-col[data-project="${project}"]`)?.remove();
-  return Promise.resolve();
-}
-
+// ---------- screen ----------
 async function showChats(options = {}) {
   ++state.contextRequest; abortRead("context"); clearTimeline();
   $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
@@ -201,18 +549,37 @@ async function showChats(options = {}) {
   $("timeline-tools").hidden = true;
   state.project = null;
   // A hash restore names its columns exactly; in-app navigation keeps the session's deck.
-  const cols = [...(options.cols ?? state.chatCols ?? [])];
-  state.chatCols = cols;
-  const count = cols.length;
-  shell.heading("チャット", count ? `新しい順 · すべての患者と ${count}人の列` : "新しい順 · 範囲内のすべての患者");
-  writeScreenHash({cols: cols.length ? cols.join(",") : null, project: null});
+  const restored = options.cols ? options.cols.map(project => chatKey(project)) : null;
+  const keys = restored ?? [...chatWorkspace.columns];
+  if (!keys.includes("feed")) keys.unshift("feed");
+  chatWorkspace.columns = [...new Set(keys)];
+  state.chatCols = chatColsOrder();
+  if (!chatWorkspace.columns.includes(chatWorkspace.activeKey)) chatWorkspace.activeKey = "feed";
+  updateChatHeading();
+  writeScreenHash({cols: state.chatCols.length ? state.chatCols.join(",") : null, project: null});
   const deck = $("timeline");
   deck.replaceChildren();
-  openChatColumn(deck, null);
-  for (const project of cols) openChatColumn(deck, project);
+  // Unmount column elements without discarding their state: items, scroll position and
+  // expansions are reapplied as each column remounts.
+  for (const cs of chatColumnState.values()) {cs.el = null; cs.postsEl = null; cs.headEls = null;}
+  for (const key of chatWorkspace.columns) mountChatColumn(deck, chatColumn(key));
   chatDeckInvite(deck);
   syncChatRows();
+  syncChatMobileVisibility();
+  // A stale cached read predates a generation change: its cursor is already invalid, so
+  // the column starts again from the newest page on the accepted snapshot.
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumn(key);
+    if (cs.loaded && cs.generation && state.generation && cs.generation !== state.generation) {
+      cs.items = []; cs.cursor = null; cs.loaded = false; cs.pendingNew = 0;
+      renderChatPosts(cs);
+    }
+    if (cs.loaded && cs.postsEl) renderChatPosts(cs);
+  }
+  setActiveChatColumn(chatWorkspace.activeKey);
 }
+
+chatMobile?.addEventListener?.("change", () => {if (hc.mode === "chats") syncChatMobileVisibility();});
 
 hcScreens.register("chats", {
   label: "チャット",
