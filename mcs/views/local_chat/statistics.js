@@ -358,6 +358,7 @@ function renderPeriod(output, data, filter, detail = "") {
   const print = el("button", "月報を印刷", "button", {type: "button"});
   // Favorites live in the office ledger, never on the terminal: any device shows the same pinned sections first.
   const saved = new Set(data.favorites || []);
+  const favoriteActors = data.favorite_actors || {};
   const groups = [];
   const pin = () => {
     for (const group of groups) {
@@ -394,7 +395,7 @@ function renderPeriod(output, data, filter, detail = "") {
   const summary = el("p", detail ? selection + " ・ " + detail : selection, "period-subject");
   const guide = el("details", null, "period-guide", el("summary", "集計の範囲と差の読み方"),
     el("p", "差は対象から比較を引いた値です。割合の差はポイントで示します。訪問は現在の台帳の状態、返信は期間内の後続投稿、スタンプは公開時点の記録で集計します。", "hc-quiet"),
-    el("p", "お気に入りは事業所で共有され、登録した集計が先頭に並びます。印刷とCSVには集計対象の個人名を含めません。", "hc-quiet"));
+    el("p", "お気に入りは個人ごとではなく事業所で共有され、登録した集計が先頭に並びます。登録した職員の名前はお気に入りボタンにポインタを合わせると確認できます。印刷とCSVには集計対象の個人名を含めません。", "hc-quiet"));
   output.replaceChildren(el("h3", "業務月報　" + dates(selected), "period-heading", {role: "status"}), summary,
     el("p", "比較　" + dates(previous) + " ／ MCS集計　" + postTime(data.snapshot.generated_at), "hc-quiet"), tools, guide);
   if (filter) tables.append(el("p", "絞り込みに対応する集計のみ表示しています。CSVに対象者名は含みません。"));
@@ -424,13 +425,26 @@ function renderPeriod(output, data, filter, detail = "") {
         body.append(tr);
       }
       const star = el("button", "", "text-button", {type: "button", "aria-label": title + "を事業所のお気に入りに登録"});
-      const mark = () => {star.textContent = saved.has(title) ? "★ 登録済み" : "☆ お気に入り"; star.setAttribute("aria-pressed", String(saved.has(title)));};
+      const actors = favoriteActors;
+      const mark = () => {
+        star.textContent = saved.has(title) ? "★ 登録済み" : "☆ お気に入り";
+        star.setAttribute("aria-pressed", String(saved.has(title)));
+        const who = actors[title];
+        star.title = saved.has(title) ? "事業所のお気に入り" + (who ? `（登録: ${who}）` : "") : "事業所のお気に入りに登録";
+      };
       star.onclick = async () => {
         if (!hc.actor) {feedback.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
         star.disabled = true;
         try {
           await hcPost("statistics.favorite", {section: title, favorite: !saved.has(title)}, {quiet: true});
-          if (saved.has(title)) saved.delete(title); else saved.add(title);
+          if (saved.has(title)) {
+            saved.delete(title);
+            delete actors[title];
+          } else {
+            saved.add(title);
+            const me = (hc.staff || []).find(person => person.staff_id === hc.actor);
+            actors[title] = me?.name || "";
+          }
           mark(); pin();
           feedback.textContent = title + (saved.has(title) ? "を事業所のお気に入りに登録しました。" : "をお気に入りから外しました。");
         } catch (error) {feedback.textContent = error.message; fail(error);}
@@ -471,23 +485,67 @@ function renderPeriod(output, data, filter, detail = "") {
   }
   const cards = groups.flatMap(group => group.cards);
   if (cards.length) output.append(statsLookup("月報の分類", cards));
-  output.append(periodTrends({...selected.series, ...current.series}), tables,
+  output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}), tables,
     el("p", "— は分母なし、または取得できない値です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
 }
 
-function periodTrends(series) {
-  if (!Object.keys(series).length) return el("p", "この条件では推移を表示できる項目がありません。", "hc-quiet");
+// Calendar keys of every week/month/quarter bin touching [start, end]; the caller bounds the range to 366 days.
+function trendBinKeys(start, end, unit) {
+  const keys = [];
+  if (unit === "週") {
+    for (let day = shiftDay(start, -(dayOf(start).getUTCDay()+6)%7); day <= end && keys.length < 60; day = shiftDay(day, 7)) keys.push(day);
+  } else if (unit === "月") {
+    let cursor = start.slice(0,7);
+    const last = end.slice(0,7);
+    while (cursor <= last && keys.length < 15) {
+      keys.push(cursor);
+      const year = Number(cursor.slice(0,4)), month = Number(cursor.slice(5,7));
+      cursor = (month === 12 ? String(year + 1) : year) + "-" + String(month === 12 ? 1 : month + 1).padStart(2, "0");
+    }
+  } else {
+    let year = Number(start.slice(0,4)), quarter = Math.ceil(Number(start.slice(5,7))/3);
+    const lastYear = Number(end.slice(0,4)), lastQuarter = Math.ceil(Number(end.slice(5,7))/3);
+    while ((year < lastYear || (year === lastYear && quarter <= lastQuarter)) && keys.length < 8) {
+      keys.push(year + " Q" + quarter);
+      quarter += 1;
+      if (quarter > 4) {quarter = 1; year += 1;}
+    }
+  }
+  return keys;
+}
+
+function periodTrends(selectedSeries, currentSeries, period) {
+  // 対象期間の系列は期間の内側で 0 件を補い、現在の状況の系列（翌月の予定など）は記録のある範囲だけで補う。
+  // 補わないと「記録なし」と「0件」が区別できず、複数月の推移で欠けた月が読めない。
+  const entries = {};
+  for (const [title, counts] of Object.entries(selectedSeries)) entries[title] = {counts, fill: [period.start, period.end]};
+  for (const [title, counts] of Object.entries(currentSeries)) entries[title] = {counts, fill: null};
+  if (!Object.keys(entries).length) return el("p", "この条件では推移を表示できる項目がありません。", "hc-quiet");
   const box = el("details", null, "stats-trends"), controls = el("div", null, "hc-period-controls");
   const metric = el("select", null, null, {"aria-label": "推移の項目"}), unit = el("select", null, null, {"aria-label": "集計単位"});
-  for (const title of Object.keys(series)) metric.append(el("option", title));
+  for (const title of Object.keys(entries)) metric.append(el("option", title));
   for (const label of ["日","週","月","四半期"]) unit.append(el("option", label));
+  const spanDays = period?.start && period?.end ? (dayOf(period.end) - dayOf(period.start)) / 86400000 : 0;
+  unit.value = spanDays > 120 ? "月" : spanDays > 31 ? "週" : "日";
   const list = el("div", null, "hc-period-trend", {tabIndex: 0, role: "region", "aria-label": "期間別の件数"});
   const draw = () => {
+    const entry = entries[metric.value] || {counts: {}};
+    const keyOf = day => unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
+      unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
     const bins = new Map();
-    for (const [day, count] of Object.entries(series[metric.value] || {})) {
-      const key = unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
-        unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
+    const days = Object.keys(entry.counts).sort();
+    for (const [day, count] of Object.entries(entry.counts)) {
+      const key = keyOf(day);
       bins.set(key, (bins.get(key) || 0) + count);
+    }
+    // 週・月・四半期では期間内の欠けた区分を観測済みの 0 件として補う。日別は行数が増えすぎるため補わない。
+    if (unit.value !== "日") {
+      const range = entry.fill || (days.length ? [days[0], days.at(-1)] : null);
+      if (range) {
+        for (const key of trendBinKeys(range[0], range[1], unit.value)) {
+          if (!bins.has(key)) bins.set(key, 0);
+        }
+      }
     }
     list.replaceChildren();
     if (!bins.size) list.append(el("p", "該当する記録がありません。"));
@@ -505,5 +563,7 @@ function periodTrends(series) {
   metric.onchange = unit.onchange = draw;
   controls.append(reviewField("推移の項目", metric), reviewField("集計単位", unit));
   draw();
-  box.append(el("summary", "記録のある日の推移・訪問一覧"), controls, list); return box;
+  box.append(el("summary", "期間の推移・訪問一覧"), controls,
+    el("p", "週・月・四半期では記録のない区分を0件で示します。長い期間は月や四半期に切り替えると複数月の傾向を追えます。", "hc-quiet"), list);
+  return box;
 }

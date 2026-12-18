@@ -9,6 +9,16 @@ def sections(db):
     return [row["section"] for row in db.execute("SELECT section FROM report_favorites ORDER BY created_at,section")]
 
 
+def section_actors(db):
+    """Map each pinned section to its registrant's current staff name (``None`` when the staff row is gone).
+
+    The favorite itself is shared across the office; the name only shows who pinned it.
+    """
+    return {row["section"]: row["name"] for row in db.execute(
+        "SELECT f.section,s.name FROM report_favorites f LEFT JOIN staff s ON s.staff_id=f.actor "
+        "ORDER BY f.created_at,f.section")}
+
+
 def set(db, section, favorite, *, actor):
     """Pin or unpin one report section; repeating the same state changes nothing."""
     records.require_actor(db, actor)
