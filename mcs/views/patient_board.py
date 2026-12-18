@@ -33,7 +33,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
              FROM patients WHERE 1=1"""
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     patients = [dict(row) for row in view.db.execute(sql + " ORDER BY patient_name,project_id", params)]
     marks = {}
     open_counts = {}

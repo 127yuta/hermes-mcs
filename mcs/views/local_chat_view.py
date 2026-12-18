@@ -258,7 +258,7 @@ def _patient_filter(db, scope, query, params):
     sql = ""
     if scope is not None:
         import scope_temp
-        sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, scope) + ")"
+        sql = scope_temp.project_filter(db, scope, "p.project_id")
     for term in query.split():
         sql += " AND (instr(mcs_patient_name(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
         folded = patient_name_key(term)

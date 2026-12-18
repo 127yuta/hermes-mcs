@@ -19,3 +19,8 @@ def project_table(db: sqlite3.Connection, projects) -> str:
     db.execute("CREATE TEMP TABLE " + name + "(project_id INTEGER PRIMARY KEY)")
     db.executemany("INSERT INTO " + name + "(project_id) VALUES(?)", ((project,) for project in ids))
     return "temp." + name
+
+
+def project_filter(db: sqlite3.Connection, projects, column: str = "project_id") -> str:
+    """An ``AND <column> IN (...)`` clause limiting a query to ``projects`` via :func:`project_table`."""
+    return " AND " + column + " IN (SELECT project_id FROM " + project_table(db, projects) + ")"

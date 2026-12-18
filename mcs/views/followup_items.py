@@ -283,7 +283,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     scope = None if allowed is None else sorted(allowed)
     if scope is not None:
         import scope_temp
-        sql += " AND f.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
+        sql += scope_temp.project_filter(view.db, scope, "f.project_id")
     result = view._page(sql, params, ["f.priority", "f.first_seen_at", "f.item_id"],
                         ["local-chat-followups", scope, kinds],
                         100, cursor, key_fields=("_rank", "_seen", "_key"), ascending=True)
@@ -405,7 +405,7 @@ def counts(view, allowed):
     params = []
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     sql += " GROUP BY kind"
     return {row[0]: row[1] for row in view.db.execute(sql, params)}
 
@@ -416,5 +416,5 @@ def not_counted(view, allowed):
                        "FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0")
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     return [dict(row) for row in view.db.execute(sql + " ORDER BY project_id", params)]
