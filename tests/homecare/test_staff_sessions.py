@@ -135,6 +135,60 @@ def test_revoke_one_session_only(db):
 
 
 
+def test_shared_activity_extends_deadline_and_reports_the_stored_value(db):
+    conn, registry = db
+    _, (session, staff) = _first_admin(conn, registry)
+    from types import SimpleNamespace
+
+    import homecare_devices as devices
+    peer = SimpleNamespace(key="d" * 64, owner="o" * 64, label="共有PC",
+                           login="admin@example.invalid", personal_owner=False)
+    devices.approve(conn, peer, shared=True)
+    cred = "c" * 64
+    conn.execute("INSERT INTO staff_passkeys(credential_hash,staff_id,rp_id,user_handle,public_key,sign_count,"
+                 "backup_eligible,created_at) VALUES(?,?,?,?,?,0,0,0)",
+                 (cred, staff["staff_id"], "localhost", "h", b"\x04" + b"0" * 64))
+    raw = homecare_sessions.create_session(
+        conn, staff["staff_id"], "admin@example.invalid", now=1000, peer=peer, passkey_hash=cred)
+    deadline0 = 1000 + devices.SHARED_IDLE
+    row = conn.execute("SELECT idle_deadline FROM staff_sessions WHERE session_hash=?",
+                       (homecare_sessions._digest(raw),)).fetchone()
+    assert row["idle_deadline"] == deadline0
+
+    # Activity at t=1100 extends the idle deadline to 1100+SHARED_IDLE and the answer carries it.
+    out = homecare_sessions.resolve(conn, raw, "admin@example.invalid", now=1100, peer=peer, activity=True)
+    assert out is not None
+    expect = 1100 + devices.SHARED_IDLE
+    assert out["idle_seconds"] == expect - 1100
+    row = conn.execute("SELECT idle_deadline,last_used_at FROM staff_sessions WHERE session_hash=?",
+                       (homecare_sessions._digest(raw),)).fetchone()
+    assert row["idle_deadline"] == expect
+    assert row["last_used_at"] == 1100
+
+    # A poll without activity never moves the deadline.
+    out = homecare_sessions.resolve(conn, raw, "admin@example.invalid", now=1150, peer=peer)
+    assert out["idle_seconds"] == expect - 1150
+
+    # A batched, slightly older interaction extends from the interaction time, not the arrival time.
+    out = homecare_sessions.resolve(conn, raw, "admin@example.invalid", now=1300, peer=peer,
+                                    activity=True, delay_ms=2000)
+    expect2 = 1300 + devices.SHARED_IDLE - 2
+    assert out["idle_seconds"] == expect2 - 1300
+    row = conn.execute("SELECT idle_deadline,last_used_at FROM staff_sessions WHERE session_hash=?",
+                       (homecare_sessions._digest(raw),)).fetchone()
+    assert row["idle_deadline"] == expect2
+
+    # The stored last_used never moves backwards: force-write a newer value, then touch through
+    # the activity path with an older clock — the value stays.
+    conn.execute("UPDATE staff_sessions SET last_used_at=9999 WHERE session_hash=?",
+                 (homecare_sessions._digest(raw),))
+    homecare_sessions.resolve(conn, raw, "admin@example.invalid", now=1310, peer=peer,
+                              activity=True, delay_ms=0)
+    row = conn.execute("SELECT last_used_at FROM staff_sessions WHERE session_hash=?",
+                       (homecare_sessions._digest(raw),)).fetchone()
+    assert row["last_used_at"] == 9999
+
+
 def test_signout_revokes_only_the_callers_own_session(db):
     conn, registry = db
     _, (session, staff) = _first_admin(conn, registry)

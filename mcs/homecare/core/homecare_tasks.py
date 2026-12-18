@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import re
 import time
 
 import homecare_notifications as notifications
@@ -130,6 +131,23 @@ def _site_now_hhmm():
     return datetime.datetime.now(SITE_TIME).strftime("%H:%M")
 
 
+def _site_observation():
+    # The site's date and time-of-day from one clock read: a pair split across two reads can
+    # straddle midnight and combine yesterday's date with 00:00, misjudging every due-time comparison.
+    observed = datetime.datetime.now(SITE_TIME)
+    return observed.date().isoformat(), observed.strftime("%H:%M")
+
+
+def _site_reference(today=None, now_hhmm=None):
+    # The effective (today, now_hhmm) pair; explicit test overrides win, the rest comes from a
+    # single clock observation so the pair is never split across midnight.
+    if today is not None and now_hhmm is not None:
+        return today, now_hhmm
+    observed_today, observed_hhmm = _site_observation()
+    return (today if today is not None else observed_today,
+            now_hhmm if now_hhmm is not None else observed_hhmm)
+
+
 def _is_overdue(status, due_date, due_time, today, now_hhmm):
     if status not in ("open", "in_progress") or not due_date:
         return False
@@ -179,23 +197,32 @@ def _emit_unassigned_overdue_tx(db, row, *, actor, today, now):
 
 def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
     """Emit at-most-once-per-day overdue notifications for unassigned tasks to on-duty staff or admins."""
-    today = today or site_today()
-    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
+    today, now_hhmm = _site_reference(today, now_hhmm)
     now = time.time()
     fallback = overdue_fallback_recipients(db, now=now)
     if not fallback:
         return 0
-    rows = db.execute(
-        f"SELECT t.*, p.name AS patient_name FROM tenant_tasks t "
-        f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
-        f"WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL "
-        f"AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}",
+    # A cheap outside probe first: this poll runs on a timer and must never queue behind
+    # another writer when there is nothing to notify. Reads do not wait on a writer's lock;
+    # the transaction below does, so it is entered only when there is work.
+    probe = db.execute(
+        f"SELECT 1 FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') "
+        f"AND t.assignee_staff_id IS NULL AND t.due_date IS NOT NULL AND {_OVERDUE_SQL} LIMIT 1",
         (today, today, now_hhmm),
-    ).fetchall()
-    if not rows:
+    ).fetchone()
+    if probe is None:
         return 0
     total = 0
     with transaction(db):
+        # The selection belongs to the same transaction as the emission: a task completed or
+        # assigned after the probe would otherwise still notify as waiting for assignment.
+        rows = db.execute(
+            f"SELECT t.*, p.name AS patient_name FROM tenant_tasks t "
+            f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
+            f"WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL "
+            f"AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}",
+            (today, today, now_hhmm),
+        ).fetchall()
         for row in rows:
             targets = list(dict.fromkeys([*fallback, *(
                 [row["created_by"]] if row["created_by"] is not None else []
@@ -224,7 +251,7 @@ def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
 def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
     if not rows:
         return []
-    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
+    today, now_hhmm = _site_reference(today, now_hhmm)
     task_ids = [r["task_id"] for r in rows]
     marks = ",".join("?" for _ in task_ids)
     saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
@@ -461,8 +488,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 dedupe_key=f"task_detail:{task_id}:v1:mention",
                 created_at=now,
             )
-    today = site_today()
-    now_hhmm = _site_now_hhmm()
+    today, now_hhmm = _site_observation()
     if assignee is None and _is_overdue("open", due_date, due_time, today, now_hhmm):
         _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
     return _hydrate(
@@ -707,8 +733,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
                 created_at=now,
             )
 
-    today = site_today()
-    now_hhmm = _site_now_hhmm()
+    today, now_hhmm = _site_observation()
     if assignee is None and _is_overdue(status, due_date, due_time, today, now_hhmm):
         _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
 
@@ -924,8 +949,19 @@ def listing(
 ):
     """List tenant tasks matching filters along with summary counts and keyset continuation cursor."""
     records.require_actor(db, actor)
-    today = today or site_today()
-    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
+    # The overdue rank depends on the clock: without carrying the first page's reference,
+    # a minute boundary between pages reshuffles rows across the cursor boundary. The cursor
+    # embeds that reference; it wins over the clock so the whole scan keeps one ranking.
+    ref_today = ref_hhmm = None
+    if isinstance(before, str) and ":" in before:
+        reference = re.fullmatch(
+            r"(?:\d+):(?:[^:]*):(?:[^:]*):(?:\d+):(\d{4}-\d{2}-\d{2})t(\d{4})", before)
+        if reference:
+            ref_today = reference.group(1)
+            ref_hhmm = f"{reference.group(2)[:2]}:{reference.group(2)[2:]}"
+    today, now_hhmm = _site_reference(
+        today if today is not None else ref_today,
+        now_hhmm if now_hhmm is not None else ref_hhmm)
     limit = max(1, min(int(limit or 60), 100))
     if view not in ("mine", "created", "unassigned", "overdue", "due_today", "all"):
         raise ValueError("bad_request")
@@ -1089,7 +1125,7 @@ def listing(
         cursor_tuple = None
         if isinstance(before, str) and ":" in before:
             parts = before.split(":")
-            if len(parts) != 4:
+            if len(parts) not in (4, 5):
                 raise ValueError("bad_request")
             try:
                 ar, ad, au, atid = int(parts[0]), parts[1], float(parts[2]), int(parts[3])
@@ -1154,7 +1190,8 @@ def listing(
         last_r = page_raw[-1]
         next_cursor = (
             f"{int(last_r['sort_rank'])}:{last_r['sort_due']}:"
-            f"{repr(float(last_r['updated_at']))}:{int(last_r['task_id'])}"
+            f"{repr(float(last_r['updated_at']))}:{int(last_r['task_id'])}:"
+            f"{today}t{now_hhmm.replace(':', '')}"
         )
     clean_rows = [
         {k: r[k] for k in r.keys() if k not in ("sort_rank", "sort_due")}

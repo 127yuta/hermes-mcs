@@ -1280,6 +1280,31 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     with pytest.raises(ValueError, match="bad_request"):
         homecare_tasks.listing(db, actor=s2, before="0:2026-12-16:nan:1", today=today_str)
 
+    # The cursor carries the first page's reference time: continuations keep that ranking even
+    # when no explicit clock is passed, so a minute boundary between pages cannot drop rows.
+    import re as _re
+    carried_ids = []
+    cursor = None
+    first = True
+    seen_cursors = []
+    while True:
+        page = homecare_tasks.listing(
+            db, actor=s2, view="all", status="all", limit=2, before=cursor,
+            today=today_str if first else None)
+        first = False
+        carried_ids.extend(item["task_id"] for item in page["items"])
+        cursor = page["next_before"]
+        if cursor is None:
+            break
+        seen_cursors.append(cursor)
+    assert seen_cursors, "the fixture spans several pages"
+    assert all(_re.search(r":\d{4}-\d{2}-\d{2}t\d{4}$", c) for c in seen_cursors), seen_cursors
+    assert all(f"{today_str}t" in c for c in seen_cursors), "the embedded reference is the first page's site day"
+
+    assert len(carried_ids) == 6
+    assert set(carried_ids) == set(created_task_ids)
+    assert len(set(carried_ids)) == 6, "no duplicates across the reference-carrying continuation"
+
     # Numeric `before` pointing to an out-of-scope task must NOT leak out-of-scope sort_rank into scoped paging
     in_scope_urgent = homecare_tasks.create(
         db, {"title": "範囲内101の緊急タスク", "priority": "urgent", "project_id": 101, "assignee_staff_id": s2},

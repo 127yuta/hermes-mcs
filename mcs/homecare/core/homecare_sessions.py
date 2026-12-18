@@ -153,20 +153,26 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
                     cur = db.execute(
                         "UPDATE staff_sessions SET "
                         "idle_deadline=CASE WHEN idle_deadline IS NULL OR idle_deadline<? THEN ? ELSE idle_deadline END, "
-                        "last_used_at=? "
-                        "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>? AND idle_deadline>?",
-                        (new_deadline, new_deadline, now, digest, now, now))
-                    if cur.rowcount == 0:
+                        "last_used_at=MAX(COALESCE(last_used_at, ?), ?) "
+                        "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>? AND idle_deadline>? "
+                        "RETURNING idle_deadline",
+                        (new_deadline, new_deadline, now, now, digest, now, now))
+                    stored = cur.fetchone()
+                    if stored is None:
                         return None
+                    # A losing race keeps the newer stored deadline: the answer must reflect
+                    # what is stored, not this request's own stale computation.
+                    if stored["idle_deadline"] is not None:
+                        new_deadline = stored["idle_deadline"]
             deadline = new_deadline
         result["idle_seconds"] = min(row["expires_at"], deadline) - now
     else:
         if last_used is None or now - last_used >= LAST_USED_TOUCH_INTERVAL:
             with transaction(db):
                 cur = db.execute(
-                    "UPDATE staff_sessions SET last_used_at=? "
+                    "UPDATE staff_sessions SET last_used_at=MAX(COALESCE(last_used_at, ?), ?) "
                     "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>?",
-                    (now, digest, now))
+                    (now, now, digest, now))
                 if cur.rowcount == 0:
                     return None
         if peer:

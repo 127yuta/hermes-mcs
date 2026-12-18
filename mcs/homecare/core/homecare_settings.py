@@ -193,7 +193,8 @@ def _validate(declaration, value):
         raise ValueError("invalid_fields")
     if kind == "int" and (type(value) is not int or isinstance(value, bool)):
         raise ValueError("invalid_fields")
-    if kind == "number" and (type(value) not in (int, float) or isinstance(value, bool) or not math.isfinite(value)):
+    if kind == "number" and (type(value) not in (int, float) or isinstance(value, bool)
+                             or type(value) is float and not math.isfinite(value)):
         raise ValueError("invalid_fields")
     if kind == "str":
         if type(value) is not str:
@@ -258,7 +259,9 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         if meta["resident_required"] and not resident:
             raise ValueError("resident_required")
         declaration = SCHEMAS[meta["module"]][key]
-        value = change.get("value")
+        if "value" not in change:
+            raise ValueError("invalid_fields")
+        value = change["value"]
         _validate(declaration, value)
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
         stored_version = row["version"] if row else 0
@@ -301,10 +304,17 @@ def office_coordinates(db, registry):
     """Return ``(lat, lon)`` when both office coordinates are stored as finite numbers, else ``None``."""
     lat = value(db, registry, "core.office.lat")
     lon = value(db, registry, "core.office.lon")
-    if (type(lat) in (int, float) and not isinstance(lat, bool) and math.isfinite(lat)
-            and type(lon) in (int, float) and not isinstance(lon, bool) and math.isfinite(lon)):
-        return (float(lat), float(lon))
-    return None
+    for v in (lat, lon):
+        if type(v) not in (int, float) or isinstance(v, bool):
+            return None
+    try:
+        lat, lon = float(lat), float(lon)
+    except OverflowError:
+        # A hand-edited ledger can hold an integer beyond float range; no coordinates then.
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None
+    return (lat, lon)
 
 
 def history(db, *, limit=50, offset=0):
