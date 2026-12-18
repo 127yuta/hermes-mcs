@@ -11,7 +11,7 @@ const NOTIF_CATEGORIES = {
   task_overdue: {label: "期限超過", tone: "warn"},
   task_updated: {label: "タスク更新", tone: "muted"},
   task_completed: {label: "タスク完了", tone: "done"},
-  handover: {label: "引き継ぎ", tone: "info"},
+  system_alert: {label: "システム通知", tone: "warn"},
 };
 
 const MESSAGE_TEMPLATES = [
@@ -31,6 +31,7 @@ const NOTIF_POLL_MS = 15000;
 const NOTIF_IDLE_2M_MS = 30000;
 const NOTIF_IDLE_5M_MS = 60000;
 const NOTIF_BG_OS_MS = 60000;
+const NOTIF_BG_BADGE_MS = 120000;
 const NOTIF_MAX_BACKOFF_MS = 180000;
 const NOTIF_TAB_DEDUP_MS = 12000;
 let baseDocTitle = "";
@@ -50,8 +51,11 @@ const notifState = {
   quietActive: false,
   browserNotify: false,
   open: false,
-  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "all"
+  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "dismissed" | "all"
   category: "",
+  severity: "",
+  query: "",
+  sort: "newest", // "newest" | "oldest" | "severity"
   showSettings: false,
   busy: false,
   queuedForce: false,
@@ -74,7 +78,7 @@ function getBaseDocTitle() {
     baseDocTitle = document.title.replace(/^\(\d+\+?\)\s*/, "");
     return baseDocTitle;
   }
-  return "Hermes MCS";
+  return "ケアボード";
 }
 
 function notifEnabled() {
@@ -486,7 +490,7 @@ function showBrowserNotification(item) {
   const title = item.os_title || "新しい通知があります";
   try {
     const notice = new Notification(title, {
-      body: "クリックして Hermes MCS のローカル画面を開きます。",
+      body: "クリックしてケアボードの画面を開きます。",
       tag: `hermes-mcs-notif-${item.notification_id}`,
       silent: item.severity === "info",
     });
@@ -504,7 +508,7 @@ function showAggregateBrowserNotification(extraCount) {
   if (notifState.quietActive || extraCount <= 0) return;
   try {
     const notice = new Notification(`ほか ${extraCount} 件の新しい通知があります`, {
-      body: "クリックして Hermes MCS の通知一覧を開きます。",
+      body: "クリックしてケアボードの通知一覧を開きます。",
       tag: "hermes-mcs-notif-overflow",
       silent: false,
     });
@@ -522,7 +526,9 @@ function showNotifToast(item) {
   if (!stack) return;
   if (notifState.quietActive && item.severity !== "urgent") return;
   const meta = NOTIF_CATEGORIES[item.category] || {label: "通知", tone: "info"};
-  const toast = el("div", null, `notif-toast notif-sev-${item.severity}`, {role: "status"});
+  const toast = el("div", null, `notif-toast notif-sev-${item.severity}`, {
+    role: item.severity === "urgent" ? "alert" : "status",
+  });
   const head = el("div", null, "notif-toast-head",
     chip(meta.label, meta.tone),
     item.snoozed_due ? chip("リマインド", "info") : null,
@@ -596,9 +602,8 @@ function computeNotifPollDelayMs() {
   }
   const saveData = isDataSaverActive();
   if (document.hidden) {
-    // Pause completely when hidden unless this browser can actually emit OS notifications.
-    if (!canDeliverBackgroundOsAlert()) return null;
-    return saveData ? Math.round(NOTIF_BG_OS_MS * 1.5) : NOTIF_BG_OS_MS;
+    const baseBg = canDeliverBackgroundOsAlert() ? NOTIF_BG_OS_MS : NOTIF_BG_BADGE_MS;
+    return saveData ? Math.round(baseBg * 1.5) : baseBg;
   }
   const idleMs = Math.max(0, Date.now() - notifState.lastActivityAt);
   let base = NOTIF_POLL_MS;
@@ -613,9 +618,10 @@ function scheduleNextNotifPoll() {
   if (isRemoteOffline()) return;
   const delay = computeNotifPollDelayMs();
   if (delay == null) return;
+  const bgBadge = Boolean(document.hidden && !canDeliverBackgroundOsAlert());
   notifState.timer = setTimeout(() => {
     notifState.timer = null;
-    pollNotifications();
+    pollNotifications(bgBadge ? {bgBadge: true} : {});
   }, delay);
 }
 
@@ -664,14 +670,27 @@ function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
   updateBellBadge();
 }
 
-async function pollNotifications({force = false} = {}) {
+function refreshVisibleNotifViews() {
+  if (!document.hidden) {
+    notifState.pendingViewRefresh = false;
+    if (notifState.open && !notifState.showSettings) loadNotifDrawer();
+    if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
+      refreshActiveCollabTab({background: true});
+    }
+  } else {
+    notifState.pendingViewRefresh = true;
+  }
+}
+
+async function pollNotifications({force = false, bgBadge = false} = {}) {
   if (!notifEnabled()) return;
   if (isRemoteOffline()) {
     clearNotifPollTimer();
     return;
   }
+  const bgBadgeOnly = Boolean(bgBadge && document.hidden && !canDeliverBackgroundOsAlert());
   // Never consume server-side due snoozes from a hidden tab that cannot emit OS alerts.
-  if (document.hidden && !canDeliverBackgroundOsAlert() && !(force && !notifState.initialized)) {
+  if (document.hidden && !canDeliverBackgroundOsAlert() && !bgBadgeOnly && !(force && !notifState.initialized)) {
     clearNotifPollTimer();
     return;
   }
@@ -687,10 +706,13 @@ async function pollNotifications({force = false} = {}) {
   const actor = hc.actor;
   const wasInit = notifState.initialized && notifState.actor === actor;
   const prevAfterId = notifState.latestId;
+  const prevUnreadTotal = notifState.unreadTotal;
+  const prevSnoozedTotal = notifState.snoozedTotal;
   notifState.busy = true;
   try {
     const query = {actor, after_id: prevAfterId};
     if (!wasInit) query.initial = "1";
+    if (bgBadgeOnly) query.bg = "1";
     const data = await api(
       "hc/notifications.poll",
       query,
@@ -709,8 +731,9 @@ async function pollNotifications({force = false} = {}) {
     }
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
-    applyPollSummary(actor, data);
-    const incoming = Array.isArray(data.new_items) ? data.new_items : [];
+    applyPollSummary(actor, data, {preserveDeliveryCursor: bgBadgeOnly});
+    const unreadChanged = wasInit && (notifState.unreadTotal !== prevUnreadTotal || notifState.snoozedTotal !== prevSnoozedTotal);
+    const incoming = bgBadgeOnly ? [] : (Array.isArray(data.new_items) ? data.new_items : []);
     // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
     const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
     try {
@@ -718,7 +741,7 @@ async function pollNotifications({force = false} = {}) {
         kind: "poll-sync",
         actor,
         ts: notifState.lastSyncedAt,
-        isInitial: !wasInit,
+        isInitial: !wasInit || bgBadgeOnly,
         hasNewAlerts: alertItems.length > 0,
         summary: {
           latest_id: notifState.latestId,
@@ -735,6 +758,10 @@ async function pollNotifications({force = false} = {}) {
     } catch {}
 
     if (alertItems.length) {
+      const dueSnoozeIds = alertItems.filter(item => item.snoozed_due).map(item => item.notification_id);
+      if (dueSnoozeIds.length && (!document.hidden || canDeliverBackgroundOsAlert())) {
+        hcPost("notification.snooze-ack", {notification_ids: dueSnoozeIds}, {quiet: true}).catch(() => {});
+      }
       const urgentAlerts = alertItems.filter(item => item.severity === "urgent");
       const regularAlerts = alertItems.filter(item => item.severity !== "urgent");
       if (!document.hidden) {
@@ -745,15 +772,11 @@ async function pollNotifications({force = false} = {}) {
       for (const item of urgentAlerts) showBrowserNotification(item);
       for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);
       if (regularAlerts.length > 3) showAggregateBrowserNotification(regularAlerts.length - 3);
-      if (!document.hidden) {
-        notifState.pendingViewRefresh = false;
-        if (notifState.open) loadNotifDrawer();
-        if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
-      } else {
-        notifState.pendingViewRefresh = true;
-      }
+      refreshVisibleNotifViews();
+    } else if (unreadChanged) {
+      refreshVisibleNotifViews();
     }
-    if (data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
+    if (!bgBadgeOnly && data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
       notifState.queuedForce = true;
     }
   } catch {
@@ -837,22 +860,17 @@ function startNotificationCenter() {
         }
         if (data.kind === "poll-sync" && data.summary) {
           const prevLatest = notifState.latestId;
+          const prevUnread = notifState.unreadTotal;
+          const prevSnoozed = notifState.snoozedTotal;
           const wasInitialized = notifState.initialized;
           const nextLatest = Number(data.summary.latest_id || 0);
           if (Boolean(data.isInitial) && wasInitialized) {
             // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
-            // keep this tab's delivery cursor intact, refresh views if a due snooze fired, and poll unseen IDs.
+            // keep this tab's delivery cursor intact, refresh views if counts or alerts changed, and poll unseen IDs.
             applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
-            if (Boolean(data.hasNewAlerts)) {
-              if (!document.hidden) {
-                notifState.pendingViewRefresh = false;
-                if (notifState.open) loadNotifDrawer();
-                if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
-                  refreshActiveCollabTab({background: true});
-                }
-              } else {
-                notifState.pendingViewRefresh = true;
-              }
+            const unreadChanged = notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed;
+            if (Boolean(data.hasNewAlerts) || unreadChanged) {
+              refreshVisibleNotifViews();
             }
             if (nextLatest > prevLatest) {
               notifState.pollEtag = "";
@@ -861,21 +879,15 @@ function startNotificationCenter() {
             return;
           }
           applyPollSummary(hc.actor, data.summary);
-          if (Boolean(data.hasNewAlerts) || (wasInitialized && nextLatest > prevLatest)) {
-            if (!document.hidden) {
-              notifState.pendingViewRefresh = false;
-              if (notifState.open) loadNotifDrawer();
-              if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
-                refreshActiveCollabTab({background: true});
-              }
-            } else {
-              notifState.pendingViewRefresh = true;
-            }
+          const unreadChanged = wasInitialized && (notifState.unreadTotal !== prevUnread || notifState.snoozedTotal !== prevSnoozed);
+          if (Boolean(data.hasNewAlerts) || unreadChanged || (wasInitialized && nextLatest > prevLatest)) {
+            refreshVisibleNotifViews();
           }
           scheduleNextNotifPoll();
           return;
         }
         notifState.pollEtag = "";
+        refreshVisibleNotifViews();
         pollNotifications({force: true});
       };
     } catch {}
@@ -900,11 +912,23 @@ document.addEventListener?.("visibilitychange", () => {
   }
 });
 
-function notificationRows(data, actor) {
-  if (!Array.isArray(data?.items) || data.items.some((item, index) => item?.recipient_staff_id !== actor
-      || !Number.isSafeInteger(item.notification_id) || item.notification_id <= 0
-      || (index > 0 && item.notification_id >= data.items[index - 1].notification_id))) {
+function notificationRows(data, actor, {sort = "newest"} = {}) {
+  if (!Array.isArray(data?.items)) {
     throw new Error("通知の宛先を照合できませんでした。");
+  }
+  const seen = new Set();
+  for (let index = 0; index < data.items.length; index++) {
+    const item = data.items[index];
+    if (item?.recipient_staff_id !== actor || !Number.isSafeInteger(item.notification_id) || item.notification_id <= 0
+        || seen.has(item.notification_id)) {
+      throw new Error("通知の宛先を照合できませんでした。");
+    }
+    seen.add(item.notification_id);
+    if (index > 0) {
+      const prevId = data.items[index - 1].notification_id;
+      if (sort === "newest" && item.notification_id >= prevId) throw new Error("通知の宛先を照合できませんでした。");
+      if (sort === "oldest" && item.notification_id <= prevId) throw new Error("通知の宛先を照合できませんでした。");
+    }
   }
   return data.items;
 }
@@ -920,8 +944,62 @@ function notificationReadResult(data) {
 
 async function markNotificationRead(notificationId) {
   return hcPost("notification.read", {notification_ids: [notificationId]}, {
-    quiet: true, verify: data => notificationReadResult(data) && data.updated === 1,
+    quiet: true, verify: notificationReadResult,
   });
+}
+
+async function markNotificationUnread(notificationId) {
+  return hcPost("notification.mark-unread", {notification_ids: [notificationId]}, {
+    quiet: true, verify: data => Number.isSafeInteger(data?.updated) && data.updated >= 0,
+  });
+}
+
+async function undismissNotification(notificationId) {
+  return hcPost("notification.undismiss", {notification_id: notificationId}, {
+    quiet: true, verify: data => data?.notification_id === notificationId && data.dismissed_at === null,
+  });
+}
+
+function showDismissUndoToast(item, onUndone) {
+  const stack = $("notif-toasts");
+  if (!stack) return;
+  const actor = hc.actor;
+  const toast = el("div", null, "notif-toast notif-sev-info", {role: "status"});
+  const undoBtn = el("button", "元に戻す", "text-button", {type: "button"});
+  const closeBtn = el("button", null, "notif-toast-close", icon("close"), {
+    type: "button", "aria-label": "画面のお知らせを閉じる",
+  });
+  let closed = false;
+  let timerId = null;
+  const dismissToast = () => {
+    if (closed) return;
+    closed = true;
+    if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
+    toast.classList.add("leaving");
+    setTimeout(() => toast.remove(), 180);
+  };
+  undoBtn.onclick = async () => {
+    if (undoBtn.disabled || hc.actor !== actor) return;
+    undoBtn.disabled = true;
+    try {
+      await undismissNotification(item.notification_id);
+      if (hc.actor === actor) {
+        await collabChanged();
+        onUndone?.();
+      }
+      dismissToast();
+    } catch {
+      undoBtn.disabled = false;
+      if (typeof showNotice === "function") showNotice("通知を元に戻せませんでした。", "warn");
+    }
+  };
+  closeBtn.onclick = dismissToast;
+  toast.append(
+    el("div", null, "notif-toast-head", el("span", "一覧から隠しました"), undoBtn, closeBtn),
+  );
+  stack.prepend(toast);
+  while (stack.children.length > 3) stack.lastElementChild.remove();
+  if (globalThis.setTimeout) timerId = setTimeout(dismissToast, 7000);
 }
 
 // Each view owns its first page. A poll, another view or an older page cannot
@@ -1099,24 +1177,36 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   }
   const secondary = el("span", null, "notif-secondary", {"aria-hidden": "true"});
   actions.append(secondary);
-  if (!item.read && !item.snoozed_active) add("既読", "この通知だけを既読にする", () => markNotificationRead(id), change);
-
-  const snooze = spec => hcPost("notification.snooze", {notification_id: id, ...spec}, {quiet: true,
-    verify: data => data?.notification_id === id && (spec.until_ts ? data.snoozed_until === spec.until_ts
-      : spec.minutes ? Number.isFinite(data.snoozed_until) && data.snoozed_until > 0 : data.snoozed_until === null)});
-  if (item.snoozed_active) {
-    add("再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
+  if (item.dismissed_at) {
+    add("一覧に戻す", "この通知を一覧へ戻す", () => undismissNotification(id), () =>
+      animateRemoveNode(card, () => onChanged?.({removed: true})));
   } else {
-    const canEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
-    const select = el("select", null, "notif-snooze-select", {"aria-label": "この通知を後で再通知する", title: "再通知する時間"},
-      new Option("後で", ""), new Option("30分後", "30m"), new Option("1時間後", "1h"),
-      canEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
-      new Option("3時間後", "3h"), new Option("明日の朝（09:00）", "morning"));
-    select.onchange = () => {
-      if (select.value) return run(select, () => snooze(computeSnoozeTarget(select.value)), change);
-    };
-    controls.push(select);
-    actions.append(select);
+    if (!item.read && !item.snoozed_active) {
+      add("既読", "この通知だけを既読にする", () => markNotificationRead(id), saved => {
+        if (saved?.updated === 0) onChanged?.();
+        else change();
+      });
+    } else if (item.read && !item.snoozed_active) {
+      add("未読に戻す", "この通知を未読に戻す", () => markNotificationUnread(id), () => onChanged?.());
+    }
+
+    const snooze = spec => hcPost("notification.snooze", {notification_id: id, ...spec}, {quiet: true,
+      verify: data => data?.notification_id === id && (spec.until_ts ? data.snoozed_until === spec.until_ts
+        : spec.minutes ? Number.isFinite(data.snoozed_until) && data.snoozed_until > 0 : data.snoozed_until === null)});
+    if (item.snoozed_active) {
+      add("再通知解除", "後で再通知する設定を解除", () => snooze({}), change);
+    } else {
+      const canEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
+      const select = el("select", null, "notif-snooze-select", {"aria-label": "この通知を後で再通知する", title: "再通知する時間"},
+        new Option("後で", ""), new Option("30分後", "30m"), new Option("1時間後", "1h"),
+        canEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
+        new Option("3時間後", "3h"), new Option("明日の朝（09:00）", "morning"));
+      select.onchange = () => {
+        if (select.value) return run(select, () => snooze(computeSnoozeTarget(select.value)), change);
+      };
+      controls.push(select);
+      actions.append(select);
+    }
   }
 
   function syncBookmark() {
@@ -1131,18 +1221,25 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     busy = false;
     onChanged?.({inPlaceBookmark: true, item});
   }
-  if (!compact && item.entity_type === "mcs_message" && opsAvailable()) {
+  if (!item.dismissed_at && item.entity_type === "mcs_message" && opsAvailable()) {
     const feedback = el("button", "却下・誤りを報告", "text-button", {type: "button",
       title: "この投稿の判定を理由を付けて却下する、または読み取りの誤りを報告する"});
-    feedback.onclick = () => live() && !busy && notificationFeedback(item, feedback, status).catch(fail);
+    feedback.onclick = () => live() && !busy && notificationFeedback(item, feedback, status, {
+      onApplied: () => {
+        if (live()) onChanged?.();
+      },
+    }).catch(fail);
     actions.append(feedback);
   }
   const bookmark = add("しおり", "しおり", () => toggleItemBookmark("notification", id), bookmarkSaved, "bookmark");
   syncBookmark();
-  if (!compact) add("一覧から隠す", "この通知を一覧から隠す", () =>
+  if (!compact && !item.dismissed_at) add("一覧から隠す", "この通知を一覧から隠す", () =>
     hcPost("notification.dismiss", {notification_id: id}, {quiet: true, verify: data =>
       data?.notification_id === id && Number.isFinite(data.dismissed_at) && data.dismissed_at > 0}),
-    () => animateRemoveNode(card, () => onChanged?.({removed: true})), "close");
+    () => {
+      showDismissUndoToast(item, () => onChanged?.());
+      animateRemoveNode(card, () => onChanged?.({removed: true}));
+    }, "close");
   card.append(open, actions, status);
   return card;
 }
@@ -1163,7 +1260,8 @@ function feedbackSelect(entries, placeholder) {
   return select;
 }
 
-async function notificationFeedback(item, button, status) {
+async function notificationFeedback(item, button, status, {onApplied = null} = {}) {
+  const actor = hc.actor;
   button.disabled = true;
   status.textContent = "対象を確認しています…";
   let options;
@@ -1225,7 +1323,18 @@ async function notificationFeedback(item, button, status) {
     };
     const result = await recordToday({kind: "notification-retire", body, button, status, approve,
       applied: report ? "誤りを報告済み" : "却下済み", failure: report ? "誤りを報告できませんでした" : "却下できませんでした"});
-    if (!revise) return result;
+    if (!revise) {
+      if (result?.applied && actor === hc.actor) {
+        if (!item.read) {
+          try {await markNotificationRead(item.notification_id);} catch {}
+        }
+        if (actor === hc.actor) {
+          await collabChanged();
+          onApplied?.(result);
+        }
+      }
+      return result;
+    }
     draft = reason;
   }
 }
@@ -1255,10 +1364,20 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
     skel.remove();
     status.textContent = pref.on_duty ? "現在あなたは当番時間帯に入っています。" : "";
     const checks = {};
+    const urgentWarn = el(
+      "p",
+      "緊急のMCS投稿の通知をオフにすると、緊急性の高い投稿を見逃すおそれがあります。",
+      "state-note",
+      {role: "alert", hidden: Boolean(pref.mcs_urgent)},
+    );
     for (const [key, label] of toggles) {
       const input = el("input", null, "", {type: "checkbox", name: key, checked: Boolean(pref[key])});
       checks[key] = input;
       form.append(el("label", null, "notif-pref-row", input, el("span", label)));
+      if (key === "mcs_urgent") {
+        input.addEventListener("change", () => {urgentWarn.hidden = input.checked;});
+        form.append(urgentWarn);
+      }
     }
     const quietStart = el("input", null, "", {type: "time", name: "quiet_start", value: pref.quiet_start || ""});
     const quietEnd = el("input", null, "", {type: "time", name: "quiet_end", value: pref.quiet_end || ""});
@@ -1284,6 +1403,7 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
     }
     const save = el("button", null, "button button-primary", el("span", "設定を保存"), {type: "submit"});
     form.append(quietWrap, permNote, el("div", null, "notif-pref-actions", save));
+    const clearDraft = typeof guardForm === "function" ? guardForm(form, "通知設定") : null;
 
     form.onsubmit = async event => {
       event.preventDefault();
@@ -1303,6 +1423,7 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
         const values = {quiet_start: quietStart.value, quiet_end: quietEnd.value};
         for (const [key] of toggles) values[key] = checks[key].checked;
         await hcPost("notification-prefs.update", {values}, {quiet: true});
+        clearDraft?.();
         status.textContent = "通知設定を保存しました。";
         notifState.pollEtag = "";
         broadcastNotifSync();
@@ -1326,6 +1447,7 @@ function emptyDrawerMessage() {
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
+    dismissed: "非表示にした通知はありません。",
     all: "通知はまだありません。",
   }[notifState.drawerFilter] || "通知はありません。";
 }
@@ -1339,6 +1461,7 @@ function syncDrawerHeaderChips() {
     unread: `未読${notifState.unreadTotal ? ` ${notifState.unreadTotal}` : ""}`,
     snoozed: `後で${notifState.snoozedTotal ? ` ${notifState.snoozedTotal}` : ""}`,
     bookmarked: "しおり",
+    dismissed: "非表示",
     all: "すべて",
   };
   for (const btn of bar.querySelectorAll("button")) {
@@ -1372,12 +1495,16 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     if (notifState.drawerFilter === "unread") params.unread = "1";
     else if (notifState.drawerFilter === "snoozed") params.snoozed = "1";
     else if (notifState.drawerFilter === "bookmarked") params.bookmarked = "1";
+    else if (notifState.drawerFilter === "dismissed") params.dismissed = "1";
     if (notifState.category) params.category = notifState.category;
+    if (notifState.severity) params.severity = notifState.severity;
+    if (notifState.query.trim()) params.q = notifState.query.trim();
+    if (notifState.sort && notifState.sort !== "newest") params.sort = notifState.sort;
     if (append && notifState.nextBefore) params.before = notifState.nextBefore;
     const data = await api("hc/notifications", params);
     if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
     progressBar?.remove();
-    const fetched = notificationRows(data, actor);
+    const fetched = notificationRows(data, actor, {sort: notifState.sort});
     const newlyAdded = [];
     if (append) {
       const seen = new Set(notifState.items.map(i => i.notification_id));
@@ -1499,6 +1626,7 @@ function renderNotifDrawer() {
     ["unread", `未読${notifState.unreadTotal ? ` ${notifState.unreadTotal}` : ""}`],
     ["snoozed", `後で${notifState.snoozedTotal ? ` ${notifState.snoozedTotal}` : ""}`],
     ["bookmarked", "しおり"],
+    ["dismissed", "非表示"],
     ["all", "すべて"],
   ]) {
     const fBtn = el("button", label, notifState.drawerFilter === key ? "chip chip-info" : "chip chip-muted", {
@@ -1519,7 +1647,43 @@ function renderNotifDrawer() {
     filterChips.append(fBtn);
   }
   const readAllBtn = notificationReadAllButton(() => loadNotifDrawer());
+  const searchInput = el("input", null, "notif-drawer-search", {
+    type: "search", placeholder: "通知を検索…", value: notifState.query, "aria-label": "通知を検索",
+  });
+  let searchTimer = null;
+  searchInput.addEventListener("input", () => {
+    notifState.query = searchInput.value;
+    notifState.nextBefore = null;
+    if (searchTimer != null && globalThis.clearTimeout) clearTimeout(searchTimer);
+    if (globalThis.setTimeout) searchTimer = setTimeout(() => loadNotifDrawer(), 220);
+    else loadNotifDrawer();
+  });
+  const sevSelect = el("select", null, "notif-drawer-select", {"aria-label": "重要度で絞り込み"},
+    new Option("すべての重要度", ""),
+    new Option("緊急", "urgent"),
+    new Option("重要", "important"),
+    new Option("通常", "normal"),
+    new Option("情報", "info"),
+  );
+  sevSelect.value = notifState.severity;
+  sevSelect.onchange = () => {
+    notifState.severity = sevSelect.value;
+    notifState.nextBefore = null;
+    loadNotifDrawer();
+  };
+  const sortSelect = el("select", null, "notif-drawer-select", {"aria-label": "並び替え"},
+    new Option("新しい順", "newest"),
+    new Option("古い順", "oldest"),
+    new Option("重要度順", "severity"),
+  );
+  sortSelect.value = notifState.sort;
+  sortSelect.onchange = () => {
+    notifState.sort = sortSelect.value;
+    notifState.nextBefore = null;
+    loadNotifDrawer();
+  };
   const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
+  const controlsBar = el("div", null, "notif-drawer-controls", searchInput, sevSelect, sortSelect);
   const list = el("div", null, "notif-drawer-list");
   const foot = el("div", null, "notif-drawer-foot",
     el("button", "通知一覧", "button button-primary", {
@@ -1535,7 +1699,7 @@ function renderNotifDrawer() {
       onclick: () => {closeNotifDrawer(); openQuickTaskDialog();},
     }),
   );
-  drawer.replaceChildren(head, bar, list, foot);
+  drawer.replaceChildren(head, bar, controlsBar, list, foot);
   loadNotifDrawer();
 }
 

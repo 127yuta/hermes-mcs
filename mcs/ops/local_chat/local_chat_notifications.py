@@ -428,13 +428,14 @@ def verify_feedback_state(payload, view) -> str | None:
 
 
 def renotify_urgent(db, snapshot, cfg, *, allowed=None, now=None):
-    """Re-alert unconfirmed urgent MCS notifications under the chat cards' escalation settings and limits.
+    """Re-alert unconfirmed urgent MCS notifications and own-office requests under the chat cards' escalation rules.
 
     ``urgency_escalation`` decides everything (default off; ``shadow`` shows staff nothing). Whether a post
-    still calls for a re-alert (current LLM verdict, QC veto, anyone's confirmation, request or reply) and the
-    wait, interval, count, daily cap and room cooldown come from notify_urgent, read on the published
-    snapshot. Only recipients inside ``allowed`` who have opened no alert of the post and still have one listed
-    (neither hidden nor snoozed) are re-alerted; the care board counts its own repeats, apart from the chat cards'."""
+    still calls for a re-alert (current LLM verdict, QC veto, own-office request, anyone's confirmation,
+    request or reply) and the wait, interval, count, daily cap and room cooldown come from notify_urgent, read
+    on the published snapshot. Only recipients inside ``allowed`` who have opened no alert of the post and
+    still have one listed (neither hidden nor snoozed) are re-alerted; the care board counts its own repeats,
+    apart from the chat cards'."""
     import time
     import notify_urgent
     from homecare_store import transaction
@@ -445,15 +446,21 @@ def renotify_urgent(db, snapshot, cfg, *, allowed=None, now=None):
     now = time.time() if now is None else now
     state = homecare_notifications.urgent_repeat_state(db, now=now)
     posts = {key: post for key, post in state["posts"].items() if allowed is None or key[0] in allowed}
-    if not posts:
+    req_state = homecare_notifications.request_repeat_state(db, now=now, lookback_s=notify_urgent.REQUEST_FRESH_S)
+    req_posts = {
+        key: post for key, post in req_state["posts"].items()
+        if (allowed is None or key[0] in allowed) and key not in posts
+    }
+    if not posts and not req_posts:
         return 0
 
     def entry(post, round_no, at):
         return {"event_id": (post, round_no), "project_id": post[0], "state": "accepted",
                 "created_at": at, "updated_at": at,
                 "p": {"message_id": post[1], "hash": "", "stage": f"E2:{round_no}"}}
-    history = [entry(r["post"], r["round"], r["at"]) for r in state["rounds"]]
+    history = [entry(r["post"], r["round"], r["at"]) for r in (*state["rounds"], *req_state["rounds"])]
     due = []
+    due_requests = []
     view = View(snapshot)
     try:
         # Newest posts first, as on the chat cards, so older ones never use up the daily cap first.
@@ -465,10 +472,163 @@ def renotify_urgent(db, snapshot, cfg, *, allowed=None, now=None):
             round_no = int(stage.split(":", 1)[1])
             due.append((key, round_no))
             history.append(entry(key, round_no, now))
+        for key in sorted(req_posts, key=lambda key: key[1], reverse=True):
+            first_at = req_posts[key]["first_at"]
+            if now < first_at + opts["request_after_min"] * 60 or now > first_at + notify_urgent.REQUEST_FRESH_S:
+                continue
+            stage, reason = notify_urgent.next_repeat(history, opts, project_id=key[0], message_id=key[1],
+                                                      first_delivered_at=first_at, now=now)
+            if reason:
+                continue
+            row = notify_urgent._current(view.db, key[1])
+            if row is None or row["kind"] == "extract_v1" or row["urgency"] == "high":
+                continue
+            if not notify_urgent._own_office_request(view.db, cfg or {}, row):
+                continue
+            if notify_urgent._engagement(view.db, row, cfg or {}, now):
+                continue
+            round_no = int(stage.split(":", 1)[1])
+            due_requests.append((key, round_no))
+            history.append(entry(key, round_no, now))
     finally:
         view.close()
     emitted = 0
     for key, round_no in due:
         with transaction(db):
             emitted += len(homecare_notifications.emit_urgent_repeat_tx(db, posts[key], round_no, now=now))
+    for key, round_no in due_requests:
+        with transaction(db):
+            emitted += len(homecare_notifications.emit_request_repeat_tx(db, req_posts[key], round_no, now=now))
     return emitted
+
+
+def _read_bounded_json(path, max_bytes=1024 * 1024):
+    """Read a non-PHI status JSON file safely, returning None when absent or unreadable."""
+    if path is None:
+        return None
+    p = Path(path)
+    try:
+        st = p.stat()
+        if st.st_size <= 0 or st.st_size > max_bytes:
+            return None
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _has_jev_budget_or_402(health):
+    reasons = health.get("state_reasons")
+    if isinstance(reasons, list):
+        for r in reasons:
+            if isinstance(r, str) and ("402" in r or "jev_budget" in r):
+                return True
+    for key in ("jev", "cloud", "cloud_circuit"):
+        section = health.get(key)
+        if not isinstance(section, dict):
+            continue
+        for field in ("state", "reason", "last_error", "code", "status"):
+            val = section.get(field)
+            if isinstance(val, str) and ("402" in val or "budget" in val):
+                return True
+        if section.get("budget_exhausted") is True or section.get("http_402") is True:
+            return True
+    return False
+
+
+def _data_dir(server):
+    root = _root(server)
+    if root is not None:
+        return root / "data"
+    status_path = getattr(server, "status_path", None)
+    if status_path is not None:
+        return Path(status_path).parent
+    homecare = getattr(server, "homecare", None)
+    if homecare is not None:
+        return Path(homecare).parent
+    return None
+
+
+def collect_system_alerts(server, *, now=None):
+    """Inspect health.json, local_chat_status.json and notification_holds for admin operational alerts."""
+    alerts = []
+    data_dir = _data_dir(server)
+
+    health_path = getattr(server, "health_path", None) or (data_dir / "health.json" if data_dir else None)
+    health = _read_bounded_json(health_path)
+    if health is not None:
+        reasons = health.get("state_reasons") if isinstance(health.get("state_reasons"), list) else []
+        run_status = health.get("run_status")
+        if run_status == "session_expired" or "session_expired" in reasons:
+            alerts.append({
+                "code": "mcs_session_expired",
+                "severity": "urgent",
+                "title": "【システム】MCS のログインが切れています",
+                "summary": "MCS からの新着取得が止まっています。再ログインを行ってください。",
+            })
+        if run_status == "failed" or "run_failed" in reasons or health.get("collection") == "failed":
+            alerts.append({
+                "code": "mcs_collection_failed",
+                "severity": "important",
+                "title": "【システム】MCS の収集に失敗しました",
+                "summary": "直近の収集が失敗しています。運用状況を確認してください。",
+            })
+        stall_marks = health.get("stall_marks")
+        if isinstance(stall_marks, dict) and stall_marks.get("llm_down_since") is not None:
+            alerts.append({
+                "code": "llm_down",
+                "severity": "important",
+                "title": "【システム】LLM 解析が停止しています",
+                "summary": "ローカル LLM への接続または処理が停止しています。稼働状況を確認してください。",
+            })
+        if _has_jev_budget_or_402(health):
+            alerts.append({
+                "code": "jev_budget_or_402",
+                "severity": "important",
+                "title": "【システム】クラウド LLM の予算上限または課金エラー（402）",
+                "summary": "クラウド LLM（Jev）の予算上限または 402 エラーにより解析が制限されています。設定と残高を確認してください。",
+            })
+
+    status_path = getattr(server, "status_path", None) or (data_dir / "local_chat_status.json" if data_dir else None)
+    status = _read_bounded_json(status_path)
+    if status is not None:
+        tls = status.get("tls")
+        if isinstance(tls, dict):
+            fails = tls.get("consecutive_failures")
+            has_fail = (isinstance(fails, int) and fails > 0) or tls.get("state") in ("error", "failed") or bool(tls.get("last_error"))
+            if has_fail:
+                alerts.append({
+                    "code": "tls_renew_failed",
+                    "severity": "important",
+                    "title": "【システム】HTTPS 証明書の更新に失敗しています",
+                    "summary": "ケアボードの TLS 証明書更新でエラーが続いています。Tailscale と証明書の状態を確認してください。",
+                })
+
+    live_db = _live_db(server)
+    if live_db is not None:
+        try:
+            held_items, more = _retirement_rows(live_db, limit=5)
+        except (OSError, sqlite3.Error, ValueError, RecursionError):
+            held_items, more = [], False
+        finally:
+            live_db.close()
+        if held_items:
+            count_text = f"{len(held_items)}+" if more else str(len(held_items))
+            alerts.append({
+                "code": "notification_holds",
+                "severity": "important",
+                "title": f"【システム】送信結果不明の保留通知が {count_text} 件あります",
+                "summary": "送信結果が確認できていない運用通知が保留されています。運用画面から確認・取り下げを行ってください。",
+            })
+
+    return alerts
+
+
+def sync_system_alerts(db, server, *, now=None):
+    """Collect operational anomalies and deliver deduplicated ``system_alert`` notifications to admins."""
+    if server is None:
+        return 0
+    alerts = collect_system_alerts(server, now=now)
+    if not alerts:
+        return 0
+    return homecare_notifications.sync_system_alerts(db, alerts, now=now)
