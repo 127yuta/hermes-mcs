@@ -101,31 +101,30 @@ def project_scope_sql(column, allowed_projects):
     return f"({column} IS NULL OR {column} IN ({marks}))", tuple(allowed)
 
 
-def visible_threads_sql(actor, allowed_projects):
-    """Root messages visible in the feed, patient sheet and handover, with the same direct recipients."""
-    scope, args = project_scope_sql("m.project_id", allowed_projects)
+def visible_threads_sql(actor, allowed_projects, *, alias="m"):
+    """Only active thread roots in scope, restricted to sender and current recipients for direct messages."""
+    scope, args = project_scope_sql(f"{alias}.project_id", allowed_projects)
     clause = (
-        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {scope} "
-        "AND (m.channel != 'direct' OR m.author_staff_id=? OR EXISTS("
-        "SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))"
+        f"{alias}.archived_at IS NULL AND {alias}.parent_id IS NULL AND {scope} "
+        f"AND ({alias}.channel != 'direct' OR {alias}.author_staff_id=? OR EXISTS("
+        f"SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id={alias}.message_id AND dm.staff_id=?))"
     )
     return clause, (*args, actor, actor)
 
 
+def same_thread_scope_sql(message, root):
+    """Require the project and channel inherited at creation, including an unscoped project."""
+    return f"{message}.project_id IS {root}.project_id AND {message}.channel={root}.channel"
+
+
 def message_reference_sql(actor, allowed_projects):
-    """FROM and WHERE for a bookmark or task source. Direct replies inherit the root's recipients."""
-    scope, args = project_scope_sql("m.project_id", allowed_projects)
+    """Resolve an active message m to its visible root. Reject orphaned, nested or inconsistent replies."""
+    visible, args = visible_threads_sql(actor, allowed_projects, alias="root")
     query = (
-        "FROM tenant_messages m LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
-        "WHERE m.archived_at IS NULL AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
-        f"AND {scope} "
-        "AND (m.channel != 'direct' "
-        "OR (m.parent_id IS NULL AND m.author_staff_id=?) "
-        "OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
-        "OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
-        "WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) AND mm.staff_id=?))"
+        "FROM tenant_messages m JOIN tenant_messages root ON root.message_id=COALESCE(m.parent_id, m.message_id) "
+        f"WHERE m.archived_at IS NULL AND {same_thread_scope_sql('m', 'root')} AND {visible}"
     )
-    return query, (*args, actor, actor, actor)
+    return query, args
 
 
 UNACKED_MESSAGE_SQL = (
@@ -1471,7 +1470,8 @@ def _brief_messages(db, where, args, *, actor, limit, handover=False):
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
         f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
         f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
-        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
+        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL "
+        f"AND {same_thread_scope_sql('r', 'm')}) AS reply_count "
         f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id {join}"
         f"WHERE {where} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "

@@ -1208,6 +1208,37 @@ def test_direct_message_security_mentions_replies_editing_and_task_source_isolat
     assert for_outsider["source_message_label"] is None
 
 
+@pytest.mark.parametrize("mismatch", ["project", "channel", "cycle"])
+def test_inconsistent_reply_is_hidden_in_every_thread_reference(db, mismatch):
+    author, reader, other, _ = _setup_tenant(db)
+    root = homecare_messages.create(
+        db, {"channel": "direct", "project_id": 101, "mentions": [reader], "body": "合成親"}, actor=author)
+    parent = root["message_id"]
+    child = homecare_messages.create(
+        db, {"parent_id": parent, "body": "合成返信", "mentions": [author]}, actor=reader)["message_id"]
+    task = homecare_tasks.create(db, {"title": "合成作業", "source_message_id": child}, actor=reader)
+    if mismatch == "project":
+        db.execute("UPDATE tenant_messages SET project_id=202 WHERE message_id=?", (child,))
+    elif mismatch == "channel":
+        db.execute("UPDATE tenant_messages SET channel='general' WHERE message_id=?", (child,))
+    else:
+        db.execute("UPDATE tenant_messages SET parent_id=? WHERE message_id=?", (child, parent))
+
+    for actor in (author, reader, other):
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_messages.detail(db, child, actor=actor)
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_messages.ack(db, child, actor=actor)
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_notifications.toggle_bookmark(db, "message", child, actor=actor)
+        hidden = homecare_tasks.detail(db, task["task_id"], actor=actor)
+        assert hidden["source_message_id"] is None and hidden["source_message_label"] is None
+    assert not homecare_messages.listing(db, actor=author, only_mentions=True)["items"]
+    if mismatch != "cycle":
+        thread = homecare_messages.detail(db, parent, actor=author)
+        assert thread["replies"] == [] and thread["reply_count"] == 0 and not thread["mentioned_me"]
+
+
 def test_reply_bookmarks_and_task_sources_follow_the_root_recipients_and_scope(db):
     author, reader, other, _ = _setup_tenant(db)
     root = homecare_messages.create(

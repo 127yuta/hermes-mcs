@@ -51,36 +51,11 @@ def _clean_mentions(db, raw, bad):
     return ids
 
 
-def _can_see_message(db, row, actor, allowed_projects=None):
-    if "archived_at" in row.keys() and row["archived_at"] is not None:
-        return False
-    if row["project_id"] is not None and allowed_projects is not None and row["project_id"] not in allowed_projects:
-        return False
-    parent_row = None
-    if row["parent_id"] is not None:
-        parent_row = db.execute(
-            "SELECT author_staff_id, archived_at, project_id FROM tenant_messages WHERE message_id=?",
-            (row["parent_id"],),
-        ).fetchone()
-        if parent_row is None or parent_row["archived_at"] is not None:
-            return False
-        if (parent_row["project_id"] is not None and allowed_projects is not None
-                and parent_row["project_id"] not in allowed_projects):
-            return False
-    if row["channel"] != "direct":
-        return True
-    if row["parent_id"] is None:
-        if row["author_staff_id"] == actor:
-            return True
-        target_id = row["message_id"]
-    else:
-        if parent_row is not None and parent_row["author_staff_id"] == actor:
-            return True
-        target_id = row["parent_id"]
-    return db.execute(
-        "SELECT 1 FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
-        (target_id, actor),
-    ).fetchone() is not None
+_MESSAGE_WITH_NAMES = (
+    "SELECT m.*, s.name AS author_name, p.name AS patient_name "
+    "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
+    "LEFT JOIN patients p ON p.patient_id=m.patient_id "
+)
 
 
 def _reaction_summaries(db, msg_ids, actor):
@@ -111,8 +86,33 @@ def _reaction_summaries(db, msg_ids, actor):
 
 
 def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
+    """Attach details once for the whole page. Only roots may have replies."""
     if not rows:
         return []
+    if not include_replies:
+        return _message_items(db, rows, actor, allowed_projects)
+    root_ids = [row["message_id"] for row in rows]
+    marks = ",".join("?" for _ in root_ids)
+    replies = db.execute(
+        f"{_MESSAGE_WITH_NAMES} JOIN tenant_messages root ON root.message_id=m.parent_id "
+        f"WHERE m.archived_at IS NULL AND m.parent_id IN ({marks}) "
+        f"AND {notifications.same_thread_scope_sql('m', 'root')} "
+        "ORDER BY m.created_at ASC, m.message_id ASC",
+        tuple(root_ids),
+    ).fetchall()
+    items = _message_items(db, [*rows, *replies], actor, allowed_projects)
+    threads = {item["message_id"]: item for item in items[:len(rows)]}
+    for thread in threads.values():
+        thread["replies"] = []
+    for reply in items[len(rows):]:
+        thread = threads[reply["parent_id"]]
+        thread["replies"].append(reply)
+        thread["reply_count"] += 1
+        thread["mentioned_me"] |= reply["mentioned_me"]
+    return list(threads.values())
+
+
+def _message_items(db, rows, actor, allowed_projects):
     msg_ids = [r["message_id"] for r in rows]
     marks = ",".join("?" for _ in msg_ids)
 
@@ -153,20 +153,6 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             "assignee_name": row["assignee_name"],
         })
 
-    reply_counts = dict(db.execute(
-        f"SELECT parent_id, COUNT(*) FROM tenant_messages "
-        f"WHERE archived_at IS NULL AND parent_id IN ({marks}) GROUP BY parent_id",
-        tuple(msg_ids),
-    ))
-    reply_mentioned_roots = {
-        row[0] for row in db.execute(
-            f"SELECT DISTINCT rm.parent_id FROM tenant_messages rm "
-            f"JOIN tenant_message_mentions rmm ON rmm.message_id=rm.message_id "
-            f"WHERE rm.archived_at IS NULL AND rm.parent_id IN ({marks}) AND rmm.staff_id=?",
-            (*msg_ids, actor),
-        )
-    }
-
     saved = notifications.bookmarked_ids(db, actor, "message", msg_ids)
 
     resolver_ids = {r["resolved_by"] for r in rows if r["resolved_by"] is not None}
@@ -175,22 +161,6 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
         rmarks = ",".join("?" for _ in resolver_ids)
         resolver_names = dict(db.execute(
             f"SELECT staff_id, name FROM staff WHERE staff_id IN ({rmarks})", tuple(resolver_ids)))
-
-    replies_map = {}
-    if include_replies:
-        reply_rows = db.execute(
-            f"SELECT m.*, s.name AS author_name, p.name AS patient_name "
-            f"FROM tenant_messages m "
-            f"JOIN staff s ON s.staff_id=m.author_staff_id "
-            f"LEFT JOIN patients p ON p.patient_id=m.patient_id "
-            f"WHERE m.archived_at IS NULL AND m.parent_id IN ({marks}) "
-            f"ORDER BY m.created_at ASC, m.message_id ASC",
-            tuple(msg_ids),
-        ).fetchall()
-        hydrated_replies = _hydrate(
-            db, reply_rows, actor=actor, include_replies=False, allowed_projects=allowed_projects)
-        for rep in hydrated_replies:
-            replies_map.setdefault(rep["parent_id"], []).append(rep)
 
     out = []
     for r in rows:
@@ -208,13 +178,11 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             "acks": acks,
             "ack_count": len(acks),
             "acked_by_me": any(a["staff_id"] == actor for a in acks),
-            "mentioned_me": any(m["staff_id"] == actor for m in mentions) or mid in reply_mentioned_roots,
+            "mentioned_me": any(m["staff_id"] == actor for m in mentions),
             "reactions": reactions.get(mid, []),
             "linked_tasks": linked_tasks_map.get(mid, []),
-            "reply_count": int(reply_counts.get(mid, 0)),
+            "reply_count": 0,
         }
-        if include_replies:
-            item["replies"] = replies_map.get(mid, [])
         out.append(item)
     return out
 
@@ -231,15 +199,17 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     parent_id = records.optional_positive_id(values, bad, "parent_id")
     parent = None
     if parent_id is not None:
+        visible, args = notifications.visible_threads_sql(actor, allowed_projects)
         parent = db.execute(
-            "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-            (parent_id,),
+            "SELECT m.parent_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, m.author_staff_id, "
+            f"m.title, ({visible}) AS visible FROM tenant_messages m WHERE m.message_id=? AND m.archived_at IS NULL",
+            (*args, parent_id),
         ).fetchone()
         if parent is None:
             raise ValueError("not_found")
         if parent["parent_id"] is not None:
             bad.append("parent_id")
-        elif not _can_see_message(db, parent, actor, allowed_projects=allowed_projects):
+        elif not parent["visible"]:
             raise ValueError("not_found")
 
     if parent is not None:
@@ -358,7 +328,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         parent_mentions = [r["staff_id"] for r in db.execute(
             "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id,))]
         thread_authors = [r["author_staff_id"] for r in db.execute(
-            "SELECT DISTINCT author_staff_id FROM tenant_messages WHERE parent_id=? AND archived_at IS NULL",
+            "SELECT DISTINCT r.author_staff_id FROM tenant_messages r JOIN tenant_messages m ON m.message_id=r.parent_id "
+            f"WHERE r.parent_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'm')}",
             (parent_id,))]
         allowed_direct = {parent["author_staff_id"], *parent_mentions} if channel == "direct" else None
         direct_targets = [
@@ -444,12 +415,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                     created_at=now,
                 )
 
-    row = db.execute(
-        "SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
-        (message_id,),
-    ).fetchone()
+    row = db.execute(f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=?", (message_id,)).fetchone()
     return _hydrate(db, [row], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
 
 
@@ -461,14 +427,14 @@ def create(db, values, *, actor, allowed_projects=None):
 
 def _message_for_write(db, message_id, actor, allowed_projects, *, content=False):
     # Stamps, acknowledgments and status changes do not need the message text.
-    columns = "*" if content else (
-        "message_id, project_id, patient_id, channel, parent_id, author_staff_id, version, "
-        "pinned, needs_resolution, resolved_at, updated_at")
+    columns = "m.*" if content else (
+        "m.message_id, m.project_id, m.patient_id, m.channel, m.parent_id, m.author_staff_id, m.version, "
+        "m.pinned, m.needs_resolution, m.resolved_at, m.updated_at")
+    source, args = notifications.message_reference_sql(actor, allowed_projects)
     row = db.execute(
-        f"SELECT {columns} FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
+        f"SELECT {columns} {source} AND m.message_id=?", (*args, message_id),
     ).fetchone()
-    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
+    if row is None:
         raise ValueError("not_found")
     return row
 
@@ -668,12 +634,7 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
             created_at=now,
         )
 
-    row = db.execute(
-        "SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
-        (message_id,),
-    ).fetchone()
+    row = db.execute(f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=?", (message_id,)).fetchone()
     return _hydrate(
         db, [row], actor=actor, include_replies=before["parent_id"] is None, allowed_projects=allowed_projects)[0]
 
@@ -829,17 +790,13 @@ def archive(db, message_id, *, actor, version, allowed_projects=None):
 def detail(db, message_id, *, actor, allowed_projects=None):
     """Fetch a single top-level message and all its replies."""
     records.require_actor(db, actor)
+    source, args = notifications.message_reference_sql(actor, allowed_projects)
     row = db.execute(
-        "SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        "LEFT JOIN patients p ON p.patient_id=m.patient_id "
-        "WHERE m.message_id=? AND m.archived_at IS NULL",
-        (message_id,),
+        f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=(SELECT root.message_id {source} AND m.message_id=?)",
+        (*args, message_id),
     ).fetchone()
-    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
+    if row is None:
         raise ValueError("not_found")
-    if row["parent_id"] is not None:
-        return detail(db, row["parent_id"], actor=actor, allowed_projects=allowed_projects)
     return _hydrate(db, [row], actor=actor, include_replies=True, allowed_projects=allowed_projects)[0]
 
 
@@ -884,7 +841,8 @@ def listing(
         clauses.append(
             "m.message_id IN (SELECT COALESCE(r.parent_id, r.message_id) FROM tenant_message_mentions mm "
             "JOIN tenant_messages r ON r.message_id=mm.message_id "
-            "WHERE mm.staff_id=? AND r.archived_at IS NULL)"
+            "JOIN tenant_messages root ON root.message_id=COALESCE(r.parent_id, r.message_id) "
+            f"WHERE mm.staff_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'root')})"
         )
         args.append(actor)
     if unacked_only:
@@ -950,11 +908,7 @@ def listing(
             args.extend([ap, ap, au, ap, au, at, ap, au, at, am])
     where = " AND ".join(clauses)
     rows = db.execute(
-        f"SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        f"FROM tenant_messages m "
-        f"JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"LEFT JOIN patients p ON p.patient_id=m.patient_id "
-        f"WHERE {where} "
+        f"{_MESSAGE_WITH_NAMES} WHERE {where} "
         f"ORDER BY m.pinned DESC, (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, "
         f"m.updated_at DESC, m.message_id DESC LIMIT ?",
         (*args, limit + 1),
