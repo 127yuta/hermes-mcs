@@ -561,6 +561,22 @@ def _comparison_report(log):
             "rate_numerators": {label: pair[0] for label, pair in rates.items()}}
 
 
+def _observed_log(row, meta):
+    """The observation log entry of one usage artifact row.
+
+    Explicit projection: IDs, hashes, owner data and content never leave this query.
+    Provider facts stay only while the stored accounting meta itself is valid."""
+    safe = _safe_log(row, meta)
+    provider_facts = ("openai_error_code", "openai_429_diagnostic", *failure_scope.RECORD_KEYS)
+    if any(key in safe for key in provider_facts):
+        try:
+            policy._accounting_meta(row["meta"])
+        except policy.AnthropicError:
+            for key in provider_facts:
+                safe.pop(key, None)
+    return safe
+
+
 def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds_wanted=False):
     """Compute a single bounded read snapshot without sending or persisting anything."""
     if type(days) is not int or not 1 <= days <= 62:
@@ -656,16 +672,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 meta = mcs_util.loads_dict(row["meta"])
                 if not isinstance(meta, dict):
                     continue
-                # Explicit projection: IDs, hashes, owner data and content never leave this query.
-                safe = _safe_log(row, meta)
-                provider_facts = ("openai_error_code", "openai_429_diagnostic", *failure_scope.RECORD_KEYS)
-                if any(key in safe for key in provider_facts):
-                    try:
-                        policy._accounting_meta(row["meta"])
-                    except policy.AnthropicError:
-                        for key in provider_facts:
-                            safe.pop(key, None)
-                log.append(safe)
+                log.append(_observed_log(row, meta))
             _checkpoint(deadline)
             completed.append("artifact_log")
             phase = "source_repair_evidence_holds"
