@@ -146,6 +146,63 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
+CSRF_KEY_BYTES = 32
+
+
+def _read_private_key(path):
+    """The key bytes of a regular, private file of this user, else None. Never echo them."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_nlink != 1 or info.st_size != CSRF_KEY_BYTES):
+            return None
+        data = os.read(fd, CSRF_KEY_BYTES + 1)
+        return data if len(data) == CSRF_KEY_BYTES else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def resident_csrf_key(socket_path, scope):
+    """The CSRF key of the resident workspace, the same for every launch.
+
+    A restart (an update, a crash or a reboot) used to refuse the first save of every open page.
+    The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role.
+    An open page compares the session's build to notice an update. The file sits next to the private
+    socket, in the directory _prepare_unix_socket already checked. Without a usable file each launch
+    has its own key."""
+    path = Path(socket_path).with_name(Path(socket_path).name + ".csrf")
+    secret = _read_private_key(path)
+    if secret is None:
+        tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, secrets.token_bytes(CSRF_KEY_BYTES))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            # A hard link publishes the complete file and never replaces an existing one.
+            os.link(tmp, path)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        secret = _read_private_key(path)
+    if secret is None:
+        return secrets.token_urlsafe(32)
+    return hmac.digest(secret, ("hermes-mcs/local-chat/csrf/v1\0" + scope).encode(), "sha256").hex()
+
+
 SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
@@ -422,15 +479,18 @@ class ChatServer(ThreadingHTTPServer):
         if socket_path is not None and not resident:
             raise ValueError("socket_path needs resident mode")
         self.tailnet_host = tailnet_host
+        # A non-secret label of the screen code. An open page compares it to see that the service was updated.
+        self.build = None
         if tailnet_host:
-            local_chat_assets.resident_page()
+            self.build = hashlib.sha256(local_chat_assets.resident_page()["workspace.js"][0]).hexdigest()[:16]
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
-        # Writes carry this per-launch value in a header that a cross-site page cannot read or set.
+        # Writes carry this value in a header that a cross-site page cannot read or set. It changes on every
+        # launch of a loopback URL; the resident workspace keeps it across launches (resident_csrf_key).
         self.csrf = secrets.token_urlsafe(32)
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
@@ -447,6 +507,7 @@ class ChatServer(ThreadingHTTPServer):
         if resident:
             self.address_family = socket.AF_UNIX
             _prepare_unix_socket(self.socket_path)
+            self.csrf = resident_csrf_key(self.socket_path, f"{tailnet_host}\0{https_identity or ''}")
             super().__init__(str(self.socket_path), ChatHandler)
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
@@ -676,10 +737,15 @@ class ChatHandler(BaseHTTPRequestHandler):
         page_origin = ("https://" if resident else "http://") + authority
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
+        # A link in another site (a browser chat app) opens only the login page. Its script then checks
+        # the session with a same-origin request. No other cross-site request reaches a route.
+        landing = bool(resident and not write and self.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
+                       and self.headers.get_all("Sec-Fetch-Mode") == ["navigate"]
+                       and self.headers.get_all("Sec-Fetch-Dest") == ["document"] and self.command == "GET")
         if (host != [authority] or origin not in (None, page_origin)
                 or len(self.headers.get_all("Origin") or []) > 1
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not landing
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
             self._send(403)
             return None
@@ -693,6 +759,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
+        if landing and route not in ("", "enroll"):
+            self._send(403)
+            return None
         if resident:
             # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
             if not self.verified_peer and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
@@ -722,7 +791,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self._send(403)
                 return None
             try:
-                header = self.headers.get("Cookie")
+                # The landing never resolves or refreshes a session, whatever cookie a browser sends.
+                header = None if landing else self.headers.get("Cookie")
                 if peer:
                     self.device_policy, self.user = hc.direct_session(
                         self.server, header, peer, signing_out=write and route == "api/hc/session.signout",
@@ -735,6 +805,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             except (OSError, sqlite3.Error, RuntimeError):
                 self._send(503)
+                return None
+            if landing:
+                self._enrollment(200)
                 return None
             # Only the sign-in flow can answer without an active staff session.
             auth_exchange = write and peer and route in passkeys.ROUTES and not self.server.read_only
@@ -792,6 +865,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
+                "build": getattr(self.server, "build", None),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
