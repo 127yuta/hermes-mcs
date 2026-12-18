@@ -119,12 +119,18 @@ def cloud_stop_reason(db, cfg) -> str | None:
     return None if state in ("config_invalid", "off", "paused") else state
 
 
-def _semantic_stalled(db, now, *, enabled, carried_since, marks, mark, cohort_sql=""):
-    window = now - BACKLOG_STALL_S
-    due = enabled and db.execute(
+def _semantic_due(db, now, cohort_sql="") -> bool:
+    """A pending semantic job is due now or within DUE_SLACK_S (a deferring drainer keeps
+    pushing next_try a minute ahead, which must still read as waiting work)."""
+    return db.execute(
         "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
         f"AND state='pending' AND next_try<=? {cohort_sql} LIMIT 1",
         (now + DUE_SLACK_S,)).fetchone() is not None
+
+
+def _semantic_stalled(db, now, *, enabled, carried_since, marks, mark, cohort_sql=""):
+    window = now - BACKLOG_STALL_S
+    due = enabled and _semantic_due(db, now, cohort_sql)
     due_since = carried_since(mark, due, now)
     marks[mark] = due_since
     return due and not db.execute(
@@ -244,10 +250,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
         # due "now or within the slack": a deferring drainer keeps pushing
         # next_try a minute ahead, which must still read as waiting work
         _phase("llm_due_semantic")
-        if not errors and semantic_policy.primary_verdicts_consumed(scfg) and db.execute(
-                "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-                "AND state='pending' AND next_try<=? LIMIT 1",
-                (now + DUE_SLACK_S,)).fetchone() is not None:
+        if not errors and semantic_policy.primary_verdicts_consumed(scfg) and _semantic_due(db, now):
             return True
         if errors or scfg["fact_source"] == "canonical":
             return False
