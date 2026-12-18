@@ -1124,6 +1124,34 @@ def test_direct_message_security_mentions_replies_editing_and_task_source_isolat
     assert for_outsider["source_message_label"] is None
 
 
+def test_reply_bookmarks_and_task_sources_follow_the_root_recipients_and_scope(db):
+    author, reader, other, _ = _setup_tenant(db)
+    root = homecare_messages.create(
+        db, {"channel": "direct", "mentions": [reader], "project_id": 101, "body": "合成連絡"}, actor=author)
+    reply = homecare_messages.create(db, {"parent_id": root["message_id"], "body": "合成返信"}, actor=reader)
+    mid = reply["message_id"]
+    values = {"title": "合成タスク", "source_message_id": mid}
+    task = homecare_tasks.create(db, values, actor=author, allowed_projects={101})
+    assert task["project_id"] == 101 and task["source_message_label"] == "合成返信"
+    assert homecare_notifications.toggle_bookmark(db, "message", mid, actor=reader, allowed_projects={101})["bookmarked"]
+
+    def denied(actor, scope):
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_notifications.toggle_bookmark(db, "message", mid, actor=actor, allowed_projects=scope)
+        with pytest.raises(homecare_records.InvalidFields) as exc:
+            homecare_tasks.create(db, values, actor=actor, allowed_projects=scope)
+        assert exc.value.fields == ["source_message_id"]
+
+    denied(other, {101})
+    denied(reader, {202})
+    hidden = homecare_tasks.detail(db, task["task_id"], actor=other, allowed_projects={101})
+    assert hidden["source_message_id"] is None and hidden["source_message_label"] is None
+    homecare_messages.archive(db, root["message_id"], actor=author, version=root["version"])
+    denied(reader, {101})
+    archived = homecare_tasks.detail(db, task["task_id"], actor=author, allowed_projects={101})
+    assert archived["source_message_id"] is None and archived["source_message_label"] is None
+
+
 def test_facility_group_room_does_not_attribute_notification_to_single_resident(db):
     s1, s2, _s3, p1 = _setup_tenant(db)
     # Link ONLY one resident to a shared facility_group room

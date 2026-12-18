@@ -102,6 +102,20 @@ def _parse_checklist(raw_json):
         return []
 
 
+def _source_titles(db, rows, actor, allowed_projects):
+    ids = {row["source_message_id"] for row in rows if row["source_message_id"] is not None}
+    if not ids:
+        return {}
+    source, args = notifications.message_reference_sql(actor, allowed_projects)
+    marks = ",".join("?" for _ in ids)
+    titles = {}
+    for row in db.execute(f"SELECT m.message_id, m.title, m.body {source} AND m.message_id IN ({marks})",
+                          (*args, *ids)):
+        label = (row["title"] or row["body"] or "").strip()
+        titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
+    return titles
+
+
 def _hydrate(db, rows, *, actor, today, allowed_projects=None):
     if not rows:
         return []
@@ -117,31 +131,7 @@ def _hydrate(db, rows, *, actor, today, allowed_projects=None):
     ):
         comments_map.setdefault(row["task_id"], []).append(dict(row))
 
-    source_msg_ids = {r["source_message_id"] for r in rows if r["source_message_id"] is not None}
-    source_titles = {}
-    visible_source_ids = set()
-    if source_msg_ids:
-        smarks = ",".join("?" for _ in source_msg_ids)
-        m_scope_sql, m_scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
-        for row in db.execute(
-            f"SELECT m.message_id, m.channel, m.author_staff_id, m.parent_id, m.title, m.body "
-            f"FROM tenant_messages m "
-            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
-            f"WHERE m.message_id IN ({smarks}) AND m.archived_at IS NULL "
-            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
-            f"AND {m_scope_sql} "
-            f"AND (m.channel != 'direct' "
-            f"     OR (m.parent_id IS NULL AND m.author_staff_id=?) "
-            f"     OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
-            f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
-            f"               WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) "
-            f"               AND mm.staff_id=?))",
-            (*source_msg_ids, *m_scope_args, actor, actor, actor),
-        ):
-            visible_source_ids.add(row["message_id"])
-            label = (row["title"] or row["body"] or "").strip()
-            source_titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
-
+    source_titles = _source_titles(db, rows, actor, allowed_projects)
     out = []
     for r in rows:
         tid = r["task_id"]
@@ -150,7 +140,7 @@ def _hydrate(db, rows, *, actor, today, allowed_projects=None):
         due_today = bool(active and r["due_date"] and r["due_date"] == today)
         checklist = _parse_checklist(r["checklist_json"])
         done_checks = sum(1 for item in checklist if item.get("done"))
-        src_mid = r["source_message_id"] if r["source_message_id"] in visible_source_ids else None
+        src_mid = r["source_message_id"] if r["source_message_id"] in source_titles else None
         comments = comments_map.get(tid, [])
         item = {
             **dict(r),
@@ -221,33 +211,20 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if visit_row is None:
             bad.append("visit_id")
     if source_message_id is not None:
-        m_scope_sql, m_scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
+        source, args = notifications.message_reference_sql(actor, allowed_projects)
         src = db.execute(
-            f"SELECT m.message_id, m.channel, m.author_staff_id, m.parent_id, "
-            f"m.patient_id, m.project_id, m.mcs_message_id, pm.author_staff_id AS root_author "
-            f"FROM tenant_messages m "
-            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
-            f"WHERE m.message_id=? AND m.archived_at IS NULL "
-            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) AND {m_scope_sql}",
-            (source_message_id, *m_scope_args),
+            f"SELECT m.patient_id, m.project_id, m.mcs_message_id {source} AND m.message_id=?",
+            (*args, source_message_id),
         ).fetchone()
         if src is None:
             bad.append("source_message_id")
         else:
-            root_id = src["parent_id"] or src["message_id"]
-            root_author = src["root_author"] if src["parent_id"] is not None else src["author_staff_id"]
-            if src["channel"] == "direct" and root_author != actor and db.execute(
-                "SELECT 1 FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
-                (root_id, actor),
-            ).fetchone() is None:
-                bad.append("source_message_id")
-            if "source_message_id" not in bad:
-                if patient_id is None and src["patient_id"] is not None:
-                    patient_id = src["patient_id"]
-                if project_id is None and src["project_id"] is not None:
-                    project_id = src["project_id"]
-                if mcs_message_id is None and src["mcs_message_id"] is not None:
-                    mcs_message_id = src["mcs_message_id"]
+            if patient_id is None:
+                patient_id = src["patient_id"]
+            if project_id is None:
+                project_id = src["project_id"]
+            if mcs_message_id is None:
+                mcs_message_id = src["mcs_message_id"]
 
     if "patient_id" not in bad and "project_id" not in bad:
         patient_id, project_id = notifications.resolve_patient_and_project(

@@ -111,6 +111,22 @@ def visible_threads_sql(actor, allowed_projects):
     return clause, (*args, actor, actor)
 
 
+def message_reference_sql(actor, allowed_projects):
+    """FROM and WHERE for a bookmark or task source. Direct replies inherit the root's recipients."""
+    scope, args = project_scope_sql("m.project_id", allowed_projects)
+    query = (
+        "FROM tenant_messages m LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
+        "WHERE m.archived_at IS NULL AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
+        f"AND {scope} "
+        "AND (m.channel != 'direct' "
+        "OR (m.parent_id IS NULL AND m.author_staff_id=?) "
+        "OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
+        "OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
+        "WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) AND mm.staff_id=?))"
+    )
+    return query, (*args, actor, actor, actor)
+
+
 UNACKED_MESSAGE_SQL = (
     "m.author_staff_id != ? AND NOT EXISTS("
     "SELECT 1 FROM tenant_message_acks ak WHERE ak.message_id=m.message_id AND ak.staff_id=?)"
@@ -511,20 +527,8 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
             (item_id, actor, *scope_args),
         ).fetchone()
     elif item_type == "message":
-        m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
-        exists = db.execute(
-            f"SELECT 1 FROM tenant_messages m "
-            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
-            f"WHERE m.message_id=? AND m.archived_at IS NULL "
-            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
-            f"AND {m_scope_sql} "
-            f"AND (m.channel != 'direct' "
-            f"     OR (m.parent_id IS NULL AND m.author_staff_id=?) "
-            f"     OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
-            f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
-            f"               WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) AND mm.staff_id=?))",
-            (item_id, *m_scope_args, actor, actor, actor),
-        ).fetchone()
+        source, args = message_reference_sql(actor, allowed_projects)
+        exists = db.execute(f"SELECT 1 {source} AND m.message_id=?", (*args, item_id)).fetchone()
     else:
         t_scope_sql, t_scope_args = project_scope_sql("project_id", allowed_projects)
         exists = db.execute(

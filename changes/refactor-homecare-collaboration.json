@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "しおりとタスクで元の連絡を参照する処理を統一",
+  "summary": "しおりの登録時とタスクの作成・表示時に、元の連絡を参照できるかどうかを同じ処理で確認します。閲覧できる範囲は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "個別連絡への返信は、親の連絡の送信者と宛先を確認します。部屋の範囲と、連絡や親の連絡がアーカイブされていないことも照合します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_notifications.py", "mcs/homecare/core/homecare_tasks.py"]
+}
