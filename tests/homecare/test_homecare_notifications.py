@@ -1397,6 +1397,25 @@ def test_mcs_sync_catchup_older_id_and_scope_widening(db):
     assert seen_mcs_ids == [40, 101, 102]
 
 
+def test_retained_duty_mention_keeps_an_empty_shift_even_after_a_staff_member_starts(db):
+    author, reader, later, _ = _setup_tenant(db)
+    direct = homecare_messages.create(
+        db, {"channel": "direct", "mentions": [reader, later], "body": "合成連絡"}, actor=author)
+    reply = homecare_messages.create(db, {"parent_id": direct["message_id"], "body": "@当番 合成返信"}, actor=author)
+    assert reply["mentions"] == []
+    homecare_duties.create(db, later, 0, 720, actor=author)
+    homecare_duties.create(db, later, 720, 0, actor=author)
+
+    def edit(row, body):
+        return homecare_messages.update(db, row["message_id"], {"version": row["version"], "body": body}, actor=author)
+
+    retained = edit(reply, "@当番 合成追記")
+    assert retained["mentions"] == []
+    removed = edit(retained, "合成追記")
+    added = edit(removed, "@当番 新しい連絡")
+    assert [item["staff_id"] for item in added["mentions"]] == [later]
+
+
 def test_revoked_direct_participant_excluded_from_reply_alerts_and_duty_rotation_edits(db):
     import homecare_records as records
 

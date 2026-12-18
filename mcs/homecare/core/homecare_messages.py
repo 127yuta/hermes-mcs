@@ -1,6 +1,7 @@
 """テナント内メッセージ: 全体・患者・個別連絡、@氏名/@当番/@全員メンション、リアクションスタンプ、編集、解決状態、しおり。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import time
 
 import homecare_notifications as notifications
@@ -30,16 +31,10 @@ UPDATE_FIELDS = ("title", "body", "priority", "needs_resolution", "version")
 def _clean_mentions(db, raw, bad):
     if raw in (None, ""):
         return []
-    if not isinstance(raw, list) or len(raw) > 50:
+    if not isinstance(raw, list) or len(raw) > 50 or not all(positive(item) for item in raw):
         bad.append("mentions")
         return []
-    ids = []
-    for item in raw:
-        if not positive(item):
-            bad.append("mentions")
-            return []
-        if item not in ids:
-            ids.append(item)
+    ids = list(dict.fromkeys(raw))
     if ids:
         marks, params = in_values(ids)
         found = {row["staff_id"] for row in db.execute(
@@ -48,6 +43,99 @@ def _clean_mentions(db, raw, bad):
             bad.append("mentions")
             return []
     return ids
+
+
+@dataclass(frozen=True)
+class _MentionPlan:
+    """Actual recipients in notification order, with independent reasons for keeping each one."""
+
+    recipients: list[int]
+    previous: set[int]
+    explicit: set[int]
+    via_name: set[int]
+    via_duty: set[int]
+    via_all: set[int]
+
+
+def _thread_participants(db, parent_id):
+    """The sender first, then the current recipients. A reply cannot extend a direct thread."""
+    return [row[0] for row in db.execute(
+        "SELECT author_staff_id FROM tenant_messages WHERE message_id=? UNION ALL "
+        "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id, parent_id))]
+
+
+def _previous_groups(db, before, existing, old_tokens):
+    duty = {sid for sid, row in existing.items() if row["via_duty"]}
+    everyone = {sid for sid, row in existing.items() if row["via_all"]}
+    # Earlier records can lack all four flags. A name or @全員 can explain
+    # a legacy recipient without proving they were on duty when sent.
+    legacy = {sid for sid, row in existing.items()
+              if not (row["explicit"] or row["via_name"] or row["via_duty"] or row["via_all"])}
+    if ("all", None) in old_tokens:
+        everyone.update(legacy)
+    if ("duty", None) in old_tokens and legacy:
+        ambiguous = {sid for sid in legacy if ("all", None) in old_tokens or ("staff", sid) in old_tokens}
+        duty.update(legacy - ambiguous)
+        if ambiguous:
+            duty.update(ambiguous.intersection(notifications.current_duty_staff_ids(db, now=before["created_at"])))
+    return duty, everyone
+
+
+def _plan_mentions(db, body, now, *, selected=(), before=None, participants=None):
+    """Resolve a new body or edit without changing stored recipients until validation is complete."""
+    existing = {}
+    if before is not None:
+        existing = {row["staff_id"]: row for row in db.execute(
+            "SELECT staff_id, explicit, via_name, via_duty, via_all FROM tenant_message_mentions WHERE message_id=?",
+            (before["message_id"],))}
+        selected = [sid for sid, row in existing.items() if row["explicit"]]
+
+    text = notifications.resolve_text_mention_sources(db, body, now=now)
+    duty, everyone = text["via_duty"], text["via_all"]
+    if before is not None and (text["has_duty"] or text["has_all"]):
+        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"], previous=True))
+        old_duty, old_all = _previous_groups(db, before, existing, old_tokens)
+        # Keeping @当番 retains the original shift. @全員 also reaches new staff.
+        if text["has_duty"] and ("duty", None) in old_tokens:
+            duty = old_duty
+        if text["has_all"] and ("all", None) in old_tokens:
+            everyone.update(old_all)
+
+    explicit = set(selected)
+    desired = explicit | text["via_name"] | duty | everyone
+    if participants is not None:
+        desired.intersection_update(participants)
+    ordered = dict.fromkeys([*selected, *text["ordered"], *existing])
+    return _MentionPlan([sid for sid in ordered if sid in desired], set(existing),
+                        explicit, text["via_name"], duty, everyone)
+
+
+def _store_mentions(db, message_id, plan, *, now, direct_root=False):
+    removed = plan.previous.difference(plan.recipients)
+    if removed:
+        marks, args = in_values(removed)
+        if direct_root:
+            db.execute(
+                f"DELETE FROM tenant_message_mentions WHERE staff_id IN ({marks}) AND message_id IN ("
+                "SELECT message_id FROM tenant_messages WHERE message_id=? OR parent_id=?)",
+                (*args, message_id, message_id))
+            db.execute(
+                "UPDATE staff_notifications SET dismissed_at=COALESCE(dismissed_at, ?) "
+                f"WHERE recipient_staff_id IN ({marks}) AND entity_type='tenant_message' AND entity_id=?",
+                (now, *args, message_id))
+        else:
+            db.execute(
+                f"DELETE FROM tenant_message_mentions WHERE message_id=? AND explicit=0 AND staff_id IN ({marks})",
+                (message_id, *args))
+    if not plan.recipients:
+        return
+    db.executemany(
+        "INSERT INTO tenant_message_mentions("
+        "message_id, staff_id, explicit, via_name, via_duty, via_all) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(message_id, staff_id) DO UPDATE SET "
+        "explicit=excluded.explicit, via_name=excluded.via_name, via_duty=excluded.via_duty, via_all=excluded.via_all",
+        ((message_id, sid, int(sid in plan.explicit), int(sid in plan.via_name),
+          int(sid in plan.via_duty), int(sid in plan.via_all)) for sid in plan.recipients))
 
 
 _MESSAGE_WITH_NAMES = (
@@ -200,7 +288,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if parent_id is not None:
         visible, args = notifications.visible_threads_sql(actor, allowed_projects)
         parent = db.execute(
-            "SELECT m.parent_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, m.author_staff_id, "
+            "SELECT m.parent_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
             f"m.title, ({visible}) AS visible FROM tenant_messages m WHERE m.message_id=? AND m.archived_at IS NULL",
             (*args, parent_id),
         ).fetchone()
@@ -250,31 +338,13 @@ def create_tx(db, values, *, actor, allowed_projects=None):
 
     body = records.text_field(values, bad, "body", 2000, required=True)
     explicit_mentions = _clean_mentions(db, values.get("mentions"), bad)
-    explicit_set = set(explicit_mentions)
     now = time.time()
-    src = notifications.resolve_text_mention_sources(db, body, now=now) if body else {
-        "ordered": [], "via_name": set(), "via_duty": set(), "via_all": set(),
-    }
-    via_name_set = set(src["via_name"])
-    via_duty_set = set(src["via_duty"])
-    via_all_set = set(src["via_all"])
-    mentions = list(dict.fromkeys([*explicit_mentions, *src["ordered"]]))
-    if parent is not None and channel == "direct":
-        # Direct replies cannot silently pull non-participants (e.g. a newly rotated @当番) into a private thread.
-        allowed_participants = {parent["author_staff_id"]} | {
-            r["staff_id"] for r in db.execute(
-                "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id,))
-        }
-        mentions = [sid for sid in mentions if sid in allowed_participants]
-        explicit_set &= allowed_participants
-        via_name_set &= allowed_participants
-        via_duty_set &= allowed_participants
-        via_all_set &= allowed_participants
-
-    if parent is None and channel == "direct":
-        other_mentions = [sid for sid in mentions if sid != actor]
-        if not other_mentions:
-            bad.append("mentions")
+    participants = _thread_participants(db, parent_id) if parent is not None else None
+    plan = _plan_mentions(db, body, now, selected=explicit_mentions,
+                          participants=participants if channel == "direct" else None)
+    mentions = plan.recipients
+    if parent is None and channel == "direct" and not any(sid != actor for sid in mentions):
+        bad.append("mentions")
     if bad:
         raise records.InvalidFields(bad)
 
@@ -287,19 +357,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
          priority, int(pinned), int(needs_resolution), actor, now, now),
     )
     message_id = cursor.lastrowid
-    for sid in mentions:
-        db.execute(
-            "INSERT OR IGNORE INTO tenant_message_mentions("
-            "message_id, staff_id, explicit, via_name, via_duty, via_all) VALUES(?,?,?,?,?,?)",
-            (
-                message_id,
-                sid,
-                1 if sid in explicit_set else 0,
-                1 if sid in via_name_set else 0,
-                1 if sid in via_duty_set else 0,
-                1 if sid in via_all_set else 0,
-            ),
-        )
+    _store_mentions(db, message_id, plan, now=now)
     if parent_id is not None:
         db.execute("UPDATE tenant_messages SET updated_at=? WHERE message_id=?", (now, parent_id))
 
@@ -324,22 +382,14 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     target_entity_id = parent_id if parent_id is not None else message_id
 
     if parent is not None:
-        parent_mentions = [r["staff_id"] for r in db.execute(
-            "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id,))]
-        thread_authors = [r["author_staff_id"] for r in db.execute(
-            "SELECT DISTINCT r.author_staff_id FROM tenant_messages r JOIN tenant_messages m ON m.message_id=r.parent_id "
-            f"WHERE r.parent_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'm')}",
-            (parent_id,))]
-        allowed_direct = {parent["author_staff_id"], *parent_mentions} if channel == "direct" else None
-        direct_targets = [
-            sid for sid in mentions
-            if sid != actor and (allowed_direct is None or sid in allowed_direct)
-        ]
-        thread_targets = [
-            sid for sid in dict.fromkeys([parent["author_staff_id"], *parent_mentions, *thread_authors])
-            if sid != actor and sid not in direct_targets
-            and (allowed_direct is None or sid in allowed_direct)
-        ]
+        if channel != "direct":
+            participants.extend(row[0] for row in db.execute(
+                "SELECT DISTINCT r.author_staff_id FROM tenant_messages r JOIN tenant_messages m ON m.message_id=r.parent_id "
+                f"WHERE r.parent_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'm')}",
+                (parent_id,)))
+        direct_targets = [sid for sid in mentions if sid != actor]
+        excluded = {actor, *direct_targets}
+        thread_targets = [sid for sid in dict.fromkeys(participants) if sid not in excluded]
         if direct_targets:
             notifications.emit_tx(
                 db,
@@ -478,89 +528,20 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
 
     now = time.time()
     next_version = version + 1
-    existing_rows = {
-        r["staff_id"]: {
-            "explicit": bool(r["explicit"]),
-            "via_name": bool(r["via_name"]),
-            "via_duty": bool(r["via_duty"]),
-            "via_all": bool(r["via_all"]),
-        }
-        for r in db.execute(
-            "SELECT staff_id, explicit, via_name, via_duty, via_all "
-            "FROM tenant_message_mentions WHERE message_id=?",
-            (message_id,),
-        )
-    }
-    existing_mentions = set(existing_rows)
     body_changed = body != before["body"]
-    if not body_changed:
-        desired = set(existing_mentions)
-        newly_added = []
-        next_explicit = {sid for sid, info in existing_rows.items() if info["explicit"]}
-        next_name = {sid for sid, info in existing_rows.items() if info["via_name"]}
-        next_duty = {sid for sid, info in existing_rows.items() if info["via_duty"]}
-        next_all = {sid for sid, info in existing_rows.items() if info["via_all"]}
-    else:
-        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or "", previous=True))
-        # Explicit migration/fallback handling for legacy rows that lack per-source flags (all 0):
-        # reconstruct sources conservatively from the previous body so @全員 removal never leaves non-duty viewers.
-        created_duty_cache = None
-        for sid, info in existing_rows.items():
-            if not (info["explicit"] or info["via_name"] or info["via_duty"] or info["via_all"]):
-                if ("staff", sid) in old_tokens:
-                    info["via_name"] = True
-                if ("all", None) in old_tokens:
-                    info["via_all"] = True
-                if ("duty", None) in old_tokens:
-                    if ("all", None) not in old_tokens and not info["via_name"]:
-                        info["via_duty"] = True
-                    else:
-                        if created_duty_cache is None:
-                            created_duty_cache = set(
-                                notifications.current_duty_staff_ids(db, now=before["created_at"]))
-                        if sid in created_duty_cache:
-                            info["via_duty"] = True
-
-        new_src = notifications.resolve_text_mention_sources(db, body, now=now)
-        next_explicit = {sid for sid, info in existing_rows.items() if info["explicit"]}
-        next_name = set(new_src["via_name"])
-        if not new_src["has_duty"]:
-            next_duty = set()
-        elif ("duty", None) in old_tokens:
-            next_duty = {sid for sid, info in existing_rows.items() if info["via_duty"]}
-        else:
-            next_duty = set(new_src["via_duty"])
-
-        if not new_src["has_all"]:
-            next_all = set()
-        elif ("all", None) in old_tokens:
-            next_all = {sid for sid, info in existing_rows.items() if info["via_all"]} | set(new_src["via_all"])
-        else:
-            next_all = set(new_src["via_all"])
-
-        if before["parent_id"] is not None and before["channel"] == "direct":
-            parent_row = db.execute(
-                "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
-            allowed_participants = ({parent_row["author_staff_id"]} if parent_row else set()) | {
-                r["staff_id"] for r in db.execute(
-                    "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (before["parent_id"],))
-            }
-            next_explicit &= allowed_participants
-            next_name &= allowed_participants
-            next_duty &= allowed_participants
-            next_all &= allowed_participants
-
-        desired = next_explicit | next_name | next_duty | next_all
-        newly_added = [sid for sid in new_src["ordered"] if sid in desired and sid not in existing_mentions]
-
-    removed_direct = set()
-    stale_body_mentions = set()
-    if before["channel"] == "direct" and before["parent_id"] is None:
-        if not [sid for sid in desired if sid != actor]:
+    direct_root = before["channel"] == "direct" and before["parent_id"] is None
+    plan = None
+    if body_changed:
+        participants = None
+        if before["channel"] == "direct" and before["parent_id"] is not None:
+            participants = _thread_participants(db, before["parent_id"])
+        plan = _plan_mentions(db, body, now, before=before, participants=participants)
+    if direct_root:
+        recipients = plan.recipients if plan is not None else (
+            row[0] for row in db.execute(
+                "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (message_id,)))
+        if not any(sid != actor for sid in recipients):
             raise records.InvalidFields(["mentions"])
-        removed_direct = existing_mentions - desired
-    else:
-        stale_body_mentions = existing_mentions - desired
 
     db.execute(
         "UPDATE tenant_messages SET title=?, body=?, priority=?, needs_resolution=?, "
@@ -574,44 +555,10 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
          "title_changed": title != before["title"], "body_changed": body_changed},
     )
 
-    if removed_direct:
-        for sid in removed_direct:
-            db.execute(
-                "DELETE FROM tenant_message_mentions WHERE staff_id=? AND message_id IN ("
-                "SELECT message_id FROM tenant_messages WHERE message_id=? OR parent_id=?)",
-                (sid, message_id, message_id),
-            )
-            db.execute(
-                "UPDATE staff_notifications SET dismissed_at=COALESCE(dismissed_at, ?) "
-                "WHERE recipient_staff_id=? AND entity_type='tenant_message' AND entity_id=?",
-                (now, sid, message_id),
-            )
-    elif stale_body_mentions:
-        for sid in stale_body_mentions:
-            db.execute(
-                "DELETE FROM tenant_message_mentions WHERE message_id=? AND explicit=0 AND staff_id=?",
-                (message_id, sid),
-            )
-
-    if body_changed:
-        for sid in desired:
-            db.execute(
-                "INSERT INTO tenant_message_mentions("
-                "message_id, staff_id, explicit, via_name, via_duty, via_all) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(message_id, staff_id) DO UPDATE SET "
-                "explicit=excluded.explicit, via_name=excluded.via_name, "
-                "via_duty=excluded.via_duty, via_all=excluded.via_all",
-                (
-                    message_id,
-                    sid,
-                    1 if sid in next_explicit else 0,
-                    1 if sid in next_name else 0,
-                    1 if sid in next_duty else 0,
-                    1 if sid in next_all else 0,
-                ),
-            )
-
-    notify_new = [sid for sid in newly_added if sid != actor]
+    notify_new = []
+    if plan is not None:
+        _store_mentions(db, message_id, plan, direct_root=direct_root, now=now)
+        notify_new = [sid for sid in plan.recipients if sid != actor and sid not in plan.previous]
     if notify_new:
         author_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
         notifications.emit_tx(

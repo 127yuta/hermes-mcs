@@ -237,7 +237,7 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             if alias:
                 names.setdefault(alias, set()).add(row["staff_id"])
     candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
-    tokens = []
+    tokens = {}
     pos = 0
     while (marker := normalized.find("@", pos)) >= 0:
         pos = marker + 1
@@ -249,58 +249,38 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             if previous:
                 continue
             raise
-        if token and token not in tokens:
-            tokens.append(token)
+        if token:
+            tokens[token] = None
         pos += length
-    return tokens
+    return list(tokens)
 
 
 def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
     tokens = parse_text_mention_tokens(db, text, previous=previous)
-    if not tokens:
-        return {
-            "ordered": [],
-            "via_name": set(),
-            "via_duty": set(),
-            "via_all": set(),
-            "has_duty": False,
-            "has_all": False,
-        }
-    found = []
+    ordered = {}
     via_name = set()
     via_duty = set()
     via_all = set()
-    has_duty = False
-    has_all = False
     for kind, val in tokens:
         if kind == "all":
-            if not has_all:
-                has_all = True
-                all_ids = active_staff_ids(db)
-                via_all.update(all_ids)
-                for sid in all_ids:
-                    if sid not in found:
-                        found.append(sid)
+            targets = active_staff_ids(db)
+            via_all.update(targets)
         elif kind == "duty":
-            if not has_duty:
-                has_duty = True
-                duty_ids = current_duty_staff_ids(db, now=now)
-                via_duty.update(duty_ids)
-                for sid in duty_ids:
-                    if sid not in found:
-                        found.append(sid)
+            targets = current_duty_staff_ids(db, now=now)
+            via_duty.update(targets)
         else:
+            targets = (val,)
             via_name.add(val)
-            if val not in found:
-                found.append(val)
+        for sid in targets:
+            ordered[sid] = None
     return {
-        "ordered": found,
+        "ordered": list(ordered),
         "via_name": via_name,
         "via_duty": via_duty,
         "via_all": via_all,
-        "has_duty": has_duty,
-        "has_all": has_all,
+        "has_duty": ("duty", None) in tokens,
+        "has_all": ("all", None) in tokens,
     }
 
 
