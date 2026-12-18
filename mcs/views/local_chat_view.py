@@ -1422,6 +1422,7 @@ def search_all(view, allowed, query, *, limit=50):
 
 
 CHATS_LIMIT = 50
+CHATS_REPLIES_LIMIT = 30
 
 
 def chats(view, allowed, *, project=None, cursor=None):
@@ -1439,25 +1440,61 @@ def chats(view, allowed, *, project=None, cursor=None):
             "SELECT project_id FROM patients"
             " WHERE is_archived = 0 AND COALESCE(fetch_state, '') != 'forbidden' ORDER BY project_id")]
     if not projects:
-        return {"snapshot": view.meta, "items": [], "next_cursor": None}
+        return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False}
     page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
                           projects=tuple(projects), chat_page=True)
     rows = page["items"]
-    reads = {pid: _PageReads(view, pid, [row for row in rows if row["project_id"] == pid])
-             for pid in {row["project_id"] for row in rows}}
-    ids = sorted({row["project_id"] for row in rows})
+    # Late answers to old roots never enter the roots-only feed, so the first page carries
+    # the scope's newest replies independently. They merge into the column by their own
+    # posted time; paging older roots does not re-read them.
+    reply_rows, replies_truncated = [], False
+    if cursor is None:
+        reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, None, None, None, None, None,
+                                    projects=tuple(projects), chat_page=True)
+        reply_rows = reply_page["items"]
+        replies_truncated = reply_page["next_cursor"] is not None
+    both = rows + reply_rows
+    reads = {pid: _PageReads(view, pid, [row for row in both if row["project_id"] == pid])
+             for pid in {row["project_id"] for row in both}}
+    ids = sorted({row["project_id"] for row in both})
     names = {row["project_id"]: row["patient_name"] for row in view.db.execute(
         f"SELECT project_id,patient_name FROM patients WHERE project_id IN ({','.join('?' * len(ids))})",
         ids)} if ids else {}
-    messages = []
-    for row in rows:
+
+    def build(row):
         pid = row["project_id"]
         message = _message(view, row, reads[pid])
         message["patient_name"] = names.get(pid)
         if project is not None and len(projects) > 1:
             message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
-        messages.append(message)
-    return {"snapshot": view.meta, "items": messages, "next_cursor": page["next_cursor"]}
+        return message
+
+    messages = [build(row) for row in rows]
+    replies = [build(row) for row in reply_rows]
+    excerpts = _reply_parent_excerpts(view.db, reply_rows)
+    for row, message in zip(reply_rows, replies):
+        message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
+    return {"snapshot": view.meta, "items": messages, "next_cursor": page["next_cursor"],
+            "replies": replies, "replies_truncated": replies_truncated}
+
+
+def _reply_parent_excerpts(db, reply_rows):
+    """One quoted line of context for a feed reply card: the root's author, time and opening
+    text. A root the collection never stored is reported as missing, not silently dropped."""
+    pairs = {}
+    for row in reply_rows:
+        if row.get("parent_id") is not None:
+            pairs.setdefault(row["project_id"], set()).add(row["parent_id"])
+    excerpts = {}
+    for pid, ids in pairs.items():
+        marks = ",".join("?" * len(ids))
+        for r in db.execute(
+                f"SELECT message_id,sender_name,posted_at,posted_at_ts,substr(COALESCE(body_text,''),1,120),body_state"
+                f" FROM messages WHERE project_id=? AND message_id IN ({marks})", [pid, *sorted(ids)]):
+            excerpts[(pid, r[0])] = {
+                "parent_id": r[0], "sender_name": r[1], "posted_at": r[2], "posted_at_ts": r[3],
+                "snippet": r[4], "body_state": r[5]}
+    return excerpts
 
 
 def digest(view, allowed, *, days=1, actor=None):

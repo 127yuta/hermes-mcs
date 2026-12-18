@@ -127,6 +127,25 @@ function chatPost(row, cs, {feed = false} = {}) {
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   const content = card.querySelector(".post-content");
   if (!content) return card;
+  // A feed reply card leads with its root's opening lines, so a late answer to an old
+  // post reads in context without opening the detail. Activating the card's detail
+  // button lands on this reply inside the thread.
+  if ("reply_card" in row) {
+    const quote = el("div", null, "chat-reply-quote");
+    const root = row.reply_card;
+    if (root) {
+      const head = el("div", null, "chat-reply-quote-head");
+      head.append(el("span", `返信先: ${root.sender_name || "投稿者未取得"}`),
+        el("time", postTime(root.posted_at_ts), "timestamp"));
+      quote.append(head);
+      quote.append(el("p", root.snippet || "返信先の本文は未取得です。", "chat-reply-quote-text"));
+    } else {
+      quote.append(el("p", "返信先の投稿は保存されていません。", "state-note"));
+    }
+    content.prepend(quote);
+    const stray = card.querySelector(".chip-info");
+    if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
+  }
   const footer = content.querySelector(".post-footer");
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
   if (original) {
@@ -186,6 +205,28 @@ function syncChatColumnTail(cs) {
   more.disabled = false;
   more.textContent = "さらに過去の投稿を表示";
   more.onclick = () => {if (cs.cursor) chatReadColumn(cs, {page: true});};
+  let note = posts.querySelector(".chat-replies-note");
+  if (cs.repliesTruncated) {
+    if (!note) {
+      note = el("p", "古い返信はここに並びきらないことがあります。患者の画面ではすべての返信を確認できます。", "chat-replies-note");
+      posts.append(note);
+    }
+  } else note?.remove();
+}
+
+// Roots and independently read replies merge into one newest-first stream by their own
+// posted time. Exact duplicates cannot occur (roots and replies are disjoint), but the
+// key guard keeps the merge total if a scope overlap ever repeats a row.
+function mergeChatActivity(roots, replies) {
+  const seen = new Set(), merged = [];
+  for (const item of [...roots, ...replies]) {
+    const key = `${item.project_id}:${item.message_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  merged.sort((a, b) => (b.posted_at_ts ?? -1) - (a.posted_at_ts ?? -1) || b.message_id - a.message_id);
+  return merged;
 }
 
 // ---------- reads ----------
@@ -205,7 +246,9 @@ async function chatPerformRead(cs, {page = false}) {
     const data = await api("chats", params, {signal: controller?.signal});
     if (!live()) return;
     const before = cs.items.length && !page ? cs.items[0] : null;
-    const rows = data.items || [];
+    let rows = data.items || [];
+    if (!page && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
+    if (!page) cs.repliesTruncated = Boolean(data.replies_truncated);
     if (page) {
       cs.items = cs.items.concat(rows);
     } else {

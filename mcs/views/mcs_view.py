@@ -219,6 +219,10 @@ class View:
         sql += ",".join("?" for _ in sources) + ")"
         if kind == "timeline":
             sql += " AND m.parent_id IS NULL"
+        if kind == "replies":
+            # Newest-first replies regardless of their root's age: a late answer to an old
+            # post is new activity the roots-only timeline never surfaces.
+            sql += " AND m.parent_id IS NOT NULL"
         if kind == "thread":
             self._require_message(pid, message_id)
             sql += " AND m.parent_id=?"

@@ -301,6 +301,34 @@ def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
     assert chat.response(snapshot, set(), "chats", "")["items"] == []
 
 
+def test_chats_feed_surfaces_late_replies_independently(snapshot):
+    page = chat.response(snapshot, {1}, "chats", "")
+    # The roots-only stream is unchanged: no reply rows in items.
+    assert all(row["parent_id"] is None for row in page["items"])
+    replies = page["replies"]
+    assert replies, "the first page carries the scope's newest replies"
+    assert all(row["parent_id"] is not None for row in replies)
+    # Root 1 is too old for the first roots page, yet answers to it are new activity.
+    assert 1 not in {row["message_id"] for row in page["items"]}
+    assert all(row["parent_id"] == 1 for row in replies)
+    times = [(row["posted_at_ts"] if row["posted_at_ts"] is not None else -1, row["message_id"]) for row in replies]
+    assert times == sorted(times, reverse=True)
+    # The card leads with the root's opening lines; a stored root quotes its text.
+    card = replies[0]["reply_card"]
+    assert card["parent_id"] == 1 and card["sender_name"] == "合成 看護師"
+    assert card["snippet"].startswith("病名: 合成疾患1")
+    assert replies[0]["parent_available"] is True
+    # The same processing as the timeline rides on reply cards too.
+    for key in ("summary_lines", "stamp_line", "summary_state", "body_text"):
+        assert key in replies[0]
+    # Paging older roots does not re-read replies.
+    older = chat.response(snapshot, {1}, "chats", "cursor=" + page["next_cursor"])
+    assert older["replies"] == [] and older["replies_truncated"] is False
+    # The patient filter narrows replies to the patient's rooms exactly like the roots.
+    assert all(row["project_id"] == 1 for row in chat.response(snapshot, None, "chats", "project=1")["replies"])
+    assert chat.response(snapshot, {2}, "chats", "")["replies"] == []
+
+
 def test_chats_pages_have_no_gaps_or_duplicates(snapshot):
     seen, cursor = [], None
     while True:
