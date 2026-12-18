@@ -1,5 +1,6 @@
 """Synthetic-only daily aggregation of repeat operational update notices."""
 import json
+import sqlite3
 import sys
 import time
 
@@ -105,6 +106,45 @@ def test_duplicate_with_send_progress_is_never_suppressed(led, monkeypatch):
     assert result["sent"] == 2 and result["suppressed"] == 0
     assert len(sent) == 2
     assert led.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (second,)).fetchone()["state"] == "accepted"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("project_id", 2), ("route", "interactive"), ("kind", "new_messages"), ("attempts", 2),
+])
+def test_aggregation_skips_a_replaced_notice_before_folding_other_rows(led, field, value):
+    for _ in range(2):
+        led.outbox_add("update_notice", None, {"notice_code": "applied"})
+    original = led.outbox_due()[0]
+    with led.db:
+        led.db.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (value, original["event_id"]))
+    before = led.outbox_due()
+    assert notify_ops_aggregation.prepare_operational_notice(led, original) == ("skip", None, 0)
+    assert led.outbox_due() == before
+
+
+def test_aggregation_counts_only_the_same_operational_audience(led):
+    payload = {"notice_code": "applied"}
+    first = led.outbox_add("update_notice", None, payload)
+    other_project = led.outbox_add("update_notice", 9, payload)
+    other_route = led.outbox_add("update_notice", None, payload, route="interactive")
+    led.outbox_add("update_notice", None, payload)
+    action, replacement, count = notify_ops_aggregation.prepare_operational_notice(led, led.outbox_due()[0])
+    assert (action, count) == ("send", 1)
+    assert json.loads(replacement["payload"])["ops_aggregate"]["count"] == 2
+    assert [row["event_id"] for row in led.outbox_due()] == [first, other_project, other_route]
+
+
+def test_aggregation_rolls_back_summary_and_all_duplicates_on_storage_error(led):
+    for _ in range(3):
+        led.outbox_add("update_notice", None, {"notice_code": "applied"})
+    before = led.outbox_due()
+    led.db.execute(f"""CREATE TEMP TRIGGER reject_duplicate BEFORE UPDATE ON notify_outbox
+                     WHEN NEW.event_id={before[-1]["event_id"]} AND NEW.state='suppressed'
+                     BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic"):
+        notify_ops_aggregation.prepare_operational_notice(led, before[0])
+    assert not led.db.in_transaction
+    assert led.outbox_due() == before
 
 
 def test_aggregation_policy_partitions_every_update_notice_code(led):
