@@ -170,11 +170,12 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   }
   if (reply.status === 304) return null;
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
+  // ``status`` marks an error the server (or a proxy in front of it) answered, unlike a failed connection.
   try {data = await reply.json();}
-  catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
+  catch {throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});}
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (kind === "session" && reply.ok) noteServerBuild(data?.build);
-  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error});
+  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error, status: reply.status});
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;

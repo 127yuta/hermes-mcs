@@ -23,6 +23,7 @@ import homecare_outputs
 import homecare_devices
 import homecare_sessions
 import homecare_store
+import homecare_write_requests
 from homecare_visits import SITE_TIME
 import followup_items
 import local_chat_view
@@ -55,7 +56,10 @@ def _snapshot_signature(snapshot, allowed):
 
 
 class PatientImport:
-    """Observe published snapshots from the server loop, independently of browser sessions."""
+    """Observe published snapshots from the server loop, independently of browser sessions.
+
+    The same loop, at start and then hourly, deletes expired resend answers (they may name a patient),
+    so they go after a day even when no one registers anything."""
 
     def __init__(self, server):
         self.server = server
@@ -63,6 +67,7 @@ class PatientImport:
         self.lock = threading.Lock()
         self.recheck = threading.Event()
         self.next_check = 0
+        self.next_expiry = 0
         self.state = {"state": "waiting"}
 
     def refresh(self, *, on_request=False):
@@ -76,8 +81,24 @@ class PatientImport:
             return
         try:
             self._sync(on_request)
+            if not on_request:
+                self._expire_write_requests()
         finally:
             self.lock.release()
+
+    def _expire_write_requests(self):
+        now = time.monotonic()
+        if now < self.next_expiry:
+            return
+        self.next_expiry = now + 3600
+        server = self.server
+        try:
+            with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
+                db.execute("PRAGMA busy_timeout=250")
+                homecare_write_requests.prune(db)
+        except (OSError, sqlite3.Error, RuntimeError):
+            # A busy or unavailable ledger is tried again soon; keyed creates also prune before every lookup.
+            self.next_expiry = now + 60
 
     def _sync(self, on_request):
         server = self.server

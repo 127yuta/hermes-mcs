@@ -78,7 +78,7 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
     const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
     const error = new Error(HC_ERRORS[code] || "保存できませんでした。");
     error.fields = Array.isArray(data.fields) ? data.fields : [];
-    error.batchIndex = data.batch_index; error.code = data.error;
+    error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
     throw error;
   }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.

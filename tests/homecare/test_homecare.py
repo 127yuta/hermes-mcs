@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 45), ("pharmacy", 18)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 46), ("pharmacy", 18)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -1089,6 +1089,8 @@ def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(se
 
     server.tailnet_host = TAILNET
     server.access_log_dir = tmp_path
+    # Both rooms are inside the viewing scope, so only the session can keep the other member's room out of "mine".
+    server.allowed = {11, 12}
     cookie, me = enroll_session(server)
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     other = staff(db, me["staff_id"], name="合成 別の薬剤師", codes=("pharmacy.pharmacist",))
@@ -1126,17 +1128,23 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
     links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
-    # The linked room has left the current snapshot scope: no name is returned, but its id is.
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
+    # A launch limited to other rooms names neither the linked room nor its id (care-board-channel-scope).
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None,
+                                                        "kind": "patient_room", "out_of_scope": True}
+    seen = len(list(access_log.read(tmp_path)))
+    # In an unrestricted launch the linked room has left the current snapshot scope: no name is returned, but its id is.
+    server.allowed = None
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
 
     status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
     assert status == 200
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
 

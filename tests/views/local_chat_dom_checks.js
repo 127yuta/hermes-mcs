@@ -3623,6 +3623,35 @@ async function checkSharedWorkstation() {
   assert.match(ended.doc.cookie, /Max-Age=0/);
   assert.equal(ended.doc.body.children.length, 0);
   assert.deepEqual(visited, ["./enroll#expired"]);
+  // The server answered, even without X-MCS-Session or with a reply that is not JSON: lock as before, after an
+  // earlier unanswered check too. Only a proxy's 502/504 while the board is stopped counts as no answer.
+  const answers = [Object.assign(Error("refused"), {code: "login_not_allowed", status: 403}),
+                   Object.assign(Error("not JSON"), {status: 200}), Object.assign(Error("not JSON"), {status: 500})];
+  for (const answer of answers) {
+    const refused = tab();
+    visited.length = 0;
+    refused.context.api = async () => {throw Object.assign(Error("proxy"), {status: 502});};
+    await refused.context.verifySharedScreen();
+    assert.equal(refused.doc.cookie, "__Host-mcs_unlocked=one.proof", "a 502 is not the board's answer");
+    assert.equal(delays.get(refused.context.verifySharedScreen), 5000);
+    assert.deepEqual(visited, []);
+    refused.context.api = async () => {throw answer;};
+    await refused.context.verifySharedScreen();
+    assert.match(refused.doc.cookie, /Max-Age=0/, answer.message);
+    assert.equal(refused.doc.body.children.length, 0, answer.message);
+    assert.deepEqual(visited, ["./enroll#expired"], answer.message);
+  }
+  // api() marks an error the server answered with its status; a lost connection carries none.
+  const savedFetch = sandbox.fetch;
+  try {
+    for (const [answer, status, code] of [
+      [{ok: false, status: 403, headers: {get: () => null}, json: async () => ({error: "login_not_allowed"})}, 403, "login_not_allowed"],
+      [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new SyntaxError("not JSON");}}, 200, undefined]]) {
+      sandbox.fetch = async () => answer;
+      const error = await vm.runInContext('api("session")', sandbox).then(() => null, failure => failure);
+      assert.deepEqual([error?.status, error?.code], [status, code]);
+    }
+  } finally {sandbox.fetch = savedFetch;}
 
   // Slow replies may span several input bursts. Send only the last real input, with its age.
   for (const outcome of ["active", "hidden", "idle"]) {
@@ -4283,6 +4312,14 @@ async function checkHomecareCreateOutcomeUnknown() {
       await form.onsubmit({preventDefault() {}});
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
       assert.equal(save.disabled, false, `${kind} ${mode}`);
+      if (kind === "patient" && mode === "create") {
+        // The access log is written after the create commits: its failure is as unknown as a lost answer.
+        const logged = make(), button = logged.querySelectorAll("button").find(node => node.textContent === "登録");
+        sandbox.fetch = async () => reply({error: "access_log_unavailable"}, false, 503);
+        await logged.onsubmit({preventDefault() {}});
+        assert.match(content(logged), /登録できたか確認できませんでした/);
+        assert.equal(button.disabled, true, "a create that may be stored is not offered again");
+      }
     }
   }
   // With a request key the server stores a create once per key, so the same request can be resent as is.
@@ -4318,8 +4355,21 @@ async function checkHomecareCreateOutcomeUnknown() {
     assert.equal(sent.length, 3);
     assert.match(content(form), /操作者が変わったため、送り直していません/);
     run("hc.actor = 1");
+    // A refusal that does not come from the create itself says nothing about the earlier attempt: storage, the
+    // session, a gate's 400, or a key already taken by a stored create. The same key and body stay for the next try.
+    const forbidden = {...reply({error: "login_not_allowed"}, false, 403), headers: {get: () => null}};
+    for (const answer of [reply({error: "storage_unavailable"}, false, 503), forbidden, reply({error: "bad_request"}, false, 400),
+                          reply({error: "invalid_fields", fields: ["request_key"]}, false, 400)]) {
+      sandbox.fetch = capture(async () => answer);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(save.textContent, "もう一度送信", `${answer.status}`);
+      assert.equal(field.inert, true, `${answer.status}`);
+      assert.match(content(form), /前に送った登録はまだ確かめられていません/, `${answer.status}`);
+    }
+    assert.equal(sent.length, 7);
+    assert.ok(sent.every(([, body]) => JSON.stringify(body) === JSON.stringify(sent[0][1])));
     // A refusal from the create itself stored nothing: the form opens again and the next try gets a new key.
-    sandbox.fetch = capture(async () => reply({error: "invalid_fields", fields: ["name"]}, false, 400));
+    sandbox.fetch = capture(async () => reply({error: "invalid_fields", fields: ["name"], request_key_unused: true}, false, 400));
     await form.onsubmit({preventDefault() {}});
     assert.equal(save.textContent, "登録");
     assert.equal(field.inert, false);
@@ -4328,6 +4378,19 @@ async function checkHomecareCreateOutcomeUnknown() {
     await form.onsubmit({preventDefault() {}});
     assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0002");
     assert.equal(save.textContent, "保存");
+    // A first try whose access record failed after the commit keeps its key like a lost answer.
+    keys.push("synthetic-request-key-0003");
+    const again = run('recordForm("patient", PATIENT_FORM, null, () => {})');
+    again.querySelector('[name="name"]').value = "合成 次郎";
+    const retry = again.querySelectorAll("button").find(node => node.textContent === "登録");
+    sandbox.fetch = capture(async () => reply({error: "access_log_unavailable"}, false, 503));
+    await again.onsubmit({preventDefault() {}});
+    assert.equal(retry.textContent, "もう一度送信");
+    assert.equal(retry.disabled, false);
+    sandbox.fetch = capture(async () => reply({record: {...record, patient_id: 6, name: "合成 次郎"}}));
+    await again.onsubmit({preventDefault() {}});
+    assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0003");
+    assert.deepEqual(sent.at(-1)[1], sent.at(-2)[1]);
     run("delete hc.meta.request_key_ops");
     sandbox.crypto = previousCrypto;
   }

@@ -2078,17 +2078,19 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
 
 
 def error_body(exc):
-    """The browser-safe error for an exception a route raised."""
+    """The browser-safe error for an exception a route raised.
+
+    ``request_key_unused`` says the create itself refused and stored nothing under its request key."""
     if isinstance(exc, records.InvalidFields):
         body = {"error": "invalid_fields", "fields": exc.fields}
-        if getattr(exc, "batch_index", None) is not None:
-            body["batch_index"] = exc.batch_index
-        return body
-    code = str(exc)
-    body = {"error": code if code in ERRORS else "bad_request"}
-    if code in ERRORS and getattr(exc, "fields", None):
-        body["fields"] = exc.fields
+    else:
+        code = str(exc)
+        body = {"error": code if code in ERRORS else "bad_request"}
+        if code in ERRORS and getattr(exc, "fields", None):
+            body["fields"] = exc.fields
     if getattr(exc, "batch_index", None) is not None:
         body["batch_index"] = exc.batch_index
+    if getattr(exc, "request_key_unused", False):
+        body["request_key_unused"] = True
     return body
 

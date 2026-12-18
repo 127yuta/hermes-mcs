@@ -3,6 +3,8 @@
 A record form keeps the key of a create whose answer never arrived and resends the same body. The key,
 the op and a digest of the request are recorded in the same transaction as the create, so either both
 commit or neither does; a repeat returns the first answer instead of running the create again.
+A refusal from the create itself is marked ``request_key_unused``: nothing is stored under that key, so the
+form may drop it. Rows older than a day are deleted before a key is looked up and by ``prune``.
 """
 from __future__ import annotations
 
@@ -37,14 +39,29 @@ def once(db, op, body, run, *, staff_id=None):
         raise records.InvalidFields(["request_key"])
     digest = _digest(op, body, staff_id)
     with transaction(db):
+        now = time.time()
+        _prune(db, now)
         row = db.execute("SELECT op,digest,answer_json FROM write_requests WHERE request_key=?", (key,)).fetchone()
         if row is not None:
             if row["op"] != op or row["digest"] != digest:
                 raise records.InvalidFields(["request_key"])
             return json.loads(row["answer_json"])
-        answer = run({name: value for name, value in body.items() if name != "request_key"})
-        now = time.time()
-        db.execute("DELETE FROM write_requests WHERE at < ?", (now - RETENTION_S,))
+        try:
+            answer = run({name: value for name, value in body.items() if name != "request_key"})
+        except ValueError as refused:
+            # The whole transaction rolls back, so the key stays unused and the browser may start over.
+            refused.request_key_unused = True
+            raise
         db.execute("INSERT INTO write_requests(request_key,op,digest,answer_json,at) VALUES(?,?,?,?,?)",
                    (key, op, digest, json.dumps(answer, ensure_ascii=False), now))
     return answer
+
+
+def _prune(db, now):
+    return db.execute("DELETE FROM write_requests WHERE at < ?", (now - RETENTION_S,)).rowcount
+
+
+def prune(db, *, now=None):
+    """Delete the stored answers (they may name a patient) older than the retention; returns how many went."""
+    with transaction(db):
+        return _prune(db, time.time() if now is None else now)
