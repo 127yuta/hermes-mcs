@@ -142,3 +142,41 @@ def test_staff_load_counts_the_rest_of_the_week(world):
     load = {row["staff_id"]: row for row in result["staff_load"]["items"]}
     assert load[actor]["week_count"] == 1
 
+
+def test_staff_and_visit_gaps_share_a_fixed_number_of_reads(world):
+    import homecare_availability
+
+    db, actor, pid = world
+
+    def measured_read():
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            result = _read(db)
+        finally:
+            db.set_trace_callback(None)
+        return result, len(statements)
+
+    _, initial = measured_read()
+    other = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=actor, registry=REGISTRY)["staff_id"]
+    with homecare_store.transaction(db):
+        homecare_availability.set_tx(db, other, {**homecare_availability.DEFAULTS, "weekdays": "0,4", "daily_target": 3},
+                                     expected_version=0, actor=actor)
+    second = homecare_records.create(db, "patient", {"name": "合成 2", "phone": "0"},
+                                     actor=actor, registry=REGISTRY)["patient_id"]
+    for patient in (pid, second):
+        homecare_visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                              "visit_date": "2025-12-29", "status": "done"}, actor=actor)
+    for patient, status in ((pid, "cancelled"), (second, "planned")):
+        homecare_visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                              "visit_date": "2026-01-12", "status": status}, actor=actor)
+
+    result, expanded = measured_read()
+    assert expanded == initial
+    assert result["patients"]["no_next"] == 1
+    assert {row["patient_id"]: row["has_planned"] for row in result["patients"]["stale"]} == {pid: False, second: True}
+    load = {row["staff_id"]: row for row in result["staff_load"]["items"]}
+    assert load[other]["week_target"] == 6
+    assert load[actor]["week_count"] == 1
+    assert result["visits"]["month"]["cancel_share"] == 1
+

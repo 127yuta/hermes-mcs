@@ -6,6 +6,7 @@ import json
 import homecare_links
 import pharmacy_expected
 from office_report import average, day_at, middle, ratio
+from snapshot_access import table_exists
 
 
 def _visit_where(r):
@@ -24,10 +25,6 @@ def _text_day(value):
         return date.fromisoformat(str(value or "")[:10])
     except ValueError:
         return None
-
-
-def _table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
 def patients(r, db, today):
@@ -299,7 +296,7 @@ def cooperation(r, db):
           for key, label in (("unconfirmed", "未確認"), ("confirmed", "確認済み"), ("invoiced", "請求済み"), ("paid", "支払済み"))),
           ("金額未確定", sum(amount(x) is None for x in reports)),
           ("交通費の記録額", sum(x["transport_amount"] or 0 for x in reports), "円"))
-    if _table_exists(db, "pharmacy_cooperation_incidents"):
+    if table_exists(db, "pharmacy_cooperation_incidents"):
         incidents = Counter()
         total = 0
         for kind, occurred in db.execute(

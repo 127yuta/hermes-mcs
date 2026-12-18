@@ -3,24 +3,19 @@
 集計は事実だけで、請求や算定の判断は人が行う。月末にまとめて苦しむ元（記録の未確定・メモの未記入・
 保険の未登録）を早く数で示すことが、この面の役目。
 """
+from collections import Counter
 import datetime
 
+import homecare_availability as availability
 import homecare_locations as locations
+import homecare_records as records
 import homecare_visits as visits
+from snapshot_access import table_exists as _table_exists
 
 
-def _table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
-
-
-def _week_start(day):
-    return (day - datetime.timedelta(days=day.weekday())).isoformat()
-
-
-def _month_bounds(day):
-    start = day.replace(day=1)
-    following = datetime.date(day.year + (day.month == 12), day.month % 12 + 1, 1)
-    return start.isoformat(), (following - datetime.timedelta(days=1)).isoformat()
+def _week_bounds(day):
+    monday = day - datetime.timedelta(days=day.weekday())
+    return monday.isoformat(), (monday + datetime.timedelta(days=6)).isoformat()
 
 
 def _scalar(db, sql, params=()):
@@ -28,70 +23,60 @@ def _scalar(db, sql, params=()):
     return row[0] if row else 0
 
 
-def _visit_stats(db, today):
-    """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
-    day = today.isoformat()
-    week_start = _week_start(today)
-    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
-    month_start, month_end = _month_bounds(today)
-    # 週は月をまたぎ得るので、月と週の和の範囲で読んでからそれぞれに分ける
+def _visit_stats(db, day, week, month):
+    """月をまたぐ週も含めて一度だけ読み、期間別の件数と職員別の週間件数を返す。"""
+    week_start, week_end = week
+    month_start, month_end = month
     rows = db.execute(
         "SELECT status,kind,visit_date,start_time,staff_id FROM visits WHERE visit_date>=? AND visit_date<=?",
-        (min(month_start, week_start), max(month_end, week_end))).fetchall()
-    month_rows = [row for row in rows if month_start <= row["visit_date"] <= month_end]
-    today_rows = [row for row in rows if row["visit_date"] == day]
-    week_rows = [row for row in rows if week_start <= row["visit_date"] <= week_end]
+        (min(month_start, week_start), max(month_end, week_end)))
+    totals = {key: {"planned": 0, "done": 0, "cancelled": 0, "total": 0}
+              for key in ("today", "week", "month")}
+    today = totals["today"]
+    today.update(timeless=0, unassigned=0)
+    by_kind = Counter()
+    weekly = Counter()
+    for row in rows:
+        date, status = row["visit_date"], row["status"]
+        if date == day:
+            today[status] += 1
+            if status == "planned":
+                today["timeless"] += not row["start_time"]
+                today["unassigned"] += row["staff_id"] is None
+        if week_start <= date <= week_end:
+            totals["week"][status] += 1
+            if status in ("planned", "done"):
+                weekly[row["staff_id"]] += 1
+        if month_start <= date <= month_end:
+            totals["month"][status] += 1
+            if status == "done":
+                by_kind[row["kind"]] += 1
+    for counts in totals.values():
+        counts["total"] = counts["planned"] + counts["done"] + counts["cancelled"]
+    monthly = totals["month"]
+    settled = monthly["done"] + monthly["cancelled"]
+    monthly.update(by_kind=dict(by_kind),
+                   emergency_done=sum(n for kind, n in by_kind.items() if "emergency" in kind),
+                   cancel_share=round(monthly["cancelled"] / settled, 3) if settled else 0)
+    return totals, weekly
 
-    def tally(subset):
-        out = {"planned": 0, "done": 0, "cancelled": 0, "total": len(subset)}
-        for row in subset:
-            out[row["status"]] += 1
-        return out
 
-    by_kind = {}
-    emergency = 0
-    for row in month_rows:
-        if row["status"] != "done":
-            continue
-        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
-        if "emergency" in row["kind"]:
-            emergency += 1
-    done_month = sum(1 for row in month_rows if row["status"] == "done")
-    cancelled_month = sum(1 for row in month_rows if row["status"] == "cancelled")
-    return {
-        "today": {**tally(today_rows),
-                  "timeless": sum(1 for row in today_rows if row["status"] == "planned" and not row["start_time"]),
-                  "unassigned": sum(1 for row in today_rows if row["status"] == "planned" and row["staff_id"] is None)},
-        "week": tally(week_rows),
-        "month": {**tally(month_rows), "by_kind": by_kind, "emergency_done": emergency,
-                  "cancel_share": round(cancelled_month / (done_month + cancelled_month), 3) if done_month + cancelled_month else 0},
-    }
-
-
-def _staff_load(db, today):
+def _staff_load(db, counts):
     """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
     """
-    week_start = _week_start(today)
-    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
     out = []
-    counts = {}
-    for row in db.execute("SELECT staff_id,COUNT(*) AS c FROM visits "
-                          "WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') GROUP BY staff_id",
-                          (week_start, week_end)):
-        counts[row["staff_id"]] = row["c"]
+    schedules = availability.all_staff(db)
     over_weekly = []
     for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):
-        availability = db.execute("SELECT weekdays,daily_target FROM staff_availability WHERE staff_id=?",
-                                  (staff["staff_id"],)).fetchone()
-        weekdays = len([d for d in (availability["weekdays"] if availability else "0,1,2,3,4").split(",") if d != ""])
-        target_day = availability["daily_target"] if availability else 8
+        schedule = schedules.get(staff["staff_id"], availability.DEFAULTS)
+        weekdays = sum(d != "" for d in schedule["weekdays"].split(","))
         week_count = counts.get(staff["staff_id"], 0)
-        out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count,
-                    "week_target": weekdays * target_day})
+        item = {"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count}
+        out.append({**item, "week_target": weekdays * schedule["daily_target"]})
         if week_count > 40:
-            over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count})
+            over_weekly.append(item)
     return {"items": out, "over_weekly_guide": over_weekly,
             "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
 
@@ -106,10 +91,10 @@ def _patient_stats(db, today):
     no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
         "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
         "WHERE p.status='active'"))
-    no_next = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
-            "AND v.status='planned' AND v.visit_date>=?)", (day,))
+    no_next = {row[0] for row in db.execute(
+        "SELECT p.patient_id FROM patients p WHERE p.status='active' "
+        "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+        "AND v.status='planned' AND v.visit_date>=?)", (day,))}
     no_team = _scalar(
         db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
             "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
@@ -126,20 +111,16 @@ def _patient_stats(db, today):
             "WHERE p.status='active' GROUP BY p.patient_id"):
         gap = (today - datetime.date.fromisoformat(row["last_done"])).days
         if gap >= 14:
-            future = db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date>=? AND status='planned' LIMIT 1",
-                                (row["patient_id"], day)).fetchone()
             stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
-                          "has_planned": future is not None})
+                          "has_planned": row["patient_id"] not in no_next})
     return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
-            "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
+            "no_coverage": no_coverage, "no_next": len(no_next), "no_team": no_team,
             "stale": sorted(stale, key=lambda row: -row["days_since"])[:20]}
 
 
-def _record_stats(db, today):
+def _record_stats(db, month, done_count):
     """記録と文書の進み具合。未確定・未記入は月末の負担の元。"""
-    month_start, month_end = _month_bounds(today)
-    done_count = _scalar(db, "SELECT COUNT(*) FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
-                         (month_start, month_end))
+    month_start, month_end = month
     out = {"month_done": done_count, "memo_written": None, "memo_missing": None}
     if _table_exists(db, "visit_memos"):
         memo_count = _scalar(
@@ -172,12 +153,12 @@ def _output_stats(db, today):
         db, "SELECT COUNT(*) FROM schedule_handovers h WHERE h.month=? AND h.reverses IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM schedule_handovers r WHERE r.reverses=h.handover_id)", (month,))
     # 出したのに有効な渡した記録がない相手の数。月と相手の対で数える
-    rows = db.execute(
-        "SELECT s.recipient_type,s.recipient_id FROM schedule_output_summaries s WHERE s.month=? AND NOT EXISTS ("
+    missing = _scalar(
+        db, "SELECT COUNT(*) FROM schedule_output_summaries s WHERE s.month=? AND NOT EXISTS ("
         "SELECT 1 FROM schedule_handovers h WHERE h.recipient_type=s.recipient_type "
         "AND h.recipient_id=s.recipient_id AND h.month=s.month AND h.reverses IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM schedule_handovers r WHERE r.reverses=h.handover_id))", (month,)).fetchall()
-    return {"schedules_issued_month": issued, "handovers_month": handed, "issued_without_handover": len(rows)}
+        "AND NOT EXISTS (SELECT 1 FROM schedule_handovers r WHERE r.reverses=h.handover_id))", (month,))
+    return {"schedules_issued_month": issued, "handovers_month": handed, "issued_without_handover": missing}
 
 
 def _notice_stats(db, registry, today):
@@ -190,11 +171,16 @@ def _notice_stats(db, registry, today):
 
 def overview(db, registry, today=None):
     """台帳の数字を全部まとめた1枚。読取りだけで、画面から見えないものは計算しない。"""
-    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or datetime.date.fromisoformat(visits.site_today()))
-    return {"date": day.isoformat(),
-            "visits": _visit_stats(db, day),
-            "staff_load": _staff_load(db, day),
+    if isinstance(today, str):
+        today = datetime.date.fromisoformat(today)
+    day = today or datetime.date.fromisoformat(visits.site_today())
+    date = day.isoformat()
+    month = records.month_bounds(date[:7])
+    counts, weekly = _visit_stats(db, date, _week_bounds(day), month)
+    return {"date": date,
+            "visits": counts,
+            "staff_load": _staff_load(db, weekly),
             "patients": _patient_stats(db, day),
-            "records": _record_stats(db, day),
+            "records": _record_stats(db, month, counts["month"]["done"]),
             "outputs": _output_stats(db, day),
             "notices": _notice_stats(db, registry, day)}
