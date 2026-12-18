@@ -595,10 +595,92 @@ def _project_max_cursors(view, allowed, *, has_first_seen):
 
 _SYNC_LOCK = threading.Lock()
 _SYNC_MEMO: dict[tuple[str, str], dict] = {}
+_BG_SYNC_NEXT: dict[str, float] = {}
+_PRUNE_INTERVAL_S = 86400.0
+_SYSTEM_ALERT_INTERVAL_S = 60.0
+_BG_SYNC_INTERVAL_S = 20.0
 
 
-def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
-    """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently.
+def _batch_pending_messages(view, in_scope_projects, existing_proj_cursors, *, global_last_id, fs_col, batch_limit):
+    """Fetch pending MCS messages across all in-scope rooms using chunked batch queries instead of N+1 SQL."""
+    untracked = sorted(pid for pid in in_scope_projects if pid not in existing_proj_cursors)
+    tracked = sorted(pid for pid in in_scope_projects if pid in existing_proj_cursors)
+    pending_rows = []
+    new_project_baselines = {}
+
+    if untracked:
+        seen_untracked = set()
+        for start in range(0, len(untracked), 400):
+            chunk = untracked[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = view.db.execute(
+                f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                f"WHERE m.project_id IN ({marks}) AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                (*chunk, global_last_id, batch_limit + 1),
+            ).fetchall()
+            for row in rows:
+                seen_untracked.add(int(row["project_id"]))
+            pending_rows.extend(rows)
+        for pid in seen_untracked:
+            new_project_baselines[pid] = (0.0, global_last_id)
+        empty_untracked = [pid for pid in untracked if pid not in seen_untracked]
+        for start in range(0, len(empty_untracked), 400):
+            chunk = empty_untracked[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            latest_by_pid = {}
+            for row in view.db.execute(
+                f"SELECT project_id, fs, message_id FROM ("
+                f"  SELECT project_id, {fs_col} AS fs, message_id, "
+                f"         ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY {fs_col} DESC, message_id DESC) AS rn "
+                f"  FROM messages WHERE project_id IN ({marks})"
+                f") WHERE rn = 1",
+                tuple(chunk),
+            ):
+                latest_by_pid[int(row["project_id"])] = (float(row["fs"] or 0.0), int(row["message_id"] or 0))
+            for pid in chunk:
+                new_project_baselines[pid] = latest_by_pid.get(pid, (0.0, 0))
+
+    if tracked:
+        for start in range(0, len(tracked), 200):
+            chunk = tracked[start:start + 200]
+            values_sql = ",".join("(?,?,?)" for _ in chunk)
+            params = []
+            for pid in chunk:
+                cur_fs, cur_mid = existing_proj_cursors[pid]
+                params.extend((pid, float(cur_fs), int(cur_mid)))
+            rows = view.db.execute(
+                f"WITH cursors(pid, fs, mid) AS (VALUES {values_sql}) "
+                f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                f"FROM cursors c "
+                f"JOIN messages m ON m.project_id=c.pid "
+                f"LEFT JOIN patients p ON p.project_id=m.project_id "
+                f"WHERE COALESCE(m.body_state, '') != 'deleted' "
+                f"AND ((c.fs <= 0.0 AND m.message_id > c.mid) "
+                f"     OR (c.fs > 0.0 AND ({fs_col} > c.fs OR ({fs_col} = c.fs AND m.message_id > c.mid)))) "
+                f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                (*params, batch_limit + 1),
+            ).fetchall()
+            pending_rows.extend(rows)
+
+    return pending_rows, new_project_baselines
+
+
+def _maybe_prune_notifications(db, now_wall):
+    row = db.execute("SELECT value FROM notification_sync_state WHERE key='last_pruned_at'").fetchone()
+    try:
+        last_pruned = float(row["value"]) if row is not None else 0.0
+    except (TypeError, ValueError):
+        last_pruned = 0.0
+    if now_wall - last_pruned >= _PRUNE_INTERVAL_S:
+        homecare_notifications.prune_notifications(db, now=now_wall)
+
+
+def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None):
+    """Synchronize overdue task alerts, newly arrived MCS posts, late urgent promotions, system alerts, and pruning.
 
     Non-blocking across concurrent poll threads, scoped per allowed project set, and uses per-project
     ``(first_seen, message_id)`` plus urgent follow-up cursors so catch-up posts, scope widening, and
@@ -611,6 +693,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
         memo_key = (str(Path(homecare_path).resolve()), scope_tag) if homecare_path is not None else None
         memo = _SYNC_MEMO.get(memo_key) if memo_key else None
         now_mono = time.monotonic()
+        now_wall = time.time()
         if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
             try:
                 homecare_notifications.sync_overdue_tasks(db)
@@ -623,11 +706,25 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                     local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0], allowed=allowed)
                 except (OSError, sqlite3.Error, ValueError):
                     pass
+            try:
+                _maybe_prune_notifications(db, now_wall)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
             if memo_key is not None:
                 if len(_SYNC_MEMO) >= 32 and memo is None:
                     _SYNC_MEMO.clear()
                 memo = _SYNC_MEMO.setdefault(memo_key, {})
                 memo["overdue_at"] = now_mono
+
+        if server is not None and (memo is None or now_mono - memo.get("sysalert_at", 0.0) >= _SYSTEM_ALERT_INTERVAL_S):
+            import local_chat_notifications
+            try:
+                local_chat_notifications.sync_system_alerts(db, server, now=now_wall)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+            if memo_key is not None:
+                memo = _SYNC_MEMO.setdefault(memo_key, {})
+                memo["sysalert_at"] = now_mono
 
         if snapshot is None:
             return
@@ -706,56 +803,10 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
             }
 
             batch_limit = 100
-            pending_rows = []
-            new_project_baselines = {}
-            for pid in sorted(in_scope_projects):
-                cur = existing_proj_cursors.get(pid)
-                if cur is None:
-                    # Room not yet tracked per-project: catch messages past legacy global cursor without flooding older history,
-                    # and initialize its baseline to current max if no messages exceed global_last_id.
-                    rows = view.db.execute(
-                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                        f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                        (pid, global_last_id, batch_limit + 1),
-                    ).fetchall()
-                    if not rows:
-                        # Record baseline so future catch-up posts in this room use per-project (first_seen, message_id)
-                        b_row = view.db.execute(
-                            f"SELECT {fs_col} AS fs, m.message_id FROM messages m WHERE m.project_id=? "
-                            f"ORDER BY {fs_col} DESC, m.message_id DESC LIMIT 1",
-                            (pid,),
-                        ).fetchone()
-                        new_project_baselines[pid] = (
-                            (float(b_row["fs"] or 0.0), int(b_row["message_id"] or 0)) if b_row else (0.0, 0)
-                        )
-                    else:
-                        new_project_baselines[pid] = (0.0, global_last_id)
-                        pending_rows.extend(rows)
-                else:
-                    cur_fs, cur_mid = cur
-                    if cur_fs <= 0.0:
-                        rows = view.db.execute(
-                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                            f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                            (pid, cur_mid, batch_limit + 1),
-                        ).fetchall()
-                    else:
-                        rows = view.db.execute(
-                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                            f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
-                            f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
-                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                            (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
-                        ).fetchall()
-                    pending_rows.extend(rows)
+            pending_rows, new_project_baselines = _batch_pending_messages(
+                view, in_scope_projects, existing_proj_cursors,
+                global_last_id=global_last_id, fs_col=fs_col, batch_limit=batch_limit,
+            )
 
             pending_rows.sort(key=lambda r: (float(r["first_seen"] or 0.0), int(r["message_id"])))
             more_msgs = len(pending_rows) > batch_limit
@@ -812,6 +863,29 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
             view.close()
     finally:
         _SYNC_LOCK.release()
+
+
+def background_sync(server, *, force=False):
+    """Run periodic notification, urgent re-alert, system alert, and pruning sync without any browser open.
+
+    Intended to be called from the server's ``service_actions()`` loop; throttled and non-blocking."""
+    if server is None or getattr(server, "homecare", None) is None or getattr(server, "read_only", False):
+        return False
+    key = str(Path(server.homecare).resolve())
+    now_mono = time.monotonic()
+    if not force and now_mono < _BG_SYNC_NEXT.get(key, 0.0):
+        return False
+    _BG_SYNC_NEXT[key] = now_mono + _BG_SYNC_INTERVAL_S
+    if len(_BG_SYNC_NEXT) > 32:
+        _BG_SYNC_NEXT.clear()
+        _BG_SYNC_NEXT[key] = now_mono + _BG_SYNC_INTERVAL_S
+    try:
+        with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
+            db.execute("PRAGMA busy_timeout=250")
+            sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        return False
+    return True
 
 
 def mcs_subject(method, route, query, body, result):
@@ -906,8 +980,11 @@ _READ_FIELDS = {
     "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
-    "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
-    "notifications.poll": frozenset({"actor", "after_id", "initial"}),
+    "notifications": frozenset({
+        "actor", "unread", "snoozed", "bookmarked", "dismissed",
+        "category", "severity", "q", "sort", "limit", "before",
+    }),
+    "notifications.poll": frozenset({"actor", "after_id", "initial", "bg"}),
     "notification-prefs": frozenset({"actor"}),
     "handover": frozenset({"actor", "hours", "overview"}),
     "patient-collab": frozenset({"actor", "patient"}),
@@ -942,9 +1019,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             if actor is not None:
                 params["actor"] = str(actor)
             if route in ("notifications", "notifications.poll", "handover", "tasks"):
-                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare)
+                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
             due_snoozes = None
-            if route == "notifications.poll":
+            if route == "notifications.poll" and params.get("bg") != "1":
                 actor_id = _homecare_id(params.get("actor"))
                 if actor_id is not None:
                     try:
@@ -1039,6 +1116,25 @@ def session_header(session, *, remember=False):
     return cookie + (f"; Max-Age={homecare_sessions.SESSION_TTL}" if remember else "")
 
 
+def clear_session_headers():
+    """Expire staff session and shared-device unlock cookies on sign-out."""
+    return (
+        ("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+        ("Set-Cookie", f"{LEGACY_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+        ("Set-Cookie", f"{UNLOCK_COOKIE}=; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+    )
+
+
+# Only routes that combine or mutate MCS patient/room linkages need a synchronous import refresh.
+_MCS_IMPORT_ROUTES = frozenset({
+    "patients", "patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post",
+    "linked", "link-candidates", "link", "unlink", "link.bulk",
+    "scope", "mcs-context", "participation", "professional-candidates",
+    "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
+    "patient.create", "patient.update", "output",
+})
+
+
 def browser_csrf(launch_secret, session, user):
     """A page belongs to one key (resident: kept across launches), authenticated browser and staff role."""
     if not session or not user:
@@ -1130,7 +1226,7 @@ def handle(handler, method, route, query=None, body=None):
     allowed = handler.server.allowed
     subject = None
     try:
-        if not route.startswith("session."):
+        if route in _MCS_IMPORT_ROUTES:
             refresh_import(handler.server)
         if method == "POST" and route in ("link", "unlink", "link.bulk"):
             # Record both source rooms before any mutation. An unavailable log blocks the write.
@@ -1186,6 +1282,8 @@ def handle(handler, method, route, query=None, body=None):
                     handler._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
                 else:
                     handler._json(200, result, headers=(("ETag", etag),))
+            elif method == "POST" and route == "session.signout":
+                handler._json(200, result, headers=clear_session_headers())
             else:
                 handler._json(200, result)
         else:

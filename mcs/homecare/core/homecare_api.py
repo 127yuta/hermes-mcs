@@ -804,7 +804,10 @@ def _read_notifications(db, params, ctx):
     return homecare_notifications.listing(
         db, actor=actor, unread_only=params.get("unread") == "1",
         snoozed_only=params.get("snoozed") == "1", bookmarked_only=params.get("bookmarked") == "1",
-        category=params.get("category") or None, limit=limit, before=before,
+        dismissed_only=params.get("dismissed") == "1",
+        category=params.get("category") or None, severity=params.get("severity") or None,
+        query=params.get("q", ""), sort=params.get("sort") or None,
+        limit=limit, before=before,
         allowed_projects=ctx.allowed)
 
 
@@ -1810,6 +1813,12 @@ def _write_notification_read(db, body, op, ctx):
             db, body.get("notification_ids"), actor=body.get("actor"), allowed_projects=ctx.allowed)
 
 
+def _write_notification_mark_unread(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.mark_unread_tx(
+            db, body.get("notification_ids"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+
+
 def _write_notification_read_all(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.mark_all_read_tx(
@@ -1823,11 +1832,24 @@ def _write_notification_dismiss(db, body, op, ctx):
             db, body.get("notification_id"), actor=body.get("actor"), allowed_projects=ctx.allowed)
 
 
+def _write_notification_undismiss(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.undismiss_tx(
+            db, body.get("notification_id"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+
+
 def _write_notification_snooze(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.snooze_tx(
             db, body.get("notification_id"), actor=body.get("actor"),
             until_ts=body.get("until_ts"), minutes=body.get("minutes"),
+            allowed_projects=ctx.allowed)
+
+
+def _write_notification_snooze_ack(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.ack_snoozes_tx(
+            db, body.get("notification_ids"), actor=body.get("actor"),
             allowed_projects=ctx.allowed)
 
 
@@ -2027,9 +2049,12 @@ WRITES = {
     "unlink": homecare_registry.write(_write_link),
     "link.bulk": homecare_registry.write(_write_link_bulk, transactional=False),
     "notification.read": homecare_registry.write(_write_notification_read),
+    "notification.mark-unread": homecare_registry.write(_write_notification_mark_unread),
     "notification.read-all": homecare_registry.write(_write_notification_read_all),
     "notification.dismiss": homecare_registry.write(_write_notification_dismiss),
+    "notification.undismiss": homecare_registry.write(_write_notification_undismiss),
     "notification.snooze": homecare_registry.write(_write_notification_snooze),
+    "notification.snooze-ack": homecare_registry.write(_write_notification_snooze_ack),
     "bookmark.toggle": homecare_registry.write(_write_bookmark_toggle),
     "notification-prefs.update": homecare_registry.write(_write_notification_prefs_update),
     "message.create": homecare_registry.write(_write_message_create),

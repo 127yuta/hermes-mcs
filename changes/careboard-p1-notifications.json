@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "ケアボード通知の信頼性修正と運用アラート・操作導線を強化",
+  "summary": "緊急MCS投稿の再通知漏れや非表示時の誤確認、アーカイブ済み連絡の未読残存、スヌーズ配信漏れ、サインアウト後のCookie残存を修正し、未読に戻す・非表示の取り消し・検索/重要度絞り込み/並び替え・管理者向けシステム運用アラート・自事業所宛て依頼の再通知を追加しました。非表示タブでも120秒間隔で未読数バッジのみ更新し、90日超の既読・非表示通知（しおり付きを除く）と7日超の緊急配信記録を定期整理します。",
+  "upgrade": "追加の操作は不要です。起動時に homecare.db へマイグレーション 0047_notification_system_alert.sql が自動適用され、system_alert 通知と system エンティティが利用可能になります。既存の通知設定・既定値・承認条件は維持されます。",
+  "details": [
+    "あとから緊急と判明した投稿でも緊急配信時刻を記録し、48時間以上前のキャッチアップ緊急投稿も配信時刻基準で再通知対象にする。",
+    "緊急MCS通知を一覧から隠しても既読（確認済み）扱いにしないよう統一し、自事業所宛て依頼の未確認再通知（request_after_min）も対象に追加する。",
+    "通知同期の全ルームN+1 SQLをバッチクエリへ改善し、MCS患者名簿の同期更新をMCS連携ルートに限定し、サーバー側バックグラウンド同期ヘルパーとサインアウト時の3種Cookie消去（Max-Age=0）を追加する。",
+    "事業所内メッセージのアーカイブ時に該当未読通知を同一トランザクションで非表示にし、既読時のupdated=0競合エラーを解消し、複数タブ間の未読数変化・refresh受信時にドロワーと通知タブを再描画する。",
+    "スヌーズ期限通知に未確認時の再配信ウィンドウと受領確認APIを追加し、非表示タブの120秒バッジ更新ではスヌーズを消費しないようにする。",
+    "未読に戻す・非表示一覧・非表示の取り消し（元に戻す導線付き）・検索/重要度/並び替え・コンパクトドロワーからの却下/誤り報告と完了後の自動既読化・通知設定の未保存保護と緊急通知オフ時の警告・OS通知名の「ケアボード」統一・緊急トーストのrole=alert化を追加する。",
+    "health.json・local_chat_status.json・保留通知を読み取り、MCSログイン切れ・収集失敗・LLM停止・Jev予算/402・TLS更新失敗・保留通知を管理者へsystem_alertとして通知する。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/homecare/core/homecare_messages.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/migrations/0047_notification_system_alert.sql",
+    "mcs/ops/local_chat/local_chat_notifications.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/views/local_chat/notifications.js"
+  ]
+}

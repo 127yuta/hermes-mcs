@@ -1527,3 +1527,260 @@ def test_initial_import_history_never_floods_the_care_board_inbox(db, tmp_path):
     assert mcs_ids() == {400, 700}
     assert mcs_ids("mcs_urgent") == {600}
     assert homecare_notifications.project_sync_cursors(db)[202] == (boundary + 3000.0, 700)
+
+
+def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
+    _s1, s2, s3, _p1 = _setup_tenant(db)
+    now = 1_800_500_000.0
+    # Initialize sync state
+    homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="g0", max_message_id=10, project_baselines={101: (now - 3600, 10)}, now=now - 3600,
+    )
+    # 1. Late urgent follow-up must record mcs_urgent_sent:{pid}:{mid}:{sid}
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [],
+        generation_id="g1",
+        max_message_id=10,
+        urgent_followups=[{
+            "item_id": "u1",
+            "project_id": 101,
+            "message_id": 55,
+            "first_seen_at": now - 100,
+            "sender_id": "999",
+            "sender_name": "合成投稿者",
+            "patient_name": "合成患者1",
+            "body_preview": "緊急確認",
+        }],
+        now=now,
+    )
+    sent_row = db.execute(
+        "SELECT updated_at FROM notification_sync_state WHERE key=?",
+        (f"mcs_urgent_sent:101:55:{s2}",),
+    ).fetchone()
+    assert sent_row is not None
+    assert float(sent_row["updated_at"]) == now
+
+    # 2. Catch-up urgent post whose posted_at_ts is >48h old still enters urgent_repeat_state via mcs_urgent_sent
+    old_posted = now - 5 * 86400
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{
+            "message_id": 56,
+            "project_id": 101,
+            "sender_id": "999",
+            "sender_name": "合成投稿者",
+            "patient_name": "合成患者1",
+            "posted_at_ts": old_posted,
+            "first_seen": now,
+            "body_preview": "48時間以上前のキャッチアップ緊急投稿",
+            "body_missing": False,
+            "urgent": True,
+        }],
+        generation_id="g2",
+        max_message_id=56,
+        now=now,
+    )
+    state = homecare_notifications.urgent_repeat_state(db, now=now + 60)
+    assert (101, 56) in state["posts"]
+    assert state["posts"][(101, 56)]["first_at"] == now
+    assert {s2, s3}.issubset(state["posts"][(101, 56)]["recipients"])
+
+    # 3. Dismissing an urgent notification must NOT set read_at (hiding != confirmation)
+    s2_notif = db.execute(
+        "SELECT notification_id FROM staff_notifications WHERE recipient_staff_id=? AND mcs_message_id=56",
+        (s2,),
+    ).fetchone()["notification_id"]
+    homecare_notifications.dismiss(db, s2_notif, actor=s2)
+    row = db.execute(
+        "SELECT read_at, dismissed_at FROM staff_notifications WHERE notification_id=?", (s2_notif,)
+    ).fetchone()
+    assert row["dismissed_at"] is not None
+    assert row["read_at"] is None
+
+
+def test_mark_unread_undismiss_and_listing_filters(db):
+    _s1, s2, _s3, p1 = _setup_tenant(db)
+    now = 1_800_000_000.0
+    with homecare_store.transaction(db):
+        id_a = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="message", severity="normal",
+            title="通常の連絡アルファ", summary="本文A", entity_type="tenant_message",
+            entity_id=1, patient_id=p1, dedupe_key="k:a", created_at=now,
+        )[0]
+        id_b = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="mcs_urgent", severity="urgent",
+            title="緊急の連絡ベータ", summary="本文B", entity_type="mcs_message",
+            entity_id=2, patient_id=p1, project_id=101, mcs_message_id=2,
+            dedupe_key="k:b", created_at=now + 10,
+        )[0]
+
+    # Mark read -> mark unread via API
+    homecare_api.write(db, "notification.read", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY)
+    assert homecare_notifications.unread_counts(db, actor=s2)["total"] == 1
+    res_unread = homecare_api.write(
+        db, "notification.mark-unread", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY)
+    assert res_unread["updated"] == 1
+    assert homecare_notifications.unread_counts(db, actor=s2)["total"] == 2
+
+    # Dismiss -> dismissed=1 list -> undismiss via API
+    homecare_api.write(db, "notification.dismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY)
+    dismissed_list = homecare_api.read(
+        db, "notifications", {"actor": str(s2), "dismissed": "1"}, registry=REGISTRY)
+    assert [i["notification_id"] for i in dismissed_list["items"]] == [id_a]
+    res_undismiss = homecare_api.write(
+        db, "notification.undismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY)
+    assert res_undismiss["dismissed_at"] is None
+
+    # Search q, severity filter, and sort order
+    searched = homecare_api.read(db, "notifications", {"actor": str(s2), "q": "ベータ"}, registry=REGISTRY)
+    assert [i["notification_id"] for i in searched["items"]] == [id_b]
+    urgent_only = homecare_api.read(
+        db, "notifications", {"actor": str(s2), "severity": "urgent"}, registry=REGISTRY)
+    assert [i["notification_id"] for i in urgent_only["items"]] == [id_b]
+    oldest = homecare_api.read(db, "notifications", {"actor": str(s2), "sort": "oldest"}, registry=REGISTRY)
+    assert [i["notification_id"] for i in oldest["items"]] == [id_a, id_b]
+    by_sev = homecare_api.read(db, "notifications", {"actor": str(s2), "sort": "severity"}, registry=REGISTRY)
+    assert [i["notification_id"] for i in by_sev["items"]] == [id_b, id_a]
+
+
+def test_archive_message_dismisses_unread_notifications(db):
+    s1, s2, s3, _p1 = _setup_tenant(db)
+    msg = homecare_messages.create(
+        db, {"channel": "general", "title": "アーカイブ検証", "body": "テスト本文"}, actor=s1)
+    assert homecare_notifications.unread_counts(db, actor=s2)["total"] == 1
+    assert homecare_notifications.unread_counts(db, actor=s3)["total"] == 1
+    # s3 reads it before archive
+    s3_id = homecare_notifications.listing(db, actor=s3)["items"][0]["notification_id"]
+    homecare_notifications.mark_read(db, [s3_id], actor=s3)
+
+    homecare_messages.archive(db, msg["message_id"], actor=s1, version=msg["version"])
+    # Unread notification for s2 is dismissed; already-read notification for s3 stays listed
+    assert homecare_notifications.listing(db, actor=s2)["items"] == []
+    assert [i["notification_id"] for i in homecare_notifications.listing(db, actor=s3)["items"]] == [s3_id]
+
+
+def test_snooze_reemit_window_and_ack(db):
+    _s1, s2, _s3, _p1 = _setup_tenant(db)
+    base = 1_800_000_000.0
+    with homecare_store.transaction(db):
+        nid = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="message", severity="normal",
+            title="スヌーズ検証", entity_type="tenant_message", entity_id=10,
+            dedupe_key="snooze:10", created_at=base,
+        )[0]
+    homecare_notifications.snooze(db, nid, actor=s2, minutes=10, now=base)
+    due_at = base + 605.0
+    first = homecare_notifications.release_due_snoozes(db, actor=s2, now=due_at)
+    assert [i["notification_id"] for i in first] == [nid]
+    assert homecare_notifications.release_due_snoozes(db, actor=s2, now=due_at + 10.0) == []
+    # Without client ack, re-emits after cooldown window
+    reemit = homecare_notifications.release_due_snoozes(
+        db, actor=s2, now=due_at + homecare_notifications.SNOOZE_REEMIT_WINDOW_S + 5.0)
+    assert [i["notification_id"] for i in reemit] == [nid]
+    # After client ack, never re-emits
+    ack = homecare_notifications.ack_snoozes(
+        db, [nid], actor=s2, now=due_at + homecare_notifications.SNOOZE_REEMIT_WINDOW_S + 6.0)
+    assert ack["acknowledged"] == 1
+    assert homecare_notifications.release_due_snoozes(
+        db, actor=s2, now=due_at + 2 * homecare_notifications.SNOOZE_REEMIT_WINDOW_S + 20.0) == []
+
+
+def test_prune_notifications_keeps_bookmarked_and_cleans_urgent_sent(db):
+    _s1, s2, _s3, _p1 = _setup_tenant(db)
+    now = 1_800_000_000.0
+    old_ts = now - 100 * 86400
+    with homecare_store.transaction(db):
+        old_read = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="message", title="古い既読",
+            entity_type="tenant_message", entity_id=1, dedupe_key="p:1", created_at=old_ts)[0]
+        old_bookmarked = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="message", title="古いしおり",
+            entity_type="tenant_message", entity_id=2, dedupe_key="p:2", created_at=old_ts)[0]
+        recent_read = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="message", title="新しい既読",
+            entity_type="tenant_message", entity_id=3, dedupe_key="p:3", created_at=now - 10 * 86400)[0]
+        db.execute("UPDATE staff_notifications SET read_at=? WHERE notification_id IN (?, ?)",
+                   (old_ts, old_read, old_bookmarked))
+        db.execute("UPDATE staff_notifications SET read_at=? WHERE notification_id=?",
+                   (now - 10 * 86400, recent_read))
+        db.execute(
+            "INSERT INTO notification_sync_state(key, value, updated_at) VALUES(?,?,?), (?,?,?)",
+            (f"mcs_urgent_sent:101:1:{s2}", "1", now - 10 * 86400,
+             f"mcs_urgent_sent:101:2:{s2}", "1", now - 2 * 86400),
+        )
+    homecare_notifications.toggle_bookmark(db, "notification", old_bookmarked, actor=s2)
+    res = homecare_notifications.prune_notifications(db, now=now)
+    assert res["deleted_notifications"] == 1
+    assert res["deleted_urgent_sent"] == 1
+    remaining_ids = {r[0] for r in db.execute("SELECT notification_id FROM staff_notifications")}
+    assert remaining_ids == {old_bookmarked, recent_read}
+    remaining_sent = {
+        r[0] for r in db.execute(
+            "SELECT key FROM notification_sync_state WHERE key LIKE 'mcs\\_urgent\\_sent:%' ESCAPE '\\'")
+    }
+    assert remaining_sent == {f"mcs_urgent_sent:101:2:{s2}"}
+
+
+def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
+    import local_chat_notifications
+
+    s1, s2, _s3, _p1 = _setup_tenant(db)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "health.json").write_text(json.dumps({
+        "run_status": "session_expired",
+        "state_reasons": ["session_expired", "run_failed", "http_402"],
+        "stall_marks": {"llm_down_since": 1_800_000_000.0},
+    }), encoding="utf-8")
+    (data_dir / "local_chat_status.json").write_text(json.dumps({
+        "tls": {"state": "error", "consecutive_failures": 2, "last_error": "renew_failed"},
+    }), encoding="utf-8")
+    server = SimpleNamespace(
+        live_ledger=None,
+        homecare=data_dir / "homecare.db",
+        status_path=data_dir / "local_chat_status.json",
+    )
+    now = 1_800_000_100.0
+    emitted1 = local_chat_notifications.sync_system_alerts(db, server, now=now)
+    emitted2 = local_chat_notifications.sync_system_alerts(db, server, now=now + 60)
+    assert emitted1 == 5
+    assert emitted2 == 0
+    admin_items = homecare_notifications.listing(db, actor=s1, category="system_alert")["items"]
+    non_admin_items = homecare_notifications.listing(db, actor=s2, category="system_alert")["items"]
+    assert len(admin_items) == 5
+    assert non_admin_items == []
+
+
+def test_signout_clear_session_headers_and_background_sync(tmp_path):
+    headers = hc.clear_session_headers()
+    cookie_values = [val for name, val in headers if name == "Set-Cookie"]
+    assert len(cookie_values) == 3
+    for cookie_name in (hc.SESSION_COOKIE, hc.LEGACY_SESSION_COOKIE, hc.UNLOCK_COOKIE):
+        assert any(v.startswith(f"{cookie_name}=;") and "Max-Age=0" in v for v in cookie_values)
+
+    db_path = tmp_path / "homecare.db"
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        s1, s2, _s3, _p1 = _setup_tenant(conn)
+        homecare_tasks.create(
+            conn, {"title": "期限切れタスク", "assignee_staff_id": s2, "due_date": "2020-01-01"}, actor=s1)
+    finally:
+        conn.close()
+    server = SimpleNamespace(
+        homecare=db_path,
+        homecare_registry=REGISTRY,
+        snapshot=None,
+        allowed=None,
+        read_only=False,
+        live_ledger=None,
+        status_path=None,
+    )
+    hc._SYNC_MEMO.clear()
+    assert hc.background_sync(server, force=True) is True
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        items = homecare_notifications.listing(conn, actor=s2, category="task_overdue")["items"]
+        assert len(items) == 1
+    finally:
+        conn.close()
