@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from mcs_util import positive
-from mcs_util import valid_hash
 from notify_scope import scope_matches, stored_scope
 
 
@@ -187,43 +186,6 @@ def _provider_visibility(parts):
                if isinstance(item, dict) and item.get("provider_scope") == "header"]
     value = headers[0].get("visible_providers") if len(headers) == 1 else None
     return tuple(processing_route.validate_visible_providers(value))
-
-
-def _slack_pruned_reuse(db, a, *, inherited_attachments, parent_history,
-                        own_history, parent_attachment_ids):
-    """Return ``a`` deliverable-by-reuse when its pruned file has a proven remote.
-
-    Local bytes are gone but the remote identity was already delivered and
-    sealed; FID reuse never reads the blob, so the file group keeps the
-    member instead of disclosing 取得失敗 for a file that is on Slack.
-    """
-    if not a.get("unavailable"):
-        return a
-    part_id = f"attach:{a['attachment_id']:04d}"
-    inherited_part = inherited_attachments and (
-        a["attachment_id"] in parent_attachment_ids
-        or part_id in parent_history[0]
-        or ("part", part_id) in parent_history[4])
-    history = own_history if inherited_attachments and not inherited_part \
-        else parent_history
-    if history is None:
-        return a
-    rid, sha = history[0].get(part_id, (None, None))
-    if not rid:
-        return a
-    row = db.execute(
-        "SELECT sha256,bytes,state FROM attachments WHERE attachment_id=?",
-        (a["attachment_id"],)).fetchone()
-    if (row is None or row["state"] != "pruned" or sha != row["sha256"]
-            or not valid_hash(row["sha256"]) or type(row["bytes"]) is not int
-            or row["bytes"] < 0):
-        return a
-    return {"attachment_id": a["attachment_id"], "name": a["name"],
-            # the seal still requires a path field; the pruned blob is
-            # never read — reuse verifies the remote FID instead. The
-            # marker cannot resolve to a real file anywhere.
-            "path": f"<pruned:{a['attachment_id']}>",
-            "sha256": row["sha256"], "bytes": row["bytes"]}
 
 
 def _reusable_lineworks_card(db, card, spec, parts, content, face_posts,
