@@ -21,8 +21,8 @@ import time
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE
-from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, bounded_integer, parse_retry_object, read_retry_payload,
-                                retry_error, retry_job_row, retry_payload_codec)
+from operation_contract import (bounded_integer, bounded_retry_update, parse_retry_object, read_retry_payload,
+                                retry_error, retry_job_row)
 from mcs_queries import SEMANTIC_CONTROL_KIND as _CONTROL_ARTIFACT
 from safe_io import fsync_dir, fdopen_owned
 
@@ -157,23 +157,20 @@ def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, di
     old_limit = attempt_limit(payload)
     # Keep the accumulated attempt/generation/source fields intact while
     # invalidating a worker that captured the pre-retry payload.
-    payload["retry_command_id"] = req["command_id"]
+    updated_payload = bounded_retry_update(db, payload, req["command_id"], additional, row["attempts"])
+    if updated_payload is None:
+        return "invalid_payload", {"job_id": row["job_id"]}
     extra = {"job_id": row["job_id"], "attempts": row["attempts"]}
     if "reason" in req:
         extra["reason"] = req["reason"]
     if "diagnosis_hash" in req:
         extra.update(diagnosis_hash=req["diagnosis_hash"], remediation=req["remediation"])
     if additional is not None:
-        new_limit = row["attempts"] + additional
-        payload["manual_attempt_limit"] = new_limit
         extra.update({
             "old_attempt_limit": old_limit,
-            "new_attempt_limit": new_limit,
+            "new_attempt_limit": row["attempts"] + additional,
             "additional_attempts": additional,
         })
-    updated_payload = canonical(payload).decode("utf-8")
-    if len(updated_payload.encode(retry_payload_codec(db))) > RETRY_PAYLOAD_MAX_BYTES:
-        return "invalid_payload", {"job_id": row["job_id"]}
     rowid_alias = row['retry_rowid_alias']
     changes_before = db.total_changes
     cur = db.execute(
