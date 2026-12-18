@@ -137,15 +137,10 @@ def _migrate(db, modules):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone() \
             and not _apply(db, modules, write=False):
         return
-    db.execute("BEGIN IMMEDIATE")
-    try:
+    with transaction(db):
         db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (module TEXT NOT NULL, number INTEGER NOT NULL, "
                    "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at REAL NOT NULL, PRIMARY KEY(module, number))")
         _apply(db, modules, write=True)
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
 
 
 def _apply(db, modules, *, write) -> int:
@@ -216,7 +211,8 @@ def read_snapshot(db):
     try:
         yield db
     finally:
-        db.execute("ROLLBACK")
+        if db.in_transaction:
+            db.execute("ROLLBACK")
 
 
 @contextmanager
@@ -229,7 +225,10 @@ def transaction(db):
     db.execute("BEGIN IMMEDIATE")
     try:
         yield db
+        # Deferred constraints and storage errors may surface only at commit.
+        db.execute("COMMIT")
     except BaseException:
-        db.execute("ROLLBACK")
+        # A statement with ON CONFLICT ROLLBACK can already have ended it.
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise
-    db.execute("COMMIT")
