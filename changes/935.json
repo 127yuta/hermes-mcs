@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "在宅ケアDBのschemaとmigrationを機械検査する開発基盤を追加",
+  "summary": "利用者向けの動作は変わりません。開発時の検査として、在宅ケアのデータベースの全テーブルを mutable root・child・append-only・projection・audit の5分類に登録し、分類ごとの契約（version・更新時刻・audit方針・変更禁止トリガ・外部キー・index命名）を CI で検査するようになりました。テーブルを追加・変更する開発では、分類の登録と契約の確認が必要になります。",
+  "upgrade": "追加操作は不要です。製品の動作・設定・保存データに変更はありません。",
+  "details": [
+    "既存テーブルのうち規約に合わないもの（updated_at を持たないもの・変更禁止トリガのないもの・略称のindex名）は、修正ではなく例外と理由の記録として登録してあり、schema の書き換えは行いません。",
+    "新規インストールと1件ずつの段階適用で schema が一致することの試験を追加しました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_schema_contract.py",
+    "mcs/homecare/core/homecare_tables.py",
+    "mcs/homecare/pharmacy/pharmacy_tables.py",
+    "tests/homecare/test_homecare_schema_contract.py"
+  ]
+}
