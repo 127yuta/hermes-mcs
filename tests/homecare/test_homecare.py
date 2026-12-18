@@ -178,6 +178,41 @@ def test_migrations_must_be_numbered_without_gaps(tmp_path):
         homecare_store.migrations(tmp_path)
 
 
+def test_compiled_migrations_cache_recomputes_when_sql_file_changes(tmp_path):
+    folder = tmp_path / "migs"
+    folder.mkdir()
+    sql_file = folder / "0001_first.sql"
+    sql_file.write_text("SELECT 1;\n")
+    first = homecare_store._compiled_migrations(folder)
+    second = homecare_store._compiled_migrations(folder)
+    assert first is second
+    sql_file.write_text("SELECT 1; -- updated\n")
+    third = homecare_store._compiled_migrations(folder)
+    assert third != first
+    assert third[0][2] == "SELECT 1; -- updated\n"
+
+
+def test_connect_skips_remigration_for_same_inode_and_rechecks_when_replaced(tmp_path, monkeypatch):
+    path = tmp_path / "homecare.db"
+    homecare_store.connect(path, REGISTRY.modules).close()
+    calls = []
+    real_migrate = homecare_store._migrate
+
+    def counted_migrate(db, modules):
+        calls.append(len(modules))
+        return real_migrate(db, modules)
+
+    monkeypatch.setattr(homecare_store, "_migrate", counted_migrate)
+    homecare_store.connect(path, REGISTRY.modules).close()
+    assert calls == []
+    # Replacing the file with a new inode must trigger re-migration and verification.
+    replacement = tmp_path / "replacement.db"
+    replacement.touch()
+    replacement.replace(path)
+    homecare_store.connect(path, REGISTRY.modules).close()
+    assert len(calls) == 1
+
+
 def test_scope_api_intersects_homecare_resolution_with_the_launch_scope(db):
     actor = first_staff(db)["staff_id"]
     row = patient(db, actor)

@@ -16,6 +16,7 @@ FOUNDATION = "0001_foundation.sql"
 _CACHE_LOCK = threading.Lock()
 _MIGRATIONS_CACHE: dict[tuple, tuple[tuple[int, str, str, str], ...]] = {}
 _VERIFIED_FILES: set[tuple[str, int, int]] = set()
+_MIGRATED_DBS: set[tuple] = set()
 
 
 def default_path(root) -> Path:
@@ -28,33 +29,73 @@ class Conflict(ValueError):
 
 
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
-    """``(number, name, sql, sha256)`` tuples verified from live file bytes and cached by SHA-256 digest."""
+    """``(number, name, sql, sha256)`` tuples cached by directory listing ``(name, st_mtime_ns, st_size)``."""
     if folder is None or not folder.is_dir():
         return ()
     entries = []
     for path in sorted(folder.iterdir()):
         match = _NAME.match(path.name)
         if match:
-            raw = path.read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            entries.append((int(match.group(1)), path, raw, digest))
-    numbers = [num for num, _p, _r, _d in entries]
+            st = path.stat()
+            entries.append((int(match.group(1)), path, st.st_mtime_ns, st.st_size))
+    numbers = [num for num, _p, _m, _s in entries]
     if numbers != list(range(1, len(numbers) + 1)):
         raise RuntimeError(f"homecare migrations must be numbered 0001.. without gaps: {folder}")
-    cache_key = (str(folder.resolve()), tuple((p.name, d) for _n, p, _r, d in entries))
+    cache_key = (str(folder.resolve()), tuple((p.name, mtime_ns, size) for _n, p, mtime_ns, size in entries))
     with _CACHE_LOCK:
         cached = _MIGRATIONS_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    compiled = tuple(
-        (number, path.name, raw.decode("utf-8"), digest)
-        for number, path, raw, digest in entries
-    )
+    compiled_list = []
+    for number, path, _mtime_ns, _size in entries:
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        compiled_list.append((number, path.name, raw.decode("utf-8"), digest))
+    compiled = tuple(compiled_list)
     with _CACHE_LOCK:
         if len(_MIGRATIONS_CACHE) >= 64:
             _MIGRATIONS_CACHE.clear()
         _MIGRATIONS_CACHE[cache_key] = compiled
     return compiled
+
+
+def _migration_signature(modules) -> tuple:
+    return tuple(
+        (module.name, tuple((num, name, digest) for num, name, _sql, digest in _compiled_migrations(module.migrations)))
+        for module in modules
+    )
+
+
+def _file_identity(path: Path) -> tuple[str, int, int] | None:
+    resolved = path.resolve()
+    try:
+        st = resolved.stat()
+    except OSError:
+        return None
+    return (str(resolved), st.st_dev, st.st_ino) if st.st_size > 0 else None
+
+
+def _is_migrated(path: Path, module_sig: tuple) -> bool:
+    file_key = _file_identity(path)
+    if file_key is None:
+        return False
+    with _CACHE_LOCK:
+        return (file_key, module_sig) in _MIGRATED_DBS
+
+
+def _record_migrated(path: Path, module_sig: tuple) -> None:
+    file_key = _file_identity(path)
+    if file_key is None:
+        return
+    has_core = any(name == "core" and bool(items) for name, items in module_sig)
+    with _CACHE_LOCK:
+        if has_core:
+            if len(_VERIFIED_FILES) >= 128:
+                _VERIFIED_FILES.clear()
+            _VERIFIED_FILES.add(file_key)
+        if len(_MIGRATED_DBS) >= 128:
+            _MIGRATED_DBS.clear()
+        _MIGRATED_DBS.add((file_key, module_sig))
 
 
 def migrations(folder) -> list[tuple[int, str, str]]:
@@ -69,11 +110,14 @@ def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
     write lock (never rows) can share this opener without depending on the module registry.
     """
     path = Path(path)
-    if not path.exists():
+    existed = path.exists()
+    if not existed:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     else:
         _require_homecare_file(path)
+    module_sig = _migration_signature(modules) if migrate else None
+    already_migrated = existed and migrate and _is_migrated(path, module_sig)
     db = sqlite3.connect(str(path), isolation_level=None, timeout=10)
     try:
         db.row_factory = sqlite3.Row
@@ -81,9 +125,11 @@ def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA cache_size=-8000")
         if migrate:
-            _migrate(db, modules)
-            # Only once the file has proved itself a home-care database by migrating cleanly.
-            db.execute("PRAGMA journal_mode=WAL")
+            if not already_migrated:
+                _migrate(db, modules)
+                # Only once the file has proved itself a home-care database by migrating cleanly.
+                db.execute("PRAGMA journal_mode=WAL")
+                _record_migrated(path, module_sig)
             db.execute("PRAGMA synchronous=FULL")
     except BaseException:
         db.close()

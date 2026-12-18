@@ -120,3 +120,38 @@ def test_only_a_bounded_number_of_patients_is_kept(reads, snapshot, monkeypatch)
         for project_id in (1, 2, 1, 1):
             pcv.evidence(view.db, project_id, cfg={})
     assert [project_id for project_id, _ in reads] == [1, 2, 1]
+
+
+def test_re_storing_existing_evidence_key_does_not_evict_sibling(reads, snapshot, monkeypatch):
+    _, path = snapshot
+    clock = [100.0]
+    monkeypatch.setattr(pcv, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(pcv, "_EVIDENCE_KEPT", 2)
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+        clock[0] += 10.0
+        pcv.evidence(view.db, 2, cfg={})
+        # Refresh patient 1 right as its entry expires; patient 2 is still fresh and must stay cached.
+        clock[0] = 100.0 + pcv.EVIDENCE_REUSE_S
+        pcv.evidence(view.db, 1, cfg={})
+        pcv.evidence(view.db, 2, cfg={})
+    assert [project_id for project_id, _ in reads] == [1, 2, 1]
+
+
+def test_generation_store_keeps_two_generations_and_bounds_grouped_keys():
+    generation_store._CACHE.clear()
+    try:
+        generation_store.set("g1", "k", 1)
+        generation_store.set("g2", "k", 2)
+        assert generation_store.get("g1", "k") == 1
+        assert generation_store.get("g2", "k") == 2
+        generation_store.set("g3", "k", 3)
+        assert generation_store.get("g1", "k") is None
+        assert generation_store.get("g2", "k") == 2
+        assert generation_store.get("g3", "k") == 3
+        for idx in range(5):
+            generation_store.set_bounded("g3", ("identity", idx), idx, group="identity", limit=3)
+        kept = [idx for idx in range(5) if generation_store.get("g3", ("identity", idx)) is not None]
+        assert kept == [2, 3, 4]
+    finally:
+        generation_store._CACHE.clear()

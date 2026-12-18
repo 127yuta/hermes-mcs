@@ -191,8 +191,7 @@ def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
     key = _evidence_key(db, project_id, cfg)
     if key is not None:
-        store = generation_store.store(key[0])
-        kept = store.get(key)
+        kept = generation_store.get(key[0], key)
         if kept is not None and time.monotonic() < kept[0]:
             return copy.deepcopy(kept[1])
     with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
@@ -203,14 +202,26 @@ def evidence(db, project_id, *, cfg=None) -> dict:
         except (TypeError, copy.Error, RecursionError):
             return result      # not kept: a value that cannot be copied could be changed by a caller
         now = time.monotonic()
-        # At most _EVIDENCE_KEPT patients are kept, and expired ones are dropped.
-        entries = sorted(((entry[0], name) for name, entry in list(store.items())
-                          if type(name) is tuple and name[1:2] == ("patient_context_evidence",)),
-                         key=lambda item: item[0])
-        oldest = entries[:max(0, len(entries) + 1 - _EVIDENCE_KEPT)]
-        for _, name in oldest + [item for item in entries if item[0] <= now]:
-            store.pop(name, None)
-        store[key] = (now + EVIDENCE_REUSE_S, copied)
+
+        def _store_evidence(bucket):
+            # At most _EVIDENCE_KEPT patients are kept, expired ones are dropped, and updating an
+            # existing key never counts it twice toward eviction.
+            live = []
+            expired = []
+            for name, entry in list(bucket.items()):
+                if type(name) is tuple and name[1:2] == ("patient_context_evidence",):
+                    if entry[0] <= now:
+                        expired.append(name)
+                    elif name != key:
+                        live.append((entry[0], name))
+            for name in expired:
+                bucket.pop(name, None)
+            live.sort(key=lambda item: item[0])
+            for _, name in live[:max(0, len(live) + 1 - _EVIDENCE_KEPT)]:
+                bucket.pop(name, None)
+            bucket[key] = (now + EVIDENCE_REUSE_S, copied)
+
+        generation_store.update(key[0], _store_evidence)
     return result
 
 
