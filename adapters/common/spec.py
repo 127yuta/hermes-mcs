@@ -17,8 +17,8 @@ import hashlib
 import re
 
 from . import card_budget
-from .card_budget import MAX_TOTAL_TEXT as MAX_TOTAL_TEXT
-from .envelopes import canonical
+from .card_budget import MAX_PARTS as MAX_PARTS, MAX_TOTAL_TEXT as MAX_TOTAL_TEXT
+from .envelopes import canonical as canonical, payload_hash
 from .provider_spec import validate_provider_states
 
 SCHEMA = "mcs-card-render/v1"
@@ -36,9 +36,6 @@ MAX_TASK_BUTTONS = MAX_ROWS * MAX_BUTTONS   # task transitions in one Discord vi
 MAX_LABEL = 80
 MAX_URL = 512
 MAX_THREAD_NAME = 100
-MAX_PARTS = 256                # declared bound — the runner adds a
-                               # visible marker part rather than
-                               # exceeding it silently
 MAX_PART_ID = 64
 MAX_PART_NAME = 200
 MAX_ATTACH_PATH = 512
@@ -543,18 +540,22 @@ _LEGACY_STAGE_KEYS = (
     "prior_remote_id", "operator_verified")
 
 
-def _file_group_identity(spec, keys):
-    parts = spec.get("parts", {})
-    stages = [{key: p.get(key) for key in keys}
-              for p in parts.get("manifest", []) if p.get("kind") == "attachment_part"
-              and p.get("unavailable") is not True]
+def _file_group_identity(spec, members, keys):
+    """Bind ordered member identities to the card, source post and destination."""
     return {"card_key": spec.get("card_key"), "delivery": spec.get("delivery"),
-            "post_source_id": parts.get("post_source_id"), "stages": stages}
+            "post_source_id": spec.get("parts", {}).get("post_source_id"),
+            "stages": [{key: member.get(key) for key in keys} for member in members]}
+
+
+def _slack_file_group_hash(spec, keys):
+    members = (part for part in spec.get("parts", {}).get("manifest", [])
+               if part.get("kind") == "attachment_part" and part.get("unavailable") is not True)
+    return payload_hash(_file_group_identity(spec, members, keys))
 
 
 def file_group_sha256(spec):
     """Bind the ordered private stages to this sealed card, source and route."""
-    return hashlib.sha256(canonical(_file_group_identity(spec, _STAGE_KEYS))).hexdigest()
+    return _slack_file_group_hash(spec, _STAGE_KEYS)
 
 
 def file_group_sha256_matches(spec, sealed) -> bool:
@@ -572,8 +573,110 @@ def file_group_sha256_matches(spec, sealed) -> bool:
             "prior_remote_file_id" in p or "face_at" in p
             for p in manifest if isinstance(p, dict))):
         return False
-    return sealed == hashlib.sha256(
-        canonical(_file_group_identity(spec, _LEGACY_STAGE_KEYS))).hexdigest()
+    return sealed == _slack_file_group_hash(spec, _LEGACY_STAGE_KEYS)
+
+
+def _validate_file_fields(spec, manifest, i, p):
+    """Discord file targets and Slack private-stage group seals."""
+    kind = p["kind"]
+    if "prior_remote_file_id" in p or "face_at" in p:
+        if (kind != "attachment_part" or spec is None
+                or spec["delivery"].get("transport", "discord") != "discord"):
+            _err("bad_discord_file_identity")
+        if "prior_remote_file_id" in p and (
+                not _text(p["prior_remote_file_id"], 128) or not p.get("prior_remote_id")):
+            _err("bad_discord_file_identity")
+        if "face_at" in p and (type(p["face_at"]) is not int or p["face_at"] < 0):
+            _err("bad_discord_file_identity")
+    if kind != "file_group":
+        if "surface" in p or "members" in p:
+            _err("bad_part_keys")
+        return
+    if spec is not None and spec.get("delivery", {}).get("transport", "discord") == "discord":
+        return  # Cross-part rules run in _validate_discord_file_groups.
+    if (spec is None or spec.get("delivery", {}).get("transport") != "slack"
+            or spec.get("kind") != "thread"
+            or spec.get("op") not in ("create", "update")
+            or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True
+            or p["part_id"] != "file_group" or i != len(manifest) - 1
+            or set(p) != {"part_id", "kind", "index", "sha256"}
+            or not file_group_sha256_matches(spec, p.get("sha256"))):
+        _err("bad_slack_file_group")
+
+
+def _validate_post_target(spec, p):
+    """Check whether this part may announce, reuse or edit an exact previous post."""
+    kind = p["kind"]
+    if "broadcast" in p:
+        if (type(p["broadcast"]) is not bool or kind != "body_part"
+                or spec is None or spec.get("kind") != "thread"
+                or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
+                or (p["broadcast"] and (spec.get("op") != "update"
+                    or not spec["delivery"].get("intent_event_ids")
+                    or p.get("prior_remote_id") or p.get("edit_only")))):
+            _err("bad_broadcast")
+    if "operator_verified" in p:
+        if (p["operator_verified"] is not True or kind != "attachment_part"
+                or not p.get("prior_remote_id") or p.get("unavailable")
+                or spec is None or spec.get("delivery", {}).get("transport") != "slack"
+                or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True):
+            _err("bad_operator_verified")
+    if "edit_only" in p:
+        if (type(p["edit_only"]) is not bool or kind not in ("body_part", "attachment_part")
+                or not p.get("prior_remote_id") or spec is None or spec.get("op") != "update"
+                or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
+                or not spec.get("delivery", {}).get("thread_id")
+                or (kind == "attachment_part" and not p.get("caption"))):
+            _err("bad_edit_only")
+    if "prior_owner_message_id" in p:
+        delivery = spec.get("delivery", {}) if spec else {}
+        parts = spec.get("parts", {}) if spec else {}
+        if (kind != "attachment_part" or not p.get("prior_remote_id")
+                or p.get("unavailable") or p.get("edit_only")
+                or spec is None or spec.get("op") not in ("create", "update")
+                or spec.get("kind") != "thread" or not reply_card_key(spec.get("card_key"))
+                or delivery.get("transport") != "slack" or parts.get("source_thread") is not True
+                or not isinstance(p["prior_owner_message_id"], str)
+                or not re.fullmatch(r"[0-9]+\.[0-9]{6}", p["prior_owner_message_id"])
+                or p["prior_owner_message_id"] != delivery.get("thread_id")):
+            _err("bad_prior_owner_message_id")
+    if "prior_remote_id" in p and (
+            (kind not in ("body_part", "attachment_part")
+             and not (kind == "card" and spec is not None
+                      and spec.get("op") == "update"
+                      and spec.get("delivery", {}).get("transport") == "lineworks"
+                      and p["prior_remote_id"] == spec["delivery"].get("message_id")))
+            or not _text(p["prior_remote_id"], 64)):
+        # LINE WORKS can also name the unchanged card itself.
+        _err("bad_prior_remote_id")
+    if "caption" in p and (kind != "attachment_part"
+                           or not _text(p["caption"], MAX_CAPTION)):
+        # an attachment's visible line: 📎 name — patient/post
+        _err("bad_part_caption")
+
+
+def _validate_part_content(i, p):
+    kind = p["kind"]
+    if kind == "card" and i != 0:
+        _err("bad_card_part")
+    if kind == "thread":
+        if not _text(p.get("name"), MAX_PART_NAME) \
+                or p.get("sha256") != _sha_bytes(p["name"]):
+            _err("bad_thread_part")
+    elif kind == "attachment_part":
+        if type(p.get("attachment_id")) is not int \
+                or p["attachment_id"] < 1:
+            _err("bad_attachment_id")
+        if not _text(p.get("name"), MAX_PART_NAME):
+            _err("bad_attachment_name")
+        if p.get("unavailable") is True:
+            return
+        if not _text(p.get("path"), MAX_ATTACH_PATH):
+            _err("bad_attachment_path")
+        if not _HEX64.fullmatch(str(p.get("sha256") or "")):
+            _err("bad_attachment_sha256")
+        if type(p.get("bytes")) is not int or p["bytes"] < 0:
+            _err("bad_attachment_bytes")
 
 
 def _validate_manifest(manifest, *, spec=None) -> None:
@@ -598,98 +701,9 @@ def _validate_manifest(manifest, *, spec=None) -> None:
         if p.get("sha256") is not None \
                 and not _HEX64.fullmatch(str(p["sha256"])):
             _err("bad_part_sha256")
-        kind = p["kind"]
-        if "prior_remote_file_id" in p or "face_at" in p:
-            if (kind != "attachment_part" or spec is None
-                    or spec["delivery"].get("transport", "discord") != "discord"):
-                _err("bad_discord_file_identity")
-            if "prior_remote_file_id" in p and (
-                    not _text(p["prior_remote_file_id"], 128) or not p.get("prior_remote_id")):
-                _err("bad_discord_file_identity")
-            if "face_at" in p and (type(p["face_at"]) is not int or p["face_at"] < 0):
-                _err("bad_discord_file_identity")
-        if "surface" in p or "members" in p:
-            if kind != "file_group":
-                _err("bad_part_keys")
-        if kind == "file_group":
-            if spec is not None \
-                    and spec.get("delivery", {}).get("transport", "discord") == "discord":
-                pass    # cross-part rules run in _validate_discord_file_groups
-            elif (spec is None or spec.get("delivery", {}).get("transport") != "slack"
-                    or spec.get("kind") != "thread"
-                    or spec.get("op") not in ("create", "update")
-                    or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True
-                    or p["part_id"] != "file_group" or i != len(manifest) - 1
-                    or set(p) != {"part_id", "kind", "index", "sha256"}
-                    or not file_group_sha256_matches(spec, p.get("sha256"))):
-                _err("bad_slack_file_group")
-        if "broadcast" in p:
-            if (type(p["broadcast"]) is not bool or kind != "body_part"
-                    or spec is None or spec.get("kind") != "thread"
-                    or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
-                    or (p["broadcast"] and (spec.get("op") != "update"
-                        or not spec["delivery"].get("intent_event_ids")
-                        or p.get("prior_remote_id") or p.get("edit_only")))):
-                _err("bad_broadcast")
-        if "operator_verified" in p:
-            if (p["operator_verified"] is not True or kind != "attachment_part"
-                    or not p.get("prior_remote_id") or p.get("unavailable")
-                    or spec is None or spec.get("delivery", {}).get("transport") != "slack"
-                    or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True):
-                _err("bad_operator_verified")
-        if "edit_only" in p:
-            if (type(p["edit_only"]) is not bool or kind not in ("body_part", "attachment_part")
-                    or not p.get("prior_remote_id") or spec is None or spec.get("op") != "update"
-                    or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
-                    or not spec.get("delivery", {}).get("thread_id")
-                    or (kind == "attachment_part" and not p.get("caption"))):
-                _err("bad_edit_only")
-        if "prior_owner_message_id" in p:
-            delivery = spec.get("delivery", {}) if spec else {}
-            parts = spec.get("parts", {}) if spec else {}
-            if (kind != "attachment_part" or not p.get("prior_remote_id")
-                    or p.get("unavailable") or p.get("edit_only")
-                    or spec is None or spec.get("op") not in ("create", "update")
-                    or spec.get("kind") != "thread" or not reply_card_key(spec.get("card_key"))
-                    or delivery.get("transport") != "slack" or parts.get("source_thread") is not True
-                    or not isinstance(p["prior_owner_message_id"], str)
-                    or not re.fullmatch(r"[0-9]+\.[0-9]{6}", p["prior_owner_message_id"])
-                    or p["prior_owner_message_id"] != delivery.get("thread_id")):
-                _err("bad_prior_owner_message_id")
-        if "prior_remote_id" in p and (
-                (kind not in ("body_part", "attachment_part")
-                 and not (kind == "card" and spec is not None
-                          and spec.get("op") == "update"
-                          and spec.get("delivery", {}).get("transport") == "lineworks"
-                          and p["prior_remote_id"] == spec["delivery"].get("message_id")))
-                or not _text(p["prior_remote_id"], 64)):
-            # only a body chunk (rewritten in place) or an unchanged
-            # attachment (reused) names its earlier post, by transport id
-            _err("bad_prior_remote_id")
-        if "caption" in p and (kind != "attachment_part"
-                               or not _text(p["caption"], MAX_CAPTION)):
-            # an attachment's visible line: 📎 name — patient/post
-            _err("bad_part_caption")
-        if kind == "card" and i != 0:
-            _err("bad_card_part")
-        if kind == "thread":
-            if not _text(p.get("name"), MAX_PART_NAME) \
-                    or p.get("sha256") != _sha_bytes(p["name"]):
-                _err("bad_thread_part")
-        elif kind == "attachment_part":
-            if type(p.get("attachment_id")) is not int \
-                    or p["attachment_id"] < 1:
-                _err("bad_attachment_id")
-            if not _text(p.get("name"), MAX_PART_NAME):
-                _err("bad_attachment_name")
-            if p.get("unavailable") is True:
-                continue
-            if not _text(p.get("path"), MAX_ATTACH_PATH):
-                _err("bad_attachment_path")
-            if not _HEX64.fullmatch(str(p.get("sha256") or "")):
-                _err("bad_attachment_sha256")
-            if type(p.get("bytes")) is not int or p["bytes"] < 0:
-                _err("bad_attachment_bytes")
+        _validate_file_fields(spec, manifest, i, p)
+        _validate_post_target(spec, p)
+        _validate_part_content(i, p)
     _validate_discord_file_groups(spec, manifest)
 
 
@@ -704,6 +718,12 @@ DISCORD_GROUP_MAX_MEMBERS = 10
 DISCORD_GROUP_MAX_FILE_BYTES = 20 * 1024 * 1024
 DISCORD_GROUP_MAX_REQUEST_BYTES = 25 * 1024 * 1024
 DISCORD_GROUP_REQUEST_OVERHEAD = 64 * 1024
+DISCORD_GROUP_PAYLOAD_BYTES = DISCORD_GROUP_MAX_REQUEST_BYTES - DISCORD_GROUP_REQUEST_OVERHEAD
+
+
+def discord_file_bytes_valid(size) -> bool:
+    """Reject non-integer byte counts on both an upload and its receipt."""
+    return type(size) is int and 0 <= size <= DISCORD_GROUP_MAX_FILE_BYTES
 
 
 def discord_file_name(member):
@@ -720,15 +740,9 @@ def discord_file_name(member):
 def discord_file_group_sha256(spec, surface, members):
     """Bind one surface's ordered member files to this sealed card,
     source and route — the discord counterpart of file_group_sha256."""
-    parts = spec.get("parts", {})
-    stages = [{key: m.get(key) for key in (
-        "part_id", "index", "attachment_id", "sha256", "bytes", "name",
-        "prior_remote_id", "prior_remote_file_id", "face_at", "operator_verified")}
-        for m in members]
-    identity = {"card_key": spec.get("card_key"), "delivery": spec.get("delivery"),
-                "post_source_id": parts.get("post_source_id"),
-                "surface": surface, "stages": stages}
-    return hashlib.sha256(canonical(identity)).hexdigest()
+    identity = _file_group_identity(spec, members, _STAGE_KEYS)
+    identity["surface"] = surface
+    return payload_hash(identity)
 
 
 def _validate_discord_file_groups(spec, manifest) -> None:
@@ -775,8 +789,7 @@ def _validate_discord_file_groups(spec, manifest) -> None:
                     or m[1].get("unavailable") is True
                     or mid in used_members):
                 _err("bad_discord_file_group")
-            if (type(m[1].get("bytes")) is not int
-                    or m[1]["bytes"] > DISCORD_GROUP_MAX_FILE_BYTES):
+            if not discord_file_bytes_valid(m[1].get("bytes")):
                 _err("bad_discord_file_group")
             face_at = m[1].get("face_at")
             if surface == "card":
@@ -788,7 +801,7 @@ def _validate_discord_file_groups(spec, manifest) -> None:
             total += m[1]["bytes"]
             used_members.add(mid)
             resolved.append(m[1])
-        if total > DISCORD_GROUP_MAX_REQUEST_BYTES - DISCORD_GROUP_REQUEST_OVERHEAD:
+        if total > DISCORD_GROUP_PAYLOAD_BYTES:
             _err("bad_discord_file_group")
         if i != max(by_id[mid][0] for mid in members) + 1:
             _err("bad_discord_file_group")
@@ -818,7 +831,7 @@ def _check_part_payloads(parts: dict, manifest: list, chunks) -> None:
     if "footer" not in parts or "action_rows" not in parts:
         _err("bad_card_payload")
     card_payload = card_part_payload(parts)
-    card_sha = hashlib.sha256(canonical(card_payload)).hexdigest()
+    card_sha = payload_hash(card_payload)
     if card.get("sha256") != card_sha:
         _err("card_part_sha256")
     body_parts = [p for p in manifest if p["kind"] == "body_part"]

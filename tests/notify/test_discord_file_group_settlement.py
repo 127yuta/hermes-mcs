@@ -284,6 +284,18 @@ def test_surface_file_echo_passes_command_boundary(led, surface):
         assert notify_cmds.validate_int({**req, "files": invalid}) == "bad_files_echo"
 
 
+def test_file_echo_checks_member_count_and_individual_file_bytes():
+    maximum = 20 * 1024 * 1024
+    files = [_echo(f"attach:{i:04d}", "synthetic.pdf", maximum if i == 1 else 1, f"F-{i}")
+             for i in range(1, 11)]
+    assert notify_transport_settle.files_echo_error({"files": files}) is None
+    overflow = [*files, _echo("attach:0011", "synthetic.pdf", 1, "F-11")]
+    assert notify_transport_settle.files_echo_error({"files": overflow}) == "bad_files_echo"
+    for size in (maximum + 1, -1, True, 1.0):
+        invalid = [{**files[0], "bytes": size}]
+        assert notify_transport_settle.files_echo_error({"files": invalid}) == "bad_files_echo"
+
+
 def test_file_echo_is_discord_surface_only():
     files = [_echo("attach:0001", "a.pdf", 11, "F-1")]
     for transport in ("slack", "lineworks"):

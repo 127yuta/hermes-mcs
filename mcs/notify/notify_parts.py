@@ -8,6 +8,7 @@ import os
 import re
 from functools import partial
 
+from adapters.common.card_budget import MAX_PARTS as MAX_PARTS
 from mcs_util import canonical, positive
 from mcs_util import text_sha256, valid_hash
 from local_chat_vocabulary import ACQUISITION_STATES
@@ -30,7 +31,6 @@ from notify_part_order import (
     _reusable_lineworks_card, face_posts as face_posts, seal_discord_file_groups,
 )
 
-MAX_PARTS = 256
 LINEWORKS_POST_UPDATES = 3
 _TRUNCATED_PART = "（配送上限のため更新を保留 — 原本を参照）"
 _THREAD_BODY_COLLECTED = "（この区画の内容は更新済みの本文に集約しました）"

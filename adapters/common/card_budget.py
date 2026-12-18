@@ -1,7 +1,8 @@
-"""Text accounting shared by page planning and the transport's card validator."""
+"""Delivery limits and text accounting shared by the planner and the card validator."""
 from __future__ import annotations
 
 MAX_TOTAL_TEXT = 4000
+MAX_PARTS = 256  # A render over this bound must be held before publication.
 SECTION_RULE = "─" * 12
 
 

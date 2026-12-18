@@ -196,8 +196,7 @@ def seal_discord_file_groups(db, card, spec, manifest):
         members = [by_id[pid] for pid in entry["members"]]
         if (len(members) > contract.DISCORD_GROUP_MAX_MEMBERS
                 or any(m.get("bytes", 0) > contract.DISCORD_GROUP_MAX_FILE_BYTES for m in members)
-                or sum(m.get("bytes", 0) for m in members) > contract.DISCORD_GROUP_MAX_REQUEST_BYTES
-                - contract.DISCORD_GROUP_REQUEST_OVERHEAD):
+                or sum(m.get("bytes", 0) for m in members) > contract.DISCORD_GROUP_PAYLOAD_BYTES):
             over = True
         entry["sha256"] = contract.discord_file_group_sha256(spec, entry["surface"], members)
     return hold or ("discord_file_group_budget" if over else None)

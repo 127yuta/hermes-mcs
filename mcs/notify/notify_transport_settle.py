@@ -393,19 +393,21 @@ def files_echo_error(req) -> str | None:
     """Validate bounded Discord surface file evidence before receipt ingestion."""
     if "files" not in req:
         return None
+    from adapters.common import spec
+
     if (req.get("transport", "discord") != "discord"
             or (req.get("op") == "part_receipt" and req.get("kind") != "body_part")):
         return "bad_files_echo"
     files = req["files"]
-    if not isinstance(files, list) or len(files) > 10:
+    if not isinstance(files, list) or len(files) > spec.DISCORD_GROUP_MAX_MEMBERS:
         return "bad_files_echo"
     parts, remote_ids = set(), set()
     for f in files:
         if (not isinstance(f, dict)
                 or set(f) != {"part_id", "wire_name", "bytes", "remote_file_id"}
-                or not isinstance(f["part_id"], str) or not 0 < len(f["part_id"]) <= 64
+                or not isinstance(f["part_id"], str) or not 0 < len(f["part_id"]) <= spec.MAX_PART_ID
                 or not isinstance(f["wire_name"], str) or not 0 < len(f["wire_name"]) <= 1024
-                or type(f["bytes"]) is not int or not 0 <= f["bytes"] <= 20 * 1024 * 1024
+                or not spec.discord_file_bytes_valid(f["bytes"])
                 or not isinstance(f["remote_file_id"], str)
                 or not 0 < len(f["remote_file_id"]) <= 128):
             return "bad_files_echo"
