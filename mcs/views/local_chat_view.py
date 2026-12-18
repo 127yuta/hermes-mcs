@@ -1421,6 +1421,45 @@ def search_all(view, allowed, query, *, limit=50):
             "items": hits[:limit]}
 
 
+CHATS_LIMIT = 50
+
+
+def chats(view, allowed, *, project=None, cursor=None):
+    """Newest-first feed of processed posts across the caller's scope, or one patient's rooms.
+
+    The same per-post processing as the room timeline applies (summaries, stamps, urgency), so the
+    workspace renders these rows with the unchanged post cards."""
+    if project is not None:
+        require_project(project, allowed)
+        projects = patient_channels.view_projects(view, allowed, project)
+    elif allowed is not None:
+        projects = sorted(allowed)
+    else:
+        projects = [row["project_id"] for row in view.db.execute(
+            "SELECT project_id FROM patients"
+            " WHERE is_archived = 0 AND COALESCE(fetch_state, '') != 'forbidden' ORDER BY project_id")]
+    if not projects:
+        return {"snapshot": view.meta, "items": [], "next_cursor": None}
+    page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
+                          projects=tuple(projects), chat_page=True)
+    rows = page["items"]
+    reads = {pid: _PageReads(view, pid, [row for row in rows if row["project_id"] == pid])
+             for pid in {row["project_id"] for row in rows}}
+    ids = sorted({row["project_id"] for row in rows})
+    names = {row["project_id"]: row["patient_name"] for row in view.db.execute(
+        f"SELECT project_id,patient_name FROM patients WHERE project_id IN ({','.join('?' * len(ids))})",
+        ids)} if ids else {}
+    messages = []
+    for row in rows:
+        pid = row["project_id"]
+        message = _message(view, row, reads[pid])
+        message["patient_name"] = names.get(pid)
+        if project is not None and len(projects) > 1:
+            message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
+        messages.append(message)
+    return {"snapshot": view.meta, "items": messages, "next_cursor": page["next_cursor"]}
+
+
 def digest(view, allowed, *, days=1, actor=None):
     """Cross-patient digest over 1-7 days within the caller's authorized scope (/mcs-summary equivalent)."""
     import notify_digest

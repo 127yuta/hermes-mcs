@@ -37,6 +37,13 @@ class Element {
   get options() {return this.children.filter(node => node.tagName === "option");}
   matches(selector) {
     if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    const attr = selector.match(/^(.*?)\[data-([a-z-]+)="([^"]*)"\]$/);
+    if (attr) {
+      const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      if (this.dataset?.[key] !== attr[3]) return false;
+      selector = attr[1];
+      if (!selector) return true;
+    }
     return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector) {const out = []; const walk = node => {for (const child of node.children) {if (child.matches && child.matches(selector)) out.push(child); walk(child);}}; walk(this); return out;}
@@ -2021,6 +2028,90 @@ async function checkIncrementalSearch() {
 
 
 
+async function checkChatScreen() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const row = (id, project, name, day) => ({project_id: project, message_id: id, patient_name: name,
+    posted_at_ts: day, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員"});
+  const day = 1793491200;
+  const calls = [];
+  sandbox.api = async (kind, values) => {
+    calls.push([kind, values?.project ?? null, values?.cursor ?? null]);
+    if (kind === "chats") return {items: [row(3, 101, "合成 花子", day + 30), row(2, 102, "合成 次郎", day + 20), row(1, 101, "合成 花子", day + 10)], next_cursor: null};
+    if (kind === "patients") return {items: [], next_cursor: null};
+    return {items: [], next_cursor: null};
+  };
+  sandbox.location.hash = "";
+  await run('setScreen("chats")');
+  assert.equal(run("hc.mode"), "chats");
+  assert.equal(document.body.dataset.listKind, "mcs", "the deck keeps the MCS patient list");
+  assert.equal(byId("patient-name").textContent, "チャット");
+  assert.ok(calls.some(([kind]) => kind === "chats"), "the feed reads the chats route");
+  assert.ok(!calls.some(([kind]) => kind === "timeline"), "the feed never opens a single room timeline");
+  const timeline = byId("timeline");
+  const feedCol = timeline.querySelector(".chat-feed");
+  assert.ok(feedCol, "the mixed feed is the permanent first column");
+  assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
+  assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
+  assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");
+  assert.equal(feedCol.querySelector(".chat-col-head").firstElementChild.textContent, "すべての患者", "the feed column never takes a patient name");
+  assert.equal(params().get("screen"), "chats");
+  assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
+
+  // The patient banner opens that patient's column beside the feed.
+  calls.length = 0;
+  const chips = feedCol.querySelectorAll(".chat-patient");
+  await chips[1].onclick();
+  assert.ok(calls.some(([kind, project]) => kind === "chats" && project === 102), "the banner opens a column for its patient");
+  assert.equal(params().get("cols"), "102", "the open columns survive a reload through the hash");
+  const col102 = timeline.querySelector('.chat-col[data-project="102"]');
+  assert.ok(col102, "the patient column sits in the deck");
+  assert.equal(col102.querySelectorAll(".chat-patient").length, 0, "no patient banners inside a patient column");
+  assert.ok(col102.querySelector(".chat-col-close"), "a patient column closes");
+  assert.match(content(col102.querySelector(".chat-col-head")), /タイムライン/);
+  assert.ok(timeline.querySelector(".chat-invite"), "the invite stays at the end of the deck");
+
+  // The sidebar row toggles a column in this screen, never the patient reader.
+  calls.length = 0;
+  run('state.patients = [{project_id: 101, patient_name: "合成 花子", message_count: 3}]');
+  run("patientList()");
+  const rowButton = byId("patients").querySelector(".patient");
+  assert.ok(rowButton, "the list renders rows for the deck");
+  await rowButton.onclick();
+  assert.ok(calls.some(([kind, project]) => kind === "chats" && project === 101), "a list click opens the patient's column");
+  assert.ok(!calls.some(([kind]) => kind === "timeline"), "a list click never opens the patient reader");
+  assert.equal(rowButton.className, "patient selected", "an open column keeps its row marked");
+  assert.equal(params().get("cols"), "102,101", "columns open in click order");
+
+  // Clicking the marked patient again closes just that column.
+  calls.length = 0;
+  await rowButton.onclick();
+  assert.ok(!timeline.querySelector('.chat-col[data-project="101"]'), "the second click closes the column");
+  assert.ok(timeline.querySelector('.chat-col[data-project="102"]'), "other columns stay open");
+  assert.equal(params().get("cols"), "102");
+  assert.equal(rowButton.className, "patient", "a closed column clears its row mark");
+
+  // The column's own close control removes it too.
+  col102.querySelector('.chat-col-close').onclick();
+  assert.equal(params().get("cols"), null);
+  assert.ok(!timeline.querySelector('.chat-col[data-project="102"]'));
+
+  // The hash restores the deck; a single-project link opens the same column.
+  calls.length = 0;
+  sandbox.location.hash = "#screen=chats&cols=101,102";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "chats");
+  assert.ok(calls.some(([kind, project]) => kind === "chats" && project === 101));
+  assert.ok(calls.some(([kind, project]) => kind === "chats" && project === 102));
+  assert.equal(run("state.project"), null, "the deck never holds a single-patient selection");
+  sandbox.location.hash = "#screen=chats&project=101";
+  await run("restoreScreenFromHash()");
+  assert.ok(timeline.querySelector('.chat-col[data-project="101"]'), "a single-project link opens the column");
+  sandbox.location.hash = "";
+  await run('setScreen("patients", {view: "mcs"})');
+}
+
 async function checkScreenRegistryAndHash() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
@@ -2041,7 +2132,7 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = ["今日", "患者", "施設", "訪問", "事業所"];
+  const expectedModes = ["チャット", "今日", "患者", "訪問", "施設", "事業所"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
   assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent), expectedModes);
   // Module screens are their own buttons on wide pages (nav-extra) and the same screens sit under その他 on phones.
@@ -2062,8 +2153,8 @@ async function checkScreenRegistryAndHash() {
 
   sandbox.location.hash = "#screen=missing";
   await run("restoreScreenFromHash()");
-  assert.equal(run("hc.mode"), "today");
-  assert.equal(params().get("screen"), "today");
+  assert.equal(run("hc.mode"), "chats");
+  assert.equal(params().get("screen"), "chats");
   assert.equal(params().get("view"), null);
   for (const view of ["unified", "register", "mcs"]) {
     sandbox.location.hash = "#screen=patients&view=" + view;
@@ -8983,7 +9074,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

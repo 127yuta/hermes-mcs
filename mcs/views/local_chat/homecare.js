@@ -1647,7 +1647,7 @@ function showMissingScreen(place) {
   shell.heading(place);
   hcMain(el("p", "この場所はまだ使えません。機能が入った版で表示されます。", "empty"));
 }
-hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
+hcScreens.register("today", {label: "今日", order: 20, show: options => showToday(options), available: () => true, listKind: "none"});
 
 async function openLinkedPatient(projectId) {
   if (!pendingSnapshotGeneration && hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
@@ -1668,18 +1668,18 @@ async function openLinkedMessage(projectId, messageId, fromPatient = null) {
 // One select of ``[value, label]`` pairs, the first entry chosen.
 const pickList = pairs => {const select = el("select"); for (const [value, text] of pairs) {const option = el("option", text); option.value = String(value); select.append(option);} return select;};
 
-hcScreens.register("patients", {label: "患者", order: 20, show: options => showPatientsScreen(options), available: () => true,
+hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.enabled ? "unified" : "mcs", usesPatientSheet: true});
-hcScreens.register("facilities", {label: "施設", order: 30, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
-hcScreens.register("visits", {label: "訪問", order: 40, show: options => showDay(options.date || hc.day || siteToday()),
+hcScreens.register("facilities", {label: "施設", order: 60, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
+hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
-hcScreens.register("office", {label: "事業所", order: 50, show: showOffice, available: () => hc.enabled});
+hcScreens.register("office", {label: "事業所", order: 80, show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
   mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
   day: {screen: "visits"}, staff: {screen: "office", section: "staff"}
 };
-function defaultScreenKey() {return hc.enabled && hcScreens.definition("today") ? "today" : "patients";}
+function defaultScreenKey() {return hcScreens.definition("chats") ? "chats" : "patients";}
 function screenListKind(definition) {
   return typeof definition.listKind === "function" ? definition.listKind() : definition.listKind;
 }
@@ -1708,6 +1708,8 @@ function currentScreenHash() {
     params.set("date", hc.day || siteToday());
   } else if (hc.mode === "office") {
     params.set("section", hc.officeSection || "staff");
+  } else if (hc.mode === "chats") {
+    if (state.chatCols?.length) params.set("cols", state.chatCols.join(","));
   } else if (hc.mode === "collab" && typeof collabState !== "undefined") {
     params.set("section", collabState.tab || "notifications");
     if (collabState.focusId != null) params.set("id", String(collabState.focusId));
@@ -1750,7 +1752,7 @@ function hashScreenRequest(params = hashParams()) {
   }
   const conflict = ["screen", "mode", "view", "scope"].some(key => params.getAll(key).length > 1) ||
     (params.has("screen") && params.has("mode")) ||
-    (params.has("project") && (!patients || options.view !== "mcs")) ||
+    (params.has("project") && options.screen !== "chats" && (!patients || options.view !== "mcs")) ||
     (params.has("patient") && (!hc.enabled || !moduleScreen && (!patients || options.view === "mcs"))) ||
     (params.has("id") && (!moduleScreen && options.screen !== "collab" || params.has("patient") && options.patient !== options.id));
   if (conflict) return screenRequest("patients", {view: "mcs", invalidTarget: true});
@@ -1762,6 +1764,13 @@ function hashScreenRequest(params = hashParams()) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
   const section = params.get("section");
   if (section) options.section = section;
+  if (options.screen === "chats") {
+    // The deck travels in the link: every listed patient column, plus a single-project one.
+    const raw = params.get("cols") || "";
+    const ids = raw.split(",").filter(part => /^\d+$/.test(part)).map(Number).filter(n => Number.isSafeInteger(n) && n > 0);
+    if (Number.isSafeInteger(options.project) && !ids.includes(options.project)) ids.push(options.project);
+    options.cols = [...new Set(ids)];
+  }
   return screenRequest(options.screen, options);
 }
 // A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
@@ -1776,7 +1785,7 @@ function navBadge(key) {
   badge.setAttribute("aria-label", badge.title);
   return badge;
 }
-const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary", collab: "chat"};
+const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary", collab: "task", chats: "chat"};
 // A button for the screen. `extra` marks a module screen: shown as its own button on wide pages, under その他 on phones.
 function navButton(definition, extra = false) {
   const button = el("button", null, extra ? "nav-extra" : null);
@@ -1795,7 +1804,7 @@ function navButton(definition, extra = false) {
 function renderScreenNav() {
   const box = $("hc-modes");
   box.replaceChildren();
-  const primaryKeys = ["today", "patients", "facilities", "visits", "office"];
+  const primaryKeys = ["chats", "today", "patients", "visits", "facilities", "office"];
   const visible = hcScreens.visible();
   // Short navigation (e.g. the viewer without a ledger) fits in the bar without an extra menu.
   const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
@@ -2556,6 +2565,8 @@ function setScreen(key, options = {}) {
     $("patients").removeAttribute("aria-busy");
   } else markPatient(hc.patient);
   document.body.dataset.listKind = kind;
+  const sortPick = $("patient-sort");
+  if (["activity", "name"].includes(sortPick.value)) sortPick.value = kind === "unified" ? "name" : "activity";
   const search = $("patient-search");
   clearSearchError(search);
   if (options.openRoom && !hc.enabled) search.value = "";
@@ -2570,7 +2581,11 @@ function setScreen(key, options = {}) {
   // A reload must not turn an unverified patient shortcut into an independent room link.
   else if (!options.invalidTarget) writeScreenHash({project: options.linked || options.info ? null : project});
   let listed;
-  if (kind === "mcs" && !options.item) listed = loadPatients(false, {project, selection: options.invalidTarget ? "none" : "first"});
+  if (kind === "mcs" && !options.item) {
+    const reading = key !== "chats";
+    listed = loadPatients(false, {project: reading ? project : null,
+      selection: !reading || options.invalidTarget ? "none" : "first"});
+  }
   else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
@@ -2716,7 +2731,7 @@ async function initHomecare() {
       if (!params.has("item") && !params.has("project") && (params.has("patient") || params.has("id"))) {
         await setScreen("patients", {view: "mcs", invalidTarget: true});
       } else if (!hc.summary && !params.has("item") && !params.has("project")) {
-        await setScreen("patients", {view: "mcs"});
+        await setScreen("chats");
       } else await restoreScreenFromHash();
       return;
     }
@@ -2751,7 +2766,6 @@ async function initHomecare() {
       change();
     };
     if (typeof startNotificationCenter === "function") startNotificationCenter();
-    $("patient-sort").value = "name";
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {
       switch (document.body.dataset.listKind) {

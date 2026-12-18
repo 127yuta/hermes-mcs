@@ -374,7 +374,9 @@ function currentChannel() {
   return state.openPatient?.project_id === state.project ? state.openPatient : {project_id: state.project};
 }
 function inCurrentChannel(project) {
-  return channelIds(currentChannel()).includes(project);
+  // The chat feed shows every in-scope room at once; there the channel check is the scope check.
+  return channelIds(currentChannel()).includes(project)
+    || typeof hc !== "undefined" && hc.mode === "chats" && scopeAllowsProject(project);
 }
 function visibleChannel(row) {
   const ids = channelIds(row);
@@ -481,7 +483,8 @@ function patientList(added = null, follow = false) {
   const rows = added || (pin ? [open, ...state.patients] : state.patients);
   for (const patient of rows) {
     const button = el("button");
-    markPatientRow(button, patient.project_id === state.project);
+    button.dataset.project = String(patient.project_id);
+    markPatientRow(button, hc.mode === "chats" ? (state.chatCols || []).includes(patient.project_id) : patient.project_id === state.project);
     const label = el("span", null, "patient-label"), top = el("span", null, "patient-top");
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
@@ -494,6 +497,7 @@ function patientList(added = null, follow = false) {
     button.append(label, count);
     button.onclick = () => {
       if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
+      else if (hc.mode === "chats") toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
       else selectPatient(patient, {button});
       $("patient-name").focus({preventScroll: true});
     };
@@ -697,10 +701,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     next.disabled = false;
     return patientList(rows, follow());
   }
-  if (!state.project && project != null) {
+  if (!state.project && project != null && hc.mode !== "chats") {
     await openRoomTarget(project, {current, focused});
     if (!current() || state.project) return;
-  } else if (!state.project && (selection !== "none" || read.submitted)) {
+  } else if (!state.project && hc.mode !== "chats" && (selection !== "none" || read.submitted)) {
     // Only the unfiltered, standalone reader starts on the first patient.
     // A page containing one result may still have more matches.
     const filtered = params.q || params.filter || params.station;

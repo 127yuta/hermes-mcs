@@ -1958,7 +1958,7 @@ function attachTodayCollabStrip(host) {
 
 hcScreens.register("collab", {
   label: "連絡・タスク",
-  order: 15,
+  order: 30,
   show: options => showCollab(options),
   available: () => Boolean(hc.enabled && !hc.readOnly),
   listKind: "none",

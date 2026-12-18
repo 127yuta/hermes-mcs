@@ -282,6 +282,52 @@ def test_search_includes_replies_and_normalizes_japanese(snapshot):
     assert all("body_html" not in row and "source_url" not in row for row in page["items"])
 
 
+def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
+    page = chat.response(snapshot, None, "chats", "")
+    assert page["items"], "the feed carries the synthetic posts"
+    assert {row["project_id"] for row in page["items"]} == {1, 2}
+    assert all(row["parent_id"] is None for row in page["items"])
+    times = [(row["posted_at_ts"] if row["posted_at_ts"] is not None else -1, row["message_id"]) for row in page["items"]]
+    assert times == sorted(times, reverse=True)
+    row = next(item for item in page["items"] if item["message_id"] == 123)
+    assert row["patient_name"] == "非対象 太郎"
+    first = next(item for item in page["items"] if item["project_id"] == 1)
+    assert first["patient_name"] == "合成 花子"
+    # The same processing as the room timeline: summary lines, stamps and states ride on every card.
+    for key in ("summary_lines", "summary_zones", "stamp_line", "summary_state", "body_text"):
+        assert key in first
+    assert "非対象" not in json.dumps(
+        chat.response(snapshot, {1}, "chats", ""), ensure_ascii=False)
+    assert chat.response(snapshot, set(), "chats", "")["items"] == []
+
+
+def test_chats_pages_have_no_gaps_or_duplicates(snapshot):
+    seen, cursor = [], None
+    while True:
+        query = "cursor=" + cursor if cursor else ""
+        page = chat.response(snapshot, {1}, "chats", query)
+        seen.extend(row["message_id"] for row in page["items"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert len(seen) == len(set(seen)) == 67
+    assert chat.read_subject("chats", "", page) == (None, [1], False)
+
+
+def test_chats_project_filter_narrows_within_the_scope(snapshot):
+    page = chat.response(snapshot, None, "chats", "project=2")
+    assert [row["message_id"] for row in page["items"]] == [123]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(snapshot, {1}, "chats", "project=2")
+    for query in ("project=abc", "project=%2B1", "q=合成", "message=1", "project=1&message=1"):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(snapshot, None, "chats", query)
+
+
+def test_chats_is_a_snapshot_route_in_the_read_only_workspace():
+    assert "chats" in chat.SNAPSHOT_ROUTES and "chats" in chat.SCOPED_VIEWS
+
+
 def test_thread_paginates_and_attachment_detail_has_no_paths(snapshot):
     first = chat.response(snapshot, {1}, "thread", "project=1&message=1")
     second = chat.response(snapshot, {1}, "thread", "project=1&message=1&cursor=" + first["next_cursor"])
@@ -616,7 +662,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():

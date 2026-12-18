@@ -27,7 +27,7 @@ const EPISODE_TAB = {
   render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
 };
 hcScreens.register(EPISODE_TAB.key, {
-  label: EPISODE_TAB.label, order: 45, nav: true,
+  label: EPISODE_TAB.label, order: 65, nav: true,
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "hc", usesPatientSheet: true,
   show(options) {
@@ -163,7 +163,7 @@ function showPharmacyOfficeScreen() {
   hcMain(page);
 }
 hcScreens.register("pharmacy.office", {
-  label: "薬局の確認", order: 47, nav: true,
+  label: "薬局の確認", order: 67, nav: true,
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "none", show: () => showPharmacyOfficeScreen()
 });

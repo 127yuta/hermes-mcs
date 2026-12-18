@@ -106,7 +106,8 @@ ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "c
 # The read-only workspace exposes the snapshot, plus the two staff session operations.
 # New features must opt in explicitly. Never infer write permission from a staff role.
 SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
-                                 "sections", "drugs", "drug-search", "search-all", "digest", "generation"}
+                                 "sections", "drugs", "drug-search", "search-all", "digest", "generation",
+                                 "chats"}
 
 
 def reader_route(route, *, write):
@@ -260,7 +261,8 @@ def resident_csrf_key(socket_path, scope):
 # otherwise spin as fast as the redirect round-trips. Server memory only; a restart simply
 # allows one reopen, which the next bounce throttles again.
 RESUME_GAP_SECONDS = 60.0
-SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people", "search-all", "digest"})
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people", "search-all", "digest",
+                          "chats"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
 
@@ -424,6 +426,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     elif route == "people":
         if project is not None or message is not None:
             raise ValueError("bad_arguments")
+    elif route == "chats":
+        if message is not None or text or (project is not None and not (project.isascii() and project.isdigit())):
+            raise ValueError("bad_arguments")
     elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
@@ -480,6 +485,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route == "digest":
             return local_chat_view.digest(view, allowed, days=days)
+        if route == "chats":
+            return local_chat_view.chats(view, allowed, project=int(project) if project is not None else None,
+                                         cursor=cursor)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":
@@ -532,7 +540,7 @@ def read_subject(route, query, result=None):
         return None, periodic_summary_view.listed_projects(result), searched
     if route == "digest":
         return None, list((result or {}).get("project_ids") or ()), False
-    if route == "search-all":
+    if route in ("search-all", "chats"):
         projects = [row["project_id"] for row in (result or {}).get("items", ()) if row.get("project_id") is not None]
         return None, list(dict.fromkeys(projects)), searched
     if route in ("patients", "followups", "board", "people"):

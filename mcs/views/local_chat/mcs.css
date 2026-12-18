@@ -100,48 +100,75 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post:hover { background: var(--bg-soft); }
 .post:has(.reply-link[aria-expanded="true"]) { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .post-content { flex: 1; min-width: 0; max-width: 860px; container: post / inline-size; }
-.post-heading { display: flex; align-items: baseline; gap: 0 6px; flex-wrap: wrap; line-height: 1.5; }
-.post-heading > * + *::before { content: "·"; margin-right: 6px; color: var(--muted); }
-.sender { font-size: var(--fs-sm); font-weight: 650; }
-.post-heading > .post-marks::before { content: none; }
-.post-marks { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.post-note { margin: 2px 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
-.post-note.state-note { color: var(--warn-ink); }
-.post-role, .timestamp { font-size: var(--fs-xs); color: var(--muted); }
-.post-body { margin: 3px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
-.post-body-missing { color: var(--muted); }
-.post-summary { margin: 4px 0 0; overflow-wrap: anywhere; }
-.post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
-.post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
-.post-original[open] { margin: 2px 0; }
-.post-original > summary, .context-source > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
-.post-original > summary:hover, .context-source > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
-.post-original .post-body { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
-.post-original .source-mark { scroll-margin-block: 18px; }
-@media (pointer: coarse) {
-  .post-original > summary, .context-source > summary { min-height: 44px; padding-block: 11px; }
-  .context-preview .context-brief, .context-records > summary { min-height: 44px; }
-  .zone .zone-source { min-height: 44px; min-width: min(44px, 100%); }
+/* 「チャット」画面: the scan anchor of the cross-patient feed is the patient each post belongs to. */
+.chat-patient { display: flex; align-items: center; gap: 6px; width: 100%; margin: 0 0 5px; padding: 3px 9px; border: 0; border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 650; line-height: 1.7; color: var(--accent-ink); background: var(--accent-soft); cursor: pointer; text-align: left; }
+.chat-patient .icon { width: 13px; height: 13px; }
+.chat-patient:hover { background: var(--accent); color: var(--bg); }
+.chat-patient:focus-visible { outline-offset: 1px; }
+.chat-more { display: flex; margin: 14px auto 6px; padding-inline: 18px; }
+.chat-more[hidden] { display: none; }
+.chat-more:disabled { cursor: progress; color: var(--muted-ink); }
+/* 「チャット」画面: the deck. The mixed feed is the first column; patient columns open
+   beside it and scroll independently, so the width holds several patients at once. */
+body[data-mode="chats"] main#timeline-panel { overflow: hidden; display: flex; flex-direction: column; }
+body[data-mode="chats"] #view-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body[data-mode="chats"] #timeline {
+  flex: 1; min-height: 0; max-width: none; display: flex; align-items: stretch; gap: 14px;
+  overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; scroll-snap-type: x proximity;
 }
-/* A quoted item reveals and highlights only the original text of its own post. */
-.zone-legend { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
-.zone-count { padding: 0 7px; border-radius: 999px; line-height: 1.6; color: var(--ink-2); background: var(--muted-bg); }
-.zone-count.zone-act { color: var(--accent-ink); background: var(--accent-soft); }
-.zone-count.zone-aside { background: none; box-shadow: inset 0 0 0 1px var(--muted-line); color: var(--muted-ink); }
-.zone { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; font-size: var(--fs-sm); }
-.zone-label { flex: 0 0 11.5em; color: var(--ink-2); font-weight: 550; }
-.zone-items { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
-.zone-item { padding: 0 6px; border-radius: var(--radius-sm); overflow-wrap: anywhere; text-align: left; }
-.zone-head .zone-item, .zone-urgent .zone-item { padding-left: 0; font-size: var(--fs); font-weight: 600; }
-.zone-source { min-height: 32px; padding-block: 4px; font-size: var(--fs-sm); background: var(--bg-soft); box-shadow: inset 0 0 0 1px var(--line); }
-.zone-source:hover { background: var(--bg-hover); }
-.zone-act .zone-source { background: var(--info-bg); box-shadow: inset 0 0 0 1px var(--info-line); }
-.zone-source[aria-pressed="true"] { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); color: inherit; }
-.source-mark { border-radius: 2px; box-shadow: inset 0 -2px var(--warn-ink); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.zone-aside { color: var(--muted-ink); }
-.zone-aside .zone-label { font-weight: 400; }
-.zone-more { color: var(--muted); }
-.summary-rule { width: 100%; border: 0; border-top: 1px dashed var(--muted-line); margin: 3px 0; }
+.chat-col {
+  flex: 0 0 clamp(310px, 31vw, 420px); display: flex; flex-direction: column; min-height: 0;
+  scroll-snap-align: start;
+}
+.chat-col-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 8px; }
+.chat-col-head h2 {
+  flex: 1; min-width: 0; margin: 0; font-size: var(--fs); font-weight: 700;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-col-head .chip-link { flex-shrink: 0; }
+.chat-col-close {
+  flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px;
+  color: var(--muted); background: transparent; cursor: pointer;
+}
+.chat-col-close:hover { color: var(--ink); background: var(--bg-hover); }
+.chat-col-close .icon { width: 15px; height: 15px; }
+.chat-col-posts {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 2px 4px 12px 2px; scroll-padding-block-start: 6px;
+}
+.chat-feed .chat-col-head h2::before { content: ""; }
+.chat-invite {
+  flex: 0 0 clamp(240px, 22vw, 320px); display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 18px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
+  color: var(--muted); font-size: var(--fs-sm); text-align: center; align-self: flex-start; margin-top: 32px;
+}
+.chat-invite .text-button { color: var(--accent-ink); }
+/* Separated cards and floating day pills, in every column. */
+body[data-mode="chats"] #timeline .post {
+  margin: 0 0 12px; padding: 12px 13px 11px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 1px 2px #102f3c0a;
+}
+body[data-mode="chats"] #timeline .post + .post { border-radius: var(--radius); border-top-color: var(--line); }
+body[data-mode="chats"] #timeline .post:hover { background: var(--bg); border-color: var(--line-strong); }
+body[data-mode="chats"] #timeline .post:has(.reply-link[aria-expanded="true"]) {
+  background: var(--bg); box-shadow: inset 3px 0 var(--accent), 0 1px 2px #102f3c0a;
+}
+body[data-mode="chats"] .date-divider {
+  position: sticky; top: 6px; z-index: 5; width: fit-content; margin: 16px auto 8px; padding: 3px 14px;
+  border-radius: 999px; background: var(--bg-soft); box-shadow: 0 0 0 1px var(--line);
+  font-size: var(--fs-xs); font-weight: 650;
+}
+body[data-mode="chats"] .date-divider::after { content: none; }
+body[data-mode="chats"] .chat-col-posts > .date-divider:first-child { margin-top: 4px; }
+body[data-mode="chats"] #timeline .post-heading > .timestamp { margin-left: auto; }
+body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: none; }
+@media (max-width: 720px) {
+  body[data-mode="chats"] #timeline { scroll-snap-type: x mandatory; gap: 10px; }
+  .chat-col { flex-basis: 86vw; }
+  .chat-invite { flex-basis: 70vw; }
+  body[data-mode="chats"] #timeline .post { padding: 11px 11px 10px; margin-bottom: 10px; }
+}
 /* Short labels fit beside their value. A longer entry gets the full next line. */
 @container post (max-width: 30rem) {
   .zone { flex-wrap: wrap; gap: 0 8px; }
