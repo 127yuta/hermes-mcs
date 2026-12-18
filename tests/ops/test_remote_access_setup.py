@@ -621,10 +621,9 @@ def test_unix_socket_admits_the_probe_but_not_a_direct_clients_tailscale_header(
     try:
         server = mcs_local_chat.ChatServer("unused", None, homecare=ledger, tailnet_host=HOST,
                                            access_log_dir=tmp_path, socket_path=socket_path)
-        # The screen build is a short non-secret label; one build keeps its write key across launches.
+        # The screen build is a short non-secret label. The write key stays the same across launches.
         assert len(server.build) == 16 and int(server.build, 16) >= 0
-        assert server.csrf == mcs_local_chat.resident_csrf_key(
-            socket_path, f"{HOST}\0\0{server.build}")
+        assert server.csrf == mcs_local_chat.resident_csrf_key(socket_path, f"{HOST}\0")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
