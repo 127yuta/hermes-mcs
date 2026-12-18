@@ -89,7 +89,6 @@ from extract_llm_qc import (
     _protected_prior_current,
     _rerender_cards,
     _upgrade_contract,
-    _verify_created_artifact_tx,
     source_revision_sql,
 )
 from extract_llm_source_contract import (
@@ -615,11 +614,8 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             return _commit_rejected(diagnostic_row, "insert_fence")
         # A trigger can change the occurrence even under our writer reservation.
         # Returning normally here would commit the newly inserted stale result.
-        if not _source_writable(ledger.db, r):
-            raise RuntimeError("extract_source_changed_during_write")
-        _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind=KIND,
-                                    project_id=r["project_id"], message_id=r["message_id"],
-                                    content=content, model=actual_model, meta=meta_json, created_at=created_at)
+        _verify_atomic_witness(ledger.db, r, [
+            _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)])
         import inference_dependency_loss as dependency_loss
         replaced_ids = [row[0] for row in ledger.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? "
@@ -662,15 +658,11 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             _cloud_compare_tx(ledger, route="reextract", project_id=r["project_id"],
                 left=set(_comparison_extract(r, loads_dict(content))), right=None,
                 rejected=None, held=None, repairs=None, unit=r["_shadow_unit"], pending=True)
-        if not _source_writable(ledger.db, r):
-            raise RuntimeError("extract_source_changed_during_write")
-        _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind=KIND,
-                                    project_id=r["project_id"], message_id=r["message_id"],
-                                    content=content, model=actual_model, meta=meta_json, created_at=created_at)
+        witness = _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)
+        _verify_atomic_witness(ledger.db, r, [witness])
         _verify_unique_llm_current(ledger.db, r, cur.lastrowid)
         if result_witness is not None:
-            result_witness.append(
-                _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at))
+            result_witness.append(witness)
     if held_prior and result_witness is not None:
         result_witness.extend(hold_witness)
         _verify_atomic_witness(ledger.db, r, result_witness)
