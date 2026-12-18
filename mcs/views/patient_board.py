@@ -1,11 +1,11 @@
 """患者×直近7日の変化ボードを、派生済みの印だけから読む。"""
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
+from site_time import JST
 from snapshot_access import table_exists
 
-JST = timezone(timedelta(hours=9))
 KIND_LABELS = {"mention": "宛", "signal": "シ", "urgent": "緊", "task": "依", "rx_period": "薬",
                "rx_change": "薬", "admission": "入", "discharge": "退", "transfer": "移", "fall": "倒",
                "own_unreacted": "返", "notify_review": "通", "visit": "訪"}

@@ -1,14 +1,14 @@
 """1日の締め対象と状態を、投稿本文を含まない形で計算する。"""
 import json
 import time
-from datetime import date, datetime, time as day_time, timedelta, timezone
+from datetime import date, datetime, time as day_time, timedelta
 
 import confirmation_view
 import followup_queue
 from mcs_util import payload_hash
+from site_time import JST
 from snapshot_access import table_exists
 
-JST = timezone(timedelta(hours=9))
 CATEGORIES = ("confirmed", "assigned", "deferred", "external_done", "unconfirmed")
 # A closing names JST today or one of the few days before it; older or future dates are refused.
 MAX_DAYS_BACK = 7
