@@ -373,6 +373,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   .view-bar { container: record-controls / inline-size; flex-wrap: wrap; }
   /* Set only while the whole page of a touch tablet scrolls (boot.js). */
   .view-bar.pinned { position: sticky; top: var(--name-height); z-index: 9; }
+  /* A short panel still starts just below the pinned rows (showPanelStart), so the tabs stay put. */
+  .pin-site[data-view="mcs"] main:has(.panel-view:not([hidden])) { min-height: calc(100dvh - var(--patient-heading)); }
 }
 @container record-controls (max-width: 40rem) {
   .view-tabs, .view-picker .icon, .picker-caption { display: none; }
