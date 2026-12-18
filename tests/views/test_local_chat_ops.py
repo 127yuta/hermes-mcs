@@ -1195,6 +1195,7 @@ def test_notification_feedback_confirm_accepts_only_what_its_own_notification_bu
     # an error report on another post of the room, under the caller's own notification
     assert confirm(report | {"message_id": 101})[0] == 409
     assert confirm(payload | {"signal_key": ["synthetic-key"]})[0] == 400
+    assert confirm(payload | {"cmd": ["ops.signal_dismiss"]}) == (400, "invalid_command")
     # the genuine command under another staff member's notification, or under none
     assert confirm(payload, notification_id=theirs) == (404, "not_found")
     assert confirm(payload, notification_id=None) == (400, "bad_confirmation")
@@ -1204,7 +1205,10 @@ def test_notification_feedback_confirm_accepts_only_what_its_own_notification_bu
         assert confirm(payload, route, None) == (400, "invalid_command")
     assert not list(env.inbox.glob("*.json"))
     assert confirm(payload) == (200, None)
-    assert [json.loads(path.read_text())["signal_key"] for path in env.inbox.glob("*.json")] == ["synthetic-key"]
+    assert confirm(report) == (200, None)
+    queued = sorted((json.loads(path.read_text()) for path in env.inbox.glob("*.json")), key=lambda q: q["cmd"])
+    assert [(q["cmd"], q.get("signal_key"), q.get("message_id")) for q in queued] == [
+        ("ops.extract_feedback", None, 100), ("ops.signal_dismiss", "synthetic-key", None)]
 
 ESCALATION = {"urgency_escalation": {"mode": "on", "after_min": 30, "repeat_min": 60, "max_repeats": 2,
                                      "max_per_day": 10, "room_cooldown_min": 1},

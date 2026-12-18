@@ -48,23 +48,24 @@ def test_a_launch_between_another_launchs_link_and_unlink_gets_the_same_key(tmp_
 def test_only_the_own_temporary_name_of_the_same_file_is_removed(tmp_path):
     folder, sock, key = _folder(tmp_path)
     _key(key)
-    # another name linked to the key: not ours, so the key stays unusable and one key per launch is used
+    # The key has exactly one extra link, but under another name: nothing of ours, so nothing is removed,
+    # not a name of our pattern that is another file nor a symlink of our pattern pointing at the key.
     other = folder / "copy-of-key"
     os.link(key, other)
-    assert chat.resident_csrf_key(sock, "workspace") != chat.resident_csrf_key(sock, "workspace")
-    assert other.exists() and key.stat().st_nlink == 2
-    other.unlink()
-    # a name of our pattern that is another file, or a symlink to the key, is never removed or followed
     stranger = folder / "local-chat.sock.csrf.fedcba9876543210.tmp"
     _key(stranger)
     pointer = folder / "local-chat.sock.csrf.aaaaaaaaaaaaaaaa.tmp"
     pointer.symlink_to(key)
-    shared = chat.resident_csrf_key(sock, "workspace")
-    assert shared == chat.resident_csrf_key(sock, "workspace")
-    assert stranger.exists() and pointer.is_symlink()
-    # three links (ours plus a foreign one): nothing is removed
+    assert key.stat().st_nlink == 2
+    assert chat.resident_csrf_key(sock, "workspace") != chat.resident_csrf_key(sock, "workspace")
+    assert other.exists() and stranger.exists() and pointer.is_symlink() and key.stat().st_nlink == 2
+    # three links (ours plus a foreign one): nothing is removed either
     third = folder / "local-chat.sock.csrf.bbbbbbbbbbbbbbbb.tmp"
     os.link(key, third)
-    os.link(key, other)
     assert chat.resident_csrf_key(sock, "workspace") != chat.resident_csrf_key(sock, "workspace")
     assert third.exists() and other.exists()
+    # once the foreign name is gone, our own leftover is cleaned and the shared key is used again
+    other.unlink()
+    shared = chat.resident_csrf_key(sock, "workspace")
+    assert shared == chat.resident_csrf_key(sock, "workspace")
+    assert not third.exists() and stranger.exists() and pointer.is_symlink()
