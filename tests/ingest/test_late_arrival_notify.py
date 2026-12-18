@@ -68,6 +68,33 @@ def test_arrival_selection_works_beyond_sqlite_variable_limit(tmp_path, source, 
             assert sorted(mid for job in jobs for mid in json.loads(job[0])["targets"]) == list(range(2, 140))
 
 
+def test_unread_then_recent_then_other_replies_keep_order_without_replay(tmp_path, monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def post(mid, age, *, parent=None, unread=False):
+        return _message(mid=mid, parent_id=parent, unread=unread,
+                        posted_at="undated" if age is None else _iso(now - age))
+
+    with closing(_ledger(tmp_path)) as store:
+        store.notify_all_replies = True
+        store.ensure_patient(1)
+        store.save_messages([post(80, 0), post(60, 5)], project_id=1)
+        notify = {"source": "realtime"}
+        store.save_messages([post(60, 5, unread=True)], project_id=1, notify=notify)
+        root = post(40, 30)
+        root.replies = [post(1, None, parent=40), post(8, 61, parent=40),
+                        post(20, 60, parent=40), post(100, 25, parent=40, unread=True)]
+        root.reply_count = len(root.replies)
+        posts = [root, post(80, 0, unread=True), post(50, 8, unread=True), post(10, None),
+                 post(15, 70, unread=True), post(60, 5, unread=True), post(30, 20)]
+        for _ in range(2):
+            store.save_messages(posts, project_id=1, notify=notify, notify_max_age_s=60)
+        assert [event["message_ids"] for event in _events(store)] == [[60], [50, 80, 100, 20, 30, 40, 1]]
+        assert [row[0] for row in store.db.execute(
+            "SELECT message_id FROM messages WHERE notify_age_excluded=1 ORDER BY message_id")] == [8, 15]
+
+
 def _reconcile(db, messages, notify_max_age_s):
     class Adapter:
         def fetch_history(self, pid, since, **kwargs):

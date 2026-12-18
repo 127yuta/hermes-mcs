@@ -112,6 +112,12 @@ def message_write_failure_diagnostic(value):
     }
 
 
+def _observed_ids(messages, *, include_read=False):
+    """Use the current observation, since the stored unread flag is sticky."""
+    return ([m.message_id for m in messages if include_read or m.is_unread]
+            + [r.message_id for m in messages for r in m.replies if include_read or r.is_unread])
+
+
 class LedgerCaptureMixin:
     """Store original capture data while Ledger owns connection and intake transaction lifetime."""
 
@@ -321,12 +327,11 @@ class LedgerCaptureMixin:
             # The unread endpoint makes all newly stored posts eligible;
             # previously stored posts are eligible only when THIS fetch
             # still reports them unread (the stored flag is sticky).
-            fresh_unread = [m.message_id for m in p.messages
-                            if m.is_unread] + [
-                t.message_id for m in p.messages for t in m.replies
-                if t.is_unread]
-            notify_ids = (list(dict.fromkeys(
-                new_ids + self._unnotified(fresh_unread))) if notify else [])
+            notify_ids = []
+            if notify:
+                new = set(new_ids)
+                previous_unread = [mid for mid in _observed_ids(p.messages) if mid not in new]
+                notify_ids = new_ids + self._unnotified(previous_unread)
             t = self._tx_stage_mark("changed_ids", t)
             self._queue_saved_messages_tx(
                 p.project_id, new_ids, changed_semantic.get(p.project_id, []),
@@ -335,6 +340,22 @@ class LedgerCaptureMixin:
                 invalidated_roots=invalidated_roots)
             self._tx_stage_mark("queue", t)
         return new_ids
+
+    def _arrival_candidates(self, notify_ids, new_ids, history, *, recent_since, include_replies):
+        """Append unannounced recent posts, then other opted-in replies, in ID order."""
+        selected = dict.fromkeys(notify_ids)
+        if recent_since is not None or include_replies:
+            remaining = [mid for mid in new_ids if mid not in selected and mid not in history]
+            if remaining:
+                rows = self.db.execute("""
+                    SELECT message_id FROM messages
+                    WHERE message_id IN (SELECT value FROM json_each(:ids)) AND notified_at IS NULL
+                      AND (posted_at_ts >= :since OR (:replies AND parent_id IS NOT NULL AND parent_id != 0))
+                    ORDER BY CASE WHEN posted_at_ts >= :since THEN 0 ELSE 1 END, message_id
+                """, {"ids": json.dumps(remaining), "since": recent_since, "replies": include_replies})
+                for row in rows:
+                    selected[row[0]] = None
+        return list(selected)
 
     def _queue_saved_messages_tx(self, project_id, new_ids, changed_ids,
                                   notify_ids, *, notify, semantic, now,
@@ -352,12 +373,13 @@ class LedgerCaptureMixin:
                 (json.dumps(new_ids), now - notify_max_age_s))
         history = initial_import_state.classify_tx(
             self, project_id, [*new_ids, *changed_ids, *notify_ids], now)
-        history_updates = sorted(history & (set(new_ids) | set(changed_ids)
-                                            | set(self._unnotified(notify_ids))))
-        if history_updates:
-            self._mark_notified(history_updates, now)
+        if history:
+            history_updates = history.intersection(new_ids) | history.intersection(changed_ids)
+            previous = [mid for mid in notify_ids if mid in history and mid not in history_updates]
+            history_updates.update(self._unnotified(previous))
+            self._mark_notified(sorted(history_updates), now)
+            notify_ids = [mid for mid in notify_ids if mid not in history]
         initial_import_state.refresh_capture_tx(self, project_id, now)
-        notify_ids = [mid for mid in notify_ids if mid not in history]
         if not (notify or semantic):
             return
         if self.is_archived(project_id):
@@ -372,25 +394,12 @@ class LedgerCaptureMixin:
             origin = {"source": notify.get("source")}
             if self.suppress_arrival_notifications:
                 origin["notification_free"] = True
-            # Recent arrivals also notify when the server already marks
-            # them read. A bounded age and known timestamp keep historical
-            # imports from announcing old or undated read context.
-            if new_ids and notify_max_age_s is not None and not late_only:
-                recent = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
-                    "AND posted_at_ts >= ?", (json.dumps(new_ids), now - notify_max_age_s)).fetchall()
-                notify_ids = list(dict.fromkeys(
-                    notify_ids + self._unnotified([r[0] for r in recent if r[0] not in history])))
-            # Opted-in realtime paths also consider read replies within the age bound.
-            reply_ids = []
-            if (not late_only and self.notify_all_replies and new_ids
-                    and notify.get("source") != "discovery"):
-                replies = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
-                    "AND parent_id IS NOT NULL AND parent_id != 0", (json.dumps(new_ids),)).fetchall()
-                reply_ids = self._unnotified([r[0] for r in replies if r[0] not in history])
-            notify_ids = self._filter_notify_age(
-                list(dict.fromkeys(notify_ids + reply_ids)), now, notify_max_age_s)
+            if not late_only:
+                notify_ids = self._arrival_candidates(
+                    notify_ids, new_ids, history,
+                    recent_since=now - notify_max_age_s if notify_max_age_s is not None else None,
+                    include_replies=self.notify_all_replies and notify.get("source") != "discovery")
+            notify_ids = self._filter_notify_age(notify_ids, now, notify_max_age_s)
             if notify_ids:
                 payload = dict(notify, message_ids=notify_ids)
                 event_id = self._outbox_insert_once(
@@ -517,27 +526,21 @@ class LedgerCaptureMixin:
                                 if before_semantic else {})
             t = self._tx_stage_mark("changed_ids", t)
             if project_id:
-                # Previously stored rows qualify when freshly unread;
-                # the shared gate also admits new recent read arrivals.
-                fresh_unread = [m.message_id for m in msgs
-                                if m.is_unread] + [
-                    t.message_id for m in msgs for t in m.replies
-                    if t.is_unread]
-                if notify and notify.get("source") == "discovery":
-                    # A quiet import may have stored these before the first notify walk.
-                    fresh_unread = [m.message_id for m in msgs] + [
-                        t.message_id for m in msgs for t in m.replies]
-                if notify_all_new:
-                    fresh_unread = list(dict.fromkeys(
-                        fresh_unread + new_ids))
-                elif notify_new_after_ts is not None and new_ids:
-                    fresh_unread = list(dict.fromkeys(
-                        fresh_unread + self._posted_after(new_ids, notify_new_after_ts)))
                 late = (self._posted_after(new_ids, late_after)
                         if late_after is not None and new_ids else [])
                 if late:
-                    notify, fresh_unread = {"source": "history"}, late
-                notify_ids = self._unnotified(fresh_unread) if notify else []
+                    notify = {"source": "history"}
+                    notify_ids = self._unnotified(late)
+                elif notify:
+                    # Discovery also covers posts stored by a prior quiet import.
+                    observed = _observed_ids(msgs, include_read=notify.get("source") == "discovery")
+                    if notify_all_new:
+                        observed.extend(new_ids)
+                    elif notify_new_after_ts is not None and new_ids:
+                        observed.extend(self._posted_after(new_ids, notify_new_after_ts))
+                    notify_ids = self._unnotified(observed)
+                else:
+                    notify_ids = []
                 self._queue_saved_messages_tx(
                     project_id, new_ids, changed_semantic.get(project_id, []),
                     notify_ids, notify=notify, semantic=semantic, now=now,
@@ -548,13 +551,17 @@ class LedgerCaptureMixin:
             else:
                 # init_data saves mixed projects without requesting individual notifications.
                 grouped = {}
+                remaining = set(new_ids)
                 for message in msgs:
                     for row in [message, *message.replies]:
-                        grouped.setdefault(row.project_id, []).append(row.message_id)
-                for pid, ids in grouped.items():
-                    touched = set(ids)
+                        ids, added = grouped.setdefault(row.project_id, ([], []))
+                        ids.append(row.message_id)
+                        if row.message_id in remaining:
+                            remaining.remove(row.message_id)
+                            added.append(row.message_id)
+                for pid, (ids, added) in grouped.items():
                     self._queue_saved_messages_tx(
-                        pid, [mid for mid in new_ids if mid in touched], changed_semantic.get(pid, []),
+                        pid, added, changed_semantic.get(pid, []),
                         ids, notify=None, semantic=semantic, now=now,
                         notify_max_age_s=notify_max_age_s,
                         invalidated_roots=invalidated_roots)
@@ -585,12 +592,9 @@ class LedgerCaptureMixin:
                 replies, semantic=semantic)
             for m in replies:
                 self._save_tree(m, new_ids, now, project_id)
-                # reconcile against the STORED body, not the fetched one:
-                # upsert never downgrades 'full', so a refetch returning
-                # a snippet for an already-full reply must not spawn an
-                # endless retry job — and any stale job for it must be
-                # retired here (_save_tree's retire only fires on a
-                # terminal FETCH state)
+                if m.body_state in TERMINAL_BODY_STATES:
+                    continue  # _save_tree already retired its reply job.
+                # An incomplete fetch can still leave a terminal stored body.
                 st = self.db.execute(
                     "SELECT body_state s FROM messages WHERE message_id=?",
                     (m.message_id,)).fetchone()
