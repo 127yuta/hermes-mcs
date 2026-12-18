@@ -2,7 +2,7 @@
 // Dependency-free DOM contract checks, run by the Python test when Node is available.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 class Element {
-  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
+  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; this.children.push(node);}}}
   prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) item.parentNode = this; this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
@@ -2388,6 +2388,45 @@ async function checkChatSavedTray() {
   run('setScreen("patients", {view: "mcs"})');
 }
 
+
+
+async function checkChatColumnWidth() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  sandbox.api = async kind => kind === "chats" ? {items: [], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []; chatSavedPosts.clear()');
+  await run('setScreen("chats")');
+  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const feedEl = byId("timeline").querySelector(".chat-feed");
+
+  // The grip is a labelled window splitter on every column.
+  const grip = feedEl.querySelector(".chat-col-grip");
+  assert.ok(grip, "the column carries a width grip");
+  assert.equal(grip.getAttribute("role"), "separator", "the grip is a separator");
+  assert.equal(grip.getAttribute("aria-orientation"), "vertical", "the separator is vertical");
+  assert.equal(grip.getAttribute("aria-valuemin"), "280");
+  assert.equal(grip.getAttribute("aria-valuemax"), "640");
+
+  // Arrow keys step the width inside the clamp; the column and the grip follow.
+  const key = name => grip.listeners.keydown({key: name, preventDefault() {}});
+  key("ArrowRight");
+  assert.equal(run('chatColumnState.get("feed").width'), 384, "a step widens from the default");
+  assert.equal(feedEl.style.flexBasis, "384px", "the column width applies");
+  assert.equal(grip.getAttribute("aria-valuenow"), "384", "the grip reports the width");
+  key("ArrowLeft"); key("ArrowLeft");
+  assert.equal(run('chatColumnState.get("feed").width'), 336, "steps run both ways");
+  for (let i = 0; i < 20; i++) key("ArrowLeft");
+  assert.equal(run('chatColumnState.get("feed").width'), 280, "the width never goes below the floor");
+
+  // The width is column state: it survives a round trip away and back.
+  await run('setScreen("patients", {view: "mcs"})');
+  await run('setScreen("chats")');
+  const back = byId("timeline").querySelector(".chat-feed");
+  assert.equal(back.style.flexBasis, "280px", "the width reapplies on remount");
+  assert.equal(back.querySelector(".chat-col-grip").getAttribute("aria-valuenow"), "280", "the grip follows on remount");
+  await run('setScreen("patients", {view: "mcs"})');
+}
 
 async function checkChatReviewedMarker() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -9434,7 +9473,8 @@ async function checkTenantCollabAndNotifications() {
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatSavedTray();
-  await checkChatReviewedMarker(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+  await checkChatReviewedMarker();
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

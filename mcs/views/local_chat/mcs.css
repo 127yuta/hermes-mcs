@@ -188,6 +188,12 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
 .chat-reviewed-toggle .icon { inline-size: 15px; block-size: 15px; }
 .chat-reviewed-strip { flex: 0 0 100%; margin-block: -4px 2px; padding: 2px 8px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-s); font-weight: 700; letter-spacing: 0.02em; }
 .post.chat-reviewed { flex-wrap: wrap; }
+.chat-col { position: relative; }
+.chat-col-grip { position: absolute; inset-block: 0; inset-inline-end: -5px; inline-size: 10px; cursor: col-resize; z-index: 3; touch-action: none; }
+.chat-col-grip::after { content: ""; position: absolute; inset-block: 8px; inset-inline-start: 4px; inline-size: 2px; border-radius: 1px; background: transparent; transition: background 0.15s; }
+.chat-col-grip:hover::after, .chat-col-grip:focus-visible::after { background: var(--accent); }
+.chat-col-grip:focus-visible { outline: none; }
+@media (max-width: 899px) { .chat-col-grip { display: none; } }
 .chat-tray-panel { min-width: min(520px, 92vw); }
 .chat-tray-list { display: grid; gap: 8px; max-block-size: 55vh; overflow-y: auto; }
 .chat-tray-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }

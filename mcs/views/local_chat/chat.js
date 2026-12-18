@@ -35,7 +35,7 @@ function chatColumn(key) {
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
-      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null,
+      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
       pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
       feedView: "time", expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false,
@@ -800,6 +800,43 @@ function syncChatVisitChanges(cs, box = null) {
 
 // Build a column's DOM. Reads do not start here: visibility decides that, so columns
 // outside the viewport (or inactive on mobile) cost nothing until they are shown.
+// ---------- column width (desktop) ----------
+// A desktop reader sizes each column for its content: a grip at the column's edge drags the
+// width between 280 and 640px, and arrow keys on the focused grip step it by 24px (the
+// window-splitter pattern). The width is per-column session state and reapplies on remount.
+const CHAT_COL_MIN = 280, CHAT_COL_MAX = 640;
+function chatApplyWidth(cs, width) {
+  cs.width = Math.round(Math.min(CHAT_COL_MAX, Math.max(CHAT_COL_MIN, width)));
+  if (cs.el) {
+    cs.el.style.flexBasis = `${cs.width}px`;
+    cs.el.querySelector(".chat-col-grip")?.setAttribute("aria-valuenow", String(cs.width));
+  }
+}
+function chatWidthGrip(cs) {
+  const grip = el("div", null, "chat-col-grip", {role: "separator", tabindex: "0",
+    "aria-orientation": "vertical", "aria-valuemin": String(CHAT_COL_MIN), "aria-valuemax": String(CHAT_COL_MAX)});
+  grip.title = "列の幅を変える（ドラッグまたは←→キー）";
+  grip.setAttribute("aria-label", `${chatColumnName(cs) || "列"} の幅を変える`);
+  grip.addEventListener("pointerdown", event => {
+    if (event.button) return;
+    event.preventDefault();
+    const startX = event.clientX, startWidth = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
+    const move = moveEvent => chatApplyWidth(cs, startWidth + moveEvent.clientX - startX);
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+  grip.addEventListener("keydown", event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const current = cs.width || cs.el?.getBoundingClientRect?.().width || 360;
+    chatApplyWidth(cs, current + (event.key === "ArrowRight" ? 24 : -24));
+  });
+  return grip;
+}
 function mountChatColumn(deck, cs) {
   const section = el("section", null, cs.feed ? "chat-col chat-feed" : "chat-col");
   section.dataset.chatKey = cs.key;
@@ -915,11 +952,12 @@ function mountChatColumn(deck, cs) {
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
-  section.append(head, filters, ...(visitBox ? [visitBox] : []), posts);
+  section.append(head, filters, ...(visitBox ? [visitBox] : []), posts, chatWidthGrip(cs));
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
   cs.headEls = {title};
+  if (cs.width) chatApplyWidth(cs, cs.width);
   if (cs.items.length || cs.loaded) renderChatPosts(cs);
   chatObserveColumn(cs);
   return section;
