@@ -9,6 +9,13 @@ from semantic_policy import (SCHED_KIND)
 
 from semantic_store import _REPROCESS_JOB_MAX_BYTES as _REPROCESS_JOB_MAX_BYTES
 
+
+def _reload_job(ledger, job_id):
+    """Read the full current row on the caller's connection, including uncommitted changes."""
+    return ledger.db.execute(
+        'SELECT * FROM fetch_jobs WHERE job_id=?', (job_id,)).fetchone()
+
+
 def _sched_state(ledger) -> dict:
     """Persisted fair-schedule accounting — one fetch_jobs row
     (kind='semantic_sched', project_id/message_id 0, state='done' so no

@@ -105,6 +105,7 @@ from semantic_job_processor import (
     _STAGE_KINDS as _STAGE_KINDS,
 )
 from semantic_scheduler_state import (
+    _reload_job,
     _sched_state as _sched_state,
     _sched_write as _sched_write,
     _sched_update as _sched_update,
@@ -428,6 +429,65 @@ def _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out):
             result["errors"].append("semantic: qc_seed_failed")
 
 
+class _ExecutionRepair:
+    """Evaluate at most one outdated execution per pass, under its job lock.
+
+    Even an error, rollback or read-only classification uses the allowance.
+    A row replaced before classification does not. Other stale roots wait on
+    the bounded hold cursor so current work keeps its slots.
+    """
+
+    def __init__(self, ledger, cfg, cfg_path, deadline, result):
+        self.ledger = ledger
+        self.cfg = cfg
+        self.cfg_path = cfg_path
+        self.deadline = deadline
+        self.result = result
+        self.attempted = False
+
+    @staticmethod
+    def _stale(job, scfg):
+        payload = runtime.parse_payload(job)
+        return is_current(payload) and _reprocess_execution_stale(
+            payload, runtime.execution_generation(scfg))
+
+    def resolve(self, job, scfg):
+        """Return the row to use and its hold reason, if any. A vanished row is skipped."""
+        if not self._stale(job, scfg):
+            return job, None
+        if self.attempted:
+            return job, 'semantic_repair_deferred'
+        fresh = _reload_job(self.ledger, job['job_id'])
+        if fresh is None:
+            return None, None
+        if fresh['payload'] != job['payload'] or fresh['state'] != job['state']:
+            # Do not try to repair a replacement selected under another input.
+            if self._stale(fresh, scfg):
+                return fresh, 'semantic_repair_deferred'
+            return fresh, None
+
+        self.attempted = True
+        try:
+            repair = reprocess_job(self.ledger, self.cfg, dict(fresh),
+                                   deadline=self.deadline, cfg_path=self.cfg_path)
+        except Exception as error:
+            repair = {'status': 'error'}
+            self.result['errors'].append(f'semantic_reprocess_job: {type(error).__name__}')
+        status = repair.get('status')
+        generation = repair.get('generation', runtime.execution_generation(scfg))
+        if status in ('repaired', 'targets_current', 'not_stale'):
+            # The repair transaction may have observed a new config or row.
+            job = _reload_job(self.ledger, job['job_id'])
+            if job is None:
+                return None, None
+            payload = runtime.parse_payload(job)
+            if not is_current(payload) or not _reprocess_execution_stale(payload, generation):
+                return job, None
+        elif status in ('paused', 'excluded'):
+            runtime.transition(self.ledger, runtime.JobToken.from_row(job), 'defer', retry_in=300)
+        return job, 'semantic: execution_repair_' + str(status)
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
@@ -602,7 +662,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     consumed_turns = {}
     sched_mut = {"consumed_turns": consumed_turns, 'hold_cursor_expected': held_after}
     saw_held = False
-    repair_attempted = False
+    repair = _ExecutionRepair(ledger, cfg, cfg_path, deadline, result)
 
     def hold_job(job, mutation, reason='semantic: job_payload_held'):
         nonlocal saw_held
@@ -658,8 +718,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 # Selection ran without the writer lock. Re-read the full job
                 # and its live admission before any transition or model call.
                 import cloud_policy
-                fresh = ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?',
-                                          (job['job_id'],)).fetchone()
+                fresh = _reload_job(ledger, job['job_id'])
                 live_cfg = load_config(cfg_path) if cfg_path is not None else load_config()
                 project = job['project_id']
                 admission = semantic_transport.cloud_lane_admission(
@@ -677,8 +736,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 import semantic_intake_hold
                 try:
                     semantic_intake_hold.validate_indexes(ledger.db)
-                    if (_known_long_defer_generation(job['payload']) is None
-                            and semantic_intake_hold.quarantine_invalid_job(ledger, job)):
+                    invalid_payload = _known_long_defer_generation(job['payload']) is None
+                    if invalid_payload and semantic_intake_hold.quarantine_invalid_job(ledger, job):
                         out['failed'] += 1
                         continue
                     intake_held = semantic_intake_hold.has_held_root(
@@ -690,10 +749,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 if intake_held:
                     hold_job(job, mutation, 'semantic: intake_held')
                     continue
-            if job['kind'] == JOB_KIND and _known_long_defer_generation(job['payload']) is None:
-                hold_job(job, mutation)
-                continue
-            if job['kind'] == JOB_KIND and not is_current(runtime.parse_payload(job)):
+                if invalid_payload:
+                    hold_job(job, mutation)
+                    continue
+                # The adoption gate returns current rows unchanged.
                 try:
                     job = _adopt_pending_arrival(ledger, job)
                 except ValueError as error:
@@ -704,75 +763,12 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     break
                 if job is None:
                     continue
-            if job['kind'] == JOB_KIND:
-                _repair_pl = runtime.parse_payload(job)
-                if (is_current(_repair_pl)
-                        and _reprocess_execution_stale(
-                            _repair_pl, runtime.execution_generation(scfg))):
-                    if repair_attempted:
-                        hold_job(job, mutation,
-                                 'semantic_repair_deferred')
-                        continue
-                    _fresh = ledger.db.execute(
-                        'SELECT * FROM fetch_jobs WHERE job_id=?',
-                        (job['job_id'],)).fetchone()
-                    if (_fresh is None or _fresh['payload'] != job['payload']
-                            or _fresh['state'] != job['state']):
-                        if _fresh is None:
-                            continue
-                        job = _fresh
-                        _repair_pl = runtime.parse_payload(job)
-                        if (is_current(_repair_pl)
-                                and _reprocess_execution_stale(
-                                    _repair_pl,
-                                    runtime.execution_generation(scfg))):
-                            hold_job(job, mutation,
-                                     'semantic_repair_deferred')
-                            continue
-                    else:
-                        try:
-                            _repair = reprocess_job(
-                                ledger, cfg, dict(_fresh), deadline=deadline,
-                                cfg_path=cfg_path)
-                        except Exception as _error:
-                            _repair = {'status': 'error'}
-                            result['errors'].append(
-                                f'semantic_reprocess_job: {type(_error).__name__}')
-                        _repair_status = _repair.get('status')
-                        # One repair evaluation per pass, whatever the
-                        # outcome: read-only results (paused, excluded,
-                        # targets_current, errors, rollbacks) still spent
-                        # the BEGIN IMMEDIATE and classification work, so
-                        # later stale roots take the bounded held cursor
-                        # and current-generation jobs keep their slots.
-                        repair_attempted = True
-                        _repair_gen = _repair.get(
-                            'generation',
-                            runtime.execution_generation(scfg))
-                        if _repair_status in ('repaired', 'targets_current',
-                                              'not_stale'):
-                            job = ledger.db.execute(
-                                'SELECT * FROM fetch_jobs WHERE job_id=?',
-                                (job['job_id'],)).fetchone()
-                            if job is None:
-                                continue
-                            _repair_pl = runtime.parse_payload(job)
-                            if (is_current(_repair_pl)
-                                    and _reprocess_execution_stale(
-                                        _repair_pl, _repair_gen)):
-                                hold_job(job, mutation,
-                                         'semantic: execution_repair_'
-                                         + str(_repair_status))
-                                continue
-                        else:
-                            if _repair_status in ('paused', 'excluded'):
-                                runtime.transition(
-                                    ledger, runtime.JobToken.from_row(job),
-                                    'defer', retry_in=300)
-                            hold_job(job, mutation,
-                                     'semantic: execution_repair_'
-                                     + str(_repair_status))
-                            continue
+                job, hold_reason = repair.resolve(job, scfg)
+                if job is None:
+                    continue
+                if hold_reason is not None:
+                    hold_job(job, mutation, hold_reason)
+                    continue
             token = runtime.JobToken.from_row(job)
             payload = runtime.parse_payload(job)
             if (job['kind'] == JOB_KIND and is_current(payload)
@@ -1165,7 +1161,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                  free_hold=input_wait,
                                  worker_wait=diagnostics.get("unsent_worker_wait") is True,
                                  parked=diagnostics.get("unsent_parked") is True,
-                                 arrival=bool(runtime.parse_payload(job).get("eligible")),
+                                 arrival=bool(payload.get("eligible")),
                                  runtime_off=diagnostics.get("runtime_off") is True,
                                  reason_code=runtime.failure_reason_code(diagnostics["code"]),
                                  congestion=congested):

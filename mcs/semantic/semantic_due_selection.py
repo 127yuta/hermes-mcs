@@ -30,6 +30,7 @@ from semantic_reprocess import (
     _REALTIME_ORDER,
 )
 from semantic_scheduler_state import (
+    _reload_job,
     _bounded_job_payload,
     _held_cursor_valid,
     _reservation_sched,
@@ -460,7 +461,7 @@ def _adopt_pending_arrival(ledger, job):
         raise ValueError('semantic_arrival_adoption_transaction_active')
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        current = ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?', (job['job_id'],)).fetchone()
+        current = _reload_job(ledger, job['job_id'])
         import semantic_intake_hold
         try:
             semantic_intake_hold.validate_indexes(ledger.db)
@@ -478,7 +479,7 @@ def _adopt_pending_arrival(ledger, job):
             return None
         ledger.semantic_seed_tx(job['project_id'], targets,
             {'source': 'unread', 'event_id': origin}, _source_generation=source)
-    return ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?', (job['job_id'],)).fetchone()
+    return _reload_job(ledger, job['job_id'])
 
 
 def _due_lanes(ledger, kinds: tuple, max_jobs: int,
