@@ -255,6 +255,11 @@ def resident_csrf_key(socket_path, scope):
     return _load_resident_csrf_key(socket_path, scope)[0]
 
 
+# One workspace reopen per session and minute. The tab itself holds no state: the enrollment
+# page is forbidden browser storage, and the SameSite=Strict cookie loop this breaks would
+# otherwise spin as fast as the redirect round-trips. Server memory only; a restart simply
+# allows one reopen, which the next bounce throttles again.
+RESUME_GAP_SECONDS = 60.0
 SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people", "search-all", "digest"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
@@ -631,6 +636,8 @@ class ChatServer(ThreadingHTTPServer):
         self.status_path = self.access_log_dir / STATUS_FILENAME if resident else None
         self.started_at = time.time()
         self._status_lock = threading.Lock()
+        self._resume_lock = threading.Lock()
+        self.resume_marks = {}
         self._next_status_at = 0.0
         self._import_failures = 0
         self._import_failing_since = None
@@ -1078,6 +1085,32 @@ class ChatHandler(BaseHTTPRequestHandler):
         page = DEVICE_PAGES[self.device_policy.mode] if self.device_policy else ENROLL_PAGE
         self._send(status, page, "text/html; charset=utf-8")
 
+    def _resume_allowed(self):
+        """Whether this personal session may reopen the workspace without a new sign-in, recording
+        the attempt when it may. None when reopening is out of scope anyway (no valid personal
+        session), so the answer carries no signal an unauthenticated probe could use."""
+        if not (self.server.tailnet_host and self.user and self.device_policy
+                and self.device_policy.mode == "personal"):
+            return None
+        cookie = hc.session_cookie(self._cookie_header())
+        if not cookie:
+            return None
+        key = hc.screen_id(cookie)
+        now = time.monotonic()
+        with self.server._resume_lock:
+            marks = self.server.resume_marks
+            last = marks.get(key)
+            if last is not None and now - last < RESUME_GAP_SECONDS:
+                return False
+            # Only a reopen the browser is told to make is recorded; a throttled check leaves
+            # the window where it is, so the next minute can try again. Entries older than the
+            # gap are dead weight and dropped with each write.
+            marks[key] = now
+            for stale, stamp in list(marks.items()):
+                if now - stamp >= RESUME_GAP_SECONDS:
+                    del marks[stale]
+            return True
+
     def _session(self):
         if self.server.tailnet_host and self.user is None:
             # pre-authentication the answer carries neither the CSRF token nor any record
@@ -1130,7 +1163,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._enrollment(200)
         elif route == "api/session":
             # Never compress responses carrying per-session CSRF secrets (BREACH defense-in-depth).
-            self._json(200, self._session(), compress=False)
+            session = self._session()
+            if "resume" in parse_qs(query, keep_blank_values=True):
+                allowed = self._resume_allowed()
+                if allowed is not None:
+                    session["resume"] = allowed
+            self._json(200, session, compress=False)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":

@@ -141,23 +141,17 @@ function loadAddress() {
 // session cookie although this browser is still signed in. Same-origin requests carry it, so ask
 // the server once and reopen the workspace without a new sign-in. Never on a shared PC or after
 // a sign-out; the workspace request still passes the normal session and device checks.
-const RESUME_GAP = 60000;
-let resumeLast = 0;
-function resumeAllowed() {
-  // One attempt per page and minute; browser storage stays unused on this page. A page that comes
-  // back again shows the regular login.
-  const now = Date.now();
-  if (resumeLast > 0 && now - resumeLast >= 0 && now - resumeLast < RESUME_GAP) return false;
-  resumeLast = now;
-  return true;
-}
+// The server allows one reopen per session and minute (the marked api/session?resume answer
+// carries its verdict in the resume field), because a reopen that bounces back here would
+// otherwise spin in a redirect loop. This page itself holds no state across loads.
 async function resumeSession() {
   const text = intro.textContent;
   keyBusy = passkey.disabled = alternate.disabled = true;
   intro.textContent = "ログイン状態を確認しています…";
   let resumed = false;
   try {
-    resumed = Boolean(await registeredStaff()) && verifiedSession.device?.mode === "personal" && resumeAllowed();
+    resumed = Boolean(await resumeStaff()) && verifiedSession.device?.mode === "personal"
+      && verifiedSession.resume === true;
   } catch { /* A failed check never ends a session. The regular login stays available. */ }
   if (resumed) return openWorkspace();
   keyBusy = passkey.disabled = alternate.disabled = false;
@@ -206,14 +200,21 @@ function staffId(data) {
   if (!Number.isSafeInteger(id) || id < 1) throw Error("staff");
   return id;
 }
-async function registeredStaff() {
-  const response = await fetch("api/session", {method: "GET", mode: "same-origin", redirect: "error",
-    cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)});
+async function sessionAnswer(response) {
   const session = await response.json();
   if (!response.ok || session.resident !== true) throw Error("session");
   if (session.authenticated === false && !session.user) return null;
   verifiedSession = session;
   return staffId(session);
+}
+async function registeredStaff() {
+  return sessionAnswer(await fetch("api/session", {method: "GET", mode: "same-origin", redirect: "error",
+    cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)}));
+}
+// The marked check is the one reopen attempt the server records and throttles for this session.
+async function resumeStaff() {
+  return sessionAnswer(await fetch("api/session?resume", {method: "GET", mode: "same-origin", redirect: "error",
+    cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)}));
 }
 async function register(code) {
   const body = {token: code, name: nameField.value.trim()};

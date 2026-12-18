@@ -7478,7 +7478,7 @@ async function checkPasskeyLogin(source, item) {
       const body = options.body && JSON.parse(options.body);
       calls.push({path, body, options});
       if (failure && path.endsWith(failure.step)) return {ok: false, json: async () => ({error: failure.error})};
-      if (path === "api/session") return {ok: true, json: async () => signedIn
+      if (path === "api/session" || path === "api/session?resume") return {ok: true, json: async () => signedIn
         ? {resident: true, user: {staff_id: 5}} : {resident: true, authenticated: false}};
       if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
         excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
@@ -7490,7 +7490,7 @@ async function checkPasskeyLogin(source, item) {
       btoa: value => Buffer.from(value, "binary").toString("base64"), sessionStorage: memoryStorage()});
     await new Promise(setImmediate);
     // Without an active session the personal page only asks the server once and stays on the login.
-    assert.deepEqual(calls.map(req => req.path), shared ? [] : ["api/session"]);
+    assert.deepEqual(calls.map(req => req.path), shared ? [] : ["api/session?resume"]);
     calls.length = 0;
     signedIn = true;
     assert.equal(fields["remember-row"].hidden, shared);
@@ -7549,8 +7549,11 @@ function memoryStorage(fail = false) {
 // A link from another app (and its reload) can reach / without the SameSite=Strict cookie.
 // The login page asks the server with a same-origin request and reopens a still valid personal session.
 async function checkLoginResume(source, item) {
+  // The server memory behind the api/session?resume verdict: it allows one reopen per session
+  // and minute, and only an allowed reopen extends the record.
+  const newServer = () => ({marks: {}});
   const load = async ({device = "personal", hash = "", session = {resident: true, user: {staff_id: 5},
-    device: {mode: "personal"}}, storage = memoryStorage(), fail = false, pending = null} = {}) => {
+    device: {mode: "personal"}}, server = newServer(), fail = false, pending = null} = {}) => {
     const fields = {}, calls = [], visits = [];
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
     const location = {hash, search: "", pathname: "/"};
@@ -7559,18 +7562,24 @@ async function checkLoginResume(source, item) {
       calls.push([path, options.method, options.mode]);
       if (pending) await pending;
       if (fail) throw Error("offline");
+      if (path === "api/session?resume" && session.user && session.device?.mode === "personal") {
+        const now = Date.now(), last = server.marks[session.user.staff_id];
+        if (last && now - last < 60000) return {ok: true, json: async () => ({...session, resume: false})};
+        server.marks[session.user.staff_id] = now;
+        return {ok: true, json: async () => ({...session, resume: true})};
+      }
       return {ok: true, json: async () => session};
     };
-    vm.runInNewContext(source, {document, location, history, fetch, sessionStorage: storage, URLSearchParams,
+    vm.runInNewContext(source, {document, location, history, fetch, sessionStorage: memoryStorage(), URLSearchParams,
       PublicKeyCredential: class {}, navigator: {credentials: {create() {}, get() {}}}});
     return {fields, calls, visits, settle: () => new Promise(setImmediate)};
   };
   {
-    const storage = memoryStorage(), page = await load({hash: item, storage});
+    const server = newServer(), page = await load({hash: item, server});
     await page.settle();
-    assert.deepEqual(page.calls, [["api/session", "GET", "same-origin"]]);
+    assert.deepEqual(page.calls, [["api/session?resume", "GET", "same-origin"]]);
     assert.deepEqual(page.visits, ["/" + item], "a valid personal session reopens the notification target");
-    const again = await load({storage});
+    const again = await load({server});
     await again.settle();
     assert.deepEqual(again.visits, [], "a page that comes back within a minute shows the regular login");
     assert.equal(again.fields.passkey.disabled, false);
@@ -7596,7 +7605,7 @@ async function checkLoginResume(source, item) {
     ["registration link", {hash: "#t=fixture"}], ["passkey setup", {hash: "#passkey"}],
     ["unauthenticated", {session: {resident: true, authenticated: false}}],
     ["shared session", {session: {resident: true, user: {staff_id: 5}, device: {mode: "shared"}}}],
-    ["offline", {fail: true}], ["no storage", {storage: memoryStorage(true)}]]) {
+    ["offline", {fail: true}]]) {
     const page = await load(options);
     await page.settle();
     assert.deepEqual(page.visits, [], label);

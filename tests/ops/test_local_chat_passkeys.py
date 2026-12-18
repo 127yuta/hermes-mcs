@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -169,7 +170,8 @@ class PasskeyTests(unittest.TestCase):
         self.server = SimpleNamespace(https_identity=SERVER.identity, viewer_login=OWNER, server_port=0,
                                       homecare=self.path, homecare_registry=self.registry, allowed=None,
                                       tailnet_host=RP, url=ORIGIN + "/", read_only=False, csrf="synthetic",
-                                      route_settings=None, snapshot=self.root / "demo.db", access_log_dir=None, ceremonies=auth.Ceremonies())
+                                      route_settings=None, snapshot=self.root / "demo.db", access_log_dir=None, ceremonies=auth.Ceremonies(),
+                                      resume_marks={}, _resume_lock=threading.Lock())
         for module, attr in [(chat.local_chat_stamps, "available"), (chat.periodic_summary_view, "enabled")]:
             mock = patch.object(module, attr, return_value=False)
             mock.start()
@@ -225,6 +227,34 @@ class PasskeyTests(unittest.TestCase):
         self.assertEqual(before["device"], after["device"])
         self.assertNotEqual(before["csrf"], after["csrf"])
         self.personal.request("/api/hc/meta", csrf=before["csrf"], expect=403)
+
+    def test_the_marked_reopen_check_is_throttled_per_session_and_minute(self):
+        # The plain session answer never carries the verdict nor records an attempt.
+        self.assertNotIn("resume", self.personal.request("/api/session"))
+        first = self.personal.request("/api/session?resume")
+        self.assertIs(first["resume"], True)
+        # A page the reopen bounce brings straight back is told to stay on the login form.
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+        # Plain checks in between neither consume nor extend the window.
+        self.assertNotIn("resume", self.personal.request("/api/session"))
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+        # Once the minute has passed the session may reopen again, exactly once.
+        key = next(iter(self.server.resume_marks))
+        self.server.resume_marks[key] -= chat.RESUME_GAP_SECONDS
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], True)
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+
+    def test_the_reopen_verdict_stays_off_shared_expired_and_unknown_sessions(self):
+        # No session cookie at all: the pre-authentication answer carries no signal.
+        self.assertNotIn("resume", Browser(self.server, PERSONAL).request("/api/session?resume"))
+        # A shared browser never reopens without a sign-in, even with a live session.
+        key = self.register(self.shared, code=self.pair())
+        self.shared.login(key)
+        state = self.shared.request("/api/session")
+        self.assertEqual(state["device"]["mode"], "shared")
+        self.assertEqual(state["user"]["staff_id"], 2)
+        self.assertNotIn("resume", self.shared.request("/api/session?resume"))
+        self.assertEqual(self.server.resume_marks, {})
 
     def test_approval_uses_owner_and_node_and_refuses_forwarded_headers(self):
         self.shared.request("/enroll", expect=403)
