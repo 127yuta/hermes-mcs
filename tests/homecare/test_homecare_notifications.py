@@ -712,6 +712,22 @@ def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate
     assert react(version=top["version"] + 1)["added"] is True
 
 
+@pytest.mark.parametrize("assignments, category", [(True, "task_assigned"), (False, "mention")])
+def test_reassignment_only_suppresses_a_mention_when_delivered(db, assignments, category):
+    creator, assignee, replacement, pid = _setup_tenant(db)
+    homecare_notifications.update_prefs(db, {"tasks": assignments, "mentions": True}, actor=replacement)
+    task = homecare_tasks.create(db, {"title": "合成", "assignee_staff_id": assignee, "patient_id": pid}, actor=creator)
+    updated = homecare_tasks.update(
+        db, task["task_id"], {"version": task["version"], "assignee_staff_id": replacement,
+                              "detail": "@合成職員C 確認", "priority": "urgent"}, actor=creator)
+    notices = homecare_notifications.listing(db, actor=replacement)["items"]
+    assert [(n["category"], n["entity_id"], n["patient_id"], n["severity"]) for n in notices] == [
+        (category, task["task_id"], pid, "urgent")]
+    homecare_tasks.update(db, task["task_id"], {"version": updated["version"], "detail": "@合成職員C 再確認"},
+                          actor=creator)
+    assert len(homecare_notifications.listing(db, actor=replacement)["items"]) == 1
+
+
 def test_task_mixed_checklist_preserves_ids_and_rejects_conflicts(db):
     actor, _, _, _ = _setup_tenant(db)
     checklist = [{"id": 2, "text": " 合成A ", "done": True}, " ", "合成B", {"text": "合成C"}]
