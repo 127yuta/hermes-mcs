@@ -7,6 +7,7 @@ import os
 import sqlite3
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from time import monotonic
 
 import initial_import_state
@@ -116,6 +117,46 @@ def _observed_ids(messages, *, include_read=False):
     """Use the current observation, since the stored unread flag is sticky."""
     return ([m.message_id for m in messages if include_read or m.is_unread]
             + [r.message_id for m in messages for r in m.replies if include_read or r.is_unread])
+
+
+@dataclass(frozen=True)
+class _MessageChanges:
+    """Select the evidence to capture before applying one message update."""
+
+    source_may_change: bool = False
+    support_may_change: bool = False
+    sender_replaced: bool = False
+    body_edited: bool = False
+
+    @classmethod
+    def compare(cls, old, message, content_hash, body_text, posted_ts):
+        if old is None:
+            return cls()
+        terminal = message.body_state in TERMINAL_BODY_STATES
+        was_terminal = old["body_state"] in TERMINAL_BODY_STATES
+        deleted = message.body_state == "deleted"
+        hash_changed = old["content_hash"] != content_hash
+        state_changed = old["body_state"] != message.body_state
+        # A partial response cannot replace a terminal body. Display fields
+        # and equivalent timestamp spellings can change its source binding
+        # without displacing the underlying clinical evidence.
+        body_changed = (terminal or not was_terminal) and (
+            hash_changed or state_changed or not deleted and old["body_text"] != body_text)
+        support_changed = terminal and (
+            old["body_text"] != ("" if deleted else body_text) or deleted and state_changed)
+        moved = message.parent_id is not None and message.parent_id != old["parent_id"]
+        time_changed = posted_ts is not None and posted_ts != old["posted_at_ts"]
+        sender_changed = message.sender_id is not None and message.sender_id != old["sender_id"]
+        replaced = bool(sender_changed and old["sender_id"] is not None
+                        or old["sender_type"] and message.sender_type and message.sender_type != old["sender_type"])
+        attributes_changed = any(getattr(message, field) and getattr(message, field) != old[field]
+                                 for field in ("sender_name", "sender_type", "profession", "organization"))
+        return cls(
+            source_may_change=(body_changed or moved or sender_changed or attributes_changed
+                               or time_changed or posted_ts is not None and message.posted_at != old["posted_at"]),
+            support_may_change=support_changed or moved or replaced or time_changed,
+            sender_replaced=replaced,
+            body_edited=terminal and was_terminal and old["content_hash"] is not None and hash_changed)
 
 
 class LedgerCaptureMixin:
@@ -654,44 +695,51 @@ class LedgerCaptureMixin:
             raise ValueError("message_project_mismatch")
         import inference_dependency_loss as dependency_loss
         body_text = html_to_text(m.body_html)
-        possible_change = existing is not None and (
-            m.body_state in TERMINAL_BODY_STATES and (existing['content_hash'] != chash or existing['body_state'] != m.body_state
-                or m.body_state == 'full' and existing['body_text'] != body_text)
-            or m.body_state not in TERMINAL_BODY_STATES and existing['body_state'] not in TERMINAL_BODY_STATES
-                and (existing['content_hash'] != chash or existing['body_state'] != m.body_state or existing['body_text'] != body_text)
-            or m.parent_id is not None and m.parent_id != existing['parent_id']
-            or m.sender_id is not None and m.sender_id != existing['sender_id']
-            or any(getattr(m, field) and getattr(m, field) != existing[field]
-                   for field in ('sender_name', 'sender_type', 'profession', 'organization'))
-            or posted_epoch(m.posted_at) is not None and (m.posted_at != existing['posted_at']
-                or posted_epoch(m.posted_at) != existing['posted_at_ts']))
-        old_binding = dependency_loss.source_binding(self.db, m.project_id, m.message_id) if possible_change else None
-        identity_changed = existing is not None and (
-            existing['sender_id'] is not None and m.sender_id is not None and m.sender_id != existing['sender_id']
-            or existing['sender_type'] and m.sender_type and m.sender_type != existing['sender_type'])
-        support_possible = existing is not None and (
-            m.body_state in TERMINAL_BODY_STATES and (existing['body_text'] != ('' if m.body_state == 'deleted' else body_text)
-                or m.body_state == 'deleted' and existing['body_state'] != 'deleted')
-            or m.parent_id is not None and m.parent_id != existing['parent_id']
-            or identity_changed
-            or posted_epoch(m.posted_at) is not None and posted_epoch(m.posted_at) != existing['posted_at_ts'])
-        old_support = dependency_loss.support_binding(self.db, m.project_id, m.message_id) if support_possible else None
-        old_origin = ({'message_id': m.message_id, 'source_key': m.message_id,
-            'content_hash': existing['content_hash'], 'binding': old_binding,
-            'revision': self.db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?',
-                                       (m.message_id,)).fetchone()[0]} if possible_change and valid_hash(existing['content_hash']) else None)
-        old_dependencies = (dependency_loss.capture_tx(self.db, m.project_id, m.message_id)
-                            if support_possible and old_origin is not None else None)
+        # An unparseable date cannot replace an authoritative stored epoch.
+        posted_ts = posted_epoch(m.posted_at)
+        changes = _MessageChanges.compare(existing, m, chash, body_text, posted_ts)
+        old_binding = (dependency_loss.source_binding(self.db, m.project_id, m.message_id)
+                       if changes.source_may_change else None)
+        old_support = (dependency_loss.support_binding(self.db, m.project_id, m.message_id)
+                       if changes.support_may_change else None)
+        old_origin = None
+        old_dependencies = None
+        if changes.source_may_change and valid_hash(existing["content_hash"]):
+            revision = self.db.execute(
+                "SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?",
+                (m.message_id,)).fetchone()[0]
+            old_origin = {"message_id": m.message_id, "source_key": m.message_id,
+                          "content_hash": existing["content_hash"], "binding": old_binding,
+                          "revision": revision}
+            if changes.support_may_change:
+                old_dependencies = dependency_loss.capture_tx(self.db, m.project_id, m.message_id)
         import attachment_ocr
         ocr_dependencies = (attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
-                            if possible_change else [])
-        edited = (existing is not None and existing["content_hash"] is not None
-                  and existing["body_state"] in TERMINAL_BODY_STATES
-                  and m.body_state in TERMINAL_BODY_STATES
-                  and existing["content_hash"] != chash)
-        # unparseable posted_at -> NULL so COALESCE keeps the stored epoch
-        # instead of overwriting a valid value with 0 (Oracle T31)
-        posted_ts = posted_epoch(m.posted_at)
+                            if changes.source_may_change else [])
+
+        self._write_message_tx(m, now, posted_ts, body_text, chash)
+        self._save_message_metadata(m, source="capture", now=now, body_changed=changes.body_edited)
+        if changes.source_may_change and old_binding != dependency_loss.source_binding(
+                self.db, m.project_id, m.message_id):
+            self._append_message_revision_tx(existing, now)
+            if old_dependencies is not None and (
+                    changes.sender_replaced
+                    or old_support != dependency_loss.support_binding(self.db, m.project_id, m.message_id)):
+                if not any(old_dependencies.get(field) for field in ("records", "gaps", "observed")):
+                    # No earlier clinical body exists to lose (empty/deleted source).
+                    old_dependencies["observed"] = [{**old_origin, "kind": "empty_source", "artifact_id": None}]
+                dependency_loss.record_tx(self.db, old_dependencies)
+            elif old_origin is not None:
+                dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
+            self._invalidate_message_derivatives_tx(m.message_id, m.project_id)
+        if existing is not None and (changes.body_edited or (
+                m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state)):
+            initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
+        attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
+        return int(existing is None)
+
+    def _write_message_tx(self, m, now, posted_ts, body_text, chash):
+        """Adopt observed fields, retaining a hydrated body on a partial fetch."""
         self.db.execute("""
           INSERT INTO messages(message_id,project_id,parent_id,sender_id,
             sender_name,sender_type,profession,organization,posted_at,
@@ -749,52 +797,47 @@ class LedgerCaptureMixin:
               m.posted_at, posted_ts, int(bool(m.is_unread)),
               m.body_html, body_text, m.body_state, chash, m.reply_count,
               now, now))
-        self._save_message_metadata(m, source="capture", now=now,
-                                    body_changed=edited)
-        source_changed = possible_change and old_binding != dependency_loss.source_binding(self.db, m.project_id, m.message_id)
-        if source_changed:
-            # Only adopted source inputs advance the occurrence; a retained snippet,
-            # unread flag or unchanged capture is not a new source generation.
-            # Seed real prior content only: legacy NULL hashes never identify a body.
-            current = self.db.execute("SELECT content_hash,body_state,body_text FROM messages WHERE message_id=?",
-                                      (m.message_id,)).fetchone()
-            # A retained legacy full body may still lack its hash after a snippet.
-            # It cannot support a valid reference; wait for real full hydration.
-            if valid_hash(current['content_hash']):
-                if valid_hash(existing['content_hash']):
-                    self.db.execute("INSERT OR IGNORE INTO message_revisions "
-                        "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,1,?,NULL,?,?)",
-                        (m.message_id, existing['content_hash'], existing['body_state'] or ('full' if existing['body_text'] else 'unknown'),
-                         existing['first_seen'] or now))
-                previous = self.db.execute("SELECT seq,content_hash FROM message_revisions WHERE message_id=? "
-                                           "ORDER BY seq DESC LIMIT 1", (m.message_id,)).fetchone()
-                self.db.execute("INSERT INTO message_revisions "
-                    "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,?,?,?,?,?)",
-                    (m.message_id, previous['seq'] + 1 if previous else 1, current['content_hash'],
-                     previous['content_hash'] if previous else None, current['body_state'] or ('full' if current['body_text'] else 'unknown'), now))
-            if old_dependencies is not None and (identity_changed or old_support != dependency_loss.support_binding(self.db, m.project_id, m.message_id)):
-                if not any(old_dependencies.get(field) for field in ('records', 'gaps', 'observed')):
-                    # No earlier clinical body exists to lose (empty/deleted source).
-                    old_dependencies['observed'] = [{**old_origin, 'kind': 'empty_source', 'artifact_id': None}]
-                dependency_loss.record_tx(self.db, old_dependencies)
-            elif old_origin is not None:
-                dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
-            invalidation_scope = ("WHERE message_id=? AND (project_id=? OR project_id IS NULL) AND kind IN "
-                "('extract_v1','extract_llm','extract_llm_chunk','semantic_source_manifest',"
-                "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1',"
-                "'patient_context_scan_rescan_v1','patient_context_scan_rescan_chunk_v1') "
-                "AND CASE WHEN json_valid(meta) THEN json_type(meta)='object' "
-                "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
-            # Intake often has only thread projections. Avoid a no-op UPDATE
-            # of the artifact store for every member of those same threads.
-            if self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
-                               (m.message_id, m.project_id)).fetchone():
-                self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-                                + invalidation_scope, (m.message_id, m.project_id))
-        if existing is not None and (edited or m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state):
-            initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
-        attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
-        return 0 if existing is not None else 1
+
+    def _append_message_revision_tx(self, previous, now):
+        """Record adopted occurrences only. A legacy body without a hash cannot be attested."""
+        mid = previous["message_id"]
+        current = self.db.execute(
+            "SELECT content_hash,body_state,body_text FROM messages WHERE message_id=?", (mid,)).fetchone()
+        if not valid_hash(current["content_hash"]):
+            return
+
+        def state(row):
+            return row["body_state"] or ("full" if row["body_text"] else "unknown")
+
+        if valid_hash(previous["content_hash"]):
+            self.db.execute(
+                "INSERT OR IGNORE INTO message_revisions "
+                "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,1,?,NULL,?,?)",
+                (mid, previous["content_hash"], state(previous), previous["first_seen"] or now))
+        last = self.db.execute(
+            "SELECT seq,content_hash FROM message_revisions WHERE message_id=? ORDER BY seq DESC LIMIT 1",
+            (mid,)).fetchone()
+        self.db.execute(
+            "INSERT INTO message_revisions "
+            "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,?,?,?,?,?)",
+            (mid, last["seq"] + 1 if last else 1, current["content_hash"],
+             last["content_hash"] if last else None, state(current), now))
+
+    def _invalidate_message_derivatives_tx(self, message_id, project_id):
+        """Retire stale per-message extractions separately from thread projections."""
+        invalidation_scope = (
+            "WHERE message_id=? AND (project_id=? OR project_id IS NULL) AND kind IN "
+            "('extract_v1','extract_llm','extract_llm_chunk','semantic_source_manifest',"
+            "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1',"
+            "'patient_context_scan_rescan_v1','patient_context_scan_rescan_chunk_v1') "
+            "AND CASE WHEN json_valid(meta) THEN json_type(meta)='object' "
+            "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+        # Intake often has only thread projections. Avoid a no-op UPDATE
+        # of the artifact store for every member of those same threads.
+        if self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
+                           (message_id, project_id)).fetchone():
+            self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+                            + invalidation_scope, (message_id, project_id))
 
     def _save_message_metadata(self, m, *, source, now, body_changed=False) -> bool:
         metadata = {k: v for k, v in getattr(m, "metadata", {}).items()
