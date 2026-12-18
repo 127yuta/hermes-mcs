@@ -533,9 +533,13 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .read-page[data-view="mcs"] :is(.page-sub, .patient-context) { max-height: none; overflow: visible; }
   :root:has(> .read-page[data-view="mcs"]) { scroll-padding-block-start: var(--patient-heading); }
   .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
+  /* Touch tablets (boot.js): the navigation and bell stay above the name. */
+  .read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
+  .read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 }
 @media (min-width: 900px) and (min-height: 601px) {
   .read-page[data-view="mcs"] .sidebar { height: max(12rem, 100dvh - var(--site-height, 52px)); position: sticky; top: 0; }
+  .read-page[data-view="mcs"].pin-site .sidebar:not(.fit-viewport) { top: var(--head-top); }
   .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
   }

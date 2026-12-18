@@ -371,6 +371,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 /* ---------- Narrower screens ---------- */
 @media (min-width: 700px) {
   .view-bar { container: record-controls / inline-size; flex-wrap: wrap; }
+  /* Set only while the whole page of a touch tablet scrolls (boot.js). */
+  .view-bar.pinned { position: sticky; top: var(--name-height); z-index: 9; }
 }
 @container record-controls (max-width: 40rem) {
   .view-tabs, .view-picker .icon, .picker-caption { display: none; }
