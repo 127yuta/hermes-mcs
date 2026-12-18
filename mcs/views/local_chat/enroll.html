@@ -119,7 +119,8 @@ function receiveAddress() {
 function loadAddress() {
   const setup = location.hash === "#passkey" && mode === "personal";
   const incoming = linkCode(location);
-  const ended = location.hash === "#expired" || location.hash === "#signed-out";
+  const signedOut = location.hash === "#signed-out";
+  const ended = signedOut || location.hash === "#expired";
   receiveAddress();
   if (token.readOnly || keyBusy || !mode) return;
   if (setup) {
@@ -128,11 +129,39 @@ function loadAddress() {
   } else if (mode === "new") {
     byId("remember-row").hidden = false;
   } else {
-    showLogin(Boolean(incoming || token.getAttribute("aria-invalid")));
+    const withCode = Boolean(incoming || token.getAttribute("aria-invalid"));
+    showLogin(withCode);
     if (ended) notice.textContent = shared
       ? "職員画面をロックしました。別タブで開いたPDFや外部サイトは閉じてください。"
       : "サインアウトしました。";
+    if (mode === "personal" && !withCode && !signedOut) resumeSession();
   }
+}
+// Opening the fixed URL from another app, or reloading such a tab, can omit the SameSite=Strict
+// session cookie although this browser is still signed in. Same-origin requests carry it, so ask
+// the server once and reopen the workspace without a new sign-in. Never on a shared PC or after
+// a sign-out; the workspace request still passes the normal session and device checks.
+const RESUME_KEY = "mcs-login-resume", RESUME_GAP = 60000;
+function resumeAllowed() {
+  try {
+    const last = Number(sessionStorage.getItem(RESUME_KEY)), now = Date.now();
+    // One attempt per tab and minute. A page that comes back again shows the regular login.
+    if (last > 0 && now - last >= 0 && now - last < RESUME_GAP) return false;
+    sessionStorage.setItem(RESUME_KEY, String(now));
+    return true;
+  } catch { return false; }
+}
+async function resumeSession() {
+  const text = intro.textContent;
+  keyBusy = passkey.disabled = alternate.disabled = true;
+  intro.textContent = "ログイン状態を確認しています…";
+  let resumed = false;
+  try {
+    resumed = Boolean(await registeredStaff()) && verifiedSession.device?.mode === "personal" && resumeAllowed();
+  } catch { /* A failed check never ends a session. The regular login stays available. */ }
+  if (resumed) return openWorkspace();
+  keyBusy = passkey.disabled = alternate.disabled = false;
+  intro.textContent = text;
 }
 globalThis.addEventListener?.("hashchange", loadAddress);
 token.oninput = () => {

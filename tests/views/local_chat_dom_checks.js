@@ -6906,7 +6906,7 @@ async function checkPasskeyLogin(source, item) {
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
     const location = {hash: item, search: "", pathname: "/"};
     const history = enrollmentHistory(location, visits);
-    let cancel = true, failure = null, prompts = 0;
+    let cancel = true, failure = null, prompts = 0, signedIn = false;
     const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
       response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
     const navigator = {credentials: {create: async ({publicKey}) => {
@@ -6921,7 +6921,8 @@ async function checkPasskeyLogin(source, item) {
       const body = options.body && JSON.parse(options.body);
       calls.push({path, body, options});
       if (failure && path.endsWith(failure.step)) return {ok: false, json: async () => ({error: failure.error})};
-      if (path === "api/session") return {ok: true, json: async () => ({resident: true, user: {staff_id: 5}})};
+      if (path === "api/session") return {ok: true, json: async () => signedIn
+        ? {resident: true, user: {staff_id: 5}} : {resident: true, authenticated: false}};
       if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
         excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
       return {ok: true, json: async () => body.credential.attestationObject
@@ -6929,7 +6930,12 @@ async function checkPasskeyLogin(source, item) {
     };
     vm.runInNewContext(source, {document, location, history, fetch, navigator, PublicKeyCredential: class {},
       URLSearchParams, atob: value => Buffer.from(value, "base64").toString("binary"),
-      btoa: value => Buffer.from(value, "binary").toString("base64")});
+      btoa: value => Buffer.from(value, "binary").toString("base64"), sessionStorage: memoryStorage()});
+    await new Promise(setImmediate);
+    // Without an active session the personal page only asks the server once and stays on the login.
+    assert.deepEqual(calls.map(req => req.path), shared ? [] : ["api/session"]);
+    calls.length = 0;
+    signedIn = true;
     assert.equal(fields["remember-row"].hidden, shared);
     assert.equal(fields.f.hidden, true);
     assert.equal(fields.passkey.textContent, "パスキーでログイン");
@@ -6974,6 +6980,71 @@ async function checkPasskeyLogin(source, item) {
     assert.deepEqual(visits, shared ? [] : ["/" + item]);
     if (shared) assert.match(fields.m.textContent, /ログイン状態が変わり/);
     else assert.equal(fields.m.textContent, "");
+  }
+}
+
+function memoryStorage(fail = false) {
+  const values = new Map();
+  return {getItem(key) {if (fail) throw Error("blocked"); return values.has(key) ? values.get(key) : null;},
+    setItem(key, value) {if (fail) throw Error("blocked"); values.set(key, String(value));}};
+}
+
+// A link from another app (and its reload) can reach / without the SameSite=Strict cookie.
+// The login page asks the server with a same-origin request and reopens a still valid personal session.
+async function checkLoginResume(source, item) {
+  const load = async ({device = "personal", hash = "", session = {resident: true, user: {staff_id: 5},
+    device: {mode: "personal"}}, storage = memoryStorage(), fail = false, pending = null} = {}) => {
+    const fields = {}, calls = [], visits = [];
+    const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
+    const location = {hash, search: "", pathname: "/"};
+    const history = enrollmentHistory(location, visits);
+    const fetch = async (path, options) => {
+      calls.push([path, options.method, options.mode]);
+      if (pending) await pending;
+      if (fail) throw Error("offline");
+      return {ok: true, json: async () => session};
+    };
+    vm.runInNewContext(source, {document, location, history, fetch, sessionStorage: storage, URLSearchParams,
+      PublicKeyCredential: class {}, navigator: {credentials: {create() {}, get() {}}}});
+    return {fields, calls, visits, settle: () => new Promise(setImmediate)};
+  };
+  {
+    const storage = memoryStorage(), page = await load({hash: item, storage});
+    await page.settle();
+    assert.deepEqual(page.calls, [["api/session", "GET", "same-origin"]]);
+    assert.deepEqual(page.visits, ["/" + item], "a valid personal session reopens the notification target");
+    const again = await load({storage});
+    await again.settle();
+    assert.deepEqual(again.visits, [], "a page that comes back within a minute shows the regular login");
+    assert.equal(again.fields.passkey.disabled, false);
+    assert.equal(again.fields.passkey.hidden, false);
+  }
+  {
+    const page = await load({hash: "#expired"});
+    await page.settle();
+    assert.deepEqual(page.visits, ["/"], "a screen closed while the session stayed valid reopens");
+  }
+  let release;
+  const pending = new Promise(resolve => {release = resolve;});
+  const waiting = await load({pending, session: {resident: true, authenticated: false}});
+  assert.equal(waiting.fields.passkey.disabled, true, "no second sign-in starts while the check is pending");
+  assert.match(waiting.fields.intro.textContent, /ログイン状態を確認しています/);
+  release();
+  await waiting.settle();
+  assert.deepEqual(waiting.visits, []);
+  assert.equal(waiting.fields.passkey.disabled, false);
+  assert.match(waiting.fields.intro.textContent, /顔認証や指紋認証/);
+  for (const [label, options] of [
+    ["signed out", {hash: "#signed-out"}], ["shared PC", {device: "shared"}], ["new device", {device: "new"}],
+    ["registration link", {hash: "#t=fixture"}], ["passkey setup", {hash: "#passkey"}],
+    ["unauthenticated", {session: {resident: true, authenticated: false}}],
+    ["shared session", {session: {resident: true, user: {staff_id: 5}, device: {mode: "shared"}}}],
+    ["offline", {fail: true}], ["no storage", {storage: memoryStorage(true)}]]) {
+    const page = await load(options);
+    await page.settle();
+    assert.deepEqual(page.visits, [], label);
+    const asked = !["signed out", "shared PC", "new device", "registration link"].includes(label);
+    assert.equal(page.calls.length, asked ? 1 : 0, label);
   }
 }
 
@@ -7083,6 +7154,7 @@ async function checkEnrollmentFromNotification() {
   await checkEnrollmentRecovery(source, item);
   await checkEnrollmentSession(source);
   await checkPasskeyLogin(source, item);
+  await checkLoginResume(source, item);
   {
     const fields = {}, listeners = {};
     const document = {getElementById: id => fields[id] ||= new Element("input")};
