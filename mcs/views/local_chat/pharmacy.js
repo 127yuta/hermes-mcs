@@ -27,7 +27,8 @@ const EPISODE_TAB = {
   render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
 };
 hcScreens.register(EPISODE_TAB.key, {
-  label: EPISODE_TAB.label, order: 45, nav: true, available: () => hc.enabled,
+  label: EPISODE_TAB.label, order: 45, nav: true,
+  available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "hc", usesPatientSheet: true,
   show(options) {
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者の指定を読み取れません。一覧から選び直してください。");

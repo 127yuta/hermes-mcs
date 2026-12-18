@@ -124,6 +124,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
 
 
 def _read_stats(db, params, ctx):
+    if ctx.allowed is not None:
+        raise ValueError("project_not_allowed")
     day = params.get("day") or None
     return homecare_stats.overview(db, ctx.registry, today=day)
 
@@ -258,6 +260,8 @@ def _read_professional_candidates(db, params, ctx):
 
 
 def _read_monthly_review(db, params, ctx):
+    if ctx.allowed is not None:
+        raise ValueError("project_not_allowed")
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
