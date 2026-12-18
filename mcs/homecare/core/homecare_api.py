@@ -813,7 +813,13 @@ def _opt_int(params, name):
 def _read_notifications(db, params, ctx):
     actor = _id(params.get("actor"))
     limit = _opt_int(params, "limit") or 50
-    before = _opt_int(params, "before")
+    # The paging cursor is opaque: a legacy numeric id for newest/oldest, a composite
+    # string for severity order. ``listing`` validates its shape per sort mode.
+    before = params.get("before") or None
+    if type(before) is int:
+        before = str(before)
+    if before is not None and (not isinstance(before, str) or len(before) > 40):
+        raise ValueError("bad_request")
     return homecare_notifications.listing(
         db, actor=actor, unread_only=params.get("unread") == "1",
         snoozed_only=params.get("snoozed") == "1", bookmarked_only=params.get("bookmarked") == "1",
