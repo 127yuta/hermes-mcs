@@ -273,7 +273,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
                 provider, purpose)
             if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
         stored = meta.get("pin")
-        purposes = dict(cloud_profile_contract._ROUTE_PURPOSES).get(route, ())
+        purposes = cloud_profile_contract.route_purposes(route)
         if (route == "patient_context" and isinstance(stored, dict) and set(stored) == set(purposes)
                 and all(isinstance(stored[name], dict)
                         and set(stored[name]) == set(cloud_profile_contract.CONTRACT_FIELDS)

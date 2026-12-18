@@ -47,19 +47,15 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     settings, errors = cloud_policy.resolve_settings(cfg, root)
     if errors:
         return None, errors
-    if not ordered:
-        return profile_for_settings(cfg, settings, route=route, purpose=purpose)
     selection, errors = profile_for_settings(cfg, settings, route=route, purpose=purpose)
-    if errors or selection is None or ledger is None:
+    if not ordered or errors or selection is None or ledger is None:
         return selection, errors
     assigned = distributed_provider(cfg, distribution_key)
     if assigned is not None and assigned != settings["provider"]:
-        pin = route_contract(cfg, {"provider": assigned}, route=route, purpose=purpose, root=root)
-        if pin is not None:
-            state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root,
-                                     ledger=ledger, wait=False)
-            if state.state == "usable":
-                return state.selection, []
+        assigned_selection = _usable_selection(cfg, assigned, route=route, purpose=purpose,
+                                                root=root, ledger=ledger)
+        if assigned_selection is not None:
+            return assigned_selection, []
     reason = (cloud_policy.global_block_reason(ledger, model=selection["model"])
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
@@ -106,6 +102,15 @@ def failover_available(cfg, stopped, *, route, purpose, root, ledger) -> bool:
     return _failover_selection(cfg, stopped, route=route, purpose=purpose, root=root, ledger=ledger) is not None
 
 
+def _usable_selection(cfg, provider, *, route, purpose, root, ledger):
+    """Distribution and failover must both pass the provider's own send checks."""
+    pin = route_contract(cfg, {"provider": provider}, route=route, purpose=purpose, root=root)
+    if pin is None:
+        return None
+    state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=False)
+    return state.selection if state.state == "usable" else None
+
+
 def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
     """The first other provider in ``provider_order`` whose contract may send now, or None.
 
@@ -117,22 +122,29 @@ def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
     for name in configured["provider_order"]:
         if name == stopped:
             continue
-        pin = route_contract(cfg, {"provider": name}, route=route, purpose=purpose, root=root)
-        if pin is None:
-            continue
-        state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=False)
-        if state.state == "usable":
-            return state.selection
+        selection = _usable_selection(cfg, name, route=route, purpose=purpose, root=root, ledger=ledger)
+        if selection is not None:
+            return selection
     return None
+
+
+_ROUTE_PURPOSES = (("reextract", ("backlog", "quality_repair")),
+                   ("semantic_backlog", ("backlog", "quality_repair")),
+                   ("patient_context", ("patient_context", "quality_repair")))
+
+
+def route_purposes(route):
+    """The ordered purposes that a route's contract must cover together."""
+    for name, purposes in _ROUTE_PURPOSES:
+        if name == route:
+            return purposes
+    return ()
 
 
 def profile_for_settings(cfg, settings, *, route, purpose, provider=None):
     """Resolve a profile from a provider already selected by the caller."""
-    valid_purposes = {"reextract": {"backlog", "quality_repair"},
-                      "semantic_backlog": {"backlog", "quality_repair"},
-                      "patient_context": {"patient_context", "quality_repair"}}
     if (not isinstance(route, str) or not isinstance(purpose, str)
-            or route not in valid_purposes or purpose not in valid_purposes[route]):
+            or purpose not in route_purposes(route)):
         return None, ["config: cloud_profile_purpose_invalid"]
     provider = provider or settings["provider"]
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
@@ -157,11 +169,6 @@ def profile_for_settings(cfg, settings, *, route, purpose, provider=None):
     return MappingProxyType({"provider": provider, "model": model, "effort": effort,
         "max_tokens": limit, "price_version": _price_definition(model)["price_version"],
         "profile": profile}), []
-
-
-_ROUTE_PURPOSES = (("reextract", ("backlog", "quality_repair")),
-                   ("semantic_backlog", ("backlog", "quality_repair")),
-                   ("patient_context", ("patient_context", "quality_repair")))
 
 
 # A selection's fields that decide what its requests send and to whom; the price
@@ -196,12 +203,12 @@ def _contract_config(cfg, provider, root=None, *, wait=True):
     return mcs_util.load_config_checked(path, provider=provider, wait=wait)
 
 
-def _provider_contract_cfg(cfg, provider, route):
+def _provider_contract_cfg(cfg, provider, route, *, checked=None):
     """Drop a valid default-model preference owned by another provider on patient_context."""
     if (route != "patient_context" or not isinstance(cfg, dict)
             or not isinstance(cfg.get("cloud_llm"), dict) or "model" not in cfg["cloud_llm"]):
         return cfg
-    configured, errors = cloud_policy.cloud_config(cfg)
+    configured, errors = checked if checked is not None else cloud_policy.cloud_config(cfg)
     if errors:
         return cfg
     try:
@@ -219,7 +226,7 @@ def route_contract(cfg, selection, *, route, purpose, root=None):
     that provider's own current profile (:func:`_contract_config`), so the
     unit and its repairs resume sending exactly what their paid answers
     belong to; the caller sends under :func:`resolve_contract`'s selection."""
-    purposes = dict(_ROUTE_PURPOSES).get(route, ())
+    purposes = route_purposes(route)
     provider = selection.get("provider") if isinstance(selection, Mapping) else None
     if purpose not in purposes or not isinstance(provider, str) or provider not in PROVIDERS:
         return None
@@ -287,7 +294,7 @@ def legacy_route_contracts(provider, *, route, purpose, model, effort, profile, 
 
     Callers accept a candidate only when its derived scope reproduces the stored
     ``input_binding`` digest exactly."""
-    purposes = dict(_ROUTE_PURPOSES).get(route, ())
+    purposes = route_purposes(route)
     if purpose not in purposes or not isinstance(provider, str) or provider not in PROVIDERS:
         return []
     recorded = {"provider": provider, "model": model, "effort": effort, "profile": profile,
@@ -317,6 +324,43 @@ class ContractState(NamedTuple):
     key: str | None             # the pinned provider's key
 
 
+def contract_provider(pin, *, route, purpose):
+    """One known provider shared by all the purposes in an exact route pin."""
+    purposes = route_purposes(route)
+    if purpose not in purposes or not isinstance(pin, Mapping) or set(pin) != set(purposes):
+        return None
+    provider = None
+    for name in purposes:
+        contract = pin[name]
+        if not isinstance(contract, Mapping) or set(contract) != set(CONTRACT_FIELDS):
+            return None
+        # Malformed provider values can be lists or objects. Check before lookup.
+        current = contract["provider"]
+        if not isinstance(current, str) or current not in PROVIDERS or provider not in (None, current):
+            return None
+        provider = current
+    return provider
+
+
+def _pinned_selection(cfg, settings, pin, *, route, purpose, provider):
+    """Check every purpose, including repairs, before returning the one in use."""
+    selected = None
+    for name in route_purposes(route):
+        chosen, problems = profile_for_settings(cfg, settings, route=route, purpose=name, provider=provider)
+        if problems or chosen is None:
+            return None
+        if selection_contract(chosen) != dict(pin[name]):
+            # Only patient context may keep a historical, still valid shape.
+            if route != "patient_context":
+                return None
+            chosen = contract_selection(pin[name], provider, name)
+            if chosen is None:
+                return None
+        if name == purpose:
+            selected = chosen
+    return selected
+
+
 def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=True):
     """Whether a pinned contract may send now under ``cfg``, the facility review and the stop state.
 
@@ -340,23 +384,15 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     to another provider or model.
     Without ``wait`` a provider-settings update in progress reads as
     unverified (``waiting``) at once instead of being waited out."""
-    purposes = dict(_ROUTE_PURPOSES).get(route, ())
-    provider = None
-    if (purpose in purposes and isinstance(pin, Mapping) and set(pin) == set(purposes)
-            and all(isinstance(pin[name], Mapping) and set(pin[name]) == set(CONTRACT_FIELDS)
-                    for name in purposes)):
-        named = [pin[name]["provider"] for name in purposes]
-        # A malformed provider value (a list, an object, a number) is an invalid contract, never an error.
-        if all(isinstance(name, str) for name in named) and len(set(named)) == 1:
-            provider = named[0]
-    if provider not in PROVIDERS:
+    provider = contract_provider(pin, route=route, purpose=purpose)
+    if provider is None:
         return ContractState("gone", "contract_invalid", None, None, None)
     view = _contract_config(cfg, provider, root, wait=wait)
     cfg = cfg if view is None else view
     # The configuration's own errors, without choosing an unpinned provider: which
     # provider ``auto`` would prefer now (and whether its model fits) is not this contract's.
-    _general, errors = cloud_policy.cloud_config(cfg)
-    contract_cfg = _provider_contract_cfg(cfg, provider, route)
+    configured, errors = cloud_policy.cloud_config(cfg)
+    contract_cfg = _provider_contract_cfg(cfg, provider, route, checked=(configured, errors))
     settings, pinned_errors, _held = cloud_policy.resolve_selection(contract_cfg, root, pinned=provider)
     key = cloud_policy.provider_key(provider, root)
 
@@ -366,7 +402,6 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
         return judged("waiting", "config_unavailable")
     if errors:
         return judged("waiting", "config_unverified")
-    configured = cloud_policy.cloud_config(cfg)[0]
     if (route != "patient_context"
             and (configured["provider"] not in ("auto", provider)
                  or configured["provider"] == "auto" and provider not in configured["provider_order"])):
@@ -387,21 +422,10 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
         withdrawn = review.get("state") == "acknowledged"
         return judged("gone" if withdrawn else "waiting",
                       "provider_not_approved" if withdrawn else "provider_review_unverified")
-    selection = None
-    for name in purposes:
-        chosen, problems = profile_for_settings(contract_cfg, settings, route=route, purpose=name, provider=provider)
-        if problems or chosen is None:
-            return judged("gone", "contract_changed")
-        if selection_contract(chosen) != dict(pin[name]):
-            continued = (contract_selection(pin[name], provider, name)
-                         if route == "patient_context" and isinstance(pin[name], Mapping) else None)
-            if continued is None:
-                return judged("gone", "contract_changed")
-            if name == purpose:
-                selection = continued
-            continue
-        if name == purpose:
-            selection = chosen
+    selection = _pinned_selection(contract_cfg, settings, pin, route=route,
+                                  purpose=purpose, provider=provider)
+    if selection is None:
+        return judged("gone", "contract_changed")
     if cap_missing:
         return judged("waiting", "cost_limit_required", selection)
     if settings["mode"] != "on":
