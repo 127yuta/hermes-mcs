@@ -555,14 +555,14 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
             if visible:
                 msg_ids = [row["message_id"] for row in visible]
                 marks = ",".join("?" for _ in msg_ids)
-                try:
-                    urgent_ids |= {r[0] for r in view.db.execute(
-                        f"SELECT DISTINCT message_id FROM followup_items "
-                        f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
-                        tuple(msg_ids),
-                    )}
-                except sqlite3.Error:
-                    pass
+                # A failed read must abort the whole sync through the outer handler: falling back to
+                # an empty set would downgrade urgent posts to normal notifications while the cursor
+                # still advances past them.
+                urgent_ids |= {r[0] for r in view.db.execute(
+                    f"SELECT DISTINCT message_id FROM followup_items "
+                    f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
+                    tuple(msg_ids),
+                )}
             # Posts of a room's first import predate this install; they move the cursor but alert nobody.
             history_ids = followup_queue.initial_history_ids(view.db, visible)
             events = []
