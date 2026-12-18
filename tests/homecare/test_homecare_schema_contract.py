@@ -203,6 +203,15 @@ def test_a_reference_spelled_in_a_different_case_is_not_a_violation():
     assert not any("absent" in v for v in violations)
 
 
+def test_a_non_ascii_reference_difference_is_still_a_violation():
+    # SQLite folds identifiers ASCII-only: É and é are distinct objects there, unlike str.lower().
+    db = bare_db()
+    db.execute('CREATE TABLE "É" (id INTEGER PRIMARY KEY)')
+    db.execute('CREATE TABLE rows_ (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES "é"(id))')
+    violations = contract.lint_tables(db, (module_with({"rows_": Table(PROJECTION)}),))
+    assert any("absent" in v for v in violations)
+
+
 def test_a_reference_to_an_absent_table_is_reported():
     db = bare_db()
     db.execute("CREATE TABLE rows_ (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES nonexistent(id))")

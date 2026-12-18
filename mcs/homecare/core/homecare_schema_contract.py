@@ -73,6 +73,12 @@ class Table:
             raise ValueError("a mutable_root must state its audit policy")
 
 
+def _ascii_fold(name: str) -> str:
+    """SQLite compares identifiers ASCII-case-insensitively only: non-ASCII bytes compare exactly,
+    so folding must not touch them (``str.lower`` would fold É onto é, which SQLite treats as distinct)."""
+    return name.encode("utf-8").lower().decode("utf-8")
+
+
 def _columns(db, table):
     return {row["name"]: row for row in db.execute(f"PRAGMA table_info({table})")}
 
@@ -193,10 +199,10 @@ def lint_tables(db, modules) -> list[str]:
                 violations.append(
                     f"{name} (child): references no other table; {_fix('child.foreign_key', name)}")
         if "foreign_key.target" not in allowed:
-            lowered = {table_name.lower() for table_name in present} | {meta.lower() for meta in META_TABLES}
+            lowered = {_ascii_fold(table_name) for table_name in present} | {_ascii_fold(meta) for meta in META_TABLES}
             for reference in foreign_keys:
                 target = reference["table"]
-                if target.lower() not in lowered:
+                if _ascii_fold(target) not in lowered:
                     violations.append(
                         f"{name}: foreign key references {target}, which is absent from the schema; "
                         "fix the reference or create the referenced table first")
