@@ -4590,7 +4590,7 @@ async function checkTodayScreen() {
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
     && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
-  assert.match(content(page), /取得未完了のMCSの部屋 1件[\s\S]*確認項目の集計に含まれていない[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.match(content(page), /MCSの投稿に未取得がある部屋 1件[\s\S]*確認項目の集計に含まれていない[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   assert.equal(page.querySelector(".help-trigger").getAttribute("aria-label"), "MCSの確認項目の説明");
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   const extra = more.onclick();
@@ -4603,7 +4603,7 @@ async function checkTodayScreen() {
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
   assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
-  assert.equal((content(page).match(/取得未完了のMCSの部屋/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  assert.equal((content(page).match(/MCSの投稿に未取得がある部屋/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   reading.value = "urgent";
   reading.onchange();
   await tick();
@@ -4613,7 +4613,7 @@ async function checkTodayScreen() {
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
-  assert.doesNotMatch(content(byId("panel-view")), /取得未完了のMCSの部屋|ありません/);
+  assert.doesNotMatch(content(byId("panel-view")), /MCSの投稿に未取得がある部屋|ありません/);
   const idle = [];
   sandbox.requestIdleCallback = step => idle.push(step);
   try {
@@ -4624,7 +4624,7 @@ async function checkTodayScreen() {
     const old = page.querySelector(".hc-today");
     const started = old.querySelectorAll(".uncounted-patient").length;
     assert.ok(started > 0 && started < sources.length);
-    assert.match(content(old), /取得未完了のMCSの部屋 119件/);
+    assert.match(content(old), /MCSの投稿に未取得がある部屋 119件/);
     old.isConnected = false;
     sandbox.api = async () => ({items: [], not_counted: sources.slice(0, 90)});
     await run("showToday()");
