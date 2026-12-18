@@ -4,10 +4,11 @@
   "summary": "スレッドと分割通知の受領処理を別の更新処理の途中で呼び出しても、先に行った更新が取り消されなくなります。通常の通知の送信条件、再送条件、受領記録の形式は変わりません。",
   "upgrade": "追加操作は不要です。",
   "details": [
-    "通知本体と同じく、受領処理を開始する前に実行中のトランザクションを検出し、呼び出し元にエラーを返します。"
+    "通知本体と同じく、受領処理を開始する前に実行中のトランザクションを検出し、呼び出し元にエラーを返します。",
+    "次の通知の準備に失敗した場合の処理をまとめました。表示内容の生成に失敗した場合は受領記録を残し、保存先の一時的な障害では受領処理全体を再試行できるようにします。"
   ],
   "refs": [
     "mcs/notify/notify_transport.py", "mcs/notify/notify_transport_settle.py",
-    "mcs/notify/notify_part_receipts.py"
+    "mcs/notify/notify_part_receipts.py", "mcs/notify/notify_cmds.py"
   ]
 }

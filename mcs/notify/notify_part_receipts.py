@@ -1,14 +1,13 @@
 """通知パート単位の配送受領を検証し、決着させる。"""
 from __future__ import annotations
 
-import sqlite3
 import time
 import notify_cards as cards
 import notify_parts
 from notify_scope import card_row, render_row
 from notify_transport_settle import (
     _sealed_echo, _settle_discord_group_members, _settle_file_group_members,
-    _settle_group_dependents, files_echo_error, transport_transaction,
+    _settle_group_dependents, files_echo_error, receipt_successor, transport_transaction,
 )
 
 
@@ -88,6 +87,28 @@ def _discord_group_part_error(db, render, part, req) -> str | None:
     return None
 
 
+def _successor_card(db, req, prior_state):
+    """Return a card only on a fresh transition with no held or in-flight parts."""
+    from notify_card_state import _card_parts_in_flight
+
+    row = db.execute(
+        "SELECT p.state, r.card_id FROM notification_render_parts p "
+        "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
+        "WHERE p.delivery_id=? AND p.part_id=?",
+        (req["delivery_id"], req["part_id"])).fetchone()
+    if row is None or row["state"] == prior_state or row["card_id"] is None:
+        return None  # an idempotent replay settles without issuing a new render
+    card_id = row["card_id"]
+    # A held part is outside the in-flight set. Only a sweep may replan it.
+    held = db.execute(
+        "SELECT 1 FROM notification_renders r JOIN notification_render_parts p "
+        "ON p.delivery_id=r.delivery_id WHERE r.card_id=? AND p.state='held' LIMIT 1",
+        (card_id,)).fetchone()
+    if held is not None or _card_parts_in_flight(db, card_id):
+        return None
+    return card_id
+
+
 def apply_part_receipt(ledger, req, cfg, now=None, *, issue_successor=True) -> dict:
     """Settle one sealed part receipt in an owned transaction on the borrowed connection.
 
@@ -100,46 +121,18 @@ def apply_part_receipt(ledger, req, cfg, now=None, *, issue_successor=True) -> d
     now = time.time() if now is None else now
     specs = []
     with transport_transaction(db):
-        before = db.execute(
-            "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-            (req["delivery_id"], req["part_id"])).fetchone()
-        prior_state = before["state"] if before is not None else None
-        receipt = settle_part_receipt(db, req, now)
-        if receipt.get("applied") and issue_successor:
-            after = db.execute(
+        before = None
+        if issue_successor:
+            before = db.execute(
                 "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                 (req["delivery_id"], req["part_id"])).fetchone()
-            render = render_row(db, req["delivery_id"])
-            # only the first state transition renders: an idempotent resend
-            # settles 'applied' without changing anything
-            if (after is not None and after["state"] != prior_state
-                    and render is not None and render["card_id"] is not None):
-                import notify_card_state
-                held = db.execute(
-                    "SELECT 1 FROM notification_renders r JOIN notification_render_parts p "
-                    "ON p.delivery_id=r.delivery_id WHERE r.card_id=? AND p.state='held' LIMIT 1",
-                    (render["card_id"],)).fetchone() is not None
-                # 'held' is not in flight, but an unproven/operator-held part must
-                # never replan from a receipt — the sweep owns that decision
-                if not held and not notify_card_state._card_parts_in_flight(db, render["card_id"]):
-                    import notify_card_renders
-                    kept = len(specs)
-                    db.execute("SAVEPOINT receipt_successor")
-                    try:
-                        notify_card_renders.issue_render(db, render["card_id"], cfg, now, specs)
-                    except sqlite3.Error as exc:
-                        if not isinstance(exc, (sqlite3.IntegrityError, sqlite3.DataError)):
-                            raise  # transient storage failure: retry the whole receipt
-                        failed = exc
-                    except Exception as exc:
-                        failed = exc
-                    else:
-                        failed = None
-                    if failed is not None:
-                        db.execute("ROLLBACK TO receipt_successor")
-                        del specs[kept:]
-                        receipt["successor_error"] = f"crash:{type(failed).__name__}"
-                    db.execute("RELEASE receipt_successor")
+        receipt = settle_part_receipt(db, req, now)
+        if issue_successor and receipt.get("applied"):
+            card_id = _successor_card(db, req, before["state"] if before is not None else None)
+            if card_id is not None:
+                import notify_card_renders
+                with receipt_successor(db, specs, receipt):
+                    notify_card_renders.issue_render(db, card_id, cfg, now, specs)
     if specs:
         import notify_transport
         notify_transport.publish_transport_effects(ledger, specs, [], now)

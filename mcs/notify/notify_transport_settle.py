@@ -16,6 +16,10 @@ MESSAGE_GONE = frozenset(
     {"http_404", "http_410", "unknown_message", "message_deleted",
      "gone"})
 
+# Only these database failures are attributable to a single command.
+# Busy, damaged or misused connections require retrying the whole transaction.
+DETERMINISTIC_DB_ERRORS = (sqlite3.IntegrityError, sqlite3.DataError)
+
 
 @contextmanager
 def transport_transaction(db):
@@ -25,6 +29,26 @@ def transport_transaction(db):
     with db:
         db.execute("BEGIN IMMEDIATE")
         yield
+
+
+@contextmanager
+def receipt_successor(db, specs, receipt):
+    """Preserve the settled fact if planning its successor fails.
+
+    Roll back the new render and discard only its unpublished specs together.
+    Storage failures escape to the transaction owner for a full retry.
+    """
+    kept = len(specs)
+    db.execute("SAVEPOINT receipt_successor")
+    try:
+        yield
+    except Exception as exc:
+        if isinstance(exc, sqlite3.Error) and not isinstance(exc, DETERMINISTIC_DB_ERRORS):
+            raise
+        db.execute("ROLLBACK TO receipt_successor")
+        del specs[kept:]
+        receipt["successor_error"] = f"crash:{type(exc).__name__}"
+    db.execute("RELEASE receipt_successor")
 
 
 def _not_sent_state(db, card, render, error_code):

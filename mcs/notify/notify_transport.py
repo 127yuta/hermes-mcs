@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import time
 from contextlib import suppress
 
@@ -19,7 +18,7 @@ import notify_parts
 from notify_render import presenter, quiet_thread_card, source_fingerprint, thread_notification_rows
 from notify_scope import card_row, render_row, scope_matches, stored_scope
 from notify_transport_settle import (
-    _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error,
+    _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, receipt_successor,
     settle_attempt_tx as settle_attempt_tx, transport_transaction as transport_transaction,
 )
 from notify_part_receipts import _discord_group_part_error as _discord_group_part_error, apply_part_receipt as apply_part_receipt, settle_part_receipt as settle_part_receipt
@@ -408,24 +407,8 @@ def apply_transport_receipt_tx(ledger, req, cfg, now, specs) -> dict:
                        "delivery_id": attempt["delivery_id"],
                        "attempt_state": result}
             if render["card_id"] is not None:
-                # the successor plan must never undo the settled fact
-                kept = len(specs)
-                db.execute("SAVEPOINT receipt_successor")
-                try:
+                with receipt_successor(db, specs, receipt):
                     cards.issue_render(db, render["card_id"], cfg, now, specs)
-                except sqlite3.Error as exc:
-                    if not isinstance(exc, (sqlite3.IntegrityError, sqlite3.DataError)):
-                        raise  # transient storage failure: retry the whole receipt
-                    failed = exc
-                except Exception as exc:
-                    failed = exc
-                else:
-                    failed = None
-                if failed is not None:
-                    db.execute("ROLLBACK TO receipt_successor")
-                    del specs[kept:]
-                    receipt["successor_error"] = f"crash:{type(failed).__name__}"
-                db.execute("RELEASE receipt_successor")
     return receipt
 
 

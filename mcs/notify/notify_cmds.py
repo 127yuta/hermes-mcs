@@ -47,10 +47,7 @@ HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "o
 LOCAL_SCREEN_CMDS = ("ops.mcs_reaction_local", "ops.round_confirmation",
                      "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 _VALID_OPS = frozenset(TRANSPORT_OPS) | frozenset(NOTIFY_OPS)
-# per-command storage failures that repeat on every retry; busy/locked
-# (OperationalError), a damaged file (DatabaseError) and API misuse such as a
-# closed connection (ProgrammingError) are not per-command
-DETERMINISTIC_DB_ERRORS = (sqlite3.IntegrityError, sqlite3.DataError)
+DETERMINISTIC_DB_ERRORS = notify_transport_settle.DETERMINISTIC_DB_ERRORS
 
 _TOKEN_COMMAND_ID = re.compile(r"^[0-9a-f]{32}:[0-9a-f]{16}$")
 _ATTEMPT_ID = re.compile(r"^[0-9a-f]{16}$")
