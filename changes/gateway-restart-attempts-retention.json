@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "gatewayの再起動試行記録を30日で整理する",
+  "summary": "data/gateway_restart_attempts/ に再起動のたびに増え続けていた試行記録を、次の再起動の試行時に、30日より古いものから削除します。",
+  "upgrade": "追加操作は不要です。更新後に最初の再起動の試行が起きたとき、30日より古い試行記録（ファイル名が32桁の16進数.json のもの）が削除されます。現在の再起動の受付記録（gateway_restart.json）と実行中の記録（gateway_restart_intent.json）が指す試行記録、今回の試行記録は日数にかかわらず残します。受付記録か実行中の記録を読めないときは何も削除しません。",
+  "details": [
+    "削除は再起動の補助処理が排他ロックを持っている間だけ行い、シンボリックリンクや他の名前のファイルは対象にしません。"
+  ],
+  "refs": ["deployment/recovery/mcs_recovery_gateway.py"]
+}

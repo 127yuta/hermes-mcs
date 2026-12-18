@@ -131,7 +131,7 @@ def test_skip_row_names_its_request_so_a_carry_stops_at_it(tmp_path):
         answered = next(r for r in rows() if json.loads(r["meta"])["technical_status"] == "complete")
         meta = {**json.loads(answered["meta"]), "fingerprint": "synthetic-older", "jev_input": jev_input}
         db.artifact_add(semantic_drain.KIND_ASSESS, answered["content"], project_id=1, message_id=1,
-                        model=jev.JEV_MODEL, meta=meta)
+                        model=jev.default_model(), meta=meta)
         skip_id, older_id = (r[0] for r in db.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=1 "
             "ORDER BY artifact_id DESC LIMIT 2", (semantic_drain.KIND_ASSESS,)).fetchall()[::-1])
@@ -172,7 +172,7 @@ def test_carry_never_bypasses_the_newest_row_of_the_input(tmp_path, damage):
         else:
             content = "synthetic-not-json" if damage == "malformed" else json.dumps(row["content"])
             db.artifact_add(semantic_drain.KIND_ASSESS, content, project_id=1,
-                            message_id=1, model=jev.JEV_MODEL, meta=meta)
+                            message_id=1, model=jev.default_model(), meta=meta)
         assert carried() is None
     finally:
         db.close()

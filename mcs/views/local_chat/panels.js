@@ -216,14 +216,14 @@ function openPostButton(message, hit = null) {
 const sideViews = [["signals", "未解消のシグナル"], ["replies", "連絡・返答の確認"]], sideLimit = 5;
 const wideRail = globalThis.matchMedia?.("(min-width: 1200px)");
 function loadSideStatus(previews = null) {
-  const request = ++state.sideRequest, project = state.project, rail = $("side-status");
+  const request = ++state.sideRequest, project = state.project, rail = $("side-status"), signal = replaceRead("side");
   if (!project || (wideRail && !wideRail.matches)) {state.sideProject = null; rail.replaceChildren(); return Promise.resolve();}
   state.sideProject = project;
-  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, previews));
+  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, previews, signal));
   rail.replaceChildren(el("h2", "いまの状況"), ...cards.map(([box]) => box));
   return Promise.all(cards.map(([, loaded]) => loaded));
 }
-function sideCard(key, title, request, project, previews) {
+function sideCard(key, title, request, project, previews = null, signal = null) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
   all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
@@ -236,7 +236,7 @@ function sideCard(key, title, request, project, previews) {
       if (cards !== undefined) return cards?.[key];
     }
     // A rail opened after a resize, or without a usable context, still has its own reader.
-    const data = await patientApi("panel", {project, section: key});
+    const data = await patientApi("panel", {project, section: key}, signal);
     if (!current()) return;
     checkPatientRead(project, data);
     return data.panel;
@@ -285,14 +285,14 @@ function startRecordPage(target, label, follow) {
 }
 async function loadPanel(follow = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, section = state.panel;
+  const request = ++state.mainRequest, project = state.project, section = state.panel, signal = replaceRead("main");
   const registered = section === "registered";
   const current = () => request === state.mainRequest && project === state.project;
   $("error").hidden = true;
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = registered ? await patientApi("registered", {project})
-      : await patientApi("panel", {project, section, page: state.panelPage || null});
+    const data = registered ? await patientApi("registered", {project}, signal)
+      : await patientApi("panel", {project, section, page: state.panelPage || null}, signal);
     if (!current()) return;
     if (!registered) checkPatientRead(project, data);
     // What a partial count in the heading covers, for readers who cannot hover over the chip.
@@ -372,18 +372,19 @@ function addSourceResults(search, data) {
 }
 async function loadSearch(live = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, query = state.query;
+  const request = ++state.mainRequest, project = state.project, query = state.query, signal = replaceRead("main");
   $("error").hidden = true;
   clearSearchError();
   const search = state.search = searchResults(query);
   search.namesPending = true;
   search.live = live;
   if (globalThis.AbortController) search.controller = new AbortController();
+  const readSignal = combineSignals(signal, search.controller?.signal);
   const current = () => request === state.mainRequest && project === state.project &&
     state.search === search && search.box.isConnected && !closingSession;
   showPanelStart();
   async function read(kind, cursor) {
-    const page = await patientApi(kind, {project, q: query, cursor}, search.controller?.signal);
+    const page = await patientApi(kind, {project, q: query, cursor}, readSignal);
     checkPatientRead(project, page);
     if (page.items.some(row => row.project_id != null && !inCurrentChannel(row.project_id))) {
       throw new Error("選んだ患者の投稿を照合できませんでした。");

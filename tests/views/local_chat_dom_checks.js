@@ -2636,6 +2636,7 @@ async function checkRouteStaffRace() {
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
   const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = form.querySelector("select"), result = route.card.querySelector(".route-result");
   assert.ok(form && select && result);
+  assert.match(content(form), /施設の住所が未登録の場合は、複数の入居者の住所を送ることがあります/);
   let answer1, answer2;
   sandbox.fetch = (_url, options) => {
     const body = JSON.parse(options.body);
@@ -2652,9 +2653,16 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
   const second = form.onsubmit({preventDefault() {}});
   for (let i = 0; i < 20 && !answer2; i++) await Promise.resolve();
-  answer2({stops: [{patient_name: "合成二の患者", patient_id: 12, start_time: "11:00", arrival: "10:50"}], unscheduled: [], unlocated: []});
+  answer2({stops: [
+    {patient_name: "合成二の患者", patient_id: 12, visits: 1, start_time: "11:00", arrival: "10:50"},
+    {patient_name: "合成二の患者", patient_id: 13, facility_id: 5, round_id: null, visits: 2, arrival: "11:30"},
+    {patient_name: "合成施設", patient_id: null, facility_id: 5, round_id: null, visits: 3, arrival: "12:30"},
+    {patient_name: "合成巡回先", patient_id: null, facility_id: 6, round_id: 4, visits: 2, arrival: "14:00"}
+  ], unscheduled: [], unlocated: []});
   await second;
-  assert.match(content(result), /合成二の患者（患者ID 12）/);
+  assert.deepEqual(result.querySelectorAll(".route-stop").map(stop => stop.querySelector("b").textContent),
+    ["合成二の患者（患者ID 12）", "合成二の患者（患者ID 13）（2件）", "合成施設（3件）", "合成巡回先（2件）"]);
+  assert.match(content(result), /予定 11:00/);
   assert.doesNotMatch(content(result), /合成一の患者/);
   route.pick("none");
   assert.equal(form.querySelector("button").disabled, true);
@@ -2664,9 +2672,11 @@ async function checkRouteStaffRace() {
   let sent;
   sandbox.fetch = async (url, options) => {
     sent = JSON.parse(options.body);
-    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: []})};
+    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: [31, 32]})};
   };
   await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
+  assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
   run('hc.scope = "all"');
 }
@@ -3409,6 +3419,63 @@ async function checkWriteDestinations() {
   }
 }
 
+// The first publish reaches the screen however it is seen first, and a failed probe is retried.
+async function checkFirstSnapshotProbe() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const {fetch, pollNotifications} = sandbox;
+  residentSession();
+  const member = run("hc"), before = {...member}, saved = {...run("state")};
+  const profile = {resident: true, login: "staff@example.invalid", user: member.user, read_only: false,
+    personal_viewer: false, staff_admin: false, homecare: true, csrf: "synthetic"};
+  const answer = payload => ({status: 200, ok: true, headers: {get: () => null}, json: async () => payload});
+  const probes = [];
+  let ready = false, probe = "fail";
+  try {
+    Object.assign(member, {login: profile.login, readOnly: false, personalViewer: false, staffAdmin: false,
+      enabled: true, device: undefined, mode: "patients", patientView: "unified", snapshotReady: null});
+    sandbox.pollNotifications = () => {};
+    run("state.generation = null; state.snapshotReady = null; state.awaitingFirstSnapshot = false; pendingSnapshot(null)");
+    sandbox.fetch = async path => {
+      if (path.startsWith("api/session?")) return answer({...profile, snapshot_ready: ready});
+      assert.equal(path, "api/generation");
+      probes.push(probe);
+      if (probe === "fail") throw new TypeError("Failed to fetch");
+      return answer({generation_id: "first", generated_at: 1797000000});
+    };
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, [], "no probe before the first publish");
+    assert.equal(run("state.awaitingFirstSnapshot"), true);
+    // Another check (a tab switch, another tab, a renewal) sees the publish before the timer.
+    ready = true;
+    await run('api("session")');
+    assert.equal(run("initialSnapshotPending()"), false);
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, ["fail"], "the timer still probes after another check saw the publish");
+    assert.equal(byId("snapshot-update").hidden, true);
+    probe = "ok";
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, ["fail", "ok"], "a failed probe is retried on the next tick");
+    assert.equal(byId("snapshot-update").hidden, false);
+    assert.equal(run("state.awaitingFirstSnapshot"), false);
+    await run("checkSnapshotGeneration()");
+    assert.equal(probes.length, 2, "a seen first publish stops the extra probes");
+    // A ledger fault is never worded as the first-day wait; the server's first-day code is.
+    run("state.snapshotReady = false; hc.snapshotReady = false");
+    sandbox.fetch = async () => ({status: 503, ok: false, headers: {get: () => null}, json: async () => ({error: "closing_unavailable"})});
+    const fault = await run('api("ops/closing.history")').catch(error => error);
+    assert.equal(fault.initialSnapshotPending, false);
+    assert.equal(fault.code, "closing_unavailable");
+    sandbox.fetch = async () => ({status: 503, ok: false, headers: {get: () => null}, json: async () => ({error: "closing_not_ready"})});
+    const firstDay = await run('api("ops/closing.history")').catch(error => error);
+    assert.equal(firstDay.initialSnapshotPending, true);
+    assert.equal(firstDay.message, run("INITIAL_SNAPSHOT_NOTE"));
+  } finally {
+    Object.assign(sandbox, {fetch, pollNotifications});
+    Object.assign(member, before);
+    Object.assign(run("state"), saved);
+    run("pendingSnapshot(null)");
+  }
+}
 async function checkResidentRenewal() {
   const run = code => vm.runInContext(code, sandbox);
   const {fetch, history, location, window, BroadcastChannel} = sandbox, {title, documentElement} = document;
@@ -4891,6 +4958,66 @@ async function checkPatientScope() {
   assert.doesNotMatch(content(notices), /確認済みのお知らせ|合成患者2/);
   await run('applyScope("all")');
   run('hc.actor = null; hc.enabled = false');
+}
+
+// A newer list, background or timeline read aborts the one it replaces, and the aborted read never shows as an error.
+async function checkSupersededReadsAbort() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api;
+  const reads = [], of = kind => reads.filter(read => read.kind === kind);
+  const previous = run("JSON.stringify({project: state.project, patients: state.patients, enabled: hc.enabled, scope: hc.scope})");
+  sandbox.AbortController = AbortController;
+  sandbox.api = (kind, params, {signal = null} = {}) => new Promise((resolve, reject) => {
+    reads.push({kind, signal, resolve});
+    signal?.addEventListener("abort", () => reject(Object.assign(new Error("合成の中断"), {name: "AbortError"})));
+  });
+  try {
+    run('hc.enabled = false; hc.scope = "all"; state.project = 101; state.patients = []; state.patientListError = null');
+    const lists = [run("loadPatients()"), run("loadPatients()")];
+    assert.equal(of("patients")[0].signal?.aborted, true, "a newer list read aborts the one in flight");
+    assert.equal(of("patients")[1].signal?.aborted, false);
+    of("patients")[1].resolve({items: [{project_id: 101, heading: "合成 百一", message_count: 1}], next_cursor: null});
+    await Promise.all(lists); await tick();
+    assert.equal(run("state.patientListError"), null, "an aborted read is not an error");
+    assert.match(content(byId("patients")), /合成 百一/);
+    const contexts = [run("loadPatientContext(101)"), run("loadPatientContext(101)")];
+    assert.equal(of("context")[0].signal?.aborted, true, "a newer patient context read aborts the one in flight");
+    of("context")[1].resolve({sections: []});
+    await Promise.all(contexts); await tick();
+    assert.doesNotMatch(content(byId("patient-context")), /背景情報を取得できませんでした/);
+    const timeline = run("loadTimeline()");
+    run("clearTimeline()");
+    assert.equal(of("timeline")[0].signal?.aborted, true, "leaving the timeline aborts its read");
+    await timeline; await tick();
+    assert.doesNotMatch(content(byId("timeline-status")), /取得できませんでした/);
+  } finally {
+    sandbox.api = previousApi;
+    delete sandbox.AbortController;
+    byId("patients").replaceChildren();
+    run(`({project: state.project, patients: state.patients, enabled: hc.enabled, scope: hc.scope} = ${previous})`);
+  }
+}
+
+// The 今日 screen and the nav bar share one follow-ups read: the bar's count comes from the list's counts.
+async function checkTodayCountFromList() {
+  const run = code => vm.runInContext(code, sandbox), previousApi = sandbox.api, asked = [];
+  const previous = run("JSON.stringify({mode: hc.mode, navLoaded: hc.navLoaded, navCounts: hc.navCounts})");
+  run('hc.enabled = false; hc.todayKind = "task"; hc.mode = "today"; hc.navLoaded = false; hc.navCounts = {today: null, visits: null}');
+  sandbox.api = async kind => {
+    asked.push(kind);
+    if (kind === "followups") return {items: [], next_cursor: null, not_counted: [], counts: {signal: 2, task: 1}};
+    return {items: []};
+  };
+  try {
+    run("renderScreenNav()");
+    await run("showToday()");
+    await tick();
+    assert.deepEqual(asked.filter(kind => kind === "followups"), ["followups"], "the bar does not read the follow-ups a second time");
+    const today = document.getElementById("hc-modes").children.find(node => node.screenKey === "today");
+    assert.match(content(today), /確認項目 3件/, "the count is the scope's total, whatever the list's kind filter");
+  } finally {
+    sandbox.api = previousApi;
+    run(`hc.todayKind = ""; ({mode: hc.mode, navLoaded: hc.navLoaded, navCounts: hc.navCounts} = ${previous})`);
+  }
 }
 
 async function checkTodayScreen() {
@@ -8743,10 +8870,10 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();

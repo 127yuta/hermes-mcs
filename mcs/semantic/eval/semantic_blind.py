@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 import _mcs_path  # noqa: F401
+import artifact_content
 import semantic_store
 
 from semantic_evaluation import load_jsonl
@@ -236,6 +237,7 @@ def snapshot_records(path: str, selections: list[dict], baseline_fn) -> list[dic
                 if row is None:
                     raise EvaluationError("artifact_missing")
                 artifact = dict(row)
+                artifact["content"] = artifact_content.json_text(artifact["content"])
                 for key in ("content", "meta"):
                     artifact[key] = evaluation_object(json.loads(artifact[key]), "artifact_" + key)
                 artifacts.append(artifact)

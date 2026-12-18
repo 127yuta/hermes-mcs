@@ -452,3 +452,76 @@ def test_malformed_file_hashes_are_never_used_as_paths(world, monkeypatch, tmp_p
     out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
     assert out["files_restored"] == 0 and out["files_missing"] == 1
     assert not (parent / "escaped").exists() and not (parent / "restored" / "homecare_files").exists()
+
+
+def test_same_day_replacement_rebuilds_file_list(world, monkeypatch):
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    _records(homecare, "合成").close()
+    _stamp(monkeypatch, "20261101")
+    assert local_backup.daily_homecare_backup() is None
+    today = backups / "homecare-20261101.db"
+    assert local_backup._referenced_file_hashes(today) == {}
+    sha, size = _content(live, "x")
+    _file_row(homecare, sha, size)
+    today.unlink()  # a replacement with the same name must not inherit the empty manifest
+    assert local_backup.daily_homecare_backup() is None
+    assert local_backup._referenced_file_hashes(today) == {sha: size}
+    assert (store / sha).read_bytes() == (live / sha).read_bytes()
+
+
+def test_truncated_compressed_copy_blocks_file_pruning(world, monkeypatch):
+    import lzma
+
+    _, backups, _ = world
+    store = backups / "homecare_files"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    sha, _ = _content(store, "x")
+    (backups / "homecare-20261101.db.xz").write_bytes(lzma.compress(b"synthetic")[:-5])
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["unreadable_copies"] == counts["prune_skipped"] == 1
+    assert (store / sha).exists() and not list(backups.glob("probe-*"))
+
+
+def test_restore_rejects_same_size_damage_and_link(world, monkeypatch):
+    homecare, backups, parent = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    _records(homecare, "合成").close()
+    entries = [_content(live, "x", body) for body in (b"one", b"two", b"three")]
+    for sha, size in entries:
+        _file_row(homecare, sha, size)
+    _stamp(monkeypatch, "20261101")
+    assert local_backup.daily_homecare_backup() is None
+    damaged, linked, good = [sha for sha, _ in entries]
+    (store / damaged).write_bytes(b"bad")
+    (store / linked).unlink()
+    (store / linked).symlink_to(live / linked)
+    target = parent / "restored"
+    result = mcs_local_backup.restore("homecare-20261101.db", destination=str(target))
+    assert result["files_restored"] == 1 and result["files_missing"] == 2
+    assert list((target / "homecare_files").iterdir()) == [target / "homecare_files" / good]
+
+
+def test_damaged_source_is_reported_and_retried(world, monkeypatch):
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    _records(homecare, "合成").close()
+    sha, size = _content(live, "x", b"one")
+    _file_row(homecare, sha, size)
+    (live / sha).write_bytes(b"bad")
+    _stamp(monkeypatch, "20261101")
+    assert local_backup.daily_homecare_backup() == "skipped_files_failed"
+    assert not (store / sha).exists()
+    (live / sha).write_bytes(b"one")
+    assert local_backup.daily_homecare_backup() is None
+    assert (store / sha).read_bytes() == b"one"

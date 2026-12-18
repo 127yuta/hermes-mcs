@@ -720,6 +720,22 @@ def test_morning_snapshot_visits_respect_scope_and_archive(led, monkeypatch):
     assert [row["project_id"] for row in snap["today_visits"]["items"]] == [1]
 
 
+def test_morning_snapshot_uses_the_digest_age_floor(led):
+    """notify_max_age_h leaves a history-aged post out of the digest body, so the
+    morning snapshot (clinical counts, visit flags) does not count it either."""
+    import notify_morning_brief
+    _patient(led, 1)
+    _seen(led, 100, T - 60)
+    _seen(led, 104, T - 60, posted=T - 30 * 86400)   # fetched now, posted long ago
+    assert notify_morning_brief.snapshot(led.db, {}, T - 100, T)["new_posts_24h"] == 2
+    cfg = {**ON, "notify_max_age_h": 48}
+    scope_state = {}
+    notify_digest.build(led.db, cfg, T - 100, T, notify_digest.parse_scope(""),
+                        scope_state=scope_state)
+    assert scope_state["morning_snapshot"]["new_posts_24h"] == 1
+    assert notify_morning_brief.snapshot(led.db, cfg, T - 100, T)["new_posts_24h"] == 1
+
+
 def test_visit_rows_include_facility_rounds_once(monkeypatch):
     import homecare_links
     import homecare_rounds

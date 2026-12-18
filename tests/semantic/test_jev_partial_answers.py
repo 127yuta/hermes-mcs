@@ -20,7 +20,7 @@ BAD = {"type": "noul", "noul": 1.5}                       # {qid}:noul_invalid
 
 
 def _raw(answers):
-    return {"model": jev.JEV_MODEL, "answers": answers,
+    return {"model": jev.default_model(), "answers": answers,
             "usage": {"input_tokens": 1, "output_tokens": 1}}
 
 
@@ -30,7 +30,7 @@ def test_the_first_defect_is_raised_with_the_valid_answers_beside_it():
                 "q3": {"type": "choice", "choice": "z", "confidence": 0.9,
                        "probabilities": {"a": 0.5, "b": 0.5}}})
     with pytest.raises(jev.JevError) as error:
-        jev.validate_answers(raw, questions, jev.JEV_MODEL)
+        jev.validate_answers(raw, questions, jev.default_model())
     assert error.value.detail == "q2:noul_invalid"         # unchanged report
     assert error.value.answers == {"q1": {"type": "noul", "noul": 0.5}}
     assert error.value.failed == ["q2", "q3"]
@@ -38,9 +38,9 @@ def test_the_first_defect_is_raised_with_the_valid_answers_beside_it():
 
 def test_an_envelope_defect_carries_no_partial_answers():
     with pytest.raises(jev.JevError) as error:
-        jev.validate_answers({"model": jev.JEV_MODEL, "answers": {},
+        jev.validate_answers({"model": jev.default_model(), "answers": {},
                               "usage": {"input_tokens": 1, "output_tokens": 1}},
-                             {"q1": NOUL}, jev.JEV_MODEL)
+                             {"q1": NOUL}, jev.default_model())
     assert error.value.detail == "answers_missing"
     assert getattr(error.value, "answers", None) is None
 

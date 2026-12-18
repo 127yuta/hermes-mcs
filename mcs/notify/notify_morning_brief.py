@@ -171,19 +171,22 @@ def visible_visits(rows, ok):
             yield _visit_item(row, selected)
 
 
-def _clinical_counts(db, cfg, since, until, ok):
-    rows = db.execute(
-        """SELECT m.message_id,m.project_id,m.organization,m.posted_at_ts,m.first_seen,m.body_text
-           FROM messages m JOIN patients p ON p.project_id=m.project_id
-           WHERE m.first_seen>=? AND m.first_seen<? AND COALESCE(p.is_archived,0)=0
-             AND COALESCE(m.body_state,'')!='deleted'""", (since, until))
+def _clinical_counts(db, cfg, new_rows):
+    """Clinical sections of ``new_rows`` (followup_queue.new_message_rows: scoped, initial-import history excluded)."""
+    ids = [r["message_id"] for r in new_rows]
+    rows = []
+    for offset in range(0, len(ids), 900):
+        group = ids[offset:offset + 900]
+        rows += db.execute(
+            "SELECT m.message_id,m.project_id,m.organization,m.posted_at_ts,m.first_seen,m.body_text"
+            " FROM messages m JOIN patients p ON p.project_id=m.project_id"
+            " WHERE COALESCE(p.is_archived,0)=0 AND m.message_id IN ("
+            + ",".join("?" * len(group)) + ")", group).fetchall()
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
     counts, projects = {}, set()
     for row in rows:
-        if not ok(row["project_id"]):
-            continue
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not isinstance(facts, dict):
             continue
@@ -199,7 +202,9 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
              previous_metrics=None) -> dict:
     """The numeric morning snapshot. It stores ids and counts only, never names or bodies."""
     ok = (lambda _pid: True) if ok is None else ok
-    rows = followup_queue.new_message_rows(db, since, until, ok)
+    # The same rows as the digest body: notify_max_age_h leaves older posts out of both.
+    rows = followup_queue.new_message_rows(
+        db, since, until, ok, followup_queue.age_floor(cfg, since, until))
     urgent = followup_queue.urgent_rows(db, since, until, ok, rows=rows)
     today = datetime.fromtimestamp(until, mcs_queries.JST).date().isoformat()
     tasks = followup_queue.task_due_rows(db, today, ok)
@@ -232,7 +237,7 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
         delta = {key: metrics[key] - previous_metrics[key]
                  for key in metrics if type(previous_metrics.get(key)) is int
                  and metrics[key] != previous_metrics[key]}
-    clinical, clinical_pids = _clinical_counts(db, cfg, since, until, ok)
+    clinical, clinical_pids = _clinical_counts(db, cfg, rows)
     archived = {row[0] for row in db.execute("SELECT project_id FROM patients WHERE is_archived=1")}
     activity = {"late": Counter(late), "due": Counter(due), "urgent": Counter(p for p, _, _ in urgent),
                 "recent": Counter(r["project_id"] for r in rows)}

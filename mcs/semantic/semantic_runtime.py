@@ -176,7 +176,9 @@ def execution_generation(scfg: dict, *, local_model: str | None = None) -> str:
 
     It names the configured local model and the proposition registry, so a
     model change or a registry bump re-queues every completed job whose
-    results it outdates and those results are redone (re-queue identity)."""
+    results it outdates and those results are redone (re-queue identity).
+    A summary meaning generation from 2 on is named the same way; generation
+    1 adds nothing, so every recorded identity stays byte-identical."""
     from inference_version import CURRENT_VERSION, VERSION_KEY
     from semantic_policy import policy_fingerprint, SCHEMA_VERSION
     from semantic_extraction import v2_generation
@@ -188,6 +190,10 @@ def execution_generation(scfg: dict, *, local_model: str | None = None) -> str:
                 'policy': policy_fingerprint(policy), 'extraction': v2_generation(local_model)}
     if semantic_jev.REGISTRY_VERSION != semantic_jev.UNRECORDED_REGISTRY_VERSION:
         identity['registry'] = semantic_jev.REGISTRY_VERSION
+    from semantic_summary_chunks import summary_meaning_generation
+    summary_generation = summary_meaning_generation()
+    if summary_generation != 1:
+        identity['summary_meaning'] = summary_generation
     return payload_hash(identity)
 
 

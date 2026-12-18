@@ -1,0 +1,34 @@
+{
+  "category": "fixed",
+  "title": "事実の多い投稿の要約が出力上限で切れて空になる問題を直す",
+  "summary": "事実候補が多い投稿の要約を、候補を回に分けて依頼しプログラムで結合する方式に変えました（要約の意味世代2）。出力上限で切れた回は半分に分けて頼み直し、候補1件でも収まらないときだけ従来の空の要約になります。作り直しが終わるまでは、これまでの要約をそのまま表示・利用します。",
+  "upgrade": "追加操作は不要です。既存の要約はすべて世代1として扱われ、既存の再処理の上限（1日・1患者あたりの件数）の範囲で、空の要約の投稿、稼働中の患者、残りの順に作り直します。作り直しにはローカルLLMの時間を使います。入力の指紋は変わらず、事実・評価は作り直しません。候補指紋の対象に要約の分割モジュールを加え、定数の一覧も変わるため、候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの候補が現行として再利用されなくなります。fact_source=legacy の環境（既定）には影響しません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "入力の指紋（bundle_fingerprint）には世代1の要約の依頼文をそのまま残し、世代は指紋に入れません。事実候補の意味は変えておらず、要約の意味の変化は要約の意味世代（summary_meaning_generation）で表します。",
+    "世代2の要約は、固定の指示を system として先頭に送り、回ごとに対象の事実候補の番号だけを許す出力形式（json_schema の enum・件数と文字数の上限）で依頼します。上限ちょうどに届いた答えは打ち切りとみなし、回を分けて頼み直します。",
+    "ローカルLLMでは1回あたり14件、クラウドでは選んだモデルの出力上限から決まる件数を目安に回を分け、同じ薬剤の候補は同じ回にまとめます。答えた回は保存し、期限で止まっても次の処理で続きから再開します。",
+    "クラウドで品質確認後に要約を修復するときは、最初の送信前に修復用モデルの出力上限を確認し、不要な分割と同じ原文の再送を減らします。予算や送信条件は変わりません。",
+    "引用に数量がある候補には、その数量表記を依頼文に添え、その候補だけを参照する文に原文の表記のまま書くよう求めます（数量の照合で要確認になる原因を減らすため）。",
+    "世代2以降では、実行の識別子（execution_generation）に世代を加え、再処理の対象にします。旧世代の要約は、新しい要約と監査が書かれるまで表示・利用を続けます。",
+    "出力が上限で切れた要求の記録（semantic_long_output.json）は、世代2以降の要約では世代・出力上限・出力形式ごとに分けて覚えます。旧世代の記録は新しい要約の送信を止めません。事実抽出の記録の鍵は変わりません。",
+    "長い出力の再試行と要約の出力上限に使う出力の余地は、ローカルLLMの共通の計算（local_llm.output_room）を使います。",
+    "候補指紋の対象モジュール（semantic_candidate._MODULES）に semantic_summary_chunks を加えました。世代番号と世代2の指示文が指紋の定数に入ります。",
+    "要約の回の保存行（semantic_summary_chunk）は、同じ投稿にその世代以上の要約が書かれ、30日を過ぎたものを日次の保守で削除します。要約がまだ書かれていない行は、再開に使うため期間を過ぎても残します。",
+    "旧世代の結果（legacy_passed・legacy_skipped）は、旧レジストリの残件数で再処理待ち（runnable）として数えます。これまではこの状態で集計が例外になっていました。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_summary_chunks.py",
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/semantic/semantic_job_summary.py",
+    "mcs/semantic/semantic_summary_stages.py",
+    "mcs/semantic/semantic_store.py",
+    "mcs/semantic/semantic_reprocess.py",
+    "mcs/semantic/semantic_runtime.py",
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_candidate.py",
+    "mcs/core/history_retention.py",
+    "mcs/semantic/semantic_prior_registry.py"
+  ]
+}

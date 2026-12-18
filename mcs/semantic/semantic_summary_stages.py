@@ -1,9 +1,11 @@
 """Verify summaries and repair evidence before guarded stage persistence."""
 from __future__ import annotations
+import artifact_content
 import mcs_util
 import semantic_audit
 import semantic_render
 import semantic_store
+import semantic_summary_chunks
 import semantic_transport
 import provider_registry
 import itertools
@@ -186,14 +188,15 @@ def _summary_producer(artifact, fp, policy, revision, *, db=None, bundle=None,
                     phase = 'pending'
                 else:
                     phase = 'rendered'
-            if (not isinstance(evidence, dict) or not isinstance(evidence.get('answer'), dict)
-                    or not isinstance(evidence['answer'].get('contract'), dict)
+            answers = _repair_evidence_answers(evidence)
+            if (answers is None
+                    or any(not isinstance(ans.get('contract'), dict) for ans in answers)
                     or row['project_id'] != evidence.get('project_id') or row['message_id'] != evidence.get('message_id')
                     or not isinstance(meta, dict) or not is_current(meta) or meta.get('invalidated')
                     or meta.get('fingerprint') != fp or meta.get('policy_fingerprint') != policy
                     or mcs_util.payload_hash(evidence) != reference['hash']
                     or proof['complete'] is not True
-                    or proof['providers'] != [evidence['answer']['contract'].get('backend')]
+                    or proof['providers'] != list(dict.fromkeys(ans['contract'].get('backend') for ans in answers))
                     or not _summary_repair_evidence(db, bundle, artifact['content'], evidence, fp, policy, revision,
                                                     completed_id=reference['artifact_id'], render_phase=phase)):
                 return unknown
@@ -213,18 +216,31 @@ def _summary_row_receipt(producer):
 
 
 def _summarize_observed(*args, **kwargs):
-    with semantic_transport.trace_inference() as observed:
+    with semantic_transport.trace_inference() as observed, \
+            semantic_transport.trace_inference_requests() as restored:
         value = summarize(*args, **kwargs)
     result = value[0] if isinstance(value, tuple) else value
-    producer = {"providers": [observed[-1]] if observed and isinstance(result, dict)
-                and not result.get("_input_oversize") and not result.get("_output_overlong") else [],
-                "complete": bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
-                                 and not result.get("_output_overlong"))}
-    if producer["complete"] and producer["providers"][0] in provider_registry.CLOUD_PROVIDERS:
-        receipt = semantic_transport.inference_receipt()
-        if receipt is not None:
-            producer["source_receipt"] = {"model": semantic_transport.llm_model(),
-                                          "requests": [receipt["reservation_id"]]}
+    # A summary written in parts names every producer of its parts (stored
+    # parts included); a single receipt is kept only for a one-call answer,
+    # and restored part receipts preserve paid reservations across passes.
+    produced = bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
+                    and not result.get("_output_overlong"))
+    producer = {"providers": list(dict.fromkeys(observed)) if produced else [],
+                "complete": produced}
+    if (producer["complete"]
+            and any(p in provider_registry.CLOUD_PROVIDERS for p in producer["providers"])):
+        if len(observed) == 1 and not restored["requests"]:
+            receipt = semantic_transport.inference_receipt()
+            if receipt is not None:
+                producer["source_receipt"] = {"model": semantic_transport.llm_model(),
+                                              "requests": [receipt["reservation_id"]]}
+        elif restored["requests"]:
+            current_requests = semantic_transport.inference_requests()
+            merged_requests = list(dict.fromkeys([*restored["requests"], *current_requests]))
+            row_model = (restored["models"][0]
+                         if not current_requests and len(restored["models"]) == 1
+                         else semantic_transport.llm_model())
+            producer["source_receipt"] = {"model": row_model, "requests": merged_requests}
     return value, producer
 
 
@@ -247,7 +263,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
                            'AND message_id=? ORDER BY artifact_id DESC LIMIT 1', (KIND_AUDIT, pid, mid)).fetchone()
         if prior is None or audit is None:
             return False
-        stored, smeta = strict_json(prior['content']), strict_json(prior['meta'])
+        stored, smeta = strict_json(artifact_content.json_text(prior['content'])), strict_json(prior['meta'])
         result, ameta = strict_json(audit['content']), strict_json(audit['meta'])
         fact_kind = evidence.get('fact_kind')
         if fact_kind not in (KIND_FACTS, KIND_FACTS_V2):
@@ -257,7 +273,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
                               (evidence.get('facts_id'), fact_kind, pid, mid)).fetchone()
         if fact_row is None:
             return False
-        fact_doc, fact_meta = strict_json(fact_row['content']), strict_json(fact_row['meta'])
+        fact_doc, fact_meta = strict_json(artifact_content.json_text(fact_row['content'])), strict_json(fact_row['meta'])
         if (not isinstance(fact_doc, dict) or not isinstance(fact_meta, dict) or not is_current(fact_meta)
                 or fact_meta.get('invalidated') or fact_meta.get('stale')
                 or fact_meta.get('fingerprint') != fp or fact_meta.get('policy_fingerprint') != policy):
@@ -297,6 +313,38 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
         return False
 
 
+def _repair_evidence_answers(evidence):
+    """Extract the non-empty answer list from single-part or multipart summary repair evidence."""
+    if not isinstance(evidence, dict):
+        return None
+    if 'answer' in evidence and 'answers' not in evidence and 'parts' not in evidence:
+        ans = evidence['answer']
+        return [ans] if isinstance(ans, dict) else None
+    if 'answers' in evidence and 'parts' in evidence and 'answer' not in evidence:
+        answers = evidence['answers']
+        if isinstance(answers, list) and answers and all(isinstance(a, dict) for a in answers):
+            return answers
+    return None
+
+
+def _valid_repair_parts(parts, fact_count):
+    """Verify that multipart repair parts form an exact partition of ``range(fact_count)``."""
+    if not isinstance(parts, list) or not parts:
+        return False
+    if fact_count == 0:
+        return parts == [[]]
+    # Drug grouping can put nonadjacent facts together. Replay must keep the prompt order.
+    seen = set()
+    for part in parts:
+        if not isinstance(part, list) or not part:
+            return False
+        for index in part:
+            if type(index) is not int or not 0 <= index < fact_count or index in seen:
+                return False
+            seen.add(index)
+    return len(seen) == fact_count
+
+
 def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision, *,
                              completed_id=None, render_phase=None):
     """Replay a QC summary repair against its retained inputs and settled answer."""
@@ -326,7 +374,7 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
                                 'AND project_id=? AND message_id=?', (artifact_id, kind, pid, mid)).fetchone()
             if result is None:
                 raise ValueError('summary_repair_reference_missing')
-            content, meta = strict_json(result['content']), strict_json(result['meta'])
+            content, meta = strict_json(artifact_content.json_text(result['content'])), strict_json(result['meta'])
             if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
                     or meta.get('invalidated') or meta.get('stale') or meta.get('fingerprint') != fp
                     or meta.get('policy_fingerprint') != policy):
@@ -375,22 +423,14 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
         if not verified_finding:
             return False
         feedback = [f.get('code', '') + ' ' + f.get('statement', f.get('claim', '')) for f in findings]
-        answer = evidence['answer']
-        # The absolute read ceiling here; verify_cloud_repair_evidence in
-        # reply() checks the exact bound of the answer's own reservation.
-        if (not isinstance(answer, dict) or set(answer) != {'text', 'prompt_sha256', 'reservation_id', 'contract', 'unit_key', 'owner'}
-                or not isinstance(answer['text'], str) or len(answer['text'].encode('utf-8')) > bounded_http.MAX_RESPONSE_BYTES_CEILING
-                or not isinstance(answer['reservation_id'], str) or not isinstance(answer['owner'], dict)):
+        answers = _repair_evidence_answers(evidence)
+        if answers is None:
             return False
-        reservations = db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
-            "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
-            "THEN json_extract(meta,'$.reservation_id')=? ELSE 0 END LIMIT 2", (pid, mid, answer['reservation_id'])).fetchall()
-        if len(reservations) != 1 or reservations[0]['artifact_id'] <= evidence['repair_id']:
+        multipart = 'answers' in evidence
+        parts = evidence.get('parts') if multipart else None
+        if multipart and (not isinstance(parts, list) or len(parts) != len(answers)
+                          or not _valid_repair_parts(parts, len(facts))):
             return False
-        if completed_id is not None and (type(completed_id) is not int
-                                         or reservations[0]['artifact_id'] >= completed_id):
-            return False
-        owner = answer['owner']
         root = db.execute('SELECT COALESCE(parent_id,message_id) FROM messages WHERE project_id=? '
                           'AND message_id=?', (pid, mid)).fetchone()
         if root is None:
@@ -398,30 +438,58 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
         members = db.execute('SELECT message_id FROM messages WHERE project_id=? AND (message_id=? OR parent_id=?) '
                              'ORDER BY message_id', (pid, root[0], root[0])).fetchall()
         occurrences = [(r[0], source_binding(db, pid, r[0])) for r in members]
-        if (not occurrences or any(binding is None for _, binding in occurrences)
-                or owner.get('semantic_target_id') != mid or owner.get('semantic_thread_root') != root[0]
-                or owner.get('semantic_phase') != 'summary'
-                or owner.get('semantic_source') != mcs_util.payload_hash(occurrences)
-                or not isinstance(owner.get('semantic_generation'), str) or not owner['semantic_generation']
-                or not isinstance(answer['unit_key'], str) or not answer['unit_key'].startswith('semantic:')):
+        if not occurrences or any(binding is None for _, binding in occurrences):
             return False
+        expected_source = mcs_util.payload_hash(occurrences)
+        reservation_ids = []
+        # The absolute read ceiling here; verify_cloud_repair_evidence in
+        # reply() checks the exact bound of each answer's own reservation.
+        for answer in answers:
+            if (set(answer) != {'text', 'prompt_sha256', 'reservation_id', 'contract', 'unit_key', 'owner'}
+                    or not isinstance(answer['text'], str)
+                    or len(answer['text'].encode('utf-8')) > bounded_http.MAX_RESPONSE_BYTES_CEILING
+                    or not isinstance(answer['reservation_id'], str) or not isinstance(answer['owner'], dict)):
+                return False
+            reservations = db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
+                "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
+                "THEN json_extract(meta,'$.reservation_id')=? ELSE 0 END LIMIT 2",
+                (pid, mid, answer['reservation_id'])).fetchall()
+            if len(reservations) != 1 or reservations[0]['artifact_id'] <= evidence['repair_id']:
+                return False
+            if completed_id is not None and (type(completed_id) is not int
+                                             or reservations[0]['artifact_id'] >= completed_id):
+                return False
+            owner = answer['owner']
+            if (owner.get('semantic_target_id') != mid or owner.get('semantic_thread_root') != root[0]
+                    or owner.get('semantic_phase') != 'summary'
+                    or owner.get('semantic_source') != expected_source
+                    or not isinstance(owner.get('semantic_generation'), str) or not owner['semantic_generation']
+                    or not isinstance(answer['unit_key'], str) or not answer['unit_key'].startswith('semantic:')):
+                return False
+            reservation_ids.append(reservations[0]['artifact_id'])
         called = []
 
         def reply(prompt):
-            if called or answer['prompt_sha256'] != hashlib.sha256(prompt.encode('utf-8')).hexdigest():
+            idx = len(called)
+            if idx >= len(answers):
+                raise runtime.RuntimeStale('summary_repair_prompt_invalid')
+            answer = answers[idx]
+            if answer['prompt_sha256'] != hashlib.sha256(prompt.encode('utf-8')).hexdigest():
                 raise runtime.RuntimeStale('summary_repair_prompt_invalid')
             called.append(True)
             try:
                 cloud_inference.verify_cloud_repair_evidence(
-                    db, reservation_artifact_id=reservations[0]['artifact_id'], reservation_id=answer['reservation_id'],
+                    db, reservation_artifact_id=reservation_ids[idx], reservation_id=answer['reservation_id'],
                     route='semantic_backlog', project_id=pid, message_id=mid, unit_key=answer['unit_key'],
-                    owner=owner, prompt=prompt, answer_text=answer['text'], contract=answer['contract'])
+                    owner=answer['owner'], prompt=prompt, answer_text=answer['text'], contract=answer['contract'])
             except ValueError:
                 raise runtime.RuntimeStale('summary_repair_receipt_invalid') from None
             return answer['text']
 
-        replay = semantic_llm.summarize(reply, bundle, mid, facts, assessment['verdicts'], feedback=feedback)
-        if not called or not isinstance(replay, dict):
+        replay_kwargs = {'parts': parts} if multipart else {'single_part': True}
+        replay = semantic_llm.summarize(reply, bundle, mid, facts, assessment['verdicts'],
+                                        feedback=feedback, **replay_kwargs)
+        if len(called) != len(answers) or not isinstance(replay, dict):
             return False
         if kind == KIND_FACTS_V2:
             if render_phase == 'pending':
@@ -453,7 +521,7 @@ def _empty_repair_prior(db, pid, mid):
         if row is None:
             refs.append(None)
             continue
-        content, meta = strict_json(row['content']), strict_json(row['meta'])
+        content, meta = strict_json(artifact_content.json_text(row['content'])), strict_json(row['meta'])
         if not isinstance(content, dict) or not isinstance(meta, dict):
             raise ValueError('empty_repair_prior_invalid')
         refs.append({'id': row['artifact_id'], 'hash': mcs_util.payload_hash([content, meta])})
@@ -505,7 +573,7 @@ def _empty_repair_consumed(db, pid, mid, fp, policy, candidate_id, content) -> b
             continue
         summary = db.execute('SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=? '
                              'AND message_id=?', (meta['summary_artifact_id'], KIND_SUMMARY, pid, mid)).fetchone()
-        summary = strict_json(summary['content']) if summary is not None else None
+        summary = strict_json(artifact_content.json_text(summary['content'])) if summary is not None else None
         if (isinstance(summary, dict) and meta.get('summary_hash') == mcs_util.payload_hash(summary)
                 and summary.get('claims') == content.get('claims')):
             return True
@@ -551,7 +619,7 @@ def _empty_repair_policy_changed(meta, policy, mode):
 
 
 def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, reason_out=None,
-                            fact_kind=None, bundle=None, generation=None):
+                            fact_kind=None, bundle=None, generation=None, min_repair_id=None):
     """Recover only the latest source-bound, reserved empty repair candidate.
 
     A reservation reserves nothing once its result was committed (the
@@ -574,7 +642,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
         rows = db.execute('SELECT * FROM artifacts WHERE kind=? AND project_id=? '
                           'AND message_id=? ORDER BY artifact_id DESC', (KIND_CANDIDATE, pid, mid))
         row = next(rows, None)
-        content, meta = (strict_json(row['content']), strict_json(row['meta'])) if row else (None, None)
+        content, meta = (strict_json(artifact_content.json_text(row['content'])), strict_json(row['meta'])) if row else (None, None)
         candidate_bound = (isinstance(meta, dict) and meta.get('stage') == 'empty_repair'
                            and meta.get('fingerprint') == fp)
         marker = db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? '
@@ -582,6 +650,8 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                             (KIND_REPAIR, pid, mid)).fetchone()
         if marker is None:
             return held('empty_repair_marker_missing', candidate_bound)
+        if min_repair_id is not None and marker['artifact_id'] <= min_repair_id:
+            return None, False
         marker_content, marker_meta = strict_json(marker['content']), strict_json(marker['meta'])
         if not isinstance(marker_content, dict) or not isinstance(marker_meta, dict):
             return held('empty_repair_marker_invalid')
@@ -654,7 +724,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
         bound = unreadable = None
         repair_checked = None
         for repair_row in itertools.chain([row] if row is not None else [], rows):
-            repair_content, repair_meta = strict_json(repair_row['content']), strict_json(repair_row['meta'])
+            repair_content, repair_meta = strict_json(artifact_content.json_text(repair_row['content'])), strict_json(repair_row['meta'])
             if not isinstance(repair_meta, dict):
                 if unreadable is None and repair_row['artifact_id'] > marker['artifact_id']:
                     unreadable = (repair_content, repair_meta, repair_row)
@@ -745,7 +815,8 @@ def _store_empty_repair(ledger, pid, mid, fp, policy, revision, mode, facts,
                   'target_revision': revision, 'repair_artifact_id': repair_id, 'prior': prior,
                   'claim_input_binding': _claim_input_binding(pid, mid, fp, policy, revision, content, facts),
                   'provider_provenance': _summary_provenance(producer, fp, policy, revision, content),
-                  'partial_answers': partial_answers or {}, 'audit_state': audit_state})
+                  'partial_answers': partial_answers or {}, 'audit_state': audit_state,
+                  **semantic_summary_chunks.generation_meta()})
 
 
 def _reused_pass_current(db, pid, mid, fp, policy, revision, mode, result, facts):
@@ -757,7 +828,7 @@ def _reused_pass_current(db, pid, mid, fp, policy, revision, mode, result, facts
         if row is None:
             return False
         try:
-            content, meta = mcs_util.strict_json(row["content"]), mcs_util.strict_json(row["meta"])
+            content, meta = mcs_util.strict_json(artifact_content.json_text(row["content"])), mcs_util.strict_json(row["meta"])
             if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
                     or meta.get("invalidated") or meta.get("stale") or meta.get("audit_status") != "PASS"
                     or meta.get("fingerprint") != fp or meta.get("policy_fingerprint") != policy
@@ -810,7 +881,7 @@ def _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired, 
         ameta = mcs_util.strict_json(audit["meta"])
         content = mcs_util.strict_json(audit["content"])
         smeta = mcs_util.strict_json(prior_sum["meta"])
-        stored = mcs_util.strict_json(prior_sum["content"])
+        stored = mcs_util.strict_json(artifact_content.json_text(prior_sum["content"]))
         bound = (is_current(ameta) and is_current(smeta)
                  and ameta == previous["meta"] and content == previous["content"]
                  and ameta.get("audit_content_hash") == mcs_util.payload_hash(content)
@@ -881,7 +952,10 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                     # must survive storage so a later re-audit of the stub
                     # keeps its blocking finding
                     "input_oversize": bool(r["summary"].get("_input_oversize")),
-                    "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta}
+                    "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta,
+                    # every summary written now is of this generation: older
+                    # ones are regenerated, never re-audited or reused
+                    **semantic_summary_chunks.generation_meta()}
     audit_content = {"status": final_status, "findings": r["findings"], "target_message_id": mid}
     audit_meta = {VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
                   "registry": jev.REGISTRY_VERSION,
@@ -906,6 +980,14 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     # cannot verify is written again, never kept as a duplicate.
     prev_sum = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy, include_model=True)
     prev_aud = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    if (final_status == "PENDING" and not r["repaired"] and prev_sum is not None
+            and not semantic_summary_chunks.row_current(prev_sum["meta"]) and prev_aud is not None
+            and prev_aud["content"].get("status") in ("PASS", "NEEDS_REVIEW", "SKIPPED")):
+        # A summary of an earlier meaning generation with a finished audit
+        # stays the shown result until its replacement finishes too: an
+        # unfinished one is not recorded over it (its parts are stored, so
+        # the next pass rebuilds it without another model call).
+        return
     if (prev_sum is not None and prev_sum["content"] == summary
             and isinstance(provenance, dict) and not provenance.get("providers")):
         stored_proof = prev_sum["meta"].get("provider_provenance")
@@ -933,7 +1015,7 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     ledger.artifact_add_tx(
         KIND_AUDIT,
         json.dumps(audit_content, ensure_ascii=False),
-        project_id=pid, message_id=mid, model=model or jev.JEV_MODEL,
+        project_id=pid, message_id=mid, model=model or jev.default_model(),
         meta={**audit_meta, "summary_artifact_id": summary_id})
 
 

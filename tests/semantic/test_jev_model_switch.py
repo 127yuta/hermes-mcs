@@ -14,7 +14,7 @@ import semantic_bench
 import semantic_jev as jev
 from semantic_policy import policy_fingerprint, semantic_config
 
-NEXT = "jev-1.15.0"
+NEXT = "jev-1.16.0"  # selectable, never the default (semantic_jev.default_model)
 
 
 def test_fixed_version_is_the_effective_model_everywhere():
@@ -23,17 +23,17 @@ def test_fixed_version_is_the_effective_model_everywhere():
     assert policy_fingerprint(scfg) != policy_fingerprint(semantic_config({})[0])
     assert jev.JevClient(api_key="synthetic", model=NEXT).model == NEXT
     for retired in provider_settings.JEV_RETIRED_PINS:
-        assert jev.resolve_model(retired) == jev.JEV_MODEL
+        assert jev.resolve_model(retired) == jev.default_model()
         with pytest.raises(ValueError, match="model_not_allowed"):
             jev.JevClient(api_key="synthetic", model=retired)
-    for alias in ("jev-latest", "jev-1.15", "jev-1.15.0-beta"):
+    for alias in ("jev-latest", "jev-1.16", "jev-1.16.0-beta"):
         assert jev.resolve_model(alias) is None
         assert "config: semantic_model_invalid" in semantic_config({"semantic": {"model": alias}})[1]
 
 
 def test_newer_models_are_fixed_versions_above_the_one_in_use():
-    listed = ["jev-latest", "jev-1.13.0", jev.JEV_MODEL, NEXT, "jev-2.0.0"]
-    assert jev_model_updates.newer_models(listed, jev.JEV_MODEL) == ["jev-2.0.0", NEXT]
+    listed = ["jev-latest", "jev-1.13.0", jev.default_model(), NEXT, "jev-2.0.0"]
+    assert jev_model_updates.newer_models(listed, jev.default_model()) == ["jev-2.0.0", NEXT]
     assert jev_model_updates.newer_models(listed, "jev-2.0.0") == []
 
 
@@ -66,13 +66,13 @@ def _lister(calls, listed=None, error=None):
 
 def test_model_list_is_asked_at_most_once_a_day_and_named_offline(home):
     calls = []
-    factory = _lister(calls, ["jev-latest", NEXT, jev.JEV_MODEL])
+    factory = _lister(calls, ["jev-latest", NEXT, jev.default_model()])
     cfg = json.loads((home / "config.json").read_text())
     notice = jev_model_updates.check(cfg, str(home), now=1000.0, client_factory=factory)
     assert NEXT in notice and "--to " + NEXT in notice and "自動では切り替えません" in notice
     assert jev_model_updates.check(cfg, str(home), now=1000.0 + 3600, client_factory=factory) == notice
     assert calls == ["jev_model_check"]
-    assert jev_model_updates.read_state(str(home))["models"] == [NEXT, jev.JEV_MODEL]
+    assert jev_model_updates.read_state(str(home))["models"] == [NEXT, jev.default_model()]
     jev_model_updates.check(cfg, str(home), now=1000.0 + 86400, client_factory=factory)
     assert calls == ["jev_model_check"] * 2
     # once in use, the same listing names nothing
@@ -121,7 +121,7 @@ def test_availability_is_checked_again_right_before_the_list_request(home):
 def test_an_alias_only_empty_or_failed_listing_is_never_reported_as_up_to_date(home, listed, error):
     cfg = json.loads((home / "config.json").read_text())
     notice = jev_model_updates.check(cfg, str(home), now=1.0, client_factory=_lister([], listed, error))
-    assert "確認できませんでした" in notice and jev.JEV_MODEL in notice
+    assert "確認できませんでした" in notice and jev.default_model() in notice
 
 
 def test_live_tools_use_the_model_in_use(home):
@@ -130,15 +130,15 @@ def test_live_tools_use_the_model_in_use(home):
     (home / "config.json").write_text(json.dumps(config))
     with jev.live_client("synthetic", operation="wire_smoke", root=str(home), post_fn=lambda *a: None) as client:
         assert client.model == NEXT
-    with jev.live_client("synthetic", operation="jev_model_probe", root=str(home), model=jev.JEV_MODEL,
+    with jev.live_client("synthetic", operation="jev_model_probe", root=str(home), model=jev.default_model(),
                          post_fn=lambda *a: None) as client:
-        assert client.model == jev.JEV_MODEL
+        assert client.model == jev.default_model()
 
 
 def test_candidate_fingerprint_names_the_resolved_model():
     import semantic_candidate
     base = semantic_candidate.candidate_fingerprint({})
-    for same in [jev.JEV_MODEL, *provider_settings.JEV_RETIRED_PINS]:
+    for same in [jev.default_model(), *provider_settings.JEV_RETIRED_PINS]:
         assert semantic_candidate.candidate_fingerprint({"semantic": {"model": same}}) == base
     assert semantic_candidate.candidate_fingerprint({"semantic": {"model": NEXT}}) != base
 
@@ -173,14 +173,14 @@ def test_switch_runs_the_probe_saves_through_config_and_records_a_receipt(home, 
     assert seen == [("jev_model_probe", NEXT)]
     assert json.loads((home / "config.json").read_text())["semantic"]["model"] == NEXT
     receipt = _receipts(home)[-1]
-    assert receipt["outcome"] == "applied" and receipt["jev_model"]["before"] == jev.JEV_MODEL
+    assert receipt["outcome"] == "applied" and receipt["jev_model"]["before"] == jev.default_model()
     assert receipt["jev_model"]["after"] == NEXT and receipt["jev_model"]["probe"]["fn"] == 0
     assert "やり直されます" in capsys.readouterr().out
     # back to the code default: no probe, the key is removed
     seen.clear()
     assert jev_model_setup.command(_args(to="default")) == 0
     assert seen == [] and "model" not in json.loads((home / "config.json").read_text())["semantic"]
-    assert _receipts(home)[-1]["jev_model"] == {"before": NEXT, "after": jev.JEV_MODEL, "probe": None}
+    assert _receipts(home)[-1]["jev_model"] == {"before": NEXT, "after": jev.default_model(), "probe": None}
 
 
 @pytest.mark.parametrize("verdict, code", [("fail", 1), ("unevaluated", 2)])
@@ -205,23 +205,23 @@ def test_operation_requires_a_passing_probe_for_a_non_default_model():
     import mcs_requests
     req = {"version": 1, "cmd": "ops.jev_model_set", "command_id": "00000000-0000-4000-8000-000000000001",
            "actor": "synthetic-human", "human_confirmed": True, "project_id": None,
-           "reason": "synthetic", "model": NEXT, "expected_model": jev.JEV_MODEL, "probe": None}
+           "reason": "synthetic", "model": NEXT, "expected_model": jev.default_model(), "probe": None}
     assert mcs_requests.validate(req) == "jev_model_probe_required"
     probe = {"tp": 1, "fp": 0, "fn": 0, "tn": 1, "unevaluated": 1, "requests": 2}
     assert mcs_requests.validate({**req, "probe": probe}) == "jev_model_probe_required"
     assert mcs_requests.validate({**req, "probe": {**probe, "unevaluated": 0}}) is None
-    assert mcs_requests.validate({**req, "model": jev.JEV_MODEL}) == "jev_model_unchanged"
+    assert mcs_requests.validate({**req, "model": jev.default_model()}) == "jev_model_unchanged"
 
 
 def test_status_shows_the_model_in_use_and_newer_listed_models(home, capsys):
     jev_model_updates._write_state(str(home), {"version": 1, "checked_at": 1.0, "models": [NEXT], "error": None})
     assert jev_model_setup.command(_args()) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert shown["model"] == jev.JEV_MODEL and shown["newer"] == [NEXT]
+    assert shown["model"] == jev.default_model() and shown["newer"] == [NEXT]
 
 
 def test_canonical_fact_source_refuses_before_any_probe(home, monkeypatch, capsys):
-    monkeypatch.setattr(jev_model_setup, "_scfg", lambda cfg: {"model": jev.JEV_MODEL, "fact_source": "canonical"})
+    monkeypatch.setattr(jev_model_setup, "_scfg", lambda cfg: {"model": jev.default_model(), "fact_source": "canonical"})
     monkeypatch.setattr(jev, "live_client", lambda *a, **k: pytest.fail("probe sent"))
     before = (home / "config.json").read_bytes()
     assert jev_model_setup.command(_args(to=NEXT)) == 1

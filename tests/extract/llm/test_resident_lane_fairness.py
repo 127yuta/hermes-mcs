@@ -663,3 +663,114 @@ def test_a_failing_probe_keeps_the_lane_order_without_it(tmp_path, monkeypatch, 
     assert module._context_priority_pending(db) is False
     records = [line for line in capsys.readouterr().err.splitlines() if "context_probe_error" in line]
     assert len(records) == 1
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_semantic_pass_yields_notification_free_work_only_while_extraction_waits(
+        monkeypatch, tmp_path, pending):
+    """C-8 option A: each semantic pass after an extraction turn asks the drain to leave
+    notification-free jobs exactly while this lane's extraction could still select work."""
+    seen = []
+
+    def prepare(module):
+        monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+        monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+        # Only the full (not recent-only) selection waits, so context scans are not held back.
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: pending and not recent_only)
+        monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
+            kw.get("yield_to_extraction", False)) or {"errors": [], "job_metrics": []})
+
+    _run_context_lane(monkeypatch, tmp_path, "1", BUSY, prepare=prepare)
+    assert seen and set(seen) == {pending}
+
+
+def test_a_long_extraction_backlog_still_lets_notification_free_semantic_work_run(
+        monkeypatch, tmp_path):
+    """The C-8 hold is bounded: while extraction keeps committing with more left, a pass
+    still drains in the normal order once per hold limit, so semantic jobs keep finishing
+    and semantic_backlog_stalled does not read the intended wait as a stall."""
+    seen = []
+
+    def prepare(module):
+        monkeypatch.setattr(module, "_quiet_semantic_hold_max_s", 10.0)
+        monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+        monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: not recent_only)
+        # A released pass runs one held semantic job (it ends 'retry' to open no semantic-first window).
+        monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
+            (module.time.monotonic(), kw.get("yield_to_extraction", False)))
+            or {"errors": [], "job_metrics": [] if kw.get("yield_to_extraction") else [
+                {"kind": "semantic", "status": "retry"}]})
+
+    _run_context_lane(monkeypatch, tmp_path, "1", BUSY, prepare=prepare, scan_s=3.0)
+    held = [held for _, held in seen]
+    assert True in held and False in held
+    released = [at for at, held in seen if not held]
+    assert all(b - a >= 10.0 for a, b in zip(released, released[1:]))
+    assert held[0] is True   # the hold starts with the process, not released at once
+
+
+def test_a_released_pass_that_ran_only_quality_checks_keeps_the_hold_released(
+        monkeypatch, tmp_path):
+    """Extraction keeps queueing QC jobs, so a released pass may serve only those. It ran no
+    held semantic job, so the next pass stays released instead of holding history another
+    full limit."""
+    seen = []
+
+    def prepare(module):
+        monkeypatch.setattr(module, "_quiet_semantic_hold_max_s", 10.0)
+        monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+        monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: not recent_only)
+        monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
+            (module.time.monotonic(), kw.get("yield_to_extraction", False)))
+            or {"errors": [], "job_metrics": [{"kind": "extract_qc", "status": "done"}]})
+
+    _run_context_lane(monkeypatch, tmp_path, "1", BUSY, prepare=prepare, scan_s=3.0)
+    released = [at for at, held in seen if not held]
+    assert len(released) >= 2
+    assert any(b - a < 10.0 for a, b in zip(released, released[1:]))
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_background_semantic_hands_the_extraction_wait_to_the_drain(monkeypatch, tmp_path, waiting):
+    import os
+    import semantic_drain
+    seen = []
+    fd = os.open(tmp_path / "lock", os.O_CREAT | os.O_RDWR, 0o600)
+    monkeypatch.setattr(extract_llm_resident, "acquire_run_lock", lambda: fd)
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: {})
+    monkeypatch.setattr(semantic_drain, "run_due",
+                        lambda *a, **kw: seen.append(kw["yield_to_extraction"]) or {"errors": []})
+    extract_llm_resident._background_semantic(object(), wait_s=0, yield_to_extraction=waiting)
+    assert seen == [waiting]
+
+
+@pytest.mark.parametrize("lane", ["1", "3"])
+def test_an_extraction_turn_that_commits_nothing_does_not_hold_notification_free_work(
+        monkeypatch, tmp_path, lane):
+    """A row selected every pass but never bound (prepare_source_unbindable writes no claim)
+    keeps the full selection non-empty forever. Only a turn that committed rows with more left
+    may hold notification-free semantic jobs, and the full-selection probe is not spent on a
+    turn that made no progress."""
+    seen, probes = [], []
+    stuck = {"done": 0, "failed": 0, "left": 1, "selected": 1, "deferred": 1}
+
+    def prepare(module):
+        monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+        monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+
+        def pending(led, *, recent_only, **kw):
+            if not recent_only:
+                probes.append(kw)
+            return not recent_only
+        monkeypatch.setattr(module, "_extraction_pending", pending)
+        monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
+            kw.get("yield_to_extraction", False)) or {"errors": [], "job_metrics": []})
+
+    _run_context_lane(monkeypatch, tmp_path, lane, stuck, prepare=prepare)
+    assert seen and set(seen) == {False}
+    assert probes == []

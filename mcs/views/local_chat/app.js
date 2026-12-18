@@ -1,6 +1,11 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
+function initialSnapshotPending() {
+  const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
+  return ready === false && !state.generation;
+}
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "本人か家族か未判定"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -151,6 +156,19 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
+// A newer read of the same kind supersedes the one in flight. Abort it, so the server is not left building an answer
+// the page will drop. Abort only together with the request counter that already drops the answer, so an aborted read
+// is always a stale one and never shown as an error.
+const pendingReads = {};
+function abortRead(kind) {
+  try {pendingReads[kind]?.abort();} catch {}
+  pendingReads[kind] = null;
+}
+function replaceRead(kind) {
+  abortRead(kind);
+  pendingReads[kind] = globalThis.AbortController ? new AbortController() : null;
+  return pendingReads[kind]?.signal || null;
+}
 async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
@@ -182,10 +200,23 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   }
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (kind === "session" && reply.ok) noteServerBuild(data?.build);
-  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error, status: reply.status});
+  if (!reply.ok) {
+    // Only the server's first-day answers mean "wait for the first collection"; closing_unavailable is a ledger fault.
+    const pending = data.error === "closing_not_ready" || (initialSnapshotPending() && data.error === "snapshot_unavailable");
+    const message = pending ? INITIAL_SNAPSHOT_NOTE : (errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。");
+    throw Object.assign(new Error(message), {code: data.error, status: reply.status, initialSnapshotPending: pending});
+  }
+  if (kind === "session" && typeof data.snapshot_ready === "boolean") {
+    state.snapshotReady = data.snapshot_ready;
+    // Remembered until a generation is seen, so whichever check sees the first publish, the probe still runs.
+    if (data.snapshot_ready === false && !state.generation) state.awaitingFirstSnapshot = true;
+    if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
+  }
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
+  state.snapshotReady = true; state.awaitingFirstSnapshot = false;
+  if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   snapshotNote();
   return data;
@@ -199,6 +230,7 @@ const errorTexts = {
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
   config_unreadable: "設定を読み取れないため表示できません。",
+  read_timeout: "読み込みに時間がかかっています。少し待ってから「更新」を押してください。",
 };
 const warningLabels = {
   history_completeness_unverified: "MCS の履歴をすべて取得できたかは確認できていません。",
@@ -227,8 +259,10 @@ function snapshotNote() {
   if (note.textContent !== text) note.textContent = text;
 }
 globalThis.setInterval?.(snapshotNote, 60000);
-// The generation probe is the only periodic read: it carries no patient data and, when the generation is unchanged,
+// The generation probe is the only periodic snapshot read: it carries no patient data and, when the generation is unchanged,
 // the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
+// The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
+// are on: every 15 s while the reader is active, less often when idle or in the background.
 let pendingSnapshotGeneration = null, generationCheckBusy = false;
 async function generationProbe() {
   const headers = {};
@@ -297,10 +331,14 @@ async function checkSnapshotGeneration() {
   const initial = state.generation, screen = hc.view;
   try {
     // A staff member can be working only in the ledger, with no snapshot open yet.
-    if (!initial) {await checkResidentSession(); return;}
+    if (!initial) {
+      if (!await checkResidentSession() || !state.awaitingFirstSnapshot || state.snapshotReady !== true) return;
+    }
     const latest = await generationProbe();
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
+    // A failed or empty probe keeps waiting, so the next tick tries again.
+    if (!initial) state.awaitingFirstSnapshot = false;
     pendingSnapshot(latest);
     if (typeof pollNotifications === "function") pollNotifications({force: true});
     if (document.hidden || screen !== hc.view || readingSnapshot()) return;
@@ -466,7 +504,8 @@ function patientList(added = null, follow = false) {
   }
   if (state.patientListError) {
     const {error, retry} = state.patientListError;
-    list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
+    if (error?.initialSnapshotPending) list.append(el("div", null, "empty", el("p", INITIAL_SNAPSHOT_NOTE)));
+    else list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
   } else if (!list.children.length) {
     const empty = el("div", null, "empty");
     const hint = hasIdTerm(q) && !state.patientPage.partial_id
@@ -511,13 +550,13 @@ function scopeParams(values = {}) {
 }
 // A direct link can point beyond a page or a filter. Only an exact match inside the
 // current scope may open it. The lookup never consumes the sidebar's paging cursor.
-async function rememberedPatient(id = rememberedId(), current = () => true) {
+async function rememberedPatient(id = rememberedId(), current = () => true, signal = null) {
   if (id == null || !scopeAllowsProject(id)) return null;
   const listed = state.patients.find(row => visibleChannel(row) && channelIds(row).includes(id));
   if (listed) return listed;
   let cursor = null;
   do {
-    const data = await api("patients", scopeParams({q: String(id), cursor}));
+    const data = await api("patients", scopeParams({q: String(id), cursor}), {signal});
     if (!current()) return null;
     const patient = data.items.find(row => visibleChannel(row) && channelIds(row).includes(id));
     if (patient) return patient;
@@ -527,7 +566,7 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
 }
 // Drop both the visible posts and the action that holds the previous cursor.
 function clearTimeline() {
-  ++state.mainRequest;
+  ++state.mainRequest; abortRead("main");
   for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
   const timeline = $("timeline"), older = $("older");
   older.onclick = null;
@@ -538,7 +577,7 @@ function clearTimeline() {
   $("timeline-status").replaceChildren();
 }
 function patientUnavailable(title, message, project = null) {
-  clearTimeline(); ++state.contextRequest;
+  clearTimeline(); ++state.contextRequest; abortRead("context");
   shell.heading(title, project == null ? "" : `ID ${project}`);
   $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
@@ -671,7 +710,8 @@ async function loadPatients(more = false, {project = null, selection = "single",
       return selectPatient(rows[0], {fresh: true});
     }
     if (!$("panel-view").querySelector(".board-panel")) {
-      const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
+      const issue = state.patientListError && (state.patientListError.error?.initialSnapshotPending ? INITIAL_SNAPSHOT_NOTE
+        : "患者一覧を取得できませんでした。" + (state.patientListError.error.message || ""));
       const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
       patientUnavailable("患者タイムライン", issue || (rows?.length ? "一覧で氏名とMCS IDを確認し、患者を選んでください。" : empty));
     }
@@ -737,14 +777,26 @@ function startPatientReads({defer = true} = {}) {
     patientReads = {controller: new AbortController(), pending: 0, ready: interrupted ? selectionPause() : null};
   }
 }
-async function patientApi(kind, values, signal = patientReads?.controller.signal) {
+function combineSignals(first, second) {
+  if (!first) return second || null;
+  if (!second || first === second) return first;
+  if (!globalThis.AbortController) return first;
+  const controller = new AbortController();
+  if (first.aborted) {controller.abort(first.reason); return controller.signal;}
+  if (second.aborted) {controller.abort(second.reason); return controller.signal;}
+  first.addEventListener?.("abort", () => controller.abort(first.reason), {once: true});
+  second.addEventListener?.("abort", () => controller.abort(second.reason), {once: true});
+  return controller.signal;
+}
+async function patientApi(kind, values, signal = null) {
   const reads = patientReads;
-  if (!reads) return api(kind, values, {signal});
+  const merged = combineSignals(reads?.controller.signal, signal);
+  if (!reads) return api(kind, values, {signal: merged});
   ++reads.pending;
   try {
     if (reads.ready) await reads.ready;
-    if (signal.aborted || closingSession) throw signal.reason || new DOMException("Patient changed", "AbortError");
-    return await api(kind, values, {signal});
+    if (merged?.aborted || closingSession) throw merged?.reason || new DOMException("Patient changed", "AbortError");
+    return await api(kind, values, {signal: merged});
   } finally {
     --reads.pending;
   }
@@ -935,10 +987,10 @@ function replacePatientInfo(target, ...nodes) {
 }
 async function loadCounts(initial = null) {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
-  const request = ++state.countRequest, project = state.project, box = state.countBox;
+  const request = ++state.countRequest, project = state.project, box = state.countBox, signal = replaceRead("counts");
   const current = () => request === state.countRequest && project === state.project && box.isConnected;
   try {
-    const data = initial || await patientApi("counts", {project});
+    const data = initial || await patientApi("counts", {project}, signal);
     if (!current()) return;
     checkPatientRead(project, data);
     replacePatientInfo(box, ...countChips(data, project));
@@ -1104,7 +1156,7 @@ function contextDisclosure(current) {
   return {details, show};
 }
 async function loadPatientContext(project, {side = false, firstPosts = null} = {}) {
-  const request = ++state.contextRequest, panel = $("patient-context");
+  const request = ++state.contextRequest, panel = $("patient-context"), signal = replaceRead("context");
   const current = () => request === state.contextRequest && project === state.project && !closingSession;
   const background = contextDisclosure(current);
   replacePatientInfo(panel, el("h2", "患者コンテキスト"), background.details);
@@ -1115,7 +1167,7 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
       await Promise.race([firstPosts.catch(() => {}), selectionPause()]);
       if (!current()) return;
     }
-    const data = await patientApi("context", {project, side: side ? 1 : null});
+    const data = await patientApi("context", {project, side: side ? 1 : null}, signal);
     if (!current()) return;
     checkPatientRead(project, data);
     background.show(data);
@@ -1521,7 +1573,7 @@ function timelineMatches(channel, data) {
 function loadTimeline({room = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
-  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
+  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status"), signal = replaceRead("main");
   const active = () => request === state.mainRequest && current();
   const sheet = room ? {room, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
@@ -1547,10 +1599,10 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
     try {
       // The first page may still be arriving. An unusable early page means a regular read.
-      const initial = await firstPage;
+      const initial = firstPage ? await firstPage : null;
       firstPage = null;
       if (!active()) return;
-      const data = initial || (room ? await readPage(cursor) : await patientApi("timeline", {project, cursor}));
+      const data = initial || (room ? await readPage(cursor) : await patientApi("timeline", {project, cursor}, signal));
       if (!active()) return;
       const channel = room || currentChannel();
       if (data.project_id !== project || !timelineMatches(channel, data)) {

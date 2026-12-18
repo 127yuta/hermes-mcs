@@ -34,6 +34,7 @@ import export_schema
 import update_discovery
 import asyncio
 import hashlib
+import artifact_content
 import json
 import os
 import re
@@ -383,7 +384,8 @@ class _Narrative:
                               range(3)]}).encode()
             n.sends.append(body)
             n.tokens.append(body.get("admission_token"))
-            text = _narrative_llm()(body["messages"][0]["content"])
+            # the whole prompt: a summary's fixed instruction comes as its own system message
+            text = _narrative_llm()("".join(m["content"] for m in body["messages"]))
             return 200, {}, json.dumps({"choices": [{
                 "message": {"content": text},
                 "finish_reason": "stop"}]}).encode()
@@ -748,7 +750,7 @@ def _run_narrative(tmp_path, *, reply_cards=True):
             diagnostics = []
             for row in led.db.execute(
                     "SELECT kind,content,meta FROM artifacts WHERE message_id=3"):
-                content, meta = json.loads(row["content"]), json.loads(row["meta"] or "{}")
+                content, meta = json.loads(artifact_content.text(row["content"])), json.loads(row["meta"] or "{}")
                 content = content if isinstance(content, dict) else {}
                 diagnostics.append({"kind": row["kind"],
                                     "status": content.get("status"),

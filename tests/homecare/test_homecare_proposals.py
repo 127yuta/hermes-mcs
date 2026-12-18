@@ -1,4 +1,6 @@
 """訪問の予定の提案 — 完全合成。外のサービスは一切使わない。"""
+import hashlib
+
 import pytest
 
 import homecare_catalog
@@ -20,11 +22,36 @@ def world(tmp_path):
 
 
 def _patient(db, actor, name, lat=None, lon=None):
-    pid = homecare_records.create(db, "patient", {"name": name, "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    address = "合成市1-2"
+    pid = homecare_records.create(db, "patient", {"name": name, "phone": "0", "address": address},
+                                  actor=actor, registry=REGISTRY)["patient_id"]
     if lat is not None:
         db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
-                   (pid, "0" * 64, lon, lat, 0.0))
+                   (pid, hashlib.sha256(address.encode()).hexdigest(), lon, lat, 0.0))
     return pid
+
+
+@pytest.mark.parametrize("address", ["合成市9-9", ""])
+def test_changed_or_cleared_address_blocks_old_point_on_proposal_and_confirm(world, address):
+    db, actor, _ = world
+    first = _patient(db, actor, "合成 一", 34.0, 135.0)
+    moved = _patient(db, actor, "合成 二", 34.001, 135.001)
+    args = (db, REGISTRY, "2026-01-12", [first, moved], actor, "pharmacy.home_visit")
+    before = proposals.propose(*args)
+    assert [item["start_time"] for item in before["items"]] == ["09:00", "10:05"]
+    homecare_records.update(db, "patient", moved, {"address": address}, expected_version=1,
+                            actor=actor, registry=REGISTRY)
+    writes = db.total_changes
+    current = proposals.propose(*args)
+    assert db.total_changes == writes
+    assert [item["patient_id"] for item in current["items"]] == [first]
+    excluded, = current["unplaceable"]
+    assert excluded["patient_id"] == moved and [r["code"] for r in excluded["reasons"]] == ["no_location"]
+    # An older client may have used the old point even after loading the new patient version.
+    for plan in ({**before, "versions": current["versions"]}, {k: v for k, v in before.items() if k != "versions"}):
+        with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+            proposals.confirm(db, REGISTRY, plan, actor=actor)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
 
 
 def test_meeting_after_proposal_stops_the_entire_batch(world):

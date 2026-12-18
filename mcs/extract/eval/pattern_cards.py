@@ -12,7 +12,15 @@ import shutil
 import sqlite3
 import tempfile
 from typing import NoReturn, TypeAlias, TypeGuard
+import sys
 import unicodedata
+
+# flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
+# registers every subdir holding .py files (any depth) as an import root
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+import _mcs_path  # noqa: E402,F401
+import artifact_content  # noqa: E402
 
 
 JSON: TypeAlias = dict[str, "JSON"] | list["JSON"] | str | int | float | bool | None
@@ -91,13 +99,15 @@ NAME_SOURCES = {
         "notification_triage", "SELECT last_actor FROM notification_triage",
         "Last acting person's identity."),
     "artifacts.content.actor": (
-        "artifacts", "SELECT json_extract(CASE WHEN json_valid(content) THEN content END,'$.actor') FROM artifacts",
+        "artifacts", "SELECT json_extract(CASE WHEN json_valid(c) THEN c END,'$.actor') "
+        "FROM (SELECT mcs_artifact_text(content) AS c FROM artifacts)",
         "All historical operation actors, including link, feedback, policy and approval rows."),
     "artifacts.meta.actor": (
         "artifacts", "SELECT json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.actor') FROM artifacts",
         "All historical operation actors stored in metadata, without a kind allowlist."),
     "artifacts.content.dismissed_by": (
-        "artifacts", "SELECT json_extract(CASE WHEN json_valid(content) THEN content END,'$.dismissed_by') FROM artifacts",
+        "artifacts", "SELECT json_extract(CASE WHEN json_valid(c) THEN c END,'$.dismissed_by') "
+        "FROM (SELECT mcs_artifact_text(content) AS c FROM artifacts)",
         "Person who dismissed a signal, retained in its historical transition."),
 }
 
@@ -338,12 +348,16 @@ def _generic_names(db: sqlite3.Connection, tables: set[str]) -> set[str]:
             quoted_column = '"' + column.replace('"', '""') + '"'
             # MCS user.type is a role; sender_name remains an explicit identity source.
             column_is_name = _name_key(column) and (table, column) != ("messages", "sender_type")
-            kind_column = "kind" if (table, column) == ("artifacts", "content") else "NULL"
-            # SQLite affinity does not constrain stored types; include actual TEXT values.
+            analysis = (table, column) == ("artifacts", "content")
+            kind_column = "kind" if analysis else "NULL"
+            # SQLite affinity does not constrain stored types; include actual TEXT values
+            # and the compressed analysis results, read as their text.
+            stored = (f"typeof({quoted_column})='text'" if not analysis
+                      else f"(typeof(content)='text' OR {artifact_content.encoded_sql('content')})")
             for text, kind in db.execute(
-                f"SELECT {quoted_column},{kind_column} FROM {quoted_table} "
-                f"WHERE typeof({quoted_column})='text'"
+                f"SELECT {quoted_column},{kind_column} FROM {quoted_table} WHERE {stored}"
             ):
+                text = _artifact_text(text)
                 if len(text.encode("utf-8")) > _HARVEST_MAX_BYTES:
                     raise ValueError("identity_text_bounds")
                 if column_is_name and text.strip():
@@ -371,8 +385,15 @@ def _generic_names(db: sqlite3.Connection, tables: set[str]) -> set[str]:
     return names
 
 
+def _artifact_text(value):
+    """The text of a stored value; a compressed one that cannot be read stops the harvest (ValueError)."""
+    return artifact_content.decode(value, _HARVEST_MAX_BYTES) if artifact_content.is_encoded(value) else value
+
+
 def _denylist(db: sqlite3.Connection) -> set[str]:
     names = set()
+    # Content sources read compressed analysis results as their text; a malformed one fails closed.
+    db.create_function("mcs_artifact_text", 1, _artifact_text, deterministic=True)
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     if not {"patients", "messages", "artifacts"} <= tables:
         raise ValueError("snapshot_schema")

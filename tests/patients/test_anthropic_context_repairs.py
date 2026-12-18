@@ -16,6 +16,7 @@ import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
+import scan_wire_testkit
 import mcs_queries
 import json
 import time
@@ -149,9 +150,9 @@ def test_a_local_lane_never_sends_a_source_quality_repair(runtime, source_repair
         if 'reports' in payload:
             answer = {'fact_ids': [report['id'] for report in payload['reports'][:12]]}
         else:
-            answer = {'patient_context': [{'category': 'living', 'subject': 'patient', 'text': value,
-                                           'evidence': value, 'details': []}
-                                          for value in (_REPAIR_HOME, _REPAIR_BED) if value in payload['source']]}
+            answer = scan_wire_testkit.scan_answer(payload, [
+                {'category': 'living', 'subject': 'patient', 'text': value, 'evidence': value, 'details': []}
+                for value in (_REPAIR_HOME, _REPAIR_BED) if value in scan_wire_testkit.scan_text(payload)])
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer, ensure_ascii=False)}
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     outcomes = []
@@ -247,7 +248,7 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
             prompt = json.loads(body['input'])
             sends.append(body)
             items = [{'category':'living','subject':'patient','text':text,'evidence':text,'details':[]}
-                     for text in (_REPAIR_HOME, _REPAIR_BED) if text in prompt['source']]
+                     for text in (_REPAIR_HOME, _REPAIR_BED) if text in scan_wire_testkit.scan_text(prompt)]
             if stop == 'capacity' and len(sends) == 1:
                 items = items[:1] * (context_refresh.context_plan.MAX_SCAN_ITEMS + 1)
             length = stop == 'length' and len(sends) == 1
@@ -255,7 +256,7 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
                 **({'incomplete_details':{'reason':'max_output_tokens'}} if length else {}),
                 'model':self.model, 'service_tier':'default',
                 'output':[{'type':'message','role':'assistant','content':[{'type':'output_text',
-                    'text':json.dumps({'patient_context':items}, ensure_ascii=False)}]}],
+                    'text':json.dumps(scan_wire_testkit.scan_answer(prompt, items), ensure_ascii=False)}]}],
                 'usage':{'input_tokens':2,'output_tokens':1,'total_tokens':3,
                          'input_tokens_details':{'cached_tokens':0,'cache_write_tokens':0}}}, ensure_ascii=False).encode()
     monkeypatch.setattr(worker.openai_client, 'OpenAIClient', Client)
@@ -279,8 +280,8 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
                 answer = {'fact_ids':[row['id'] for row in payload['reports'][:12]]}
             else:
                 items = ([{'category':'living','subject':'patient','text':_REPAIR_HOME,
-                           'evidence':_REPAIR_HOME,'details':[]}] if _REPAIR_HOME in payload['source'] else [])
-                answer = {'patient_context':items}
+                           'evidence':_REPAIR_HOME,'details':[]}] if _REPAIR_HOME in scan_wire_testkit.scan_text(payload) else [])
+                answer = scan_wire_testkit.scan_answer(payload, items)
             self.possibly_sent = True
             return {'status':200, 'finish_reason':'stop', 'text':json.dumps(answer)}
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit', lambda *args, **kwargs:
@@ -291,7 +292,11 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
     slots = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)
     assert slots and all(json.loads(row['meta'])['repair_provider']['model'] == 'gpt-6.2-sol' for row in slots)
     # The stop path was taken: a cut first answer leads to more sends and stored parts.
-    assert len(sends) == len(slots) == (2 if stop == 'none' else 4)
+    # The cut chunk is re-planned with half the sentences per call (the source_repair body).
+    body = _REPAIR_HOME + '合成の申し送りです。' * 310 + _REPAIR_BED
+    planned = [len(context_plan.scan_chunks(body, split)) for split in (0, 1)]
+    assert planned[1] > planned[0] > 1
+    assert len(sends) == len(slots) == (planned[0] if stop == 'none' else 1 + planned[1])
     import mcs_view
     for row in slots:
         stored = json.loads(row['content'])
@@ -472,9 +477,9 @@ def test_source_repair_never_reinjects_rejected_seed_and_preserves_local_union(r
     source['items'] = [record(other)]
     protected = context_plan.source_facts(source, [record(_REPAIR_HOME)], workday_id='synthetic', discovery='new_report', found_at=patient_context_refresh_state.time.time())
     asked = []
-    def answer(*args, **kwargs):
+    def answer(_cfg, payload, *args, **kwargs):
         asked.append(True)
-        return {'patient_context':[record(_REPAIR_BED)]}
+        return scan_wire_testkit.scan_answer(payload, [record(_REPAIR_BED)])
     monkeypatch.setattr(patient_context_quality_controller, '_ask', answer)
     repaired = patient_context_quality_controller._scan(CFG, source, {}, 'synthetic', clock.mono + 600, lambda: True,
         source_repair={'codes':['missing'],'protected':protected})
@@ -521,7 +526,7 @@ def test_historical_karte_repair_retains_original_question_and_answer(runtime, c
             selected = choice if 'supports' in options else 'complete'
             answers[qid] = {'type': 'choice', 'choice': selected, 'confidence': 1.0,
                            'probabilities': {option: float(option == selected) for option in options}}
-        return 200, {}, json.dumps({'model': _source_repair_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': _source_repair_jev.default_model(), 'answers': answers,
                                    'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(_source_repair_jev, 'JevClient',
                         lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))
@@ -551,12 +556,12 @@ def test_historical_karte_repair_retains_original_question_and_answer(runtime, c
     asked = []
     def response(_cfg, payload, *_args, **_kwargs):
         asked.append(json.loads(json.dumps(payload)))
-        return {'patient_context': [record] if returned else []}
+        return scan_wire_testkit.scan_answer(payload, [record] if returned else [])
     monkeypatch.setattr(patient_context_quality_controller, '_ask', response)
     repaired = patient_context_quality_controller._scan(CFG, historical, {}, 'synthetic', clock.mono + 600, lambda: True,
         source_repair={'codes': ['not_supported'], 'protected': facts if choice == 'supports' else [],
                       'historical_by_id': {fact['id']: {'historical': fact['historical']} for fact in before['facts']}})
-    assert len(asked) == 1 and asked[0]['already_found'] == [] and 'historical_by_id' not in asked[0]
+    assert len(asked) == 1 and asked[0]['known'] == [] and 'historical_by_id' not in asked[0]
     if returned:
         assert len(repaired['facts']) == 1 and repaired['facts'][0]['historical'] is False
         pages = list(semantic_audit.patient_source_quality_pages(historical, repaired['facts'],
@@ -579,7 +584,9 @@ def test_source_repair_forbids_the_scan_helpers_hidden_second_question(runtime, 
     asked = []
     def invalid(*args, **kwargs):
         asked.append(True)
-        return {'patient_context':[{'category':'living','subject':'patient','text':'not in source','evidence':'not in source','details':[]}]}
+        # The answer names a real sentence but an attribute value the sentence does not hold.
+        return {'new':[{'u':[0],'category':'living','subject':'patient',
+                        'details':[{'key':'value','value':'not in source'}]}]}
     monkeypatch.setattr(patient_context_quality_controller, '_ask', invalid)
     with pytest.raises(ValueError, match='patient_context_unsupported_items'):
         patient_context_quality_controller._scan(CFG, source, {}, 'synthetic', clock.mono + 600, lambda: True,
@@ -801,7 +808,7 @@ def test_thinking_only_length_holds_summary_and_consumes_no_second_repair(runtim
 
     client = _SOURCE_REPAIR_CLIENT('synthetic', post_fn=post)
 
-    def length_only(prompt, *, deadline, max_tokens):
+    def length_only(prompt, *, deadline, max_tokens, **schema):
         return client.complete(prompt, deadline=deadline, max_tokens=max_tokens,
             after_result=lambda reservation, meta, **_answer:results.append(meta), reserve_fn=lambda *args: None)
 
@@ -968,10 +975,10 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
                 assert len(payload['reports']) == 2
                 answer = {'fact_ids': [payload['reports'][0]['id']]}
             else:
-                answer = {'patient_context': [
+                answer = scan_wire_testkit.scan_answer(payload, [
                     {'category': 'living', 'subject': 'patient', 'text': text,
                      'evidence': text, 'details': []}
-                    for text in (_REPAIR_HOME, _REPAIR_BED) if text in payload['source']]}
+                    for text in (_REPAIR_HOME, _REPAIR_BED) if text in scan_wire_testkit.scan_text(payload)])
             self.possibly_sent = True
             return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
 
@@ -1007,7 +1014,7 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
             assert choice in options
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({'model': _source_repair_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': _source_repair_jev.default_model(), 'answers': answers,
                                    'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
 
     monkeypatch.setattr(_source_repair_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))

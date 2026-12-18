@@ -403,8 +403,21 @@ def _held_cursor_for(job, lane):
     return cursor if _held_cursor_valid(cursor, lane) else None
 
 
-def _class_scope(archived: bool, excluded, *, lane=None, held_after=None) -> tuple[str, str]:
-    """(patient-class + excluded-job SQL predicate, its json_each parameter)."""
+def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
+                 yield_to_extraction=False) -> tuple[str, str]:
+    """(patient-class + excluded-job SQL predicate, its json_each parameter).
+
+    ``yield_to_extraction`` (the caller's own extraction turn is draining work it
+    can still select) leaves notification-free semantic jobs (initial history,
+    reprocess rows and other quiet backfill) for a later pass: they would
+    otherwise share the local slot with the extraction backlog (owner C-8,
+    option A). Nothing here limits this to the first day: any backlog the lane
+    is draining (also a re-extraction backlog on an existing install) holds them
+    until that lane's extraction stops committing. Reprocess rows wait too, so they never take the slot
+    ahead of initial history (owner 2026-11-13: reprocess after every other
+    due semantic job). Notifiable arrivals (seeding one drops the marker), plain
+    backfill, QC and unreadable payloads stay; a quiet re-seed of an arrival job
+    keeps its ``eligible`` ordering flag but waits like any notification-free row."""
     scope = (("" if archived else "NOT ") + _ARCHIVED_JOB
              + ' AND (' + current_meta_pred('fetch_jobs.payload')
              + ' OR (' + current_meta_pred('fetch_jobs.payload', target=LEGACY_VERSION)
@@ -421,6 +434,11 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None) -> tup
         else:
             predicate = f'job_id>{job_id}'
         scope += f" AND (kind!='{JOB_KIND}' OR {predicate})"
+    if yield_to_extraction:
+        # Built here, not as a module constant: the candidate meaning witness
+        # hashes upper-case module names, and a drain order is not meaning.
+        scope += (f" AND (kind!='{JOB_KIND}' OR CASE WHEN json_valid(payload) THEN "
+                  "COALESCE(json_type(payload,'$.notification_free')='true',0)=0 ELSE 1 END)")
     return scope, json.dumps(sorted(excluded))
 
 
@@ -464,7 +482,8 @@ def _adopt_pending_arrival(ledger, job):
 
 
 def _due_lanes(ledger, kinds: tuple, max_jobs: int,
-               archived: bool = False, *, excluded=(), turns=None, held_after=None) -> tuple[list, list, dict]:
+               archived: bool = False, *, excluded=(), turns=None, held_after=None,
+               yield_to_extraction=False) -> tuple[list, list, dict]:
     """Two-lane due selection with a persisted fairness share.
 
     Arrival-seeded jobs (payload.eligible=1 — a real notification event
@@ -479,7 +498,8 @@ def _due_lanes(ledger, kinds: tuple, max_jobs: int,
     Returns (arrival_jobs, backfill_jobs, sched_mutation) — the mutation
     is written by the caller once the batch is consumed."""
     now = time.time()
-    scope, excluded_json = _class_scope(archived, excluded, held_after=held_after)
+    scope, excluded_json = _class_scope(archived, excluded, held_after=held_after,
+                                        yield_to_extraction=yield_to_extraction)
     turn_key = "archived_turn" if archived else "turn"
     kind_ph = ",".join("?" * len(kinds))
     eligible = _ELIGIBLE_SQL
@@ -607,10 +627,11 @@ def _job_lock(ledger, job_id):
 
 def _select_due(ledger, lane, kinds: tuple, qc_active: bool,
                 max_jobs: int, long_defers: dict | None = None, *,
-                excluded=(), turns=None, held_after=None, prioritize_patients=False) -> tuple:
+                excluded=(), turns=None, held_after=None, prioritize_patients=False,
+                yield_to_extraction=False) -> tuple:
     """Select active patients first, retaining each cohort's bounded fairness."""
-    select_class = (partial(_select_due_class, prioritize_patients=True)
-                    if prioritize_patients else _select_due_class)
+    select_class = partial(_select_due_class, prioritize_patients=prioritize_patients,
+                           yield_to_extraction=yield_to_extraction)
     if lane == 'backlog' and not prioritize_patients:
         # Two resident lanes share this durable turn. Realtime arrivals keep
         # their existing active-first policy; an archive backlog cannot starve.
@@ -653,7 +674,7 @@ def _select_due(ledger, lane, kinds: tuple, qc_active: bool,
 def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
                       max_jobs: int, long_defers: dict | None,
                       archived: bool, *, excluded=(), turns=None, held_after=None,
-                      prioritize_patients=False) -> tuple:
+                      prioritize_patients=False, yield_to_extraction=False) -> tuple:
     """Due-job selection for one patient class in a drain pass.
 
     Returns (due, qc_jobs, arrivals, backfill, sched_mut): the ordered
@@ -661,7 +682,8 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
     ``long_defers`` ({str(job_id): {"g", "n"}}) keeps jobs known to need
     the long-output budget out of the realtime lane.
     """
-    scope, excluded_json = _class_scope(archived, excluded, lane=lane, held_after=held_after)
+    scope, excluded_json = _class_scope(archived, excluded, lane=lane, held_after=held_after,
+                                        yield_to_extraction=yield_to_extraction)
     if lane is None:
         qc_rows = []
         if qc_active and max_jobs > 1:
@@ -675,7 +697,8 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
         arrivals, backfill, sched_mut = _due_lanes(
             ledger, lane_kinds,
             max_jobs - len(qc_jobs), archived, excluded=excluded, turns=turns,
-            held_after=held_after) if lane_kinds else ([], [], {"turn": None})
+            held_after=held_after, yield_to_extraction=yield_to_extraction,
+        ) if lane_kinds else ([], [], {"turn": None})
         # unused lane capacity flows back to QC — same rule the backfill
         # cohort uses against an idle arrival lane
         spare = max_jobs - len(qc_jobs) - len(arrivals) - len(backfill)
@@ -1040,6 +1063,8 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                 if stale or job_id in excluded:
                     if stale:
                         progress['restated'].pop(job_id)
+                    else:
+                        pending.append(rank)
                     if from_pending:
                         pending_pos += 1
                     else:

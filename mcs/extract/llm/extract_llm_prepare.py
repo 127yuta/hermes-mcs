@@ -347,7 +347,8 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
             shape = cloud_inference._history_shape(
                 ledger, cfg, route="reextract", purpose="backlog", project_id=r["project_id"],
                 message_id=r["message_id"], unit_key=str(r["message_id"]), owner={}, raw_binding=raw)
-            if shape == ("pinned", pin) or (shape == ("unpinned",) and name == settings["provider"]):
+            if (shape == ("pinned", pin)
+                    or (shape is not None and shape[0] == "unpinned" and name == settings["provider"])):
                 return candidate
     return selection
 

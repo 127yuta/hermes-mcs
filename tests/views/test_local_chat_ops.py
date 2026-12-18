@@ -344,6 +344,22 @@ def test_refusals_are_logged_once_per_login_and_reason_in_a_window(env):
     assert flood.due("one-more", "session_required", now=61.0)
 
 
+def test_a_refused_session_records_which_kind_of_path_was_asked(env):
+    import access_log
+    for path in ("/", "/app.js", "/workspace.css", "/api/patients?project=1&q=private"):
+        assert call(env.server, "GET", path, cookie=None)[0] == 403
+    assert call(env.server, "GET", "/api/counts?project=1", cookie=None)[0] == 403    # same kind, same window
+    denied = [entry for entry in access_log.read(env.server.access_log_dir) if entry.get("op") == "denied"]
+    assert [(entry["kind"], entry["channel"]) for entry in denied] == [
+        ("session_required", "page"), ("session_required", "static"), ("session_required", "api")]
+    # only the kind of path: no path, room or query is kept
+    assert all(entry["project_id"] is None and entry["patients"] == [] and entry["query"] is False
+               for entry in denied)
+    assert "private" not in json.dumps(denied, ensure_ascii=False)
+    assert [chat.route_surface(route) for route in ("", "enroll", "app.js", "workspace.js", "api/session")] == [
+        "page", "page", "static", "static", "api"]
+
+
 def test_an_id_beyond_the_integer_range_is_a_bad_request(env):
     huge = 10 ** 30
     for path in (f"/api/messages?project={huge}", f"/api/hc/patient?patient_id={huge}"):
@@ -686,6 +702,20 @@ def test_system_status_returns_counts_and_operational_lines_without_patient_name
     assert any("意味チェック" in line for line in answer["operation"]["lines"])
     assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()
     assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
+
+
+def test_system_status_keeps_operation_records_when_the_snapshot_cannot_be_opened(env, tmp_path):
+    now = time.time()
+    (env.server.access_log_dir / "health.json").write_text(json.dumps({
+        "at": now, "overall": "ok", "unread_at": now, "collection": "incomplete",
+        "notify": {"pending": 3, "oldest_age_s": 10}}))
+    env.server.snapshot = str(tmp_path / "not-published.db")
+    status, raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["snapshot_error"] == "snapshot_unavailable"
+    assert "snapshot" not in answer and "patients" not in answer
+    assert answer["operation"]["queues"]["notify"]["pending"] == 3
+    assert "homecare_files" in answer
 
 
 def test_closing_history_fortnight_keeps_days_after_many_versions_and_scopes_ids(env):

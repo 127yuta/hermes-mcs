@@ -1,0 +1,26 @@
+{
+  "category": "changed",
+  "title": "Jev の既定モデルは jev-1.14.0 のままとし、jev-1.16.0 は切り替えて使う版とする",
+  "summary": "Jev（TypeSafe）の既定のモデルは jev-1.14.0 のままで、動作は変わりません。2026-12-16 公開の jev-1.16.0 は、Jev が要求を受け付ける状態で mcs_setup.py jev-model により切り替えて使えます（合成データの確認に合格したときだけ切り替わります）。既定のモデルの置き場所を整理し、今後既定を変えても semantic.model で版を固定した環境の結果・承認・品質確認の識別子が変わらないようにしました。",
+  "upgrade": "追加操作は不要です。jev-1.16.0 を使う場合は、Jev の支払いが済み要求を受け付ける状態になってから mcs_setup.py jev-model --to jev-1.16.0 --confirm-human --reason '理由' を実行します。HTTP 402 などで確認できない間は何も変更しません。切り替えると使うモデルが変わるため、完了済みの意味解析と患者コンテキスト品質の確認が新しいモデルで順にやり直され、Jev への要求が日次上限の範囲で増えます。fact_source が canonical の間は切り替えられません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "既定を jev-1.16.0 に上げると、semantic.model を設定していない環境（本番を含む）の方針の識別子（policy_fingerprint）が変わり、jev-1.14.0 で確認済みの患者概況と意味解析の結果が現行として使えなくなる。所有者方針（新しい結果ができるまで過去の結果を使う）に反するため、既定は上げず、確認に合格したときだけ設定を書く jev-model の切替で移る形にした。",
+    "コードの既定は semantic_jev.default_model() に移し、semantic_jev.JEV_MODEL は jev-1.14.0 の固定ラベルとした。入力の指紋（bundle_fingerprint）・患者資料の質問キー（形式1・形式2）・品質確認コード・候補の意味の証跡はこの名前を入れているため、既定を変えても変わらない。使うモデルの違いは policy_fingerprint と semantic.model が区別する。",
+    "今後既定を上げるときは、既存の環境を更新前の既定に固定する移行と一緒に行う（default_model の説明に記載）。",
+    "Jev が 402 を返す間、意味解析の回はその時点で打ち切られ（semantic: jev_payment_required）、この間に処理された投稿の確認省略の記録は完了として扱われ、Jev が使えるようになっても自動ではやり直されない（semantic_reprocess の _REPAIR_REPLAY_STATES）。患者コンテキストの投稿ごとの品質確認の省略は、Jev が使えるようになると自動で確認し直される。この扱いは今回変えていない。",
+    "公式資料（docs.typesafe.ai の models・changelog、typesafe.ai/blog/jev-1-16、2026-12-16 公開）では、jev-1.16.0 の通常料金は jev-1.14.0 と同じ入力 100万トークンあたり 0.042 USD・出力無料で、2026-12-31 までは入力が半額（0.021 USD）。文脈上限も同じ要求ごと 64k・質問ごと 32k（長文脈の任意ヘッダで 262k）。質問の型は Choice・Score・Noul・Box で、新しい必須ヘッダや破壊的変更の記載はない。jev-1.16.0 は少なくとも 2028-12-16 まで提供され、終了の12か月前に通知される。changelog は jev-1.14.0 と jev-1.13.0 を今回は非推奨にしないとし、blog は翌月中に両版の非推奨を通知する見込みとしている。別名 jev-preview は jev-1.16.0 を、jev-latest は jev-1.14.0 を指す。新機能の workspaces は組織ごとの利用上限の設定で、この版の要求には関係しない。",
+    "応答の model が使用中のモデルと一致しない応答は従来どおり拒否する。jev-1.16.0 で応答の model がそのまま返ることは、支払い未了で実要求を送っていないため確認していない。判定のしきい値（MATCH 0.70・NOMATCH 0.30）は変えていない。公式資料は、しきい値を調整している場合は移行前に新しい版で評価するよう勧めているため、Jev が使えるようになった後で完全合成の検出プローブ（semantic_bench.py detect）で新旧を比べる。",
+    "意味の解釈（質問・判定規則・しきい値）は変えないため、MEANING_CONTRACT_VERSION は上げない。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_jev.py",
+    "mcs/semantic/semantic_store.py",
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_candidate.py",
+    "mcs/semantic/semantic_usage_receipts.py",
+    "mcs/ops/setup/jev_model_setup.py",
+    "docs/development/LLM_RUNTIME.md",
+    "docs/guides/CLOUD_LLM.md"
+  ]
+}

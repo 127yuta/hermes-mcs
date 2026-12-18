@@ -80,7 +80,7 @@ def test_refuses_outside_macos_and_without_chrome(tmp_path, capsys):
 def test_public_route_reaches_the_browser_step(monkeypatch):
     monkeypatch.setenv("MCS_LIFECYCLE_PINNED", "1")
     seen = []
-    monkeypatch.setattr(browser_setup, "run", lambda: seen.append(1) or 0)
+    monkeypatch.setattr(browser_setup, "run", lambda **_kwargs: seen.append(1) or 0)
     assert mcs_cli.main(["setup", "browser"]) == 0
     assert seen == [1]
 

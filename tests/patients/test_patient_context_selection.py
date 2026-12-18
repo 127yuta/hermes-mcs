@@ -1,6 +1,7 @@
 """Synthetic independent invariants for summary-side context selection."""
 import copy
 import pytest
+import patient_context_plan as context_plan
 import patient_context_selection as selection
 
 
@@ -181,6 +182,17 @@ def test_repaired_selection_reserves_capacity_for_late_missing_facts():
     assert set(ids) <= selected | {"f12"}
 
 def test_the_shared_prompt_budget_fits_the_deployed_local_slot():
-    assert (selection.context_plan.MAX_PROMPT_CHARS + selection.context_plan.LOCAL_COMPLETION_TOKENS
-            + selection.context_plan.LOCAL_TOKEN_RESERVE) == selection.context_plan.LOCAL_SLOT_TOKENS
-    assert selection.context_plan.MAX_PROMPT_CHARS == 14400
+    assert (context_plan.MAX_PROMPT_CHARS + context_plan.LOCAL_COMPLETION_TOKENS
+            + context_plan.LOCAL_TOKEN_RESERVE) == context_plan.LOCAL_SLOT_TOKENS
+    assert context_plan.MAX_PROMPT_CHARS == 14400
+
+
+def test_scan_budget_and_answer_cap_never_repack_summary_inputs(monkeypatch):
+    import local_llm
+    assert context_plan.LOCAL_SLOT_TOKENS == local_llm.SLOT_CTX_TOKENS
+    facts = [{'id': f'synthetic-{i:03d}', 'project_id': 1, 'category': 'living', 'posted_at': None,
+              'subject': 'unspecified', 'text': f'完全合成の居住記録{i:03d}。' * 20} for i in range(200)]
+    before = selection.summary_reports(facts)
+    monkeypatch.setattr(context_plan, 'MAX_PROMPT_CHARS', 3000)
+    monkeypatch.setattr(context_plan, 'LOCAL_COMPLETION_TOKENS', 8000)
+    assert selection.summary_reports(facts) == before

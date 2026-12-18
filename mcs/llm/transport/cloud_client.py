@@ -48,6 +48,97 @@ def response_limit(max_tokens):
                bounded_http.MAX_RESPONSE_BYTES_CEILING)
 
 
+def structured_schema(schema):
+    """The local response schema in the subset both providers' structured outputs accept, or None.
+
+    The one conversion of a local JSON schema for the cloud: Anthropic ``output_config.format``
+    and OpenAI ``text.format`` (json_schema, strict) take the result unchanged. Value constraints
+    the providers do not both enforce (string lengths, numeric bounds, patterns, formats, array
+    sizes other than a 0/1 floor, uniqueness) are dropped; the local validator still checks the
+    answer. A schema that needs more -- an optional property, an object without
+    ``additionalProperties: false``, a composite keyword, a union of non-scalars, more than 16
+    union-typed properties or a non-object root -- has no strict form and returns None: such a
+    request is sent without a schema, as before. Converting a result again returns it unchanged."""
+    dropped = frozenset({"minLength", "maxLength", "pattern", "format", "minimum", "maximum",
+                         "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "maxItems",
+                         "uniqueItems", "default", "title"})
+    kept = frozenset({"type", "properties", "required", "additionalProperties", "items", "enum",
+                      "const", "description", "minItems"})
+    scalars = ("string", "integer", "number", "boolean", "null")
+    unions = []
+
+    def primitive(value):
+        return value is None or type(value) in (str, int, float, bool)
+
+    def convert(node, depth):
+        if not isinstance(node, dict) or depth > 10 or node.keys() - dropped - kept:
+            raise ValueError("schema_unsupported")
+        kind = node.get("type")
+        types = kind if isinstance(kind, list) else [kind]
+        if (not types or len(set(types)) != len(types)
+                or any(t not in (*scalars, "object", "array") for t in types)):
+            raise ValueError("schema_unsupported")
+        out = {"type": list(kind) if isinstance(kind, list) else kind}
+        if isinstance(kind, list):
+            if any(t not in scalars for t in kind):
+                raise ValueError("schema_unsupported")
+            unions.append(kind)
+        if "enum" in node:
+            if not isinstance(node["enum"], list) or not node["enum"] or not all(map(primitive, node["enum"])):
+                raise ValueError("schema_unsupported")
+            out["enum"] = list(node["enum"])
+        if "const" in node:
+            if not primitive(node["const"]):
+                raise ValueError("schema_unsupported")
+            out["const"] = node["const"]
+        if "description" in node:
+            if not isinstance(node["description"], str):
+                raise ValueError("schema_unsupported")
+            out["description"] = node["description"]
+        if kind == "object":
+            properties, required = node.get("properties"), node.get("required")
+            if (node.get("additionalProperties") is not False or not isinstance(properties, dict)
+                    or not properties or not isinstance(required, list)
+                    or len(set(required)) != len(required) or set(required) != set(properties)
+                    or not all(isinstance(name, str) for name in properties)):
+                raise ValueError("schema_unsupported")
+            out["properties"] = {name: convert(value, depth + 1) for name, value in properties.items()}
+            out["required"] = list(required)
+            out["additionalProperties"] = False
+        elif node.keys() & {"properties", "required", "additionalProperties"}:
+            raise ValueError("schema_unsupported")
+        if kind == "array":
+            if "items" not in node:
+                raise ValueError("schema_unsupported")
+            out["items"] = convert(node["items"], depth + 1)
+            if type(node.get("minItems")) is int and node["minItems"] in (0, 1):
+                out["minItems"] = node["minItems"]
+        elif node.keys() & {"items", "minItems"}:
+            raise ValueError("schema_unsupported")
+        return out
+
+    try:
+        converted = convert(schema, 0)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return converted if converted["type"] == "object" and len(unions) <= 16 else None
+
+
+def response_format(schema, name):
+    """``{"name", "schema"}`` of one structured request, or None when ``schema`` has no strict form.
+    ``name`` is the local schema name, in the characters OpenAI accepts for it."""
+    if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) is None:
+        return None
+    converted = structured_schema(schema)
+    return None if converted is None else {"name": name, "schema": converted}
+
+
+def response_format_valid(value):
+    """Whether ``value`` is exactly what :func:`response_format` builds."""
+    return (isinstance(value, dict) and value.keys() == {"name", "schema"}
+            and response_format(value["schema"], value["name"]) == value)
+
+
 def not_sent_reason(error):
     """Classify a proven pre-send refusal without retaining arbitrary error text."""
     detail = getattr(error, "detail", None)
@@ -112,10 +203,11 @@ class CloudClient:
         return body
 
     def complete(self, prompt, *, deadline, max_tokens=8192, before_attempt=None,
-                 reserve_fn, after_result=None, cache_prefix=None):
+                 reserve_fn, after_result=None, cache_prefix=None, response_format=None):
         """Return the shared chat envelope; settle metadata and the answer together.
         ``cache_prefix`` (a fixed leading part of ``prompt``) is sent as its own
-        cached text block so repeated prompts share it."""
+        cached text block so repeated prompts share it. ``response_format`` (from
+        :func:`response_format`) asks the provider for an answer in that schema."""
         if not isinstance(prompt, str) or not prompt:
             raise ValueError("prompt_invalid")
         if type(max_tokens) is not int or not 1 <= max_tokens <= MAX_TOKENS:
@@ -126,7 +218,10 @@ class CloudClient:
             raise ValueError("reserve_fn_invalid")
         if not isinstance(self.api_key, str) or not self.api_key:
             raise CloudError("no_api_key")
-        body = self.body(prompt, max_tokens, cache_prefix)
+        if response_format is not None and not response_format_valid(response_format):
+            raise ValueError("response_format_invalid")
+        body = (self.body(prompt, max_tokens, cache_prefix) if response_format is None
+                else self.body(prompt, max_tokens, cache_prefix, response_format=response_format))
         limit = response_limit(max_tokens)
         posted = self.wire(body, cache_prefix)
         last = CloudNotSent("budget_exceeded", "deadline", retryable=True)

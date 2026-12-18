@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "gpt-6.2-sol の料金表を2026-12-17の公式確認へ更新",
+  "summary": "gpt-6.2-sol の料金再確認期限が2027-01-13から2027-01-15へ延び、ほかの4モデルと同じ日付になります。12月17日以降の新しい送信は2026-12-17確認版の料金表を使います。料金自体は変わりません。すでに予約・記録した処理は記録時の料金版で精算します。",
+  "upgrade": "追加の操作は不要です。反映には gateway（独立実行環境では常駐プロセス）と抽出ワーカーの再起動が必要です。mcs/semantic/semantic_candidate.py の _MODULES に入る openai_client の料金版の定数を変えたため、意味解析の候補指紋が変わります。事実の解釈は変わりませんが、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "2026-12-17に公式の gpt-6.2-sol モデルページで、入力 $2・キャッシュ読取り $0.10・30分キャッシュ書込み $2.50・出力 $10（100万トークンあたり）と、272,000入力トークン超で入力2倍・出力 $15 になる条件が従来表と同じことを確認した。",
+    "確認日2026-12-17・期限2027-01-15の料金版 openai-gpt-6.2-sol-2026-12-17 を追加した。2026-12-14確認版（期限2027-01-13）は保存済みの予約を照合するため旧版として残し、12月16日以前の日付の新規送信は従来どおりその版を使う。",
+    "docs/guides/CLOUD_LLM.md の料金表の確認日と期限、docs/development/RELEASE_NOTES.md の対象モデル数（4→5）を実際の値に合わせた。"
+  ],
+  "refs": [
+    "mcs/llm/providers/openai_client.py",
+    "tests/llm/test_price_recheck_notice.py",
+    "tests/release/test_cloud_price_runway.py",
+    "docs/guides/CLOUD_LLM.md",
+    "docs/development/RELEASE_NOTES.md"
+  ]
+}

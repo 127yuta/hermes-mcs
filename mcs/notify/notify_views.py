@@ -156,23 +156,26 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[
 
 def patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                          intervention_history=False, intervention_cursor=None, measurement=None,
-                         keep_message_id=False, since_label="前回の表示依頼"):
+                         keep_message_id=False, since_label="前回の表示依頼", evidence=None, talk=None, care=None):
     """``keep_message_id`` keeps each row's source post id for a reader that links rows to posts; chat cards drop it.
-    ``since_label`` names what ``since`` is in the 前回から変わったこと header."""
+    ``since_label`` names what ``since`` is in the 前回から変わったこと header. ``evidence`` is this patient's
+    ``patient_context_view.evidence`` already read on the same connection and snapshot, for a reader that
+    projects several sections from one reading; without it each call reads its own. ``talk`` (the
+    ``replies`` view) and ``care`` (the ``care_events`` view) are shared the same way."""
     if section == "measurements":
         return _measurement_list(db, project_id, measurement)
     if section not in ("care_events", "background", "timeline", "previsit"):
         return _patient_context_list(db, project_id, section, cfg=cfg, since=since, now=now,
                                      role=role, page=page, first_view=first_view, intervention_history=intervention_history,
                                      intervention_cursor=intervention_cursor, keep_message_id=keep_message_id,
-                                     since_label=since_label)
+                                     since_label=since_label, evidence=evidence, talk=talk, care=care)
     # Coverage, source references and the final rendered labels share the same snapshot.
     db.execute("SAVEPOINT care_event_notification")
     try:
         result = _patient_context_list(db, project_id, section, cfg=cfg, since=since, now=now,
                                        role=role, page=page, first_view=first_view, intervention_history=intervention_history,
                                        intervention_cursor=intervention_cursor, keep_message_id=keep_message_id,
-                                     since_label=since_label)
+                                     since_label=since_label, evidence=evidence, talk=talk, care=care)
     except BaseException:
         try:
             db.execute("RELEASE care_event_notification")
@@ -243,7 +246,7 @@ def patient_visit_cards(db, project_id, sections, *, cfg, reply_statuses=None, *
 
 def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                           intervention_history=False, intervention_cursor=None, keep_message_id=False,
-                          since_label="前回の表示依頼", sources=None):
+                          since_label="前回の表示依頼", sources=None, evidence=None, talk=None, care=None):
     """Private patient-context views as source-bound rows: each row keeps the original
     quotes and one compact source line (when · who · which post); consecutive items of
     one post in one group share that line. Every row carries project_id so the
@@ -257,8 +260,11 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
             sources[reader] = reader(db, project_id, cfg=cfg)
         return sources[reader]
 
-    ev = {"coverage": {}} if section == "care_events" else read(views.evidence)
-    care = read(views.care_events) if section in ("background", "timeline", "previsit") else None
+    ev = ({"coverage": {}} if section == "care_events" else evidence if evidence is not None
+          else read(views.evidence))
+    shared_care = care
+    care = ((shared_care if shared_care is not None else read(views.care_events))
+            if section in ("background", "timeline", "previsit") else None)
     rows, head = [], []
     year = datetime.fromtimestamp(now, JST).year if isinstance(now, (int, float)) else None
 
@@ -407,6 +413,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
     elif section in ("previsit", "handoff"):
         if section == "previsit":
             options = {"visit_sources": sources} if sources is not None else {}
+            if talk is not None:
+                options["talk"] = talk
             if intervention_history:
                 options.update(intervention_history=True, intervention_cursor=intervention_cursor)
             view = views.previsit(db, ev, now, **options)
@@ -487,7 +495,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         if view.get("next_planned"):
             head.append("記録上の予定: " + view["next_planned"])
     elif section == "care_events":
-        view = views.care_events(db, project_id, cfg=cfg)
+        view = shared_care if shared_care is not None else views.care_events(db, project_id, cfg=cfg)
         coverage = view["coverage"]
         head.append("出来事の日付順（日付未確認は後に表示）。投稿間の関係は未照合")
         if coverage["state"] == "observed":
@@ -563,7 +571,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         for document in view.get("referral_documents", []):
             add([item for item in document["fields"] if item["field"] in HEADER_FIELDS], "紹介状の基本情報")
     else:
-        view = views.visit_replies(db, project_id, sources) if section == "replies" else views.timeline(ev)
+        view = ((talk if talk is not None else views.visit_replies(db, project_id, sources))
+                if section == "replies" else views.timeline(ev))
         # one group whose heading would only repeat the view title
         add(view["items"], "")
     if care is not None:

@@ -23,6 +23,7 @@ from extract_llm_call_context import (
     _CALL_NOTES,
     _choose_slot,
     _opener_request,
+    active_wire_request,
 )
 from extract_llm_prompts import (
     MAX_TOKENS,
@@ -538,11 +539,20 @@ def _llm_call(prompt: str, deadline: float | None = None,
             return "deadline"
         return None
 
+    wire = active_wire_request() or {}
+    wire_system = wire.get("system")
+    wire_history = wire.get("history")
+    wire_slot = wire.get("slot")
+    wire_prompt = (wire["user_prompt"] if wire.get("user_prompt") is not None
+                   else prompt.removeprefix(wire_system)
+                   if isinstance(wire_system, str) and prompt.startswith(wire_system)
+                   else prompt)
+
     def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
         # admitted_chat pins the permit's slot itself; the direct path selects
-        # its wire slot at each send exactly as the pre-consolidation loop did
+        # its wire slot at each send (or keeps the chunk's pinned slot across repair)
         return ({"extra_payload": None} if local_llm.admission_enabled()
-                else {"extra_payload": {"id_slot": _choose_slot()}})
+                else {"extra_payload": {"id_slot": _choose_slot() if wire_slot is None else wire_slot}})
 
     def _format_downgraded(next_fmt, _response, _err, count):
         nonlocal downgrades
@@ -567,7 +577,7 @@ def _llm_call(prompt: str, deadline: float | None = None,
     schema_name = wire_schema.get("name") if isinstance(wire_schema, dict) else None
     err_out: dict = {}
     result = local_llm.formatted_chat(
-        prompt, endpoint=endpoint, model=model, fmt=cached,
+        wire_prompt, endpoint=endpoint, model=model, fmt=cached,
         client_route="mcs.extract", schema=schema_body, schema_name=schema_name,
         timeout=TIMEOUT, deadline=deadline, max_tokens=max_tokens,
         request_fn=_opener_request,
@@ -575,10 +585,11 @@ def _llm_call(prompt: str, deadline: float | None = None,
         probe=_run_probe, probe_due=probe_due, probe_error=probe_err,
         hold_probe_turn=True, turn_deadline=turn_deadline,
         floor_s=floor, probe_margin_s=margin,
-        turn_slot=_choose_slot() if probe_due else None,
+        turn_slot=(_choose_slot() if wire_slot is None else wire_slot) if probe_due else None,
         turn_fit=_probe_turn_fit, sender=_send, prepare_send=_send_kwargs,
         before_send=_send_floor_open, interrupt_response=_currentness_stop,
-        on_downgrade=_format_downgraded, reset_error_each_send=True)
+        on_downgrade=_format_downgraded, reset_error_each_send=True,
+        system=wire_system, history=wire_history)
     response = result.response
     err_out = result.error
     downgrades = result.downgrades

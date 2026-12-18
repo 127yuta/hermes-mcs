@@ -162,6 +162,32 @@ def _reprocess_unbound_done(ledger, row, state, pl):
     return type(registry) is str and registry != semantic_jev.REGISTRY_VERSION
 
 
+def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
+    """Completed marker-less job whose current summary predates the summary meaning generation.
+
+    Passing/skipped earlier-generation summaries always qualify. A held job
+    qualifies only when its current summary is an earlier-generation oversize
+    or overlong stub, so unrelated human-review holds stay untouched."""
+    if (state not in ('legacy_passed', 'legacy_skipped', 'held')
+            or old is None or old['state'] != 'done'
+            or runtime.execution_marker_state(pl, None) != 'legacy'
+            or scfg.get('summary_mode') == 'off'):
+        return False
+    import semantic_summary_chunks
+    root = row['parent_id'] or row['message_id']
+    bundle = semantic_store.thread_bundle(ledger.db, row['project_id'], root, [row['message_id']])
+    if bundle is None:
+        return False
+    summary = semantic_store.current_artifact(
+        ledger.db, semantic_store.KIND_SUMMARY, row['message_id'],
+        bundle['source_fingerprint'], semantic_store.policy_fingerprint(scfg))
+    if summary is None or semantic_summary_chunks.row_current(summary['meta']):
+        return False
+    if state == 'held':
+        return bool(summary['meta'].get('output_overlong') or summary['meta'].get('input_oversize'))
+    return True
+
+
 def _job_identity_same(token, current):
     """Full fetch_jobs identity captured before adoption, mirroring
     runtime.job_matches field coverage plus the raw payload."""
@@ -191,6 +217,7 @@ def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
 
 _REPROCESS_REASON_ORDER = ('initial_adoption', 'stale_public_version',
                            'stale_execution_generation', 'legacy_registry',
+                           'legacy_summary_generation',
                            'stale_source_generation', 'target_missing')
 
 
@@ -284,6 +311,9 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
         if _reprocess_unbound_done(ledger, row, state, pl):
             reasons = [reason for reason in _REPROCESS_REASON_ORDER
                        if reason in set(reasons) | {'legacy_registry'}]
+        if _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
+            reasons = [reason for reason in _REPROCESS_REASON_ORDER
+                       if reason in set(reasons) | {'legacy_summary_generation'}]
         if reasons:
             arrival = _reprocess_arrival_event(
                 ledger.db, row['project_id'], [row['message_id']],
@@ -292,13 +322,17 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
     return state, replay, reasons
 
 
-def _priority_reprocess_rows(db, limit, generation, deadline=None):
-    """Row- and time-bounded active-patient replay candidates in context priority order."""
+def _priority_reprocess_rows(db, limit, generation, deadline=None, query=None):
+    """Row- and time-bounded replay candidates in priority order.
+
+    ``query`` selects them (default: active patients' stale jobs in context
+    priority order; _stub_reprocess_sql: summaries that are no-claims stubs)."""
     import sql_deadline
+    query = _priority_reprocess_sql if query is None else query
     if deadline is not None and time.monotonic() >= deadline:
         return [], 'deadline'
     if deadline is None:
-        return _priority_reprocess_sql(db, limit, generation), None
+        return query(db, limit, generation), None
     if db.in_transaction:
         # shortcut: a mid-transaction caller needs the shared connection's
         # uncommitted state, which cannot take our deadline handler (it may
@@ -330,7 +364,7 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None):
         reader.row_factory = sqlite3.Row
         sql_deadline.stop_at(reader, deadline)
         try:
-            return _priority_reprocess_sql(reader, limit, generation), None
+            return query(reader, limit, generation), None
         except sqlite3.OperationalError as error:
             # Only our own deadline interruption and the zero-timeout
             # reader's busy/locked are a skipped scan; anything else is a
@@ -375,6 +409,39 @@ def _priority_reprocess_sql(db, limit, generation):
         'ORDER BY ' + patient_priority.latest_activity_sql('p.project_id') + ' DESC,p.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
             (JOB_KIND, _HASH64_GLOB, generation, CURRENT_VERSION, generation, limit)).fetchall()
+
+
+def _stub_reprocess_sql(db, limit, generation):
+    """Posts whose stored summary is a no-claims stub of an earlier summary meaning
+    generation, with their thread job not yet adopted under ``generation``.
+
+    These are the summaries a newer generation can actually fix (output or
+    input too large for one request), so they are replayed before any other
+    stale job. Once adopted, the job's payload names the current generation
+    and the post leaves this shape."""
+    return db.execute(
+        'SELECT DISTINCT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
+        'p.project_id AS patient_id,p.fetch_reason FROM artifacts a '
+        'JOIN messages m ON m.project_id=a.project_id AND m.message_id=a.message_id '
+        'JOIN fetch_jobs j ON j.kind=? AND j.project_id=m.project_id '
+        'AND j.message_id=COALESCE(m.parent_id,m.message_id) '
+        'LEFT JOIN patients p ON p.project_id=m.project_id '
+        "WHERE a.kind='semantic_summary' AND json_valid(a.meta) "
+        "AND (json_extract(a.meta,'$.output_overlong')=1 OR json_extract(a.meta,'$.input_oversize')=1) "
+        "AND json_type(a.meta,'$.summary_meaning_generation') IS NULL "
+        "AND j.state IN ('pending','done','failed') "
+        "AND COALESCE(CASE WHEN json_valid(j.payload) THEN "
+        "json_extract(j.payload,'$.execution_generation') ELSE NULL END,'')!=? "
+        # the same review marker as the active-patient slice: a job this
+        # generation already evaluated as needing no replay is not re-read
+        "AND NOT COALESCE(CASE WHEN json_valid(j.payload) THEN "
+        "json_extract(j.payload,'$.priority_review.contract')=1 "
+        "AND json_extract(j.payload,'$.priority_review.execution_generation')=? "
+        "AND json_extract(j.payload,'$.priority_review.job_state')=j.state "
+        "ELSE 0 END, 0) "
+        "AND (m.body_state IS NULL OR m.body_state='full') "
+        "AND m.body_text IS NOT NULL AND m.body_text!='' "
+        'ORDER BY m.message_id DESC LIMIT ?', (JOB_KIND, generation, generation, limit)).fetchall()
 
 
 def _mark_priority_reviewed(ledger, key, generation):
@@ -698,16 +765,27 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     # frame. Adoption removes them from this candidate shape, so no persistent
     # priority queue is needed; the bulk walk below remains the completeness
     # backstop for archived patients and anything this bounded slice did not reach.
+    # Summaries a newer summary meaning generation can fix (no-claims stubs)
+    # take this slice first, then active patients' newest jobs.
     adopt = primary_verdicts_consumed(scfg)
     priority_limit = limit // 2
+    stub_rows, stub_scan_skip = (_priority_reprocess_rows(
+        ledger.db, min(priority_limit, 32), generation, deadline, query=_stub_reprocess_sql)
+        if adopt and priority_limit else ([], None))
+    # Active patients keep their whole read slice: a stub row this pass cannot
+    # plan (patient cap, hold) must not take their place on every pass; the
+    # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
         ledger.db, min(priority_limit, 32), generation, deadline)
         if adopt and priority_limit else ([], None))
+    priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
     priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
             if deadline is not None and time.monotonic() >= deadline:
+                break
+            if len(priority_planned) >= priority_limit:
                 break
             key = (row['project_id'], row['parent_id'] or row['message_id'])
             if key in priority_seen:
@@ -810,6 +888,10 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
         priority_scan = {'status': priority_scan_skip or 'ok', 'candidates': len(priority_rows),
                          'observed_at': time.time()}
+        if stub_rows or stub_scan_skip:
+            priority_scan['stub_candidates'] = len(stub_rows)
+            if stub_scan_skip:
+                priority_scan['stub_status'] = stub_scan_skip
         if priority_reviewed:
             priority_scan['reviewed'] = priority_reviewed
         progress['priority_scan'] = priority_scan

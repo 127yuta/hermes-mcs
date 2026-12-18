@@ -928,6 +928,61 @@ def test_preflight_all_ok_writes_nothing(tmp_path):
     assert _run(env, None, "--check-only").returncode == 0
 
 
+@pytest.mark.parametrize(("location", "reachable"), [
+    ("https://cas-bridge.xethub.hf.co/synthetic-object", True),
+    ("https://cdn-lfs.huggingface.co/synthetic-object", True),
+    ("https://synthetic-elsewhere.invalid/synthetic-object", False),
+    ("http://cdn-lfs.hf.co/synthetic-object", False),
+    ("https://cdn-lfs.hf.co.synthetic-elsewhere.invalid/synthetic-object", False),
+])
+def test_preflight_checks_redirect_targets_without_following_them(tmp_path, location, reachable):
+    """No probe follows a redirect: a 3xx counts only when its Location is an
+    allowed Hugging Face host, which is then probed with --max-redirs 0 again."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    r = _run({**env, "STUB_CURL_REDIRECT": f"huggingface.co/unsloth/ {location}"}, None, "--preflight")
+    probes = [c for c in _calls(stub_root) if c.startswith("curl") and "-o /dev/null" in c]
+    assert probes and all(" -L" not in c and "--location" not in c
+                          and "--max-redirs 0" in c for c in probes)
+    followed = [c for c in probes if c.endswith(location)]
+    if reachable:
+        assert "通信: huggingface.co に接続できました" in r.stdout, r.stdout
+        assert len(followed) == 1
+    else:
+        assert "通信: huggingface.co に接続できません" in r.stdout, r.stdout
+        assert followed == []
+
+
+@pytest.mark.parametrize(("location", "fix"), [
+    ("https://cas-bridge.xethub.hf.co/synthetic-object?sig=synthetic",
+     "転送先 https://cas-bridge.xethub.hf.co への接続"),
+    ("https://synthetic-elsewhere.invalid/synthetic-object", "転送先（synthetic-elsewhere.invalid）は確認の対象外"),
+])
+def test_preflight_fix_names_the_redirect_hop_that_failed(tmp_path, location, fix):
+    """The recheck command must exercise the hop that failed: rerunning the
+    origin probe alone stops at its 302 and looks like a success."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    r = _run({**env, "STUB_CURL_REDIRECT": f"huggingface.co/unsloth/ {location}",
+              "STUB_CURL_FAIL": "cas-bridge.xethub.hf.co"}, None, "--preflight")
+    out = r.stdout
+    assert "要対処  通信: huggingface.co に接続できません" in out, out
+    assert fix in out, out
+    assert "sig=synthetic" not in out
+    assert "-r 0-0 -o /dev/null https://huggingface.co/" not in out
+
+
+def test_preflight_counts_other_login_users_without_python(tmp_path):
+    """A clean Mac has no Python 3.14 yet; the multi-user warning still appears."""
+    home, hermes_home, stub_root, env = _world(tmp_path, brew=False)
+    _without_supported_python(stub_root)
+    users = "synthetic-a:502:/bin/zsh synthetic-b:503:/usr/bin/false synthetic-c:504:/sbin/nologin"
+    r = _run({**env, "STUB_OTHER_USERS": users}, None, "--preflight")
+    assert "実行できる Python 3.14 が見つかりません" in r.stdout
+    assert "他のログインユーザー（1 件）" in r.stdout, r.stdout
+    assert "ユーザーの削除や安全確認の解除で回避しないでください" in r.stdout
+    r = _run(env, None, "--preflight")
+    assert "他のログインユーザー" not in r.stdout
+
+
 def test_preflight_reports_blockers_with_fixes(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path, brew=False)
     other = tmp_path / "other-checkout"

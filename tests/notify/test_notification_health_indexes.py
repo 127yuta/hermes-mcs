@@ -209,3 +209,63 @@ def test_delivered_scope_index_preserves_results_and_reduces_vm_work(tmp_path, m
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone()[0] == 1
     finally:
         store.close()
+
+
+def _seed_cancelled_backlog(db):
+    """Delivered cards with a few unfinished parts, plus many cancelled renders whose parts stay unfinished."""
+    _seed_scope_history(db, mixed=False)
+    renders, parts = [], []
+    for seq in range(1, 401):
+        delivery = f'synthetic-cancelled-{seq}'
+        renders.append((delivery, (seq % 32) + 1, 100 + seq, delivery, float(seq), float(seq)))
+        for part in range(4):
+            parts.append((delivery, f'part-{part}', 'body_part', part,
+                          ('pending', 'held', 'not_sent', 'pending')[part], f'body-{part}', float(seq)))
+    with db:
+        db.executemany(
+            'INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,'
+            "transport,payload_hash,correlation,state,created_at,updated_at) "
+            "VALUES(?,?,'update',?,1,'slack','h',?,'cancelled',?,?)", renders)
+        db.executemany(
+            'INSERT INTO notification_render_parts(delivery_id,part_id,kind,idx,state,name,updated_at) '
+            'VALUES(?,?,?,?,?,?,?)', parts)
+
+
+def _part_scan_plan(db):
+    captured = []
+
+    class Capture:
+        def execute(self, sql, params=()):
+            if 'WITH pending' in sql:
+                captured.append((sql, params))
+            return db.execute(sql, params)
+
+    list(notify_delivery_health._incomplete_part_rows(Capture()))
+    sql, params = captured[0]
+    return [row[3] for row in db.execute('EXPLAIN QUERY PLAN ' + sql, params)]
+
+
+def test_cancelled_render_parts_are_rejected_by_the_render_state_index(tmp_path):
+    index = 'idx_nrenders_state_delivery'
+    store = make_ledger(tmp_path)
+    try:
+        _seed_cancelled_backlog(store.db)
+        store.db.execute(f'DROP INDEX {index}')
+        store.db.commit()
+        version = store.db.execute('PRAGMA user_version').fetchone()[0]
+        original_rows = _rows(store.db)
+        original = notify_delivery_health.incomplete_parts_health(store.db, 100_000)
+        # parts under cancelled renders never count as unfinished delivered work
+        assert original['total'] == 93
+        store.close()
+
+        store = make_ledger(tmp_path)
+        assert store.db.execute('PRAGMA user_version').fetchone()[0] == version
+        assert _rows(store.db) == original_rows
+        assert [row[2] for row in store.db.execute(f'PRAGMA index_info({index})')] == [
+            'state', 'delivery_id']
+        plan = _part_scan_plan(store.db)
+        assert any(index in step and 'delivery_id=?' in step for step in plan), plan
+        assert notify_delivery_health.incomplete_parts_health(store.db, 100_000) == original
+    finally:
+        store.close()

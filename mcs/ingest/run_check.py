@@ -46,6 +46,7 @@ snapshot timestamp returned by list_unread(). A response that fails to
 parse records status='unknown', never 'confirmed'.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -122,9 +123,7 @@ def _config() -> dict:
 def _unread_collection_succeeded(result: dict, status: str) -> bool:
     """Whether this tick actually completed its unread snapshot pass."""
     snapshot_ts = result.get("snapshot_ts")
-    return (status not in ("failed", "session_expired")
-            and not result.get("jobs_only")
-            and not result.get("collection_skipped")
+    return (health_report.unread_collected(result, status)
             and isinstance(snapshot_ts, (int, float))
             and not isinstance(snapshot_ts, bool)
             and math.isfinite(snapshot_ts))
@@ -164,6 +163,59 @@ def _write_health(ledger, result: dict, status: str,
             with suppress(Exception):
                 session_recovery.queue_run_alert(
                     ledger, "health_write_failed", run_id, type(e).__name__)
+
+
+# The printed tick result is the run log record. Its health copy (~40 KB,
+# mostly per-card detail) repeats health.json, which stays the monitor's
+# source; the log keeps it in full only when the health status changes or
+# once per interval, and otherwise a status summary with its digest.
+HEALTH_LOG_STATE_NAME = "health_log_state.json"  # beside health.json
+HEALTH_LOG_FULL_EVERY_S = 3600
+
+
+def _health_log_status(health: dict) -> dict:
+    """The status part of a health record that the log compares between ticks."""
+    reasons = health.get("state_reasons")
+    return {"overall": health.get("overall"), "action": health.get("action"),
+            "state_reasons": sorted({str(r) for r in reasons}) if isinstance(reasons, list) else reasons,
+            "warnings": health.get("warnings"), "collection": health.get("collection"),
+            "run_status": health.get("run_status")}
+
+
+def _loggable_result(result: dict, *, now: float | None = None) -> dict:
+    """The result as printed: the full health copy only on a status change or
+    when the last full copy is older than HEALTH_LOG_FULL_EVERY_S. An unreadable
+    or missing log state counts as a change, so the fallback is the full copy."""
+    health = result.get("health")
+    if not isinstance(health, dict):
+        return result
+    now = time.time() if now is None else now
+    state_path = os.path.join(os.path.dirname(health_report.HEALTH_FILE), HEALTH_LOG_STATE_NAME)
+    status = _health_log_status(health)
+    digest = hashlib.sha256(json.dumps(status, sort_keys=True, ensure_ascii=False,
+                                       default=str).encode("utf-8")).hexdigest()[:16]
+    try:
+        last = safe_io.read_json_nofollow(state_path, 4096)
+    except (OSError, ValueError, RecursionError):
+        last = None
+    full_at = last.get("full_at") if isinstance(last, dict) else None
+    changed = not (isinstance(last, dict) and last.get("digest") == digest)
+    full = changed or not (type(full_at) in (int, float) and math.isfinite(full_at)
+                           and 0 <= now - full_at < HEALTH_LOG_FULL_EVERY_S)
+    summary = {"full": full, "changed": changed, "digest": digest, **status}
+    if not full:
+        return {**{k: v for k, v in result.items() if k != "health"}, "health_log": summary}
+    with suppress(Exception):
+        # a failed save only makes the next tick print the full copy again
+        safe_io.atomic_publish_text(state_path, json.dumps({"digest": digest, "full_at": now}))
+    return {**result, "health_log": summary}
+
+
+def _print_result(result: dict) -> None:
+    """Print the tick result as its run log record."""
+    print(json.dumps(_loggable_result(result), ensure_ascii=False))
+
+
 LOCK_WAIT_S = 150
 
 
@@ -230,7 +282,7 @@ def _report_open_transaction(ledger, result):
     if "tick: transaction_open" not in result["errors"]:
         result["errors"].append("tick: transaction_open")
     result["ok"] = False
-    print(json.dumps(result, ensure_ascii=False))
+    _print_result(result)
     return True
 
 
@@ -1274,7 +1326,7 @@ def _record_failure(ledger, result, status, run_id, cfg, code, *, crash=None):
     _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
     if _report_open_transaction(ledger, result):
         return 1
-    print(json.dumps(result, ensure_ascii=False))
+    _print_result(result)
     return code
 
 
@@ -1384,7 +1436,7 @@ def _main() -> int:
             _write_health(ledger, result, "partial", run_id=run_id, cfg=cfg)
             if _report_open_transaction(ledger, result):
                 return 1
-        print(json.dumps(result, ensure_ascii=False))
+        _print_result(result)
         return 1
     except run_snapshot_gate._SnapshotGateUnverified:
         # The snapshot gate could not prove writer identity after the
@@ -1394,13 +1446,13 @@ def _main() -> int:
         result["errors"].append("snapshot_gate_unverified")
         if _report_open_transaction(ledger, result):
             return 1
-        print(json.dumps(result, ensure_ascii=False))
+        _print_result(result)
         return 1
     except TickTransactionOpen:
         # The tick owns this connection; close will roll back the open work.
         # Do not record a run or send an alert using the uncommitted connection.
         result["ok"] = False
-        print(json.dumps(result, ensure_ascii=False))
+        _print_result(result)
         return 1
     except SessionExpired as e:
         if _report_open_transaction(ledger, result):
@@ -1453,7 +1505,7 @@ def _main() -> int:
             os.close(lock_fd)
 
     result["elapsed_s"] = round(time.time() - started, 1)
-    print(json.dumps(result, ensure_ascii=False))
+    _print_result(result)
     return 0
 
 

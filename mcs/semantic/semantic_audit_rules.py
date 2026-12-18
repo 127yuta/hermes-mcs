@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 
 import semantic_jev as jev
-from semantic_quantities import claim_quantity_findings, extract_quantities
+from semantic_quantities import _compatible, claim_quantity_findings, extract_quantities
 
 
 def jev_skip_reason(error) -> str | None:
@@ -57,7 +59,7 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
                              "fact": f["fact_id"]})
         # numbers/units in a fact must trace to ITS quote — appearing
         # somewhere else in the post is not tracing (AT-025/026)
-        if f.get("quantity") and f["quantity"] not in ev["quote"]:
+        if f.get("quantity") and not _quantity_traced(f["quantity"], ev["quote"]):
             findings.append({"code": "quantity_untraced",
                              "fact": f["fact_id"]})
     covered = set()
@@ -74,6 +76,137 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
                              "fact": f["fact_id"],
                              "statement": f["statement"]})
     return findings
+
+
+_range_mark_re = re.compile(r"[〜～∼˜~−‐‑‒–—―]")
+
+
+def _preserve_scripts(text: str) -> str:
+    """Keep superscript/subscript/fraction semantics distinct from adjacent digits across NFKC."""
+    out = []
+    for ch in text:
+        decomp = unicodedata.decomposition(ch)
+        if decomp.startswith("<super> "):
+            out.append("^" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<sub> "):
+            out.append("_" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<fraction> "):
+            if out and unicodedata.normalize("NFKC", out[-1])[-1:].isdigit():
+                out.append("_")
+            out.append(unicodedata.normalize("NFKC", ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _mask_scripts(text: str) -> str:
+    """Blank out superscript/subscript/Unicode-fraction runs before NFKC numeric extraction."""
+    out = _preserve_scripts(text)
+    out = re.sub(r"[0-9０-９]*[\^_][0-9+\-]+(?:\u2044[0-9]+)?", " ", out)
+    return re.sub(r"[0-9０-９]+\u2044[0-9]+", " ", out)
+
+
+def _compact(text: str) -> str:
+    """NFKC, case-folded spelling for a literal trace, keeping digit- and Latin-word-separating spaces."""
+    folded = unicodedata.normalize("NFKC", _preserve_scripts(text)).casefold()
+    folded = folded.replace("\u00b5", "\u03bc")
+    folded = _range_mark_re.sub("-", folded)
+    parts = []
+    in_space = False
+    for ch in folded:
+        if ch.isspace():
+            in_space = True
+            continue
+        if in_space and parts:
+            prev = parts[-1]
+            same_digits = prev.isascii() and prev.isdigit() and ch.isascii() and ch.isdigit()
+            same_latin = ((prev.isascii() and prev.isalpha()) or prev == "\u03bc") \
+                and ((ch.isascii() and ch.isalpha()) or ch == "\u03bc")
+            if same_digits or same_latin:
+                parts.append(" ")
+        in_space = False
+        parts.append(ch)
+    return "".join(parts)
+
+
+_denom_unit = (
+    r"(?:[0-9]+(?:\.[0-9]+)?)?"
+    r"(?:(?:[kmn\u03bcu]?g|[md\u03bcuf]?l|m\^?2|mm\^?3|cm\^?3|hr?|min|sec|s|day|d|wk|mo|yr|bw|hpf|lpf)(?![a-z0-9\u03bc])"
+    r"|(?:秒|分|時間|時|日分|日(?!曜)|週間|週|か月|ヶ月|カ月|月(?!曜)|年|回分|回|錠|包|袋|本|枚|管|個|滴))"
+)
+
+
+def _bounded_literal_match(needle: str, haystack: str) -> bool:
+    """Match *needle* in *haystack* at complete numeric and unit boundaries."""
+    if not needle:
+        return False
+    first, last = needle[0], needle[-1]
+    left = ""
+    if "0" <= first <= "9" or first in "+-":
+        left = r"(?<![0-9^_])(?<![0-9][.,\u2044])"
+    elif "a" <= first <= "z":
+        left = r"(?<![a-z])"
+    right = ""
+    if "0" <= last <= "9":
+        right = r"(?![0-9]|[.,\u2044][0-9])"
+    elif "a" <= last <= "z" or last == "\u03bc":
+        right = rf"(?![a-z\u03bc])(?!/({_denom_unit}))"
+    elif last == "%" or re.match(r"[一-龥々ヶ]", last):
+        right = rf"(?!/({_denom_unit}))"
+    return re.search(left + re.escape(needle) + right, haystack) is not None
+
+
+def _quantity_traced(quantity, quote) -> bool:
+    """Trace a fact's quantity to its own quote, ignoring only notation.
+
+    A spelling difference (width, case, spaces) or the same number and unit
+    written differently, as ``extract_quantities`` compares them, still
+    traces. Several quantities joined by a list separator trace when each part
+    does. A placeholder for an absent quantity is no quantity to trace.
+    """
+    if not isinstance(quantity, str):
+        return False
+    whole = _compact(quantity)
+    # The extraction prompt asks for null when no quantity is written; these
+    # are the words a model writes instead: semantic_facts.UNKNOWN and the
+    # unrecorded-dose words of clinical_medication_text._DOSE_UNRECORDED.
+    if whole in ("unknown", "null", "不明", "未記載", "未確認"):
+        return True
+    if not isinstance(quote, str):
+        return False
+    target = _compact(quote)
+    sources = extract_quantities(_mask_scripts(quote))
+
+    def traced(part: str) -> bool:
+        compact = _compact(part)
+        if not compact:
+            return False
+        if _bounded_literal_match(compact, target):
+            return True
+        wanted = extract_quantities(_mask_scripts(part))
+        if not wanted or not all(any(_compatible(item, source) for source in sources)
+                                 for item in wanted):
+            return False
+        # Words around the numbers (a drug name, a timing) must still be in the quote.
+        rest = compact
+        for item in wanted:
+            rest = rest.replace(_compact(item.get("raw", "")), " ", 1)
+        return all(_bounded_literal_match(word, target) for word in rest.split())
+
+    if traced(quantity):
+        return True
+    # Keep a numeric denominator attached even across spaces (5mg / 2日).
+    # A complete frequency such as 1日3回 is a separate list item, not a denominator.
+    # A comma between digits is a thousands separator (1,500mL), not a list.
+    normalized = unicodedata.normalize("NFKC", _preserve_scripts(quantity)).strip()
+    normalized = "/".join(piece.strip() for piece in normalized.split("/"))
+    parts = [part for part in re.split(
+        r"(?<![0-9]),|,(?![0-9])|[、・;\s]+|/(?=[0-9]+日[0-9]+回)|/(?![0-9.])",
+        normalized) if part]
+    # Each part must be a quantity of its own: a bare number or a lone unit
+    # (the 日 of 5mg/日, the mL of mg/mL) found anywhere in the quote proves nothing.
+    return len(parts) > 1 and all(
+        re.search(r"[0-9]", part) and not part.isdigit() and traced(part) for part in parts)
 
 
 def _fact_audit_target(fact: dict) -> str:
@@ -135,13 +268,14 @@ def audit_status_for(code_findings: list, jev_findings: list,
                                  "evidence_span_mismatch",
                                  "source_fact_coverage_missing",
                                  "source_fact_coverage_ambiguous",
-                                 "source_fact_coverage_low_confidence")
+                                 "source_fact_coverage_low_confidence",
+                                 # A repair rewrites only the summary, never the fact's quantity.
+                                 "quantity_untraced")
                 or f["code"].startswith("medication_detail_")]
     if blocking:
         return "NEEDS_REVIEW"
     repairable = [f for f in code_findings + jev_findings
                   if f["code"] in ("fact_dropped", "claim_not_supported",
-                                   "quantity_untraced",
                                    "claim_without_evidence")
                   or f["code"].startswith("claim_quantity_")]
     if repairable and not repaired:

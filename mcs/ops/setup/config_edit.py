@@ -72,14 +72,14 @@ def _split_read():
 
     root = Path(mcs_util.CONF_PATH).absolute().parent
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if state["mode"] != "split":
         raise ValueError("provider_settings_unverified")
     selected, errors = cloud_policy.resolve_settings(state["common"], str(root))
     if cloud_policy.blocking_errors(errors):
         raise ValueError("provider_settings_invalid")
     view = provider_settings.execution_view(state["common"], state["providers"],
-        selected_provider=selected["provider"], model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        selected_provider=selected["provider"], model_owners=owners, jev_model=semantic_jev.default_model())
     return root, owners, state, selected["provider"], view
 
 
@@ -99,7 +99,7 @@ def _split_changes(state, cfg, touched, selected, owners):
                 by_provider = {provider_settings.LEGACY_PROFILES_PROVIDER: value}
             elif value is None:
                 before = provider_settings.compose(state["common"], state["providers"],
-                    selected_provider=selected, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                    selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model())
                 by_provider = {name: None for name in before.get("cloud_llm", {}).get("provider_profiles", {})}
             elif isinstance(value, dict) and not value.keys() - set(provider_settings.CLOUD_PROVIDERS):
                 by_provider = value
@@ -130,7 +130,7 @@ def _split_changes(state, cfg, touched, selected, owners):
         cfg = deepcopy(cfg)
         cfg["cloud_llm"].pop("profiles", None)
         cfg["cloud_llm"].pop("provider_profiles", None)
-    split_common, split_providers = provider_settings.split_legacy(cfg, owners, jev_model=semantic_jev.JEV_MODEL)
+    split_common, split_providers = provider_settings.split_legacy(cfg, owners, jev_model=semantic_jev.default_model())
     for dotted in touched:
         if "." not in dotted:
             # a bare top-level key (e.g. mcs_account_user_id) belongs to the
@@ -273,7 +273,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             if "cloud_llm.model" in touched and requested_model is not None and provider_settings._owner(requested_model, owners) != selected:
                 return None, ["config: cloud_llm_model_invalid"]
             cfg = provider_settings.execution_view(common, providers, selected_provider=selected,
-                                                    model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                                    model_owners=owners, jev_model=semantic_jev.default_model())
         errors, _ = validate_config(cfg)
         if errors:  # unknown keys remain warnings and are preserved verbatim
             return None, errors
@@ -289,7 +289,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 admission(str(root / "config.json"), raw_before, stamp_before)
             try:
                 result = provider_settings.commit_locked(root, state["snapshot"], common, providers,
-                    selected_provider=selected, model_owners=owners, jev_model=semantic_jev.JEV_MODEL,
+                    selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model(),
                     lock_fd=lock_fd, origin=origin, command_id=command_id)
             except ValueError as error:
                 if str(error) == "provider_snapshot_changed":
@@ -308,7 +308,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 except (OSError, ValueError, RecursionError) as error:
                     raise ConfigSaveUnverified("config_save_unverified") from error
             return provider_settings.execution_view(result["common"], result["providers"],
-                selected_provider=selected, model_owners=owners, jev_model=semantic_jev.JEV_MODEL), []
+                selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model()), []
         body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if len(body.encode("utf-8")) > mcs_util.CONFIG_MAX_BYTES:
             raise ValueError("config_unreadable")
@@ -441,7 +441,7 @@ def finalize_provider_pending_tx(db, req, filesystem_changes):
     filesystem_changes.enter_context(_pending_aside(data_dir, operation))
     # A failing read raises out of the receipt transaction and puts the record back.
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if state.get("mode") != "split":
         raise ValueError("provider_pending_readback_failed")
     return None, {"provider_pending_finalized": {"operation": operation}}

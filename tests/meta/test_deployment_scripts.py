@@ -169,6 +169,262 @@ def test_llama_restart_falls_back_to_loaded_repo_label(tmp_path):
     assert "restarted ai.mcs.llamaserver" in log
 
 
+_MCS_LABEL_ONLY = 'case "$2" in */ai.hermes.llamacpp) exit 113;; esac\n'
+
+
+def _reload_marker(tmp_path, mode=0o600):
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700, exist_ok=True)
+    marker = data / ".llama-reload-pending"
+    marker.write_bytes(b"")
+    marker.chmod(mode)
+    return marker
+
+
+# launchd as the reload sees it: bootout unloads the job after one more
+# `print` (teardown in progress), and bootstrap is refused until it is gone.
+_LAUNCHD = """case "$1" in
+  print)
+    case "$2" in */ai.hermes.llamacpp) exit 113;; esac
+    if [ -f "$0.tearing" ]; then rm -f "$0.tearing"; touch "$0.unloaded"; exit 0; fi
+    [ -f "$0.unloaded" ] && exit 113
+    exit 0;;
+  bootout) touch "$0.tearing"; exit 0;;
+  bootstrap)
+    BOOTSTRAP_RESULT
+    [ -f "$0.unloaded" ] || exit 37
+    rm -f "$0.unloaded"; exit 0;;
+esac
+exit 0
+"""
+_SERVING = ("case \"$*\" in */v1/models) printf '{\"data\":[{\"id\":\"%s\"}]}\\n' "
+            "\"${STUB_LIVE_MODEL:-synthetic-model}\";;\n"
+            "*) printf '[{\"is_processing\":false}]\\n';; esac\n")
+
+
+def _launchd(bootstrap_result=":"):
+    return _LAUNCHD.replace("BOOTSTRAP_RESULT", bootstrap_result)
+
+
+def _published_plist(tmp_path, alias="synthetic-model"):
+    import plistlib
+    agents = tmp_path / "Library/LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    plist = agents / "ai.mcs.llamaserver.plist"
+    plist.write_bytes(plistlib.dumps({
+        "Label": "ai.mcs.llamaserver",
+        "ProgramArguments": ["/synthetic/llama-server", "-m", "/synthetic/model.gguf",
+                             "--alias", alias]}))
+    return plist
+
+
+def test_llama_restart_loads_a_pending_plist_instead_of_kickstarting(tmp_path):
+    """install.sh left a changed plist unloaded while serving; the idle restart
+    loads it (bootout/bootstrap) because kickstart keeps the old definition."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=_SERVING)
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "kickstart" not in arguments
+    assert arguments.index("bootout") < arguments.index("bootstrap")
+    # bootstrap waits for the old job to leave instead of burning its retries
+    assert arguments.count("bootstrap") == 1
+    assert arguments[arguments.index("bootstrap") + 2] == str(
+        tmp_path / "Library/LaunchAgents/ai.mcs.llamaserver.plist")
+    assert "reloaded ai.mcs.llamaserver" in log
+    assert not marker.exists()
+
+
+def test_llama_restart_keeps_the_pending_marker_when_bootstrap_fails(tmp_path):
+    """A failed bootstrap leaves the job unloaded; the next daily run loads it."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    proc, log = _llama_restart(tmp_path, _launchd("exit 5"), curl_body=_SERVING)
+    assert proc.returncode == 5
+    assert "bootstrap ai.mcs.llamaserver failed" in proc.stdout
+    assert "FAILED rc=5" in log and "reloaded" not in log
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert arguments.count("bootstrap") == 3 and "kickstart" not in arguments
+    assert marker.exists()
+
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=_SERVING)
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert arguments.count("bootstrap") == 1
+    assert "bootout" not in arguments and "kickstart" not in arguments
+    assert "reloaded ai.mcs.llamaserver" in log and "restart skipped" not in log
+    assert not marker.exists()
+
+
+# The old job leaves launchd only after a slow teardown: SLOW_PRINTS more `print`s after bootout.
+_SLOW_LAUNCHD = """case "$1" in
+  print)
+    case "$2" in */ai.hermes.llamacpp) exit 113;; esac
+    [ -f "$0.unloaded" ] && exit 113
+    if [ -f "$0.tearing" ]; then
+      n=$(($(cat "$0.tearing") + 1)); echo "$n" > "$0.tearing"
+      if [ "$n" -gt "$SLOW_PRINTS" ]; then touch "$0.unloaded"; exit 113; fi
+    fi
+    exit 0;;
+  bootout) echo 0 > "$0.tearing"; exit 0;;
+  bootstrap) [ -f "$0.unloaded" ] || exit 37; rm -f "$0.unloaded" "$0.tearing"; exit 0;;
+esac
+exit 0
+"""
+
+
+def test_llama_restart_waits_out_a_slow_teardown_before_loading(tmp_path):
+    """bootout cannot be withdrawn, so a teardown past a minute must still end in bootstrap."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    proc, log = _llama_restart(tmp_path, _SLOW_LAUNCHD, curl_body=_SERVING, clock_step=1,
+                               extra_env={"SLOW_PRINTS": "120"})
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert arguments.count("bootstrap") == 1 and "kickstart" not in arguments
+    assert "reloaded ai.mcs.llamaserver" in log
+    assert not marker.exists()
+
+
+def test_llama_restart_unfinished_bootout_reports_a_possibly_stopped_server(tmp_path):
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    proc, log = _llama_restart(tmp_path, _SLOW_LAUNCHD, curl_body=_SERVING,
+                               extra_env={"SLOW_PRINTS": "1000"})
+    assert proc.returncode == 1
+    assert "may stay stopped until the next daily run" in proc.stdout
+    assert "reload still pending" in log and "reloaded" not in log
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "bootstrap" not in arguments and "kickstart" not in arguments
+    assert marker.exists()
+
+
+def test_llama_restart_never_loads_a_pending_plist_beside_hermes(tmp_path):
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    (tmp_path / "Library/LaunchAgents/ai.hermes.llamacpp.plist").write_text("<plist/>")
+    proc, log = _llama_restart(tmp_path, "exit 113\n")
+    assert proc.returncode == 0
+    assert "restart skipped" in log
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("live", ["synthetic-other-model", None])
+def test_llama_restart_leaves_a_model_change_to_install_sh(tmp_path, live):
+    """Only install.sh records the served model as local_llm.model, so a pending
+    plist that serves another (or an unconfirmed) model is not loaded here."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    if live is None:
+        proc, log = _llama_restart(tmp_path, _launchd())
+    else:
+        proc, log = _llama_restart(tmp_path, _launchd(), curl_body=_SERVING,
+                                   extra_env={"STUB_LIVE_MODEL": live})
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "kickstart" in arguments
+    assert "bootout" not in arguments and "bootstrap" not in arguments
+    assert "changes the served model" in log and "restarted ai.mcs.llamaserver" in log
+    assert marker.exists()
+
+
+def test_llama_restart_never_loads_an_unconfirmed_pending_plist_while_unloaded(tmp_path):
+    """install.sh's own (empty) marker may stand for a model change: with no server
+    running, nothing confirmed its model, so the job leaves the load to install.sh."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path, alias="synthetic-other-model")
+    proc, log = _llama_restart(tmp_path, "exit 113\n")
+    assert proc.returncode == 0, proc.stdout
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "never confirmed" in log
+    assert marker.exists()
+
+
+def test_llama_restart_does_not_finish_a_reload_whose_plist_changed_model(tmp_path):
+    """The job's own unfinished reload names the model it confirmed; a plist that
+    install.sh rewrote to another model since is not loaded by the job."""
+    marker = _reload_marker(tmp_path)
+    marker.write_text("synthetic-model")
+    _published_plist(tmp_path, alias="synthetic-other-model")
+    proc, log = _llama_restart(tmp_path, "exit 113\n")
+    assert proc.returncode == 1
+    assert "changed its model" in proc.stdout
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert marker.exists()
+
+
+def test_llama_restart_rechecks_the_model_after_waiting_for_the_unload(tmp_path):
+    """install.sh may rewrite the plist while the job waits for bootout: the
+    bootstrap right after the wait checks the published model again."""
+    import plistlib
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    (tmp_path / "other.plist").write_bytes(plistlib.dumps({
+        "Label": "ai.mcs.llamaserver",
+        "ProgramArguments": ["/synthetic/llama-server", "--alias", "synthetic-other-model"]}))
+    launchd = _launchd().replace(
+        'bootout) touch "$0.tearing"; exit 0;;',
+        'bootout) touch "$0.tearing"; cp "$HOME/other.plist" '
+        '"$HOME/Library/LaunchAgents/ai.mcs.llamaserver.plist"; exit 0;;')
+    proc, log = _llama_restart(tmp_path, launchd, curl_body=_SERVING)
+    assert proc.returncode == 1
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "bootout" in arguments
+    assert "bootstrap" not in arguments and "kickstart" not in arguments
+    assert "no longer serves the confirmed model" in log and "reloaded" not in log
+    assert marker.read_text() == "synthetic-model"
+
+
+def test_llama_restart_keeps_the_running_server_when_the_plist_changes_model_during_the_wait(tmp_path):
+    """install.sh may publish another model while the job waits for idle slots: the
+    job checks again right before bootout and restarts the loaded definition instead."""
+    import plistlib
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    (tmp_path / "other.plist").write_bytes(plistlib.dumps({
+        "Label": "ai.mcs.llamaserver",
+        "ProgramArguments": ["/synthetic/llama-server", "--alias", "synthetic-other-model"]}))
+    curl = _SERVING.replace(
+        "*) printf",
+        '*) cp "$HOME/other.plist" "$HOME/Library/LaunchAgents/ai.mcs.llamaserver.plist"; printf')
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=curl)
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "bootout" not in arguments and "bootstrap" not in arguments
+    assert "kickstart" in arguments
+    assert "changed its model during the idle wait" in log
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("untrusted", ["group_writable", "symlink"])
+def test_llama_restart_ignores_an_untrusted_reload_marker(tmp_path, untrusted):
+    if untrusted == "group_writable":
+        marker = _reload_marker(tmp_path, 0o620)
+    else:
+        target = tmp_path / "elsewhere"
+        target.write_bytes(b"")
+        target.chmod(0o600)
+        (tmp_path / "data").mkdir(mode=0o700)
+        marker = tmp_path / "data/.llama-reload-pending"
+        marker.symlink_to(target)
+    proc, log = _llama_restart(tmp_path, _MCS_LABEL_ONLY + "exit 0\n")
+    assert proc.returncode == 0
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "kickstart" in arguments and "bootstrap" not in arguments
+    assert marker.is_symlink() or marker.exists()
+
+
+def test_llama_restart_marker_never_reloads_the_hermes_label(tmp_path):
+    marker = _reload_marker(tmp_path)
+    proc, log = _llama_restart(tmp_path, "exit 0\n")
+    assert proc.returncode == 0
+    assert "restarted ai.hermes.llamacpp" in log
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert marker.exists()
+
+
 def test_llama_restart_waits_for_probe_exit_after_stdout_closes(tmp_path):
     proc, log = _llama_restart(
         tmp_path, "exit 0\n",

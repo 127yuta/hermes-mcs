@@ -190,7 +190,8 @@ def _wire(cfg, binding, setup_args=None) -> bool:
     import setup_integration
     # the first setup keeps its own interactive mode, so missing tokens are asked for like any other
     args = SimpleNamespace(yes=getattr(setup_args, 'yes', True), plugin_profile=binding['profile'], plugin_user_ids=None,
-                           plugin_chat_ids=None, plugin_role_ids=None, plugin_project_ids=None)
+                           plugin_chat_ids=None, plugin_role_ids=None, plugin_project_ids=None,
+                           auto_project_scope=getattr(setup_args, 'auto_project_scope', False))
     if (cfg.get('notify') or {}).get('interactive') == 'slack':
         return setup_integration._apply_plugin_integration(cfg, args)
     return setup_integration._apply_slack_text_bootstrap(cfg, args, binding)

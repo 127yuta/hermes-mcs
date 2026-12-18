@@ -190,8 +190,6 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
         return "qwen4-35b-a3b-q4kxl"
     if gib >= 32:
         return "qwen4-35b-a3b-iq4xs"
-    if gib >= 24:
-        return "qwen4-35b-a3b-iq3xxs"
     return "qwen3.5-9b"
 
 
@@ -367,8 +365,8 @@ def _checkout_admits_python314(checkout: str, *, deadline=None) -> bool:
 
 def _provider_migration_needed() -> bool:
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
-    second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
+    second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
     if (first["mode"] not in ("legacy_unverified", "split")
             or second["mode"] != first["mode"] or second["snapshot"] != first["snapshot"]):
         raise ValueError("provider_settings_unverified")
@@ -409,7 +407,7 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
         if state["state"] != "requires_checked_read":
             raise ProviderRollbackUnverified("provider_rollback_settings_unverified")
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        first = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
         if (first["mode"] != "split" or target is not _PROVIDER_SETTINGS_ONLY
                 and (not _split_target_source_matches(target, allow_reviewed_rollback=True)
                      or first.get("layout") == "single" and _git([
@@ -420,7 +418,7 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
             # Name what the operator must move; the hold itself is unchanged.
             raise ProviderRollbackUnverified("provider_rollback_target_unverified" + (
                 ": untracked " + ",".join(extras)[:160] if extras else ""))
-        second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        second = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
         if second["mode"] != "split" or second["snapshot"] != first["snapshot"]:
             raise ProviderRollbackUnverified("provider_rollback_settings_changed")
         return True

@@ -91,7 +91,7 @@ def _empty_list(*_args, **_kwargs):
 
 
 
-def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
+def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
          professional_posts=None, sheet_reader=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
@@ -782,7 +782,8 @@ def _read_link_candidates(db, params, ctx):
 
 def _read_participation(db, params, ctx):
     projects = homecare_participation.measured_project_ids(db)
-    return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today(),
+    activity = ctx.mcs_activity(project_ids=projects) if projects else []
+    return homecare_participation.participation(db, activity, today=visits.site_today(),
                                               allowed=ctx.allowed)
 
 
@@ -1020,7 +1021,7 @@ def _round_answer(db, registry, record):
 
 
 
-def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items,
+def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
           actor_context=None, room_posts=None, professional_posts=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
@@ -2054,7 +2055,7 @@ def _sheet_channel(db, patient_id, rooms, recent, allowed):
             **_link_shape(db, link), **channel}
 
 
-def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
+def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)

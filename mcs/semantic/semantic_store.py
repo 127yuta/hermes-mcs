@@ -13,6 +13,7 @@ import math
 import sqlite3
 import time
 
+import artifact_content
 import mcs_util
 
 from mcs_util import payload_hash
@@ -63,9 +64,11 @@ def _fact_v2_fingerprint_prompts():
 
 def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
     """Content+context revision fingerprint: any body edit, context
-    change, Jev model/registry/schema bump invalidates prior results
-    (INV-15). Canonical JSON — never a lossy string concat. The local
-    model is not part of the input identity."""
+    change, registry/schema bump invalidates prior results (INV-15).
+    Canonical JSON — never a lossy string concat. Neither the local model
+    nor the Jev model in use is part of the input identity: the model slot
+    keeps the frozen semantic_jev.JEV_MODEL label, and the model in use
+    re-queues results through execution_generation (policy_fingerprint)."""
     from clinical_chunking import PLAN_VERSION
     return payload_hash({
         VERSION_KEY: CURRENT_VERSION,
@@ -75,6 +78,9 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
                            for m in members), key=lambda x: x["message_id"]),
         "model": model,
         "local_model": _LEGACY_FINGERPRINT_LOCAL_MODEL,
+        # The summary literals are frozen generation-1 compatibility tokens:
+        # later summary meaning generations (semantic_summary_chunks) never
+        # enter this identity, so raising one keeps every stored input current.
         "prompts": [semantic_llm._FACT_PROMPT, semantic_llm._SUMMARY_PROMPT,
                     semantic_llm._REPAIR_SUFFIX, *_fact_v2_fingerprint_prompts()],
         "registry": jev.REGISTRY_VERSION,
@@ -439,7 +445,7 @@ def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *, in
     r, meta = found
     if not producer_current(kind, r["model"] if "model" in r.keys() else None, meta):
         return None
-    content = loads_dict(r["content"])
+    content = loads_dict(artifact_content.json_text(r["content"]))
     if content is None:
         return None
     artifact = {"content": content, "meta": meta}
@@ -840,7 +846,7 @@ def _loop_completion_manifest(db, pid, bundle, targets, scfg, *, facts_by_target
                 return None
             if meta.get('fingerprint') != fp:
                 continue
-            content = strict_json(row['content'])
+            content = strict_json(artifact_content.json_text(row['content']))
             if (not isinstance(content, dict) or not is_current(meta) or meta.get('invalidated')
                     or meta.get('stale') or meta.get('schema') != SCHEMA_VERSION):
                 return None
@@ -1232,6 +1238,15 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
 
     audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
     summary = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy)
+
+    def generation_state(state):
+        """A finished summary of an earlier summary meaning generation stays
+        usable (legacy_*) and is queued again; only this generation's is current."""
+        import semantic_summary_chunks
+        if semantic_summary_chunks.row_current(summary['meta']):
+            return state
+        return 'legacy_skipped' if state == 'current_skipped' else 'legacy_passed'
+
     if audit and summary and audit['content'].get('status') == 'SKIPPED':
         import semantic_send_gate
         if (member is not None and semantic_send_gate.verified_skipped_summary_current(
@@ -1239,9 +1254,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
                 bundle=bundle, fact_source=scfg.get('fact_source'))):
             if scfg.get('fact_source') != 'canonical':
                 if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
-                    return 'current_skipped'
+                    return generation_state('current_skipped')
             elif v4.current_skipped(ledger.db, pid, mid, fp, policy, member):
-                return 'current_skipped'
+                return generation_state('current_skipped')
         return legacy_usable_state() or 'held'
     if audit and summary and audit['content'].get('status') == 'PASS':
         import semantic_send_gate
@@ -1251,9 +1266,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             return legacy_usable_state() or 'held'
         if scfg.get('fact_source') != 'canonical':
             if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
-                return 'current'
+                return generation_state('current')
         if semantic_send_gate.canonical_projection_verified(ledger.db, pid, mid, fp, policy):
-            return 'current'
+            return generation_state('current')
     legacy = legacy_usable_state()
     if legacy is not None:
         return legacy

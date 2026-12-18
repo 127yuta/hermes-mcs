@@ -1,0 +1,30 @@
+{
+  "category": "changed",
+  "title": "抽出段のスキーマ・プロンプト例・複数ターン修復・引用正規化・監視集計を世代 12 へ更新",
+  "summary": "抽出の不要な修復を減らしローカル修復の先頭キャッシュを効かせるため、薬剤・症状・検査に unknown/conditional/negated=null と evidence 必須化を導入し、例 1〜10 を検証器と整合させました。波ダッシュ正規化、system 分離・複数ターン同一スロット修復、repair_issues の ev_ambiguous/conflict/attr 集計を追加し、抽出世代 12・保留エポック 3・添付世代 2・意味契約 2 へ更新します。",
+  "upgrade": "追加の移行コマンドは不要ですが、抽出世代・保留エポック・添付抽出世代および意味解析の候補指紋（MEANING_CONTRACT_VERSION=2）が変わります。対象投稿・保留投稿・添付ページは段階的に世代 12 で再抽出されますが、新しい結果が揃うまで従来の抽出結果が表示され続けます。意味解析で fact_source=canonical の承認済み環境では、承認を更新するまで意味解析が停止します。shadow 環境では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。計画中のアレルギー欄（Blk-X）は本世代 12 には含めず、世代 13 として後続で導入します。",
+  "details": [
+    "extract_schema.py / extract_validation_vocab.py / extract_field_validator.py / extract_evidence_checks.py: meds/symptoms/labs の subject/status に unknown（meds status に conditional）、meds/symptoms の negated に null を許可し、meds/symptoms/labs/requests で evidence を必須化。未確定属性は unverified=True のまま安全側で保持する。",
+    "extract_evidence_checks.py / extract_field_validator.py / patient_context.py: 波ダッシュ・マイナス記号の畳み込み（dashes=True）と patient_context の表記正規化照合を有効化。",
+    "extract_llm_prompts.py: 仕様文と例 1〜10 を検証器と完全整合させ、複数ターン修復用の _repair_followup() を追加。",
+    "extract_llm_call_context.py / extract_llm_provider.py / extract_llm_engine.py: ローカル抽出の固定先頭を system メッセージに分離し、修復は同一スロット上で history=[初回user, 初回assistant] に続けて送信。",
+    "extract_quality.py / extract_llm_engine.py: _ISSUE_KEYS と repair_issues 集計に ev_ambiguous・conflict・attr を独立キーとして追加。",
+    "inference_version.py / extract_llm_source_contract.py / attachment_extraction.py / semantic_candidate.py: LLM_EXTRACT_VERSION=12、HOLD_EPOCH=3、GENERATION=2、MEANING_CONTRACT_VERSION=2 へ更新。"
+  ],
+  "refs": [
+    "mcs/core/inference_version.py",
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/llm/extract_evidence_checks.py",
+    "mcs/extract/llm/extract_field_validator.py",
+    "mcs/extract/llm/extract_llm_call_context.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "mcs/extract/llm/extract_llm_provider.py",
+    "mcs/extract/llm/extract_llm_source_contract.py",
+    "mcs/extract/llm/extract_quality.py",
+    "mcs/extract/llm/extract_schema.py",
+    "mcs/extract/llm/extract_validation_vocab.py",
+    "mcs/patients/patient_context.py",
+    "mcs/semantic/semantic_candidate.py"
+  ]
+}

@@ -2,6 +2,7 @@
 import mcs_util
 import semantic_drain
 import semantic_store
+import artifact_content
 import json
 import time
 import semantic_jev as jev
@@ -22,8 +23,8 @@ def test_shadow_full_pipeline(tmp_path):
                              (kind,)).fetchone(), kind
     audit = db.artifacts("semantic_audit", message_id=1)[-1]
     assert json.loads(audit["meta"])["audit_status"] == "PASS"
-    summ = json.loads(db.artifacts("semantic_summary",
-                                   message_id=1)[-1]["content"])
+    summ = json.loads(artifact_content.text(db.artifacts("semantic_summary",
+                                   message_id=1)[-1]["content"]))
     assert summ["claims"][0]["evidence_refs"]
     # shadow: outbox gets nothing (AT-049)
     assert db.db.execute("SELECT count(*) FROM notify_outbox "
@@ -209,7 +210,7 @@ def test_daily_budget_binds_inside_job(tmp_path):
             else:
                 answers[qid] = {"type": "noul", "noul": 0.9}
         return 200, {}, json.dumps(
-            {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL, "answers": answers}).encode()
+            {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(), "answers": answers}).encode()
 
     db = _seeded(tmp_path)
     client = jev.JevClient(api_key="k", post_fn=post)

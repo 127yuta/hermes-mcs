@@ -1289,8 +1289,9 @@ def test_long_retry_ceiling_uses_measured_prompt_tokens(monkeypatch, tmp_path):
         return {"status": 200, "text": '{"facts": []}', "finish_reason": "stop"}
 
     monkeypatch.setattr(local_llm, "chat", chat)
+    monkeypatch.setattr(local_llm, "_SLOT_CTX_SEEN", None)
     assert semantic_transport.llm_chat("合成の意味解析", timeout=900) == '{"facts": []}'
-    expected = 16384 - 10000 - semantic_transport.LOCAL_TOKEN_RESERVE
+    expected = 16384 - 10000 - local_llm.SLOT_TOKEN_RESERVE
     assert calls[1]["max_tokens"] == expected == 6128
 
 

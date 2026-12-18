@@ -613,6 +613,7 @@ def quality_owner(runtime, monkeypatch):
     led, clock, _ = runtime
     clock.mono = time.monotonic()
     seed(led, body='生活環境: 完全合成の居住記録。')
+    seed(led, mid=2, body='生活環境: 合成の家族が同居している。')
     finish(runtime)
     doc = document(led)
     assert doc and doc['summary']
@@ -655,7 +656,7 @@ def quality_owner(runtime, monkeypatch):
                 choice = 'invalid'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                 'probabilities': {option: float(option == choice) for option in criteria}}
-        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': semantic_jev.default_model(), 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     def make_client(**kwargs):
         assert kwargs['max_attempts'] == 1, 'a timeout cannot silently repeat a quality judgement'

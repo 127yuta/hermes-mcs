@@ -1821,7 +1821,19 @@ function navBadgesStale() {
   // A write can finish before the initial counts. Supersede those reads too.
   if (hc.navLoaded || pendingBadges) refreshNavBadges(true);
 }
-function refreshNavBadges(force = false) {
+// data.counts: open follow-ups per kind in the scope, whatever the page's kinds filter, cursor or items hold.
+function followupTotal(data) {
+  if (data?.computed === false || !data?.counts || typeof data.counts !== "object" || Array.isArray(data.counts)) return null;
+  const totals = Object.values(data.counts);
+  return totals.every(n => Number.isSafeInteger(n) && n >= 0) ? totals.reduce((sum, n) => sum + n, 0) : null;
+}
+function showFollowupCount(data) {
+  hc.navCounts.today = followupTotal(data);
+  renderNavBadges("today");
+}
+function refreshNavBadges(options = false) {
+  const force = options === true || Boolean(options?.force);
+  const followups = options?.followups !== false;
   if (!force && pendingBadges?.current()) return pendingBadges.done;
   const request = ++hc.navRequest, {user, scope, scopeResolved, actor} = hc;
   const current = () => request === hc.navRequest && !closingSession && user === hc.user &&
@@ -1846,17 +1858,13 @@ function refreshNavBadges(force = false) {
     hc.navCounts[key] = count;
     renderNavBadges(key);
   }
-  pending.done = Promise.all([
-    update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), data => {
-      if (data.computed === false || !data.counts || typeof data.counts !== "object" || Array.isArray(data.counts)) return null;
-      const totals = Object.values(data.counts);
-      return totals.every(n => Number.isSafeInteger(n) && n >= 0) ? totals.reduce((sum, n) => sum + n, 0) : null;
-    }),
-    update("visits", () => from && api("hc/days", scopeParams({from})), data => {
-      const today = data.days?.[0];
-      return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
-    }),
-  ]).finally(() => {
+  const tasks = [];
+  if (followups) tasks.push(update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), followupTotal));
+  tasks.push(update("visits", () => from && api("hc/days", scopeParams({from})), data => {
+    const today = data.days?.[0];
+    return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
+  }));
+  pending.done = Promise.all(tasks).finally(() => {
     if (pendingBadges === pending) pendingBadges = null;
     if (current()) hc.navLoaded = true;
   });
@@ -2472,7 +2480,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    ++state.contextRequest; clearTimeline();
+    ++state.contextRequest; abortRead("context"); clearTimeline();
     $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;

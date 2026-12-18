@@ -1,6 +1,7 @@
 """Read bounded, source-bound care events from one caller-owned patient snapshot."""
 import hashlib
 import sqlite3
+import artifact_content
 import care_event_timeline
 import extract_llm
 import inference_dependency_loss
@@ -20,13 +21,21 @@ _MAX_PREFLIGHT_ROWS = 5000
 _MAX_PREFLIGHT_BYTES = 32 * 1024 * 1024
 
 
-def _unsafe_fields(columns):
+def _unsafe_fields(table, columns):
     """Check byte lengths and embedded NUL before JSON or Python decoding."""
     # CASE is deliberately sequential: never cast an oversize field just to
-    # find NUL; octet_length does not stop at an embedded zero byte.
-    return " OR ".join(f"CASE WHEN octet_length({field})>{limit} THEN 1 "
-                       f"WHEN instr(CAST({field} AS BLOB),x'00')>0 THEN 1 ELSE 0 END"
+    # find NUL; octet_length does not stop at an embedded zero byte. A
+    # compressed analysis result is bounded by its declared text length.
+    return " OR ".join(artifact_content.unsafe_sql(field, limit) if (table, field) == ("artifacts", "content")
+                       else f"CASE WHEN octet_length({field})>{limit} THEN 1 "
+                            f"WHEN instr(CAST({field} AS BLOB),x'00')>0 THEN 1 ELSE 0 END"
                        for field, limit in columns)
+
+
+def _field_bytes(table, field):
+    """Bytes the reader materializes from ``field`` (the declared text length of a compressed result)."""
+    return (artifact_content.stored_bytes_sql(field) if (table, field) == ("artifacts", "content")
+            else f"octet_length({field})")
 
 
 def _resource_preflight(db, project_id, *, patient_only=False):
@@ -51,11 +60,11 @@ def _resource_preflight(db, project_id, *, patient_only=False):
                            (*params, _MAX_PREFLIGHT_ROWS + 1)).fetchone()[0]
         if count > _MAX_PREFLIGHT_ROWS:
             return "row_limit"
-        size_expr = " + ".join(f"coalesce(octet_length({field}),0)" for field, _ in columns)
+        size_expr = " + ".join(f"coalesce({_field_bytes(table, field)},0)" for field, _ in columns)
         total = db.execute(f"SELECT coalesce(sum({size_expr}),0) FROM {table} WHERE {scope}", params).fetchone()[0]
         if total > _MAX_PREFLIGHT_BYTES:
             return "byte_limit"
-        if db.execute(f"SELECT 1 FROM {table} WHERE {scope} AND ({_unsafe_fields(columns)}) LIMIT 1",
+        if db.execute(f"SELECT 1 FROM {table} WHERE {scope} AND ({_unsafe_fields(table, columns)}) LIMIT 1",
                       params).fetchone():
             return "oversize_or_nul"
     return "bounded"

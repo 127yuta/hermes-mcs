@@ -214,11 +214,13 @@ def _run_batch_call(tups, target, deadline: float,
         drops: dict = {}
         v = extract_validation.validate({k: val for k, val in item.items() if k != "i"},
                       r["body_text"], drops)
-        # an item that validates only with drops joins the residue:
-        # the single lane's repair pass gets one feedback re-ask at
-        # recovering the lost evidence/items — batch items must not
-        # settle for the degraded output a single would have repaired
-        if v is not None and not drops:
+        # an item with a drop a repair can fix joins the residue: the
+        # single lane's repair pass gets one feedback re-ask at recovering
+        # the lost evidence/items — batch items must not settle for the
+        # degraded output a single would have repaired. A value the quote
+        # leaves open ("attr") alone is kept: the single lane would not
+        # repair it either.
+        if v is not None and not extract_quality.repair_drops(drops):
             v.pop("reply", None)   # batch rows are context-free
             if vital_policy:
                 extract_validation.apply_vital_policy(v, r["body_text"], vital_policy)

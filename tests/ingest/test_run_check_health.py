@@ -245,6 +245,42 @@ def test_health_explains_failures_without_changing_overall(tmp_path, monkeypatch
         db.close()
 
 
+def test_health_shows_a_send_held_past_a_day_without_degrading(tmp_path, monkeypatch):
+    """A held send only a person can settle is news for a day; then it is listed, not a new fault."""
+    db = _ledger(tmp_path)
+    monkeypatch.setattr(health_report, 'prev_health', lambda: {"last_ok_at": 100.0})
+    monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10000)
+    now = 10 * health_policy.HUMAN_WAIT_S
+    monkeypatch.setattr(run_check.time, "time", lambda: now)
+    try:
+        old = db.outbox_add("new_messages", 1, {"message_ids": [1]})
+        db.outbox_hold(old, "pre_send_failure")
+        db.db.execute("UPDATE notify_outbox SET updated_at=? WHERE event_id=?",
+                      (now - 3 * health_policy.HUMAN_WAIT_S, old))
+        db.db.commit()
+        health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok",
+                                            cfg=OCR_DISABLED_CFG)
+        assert health["overall"] == "ok" and health["notify"]["state"] == "ok"
+        assert "notification_held" not in health["state_reasons"]
+        # still held and listed by count and age: nothing is resent or discarded
+        assert health["notify"]["held"] == 1
+        assert health["notify"]["held_reasons"] == {"pre_send_failure": 1}
+        assert health["notify"]["human_wait"] == {
+            "held": 1, "parts": 0, "unknown_parts": 0,
+            "oldest_age_s": 3 * health_policy.HUMAN_WAIT_S, "after_s": health_policy.HUMAN_WAIT_S}
+        assert tuple(db.db.execute("SELECT state,next_try FROM notify_outbox WHERE event_id=?",
+                                   (old,)).fetchone()) == ("failed", None)
+        db.outbox_hold(db.outbox_add("new_messages", 1, {"message_ids": [2]}), "pre_send_failure")
+        db.db.commit()
+        health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok",
+                                            cfg=OCR_DISABLED_CFG)
+        assert health["overall"] == "degraded"
+        assert "notification_held" in health["state_reasons"]
+        assert health["notify"]["held"] == 2 and health["notify"]["human_wait"]["held"] == 1
+    finally:
+        db.close()
+
+
 def test_health_code_changed_does_not_degrade(tmp_path, monkeypatch):
     """A mid-tick mcs/ tree change is a deploy guard, not a fault: the
     run row still records it, but health stays ok and only reports the
@@ -485,6 +521,29 @@ def test_health_write_survives_a_watchdog_deadline_mid_observation(tmp_path, mon
     # the tick's connection survived: no leaked savepoint or progress handler
     assert db.db.execute("SELECT 1").fetchone()[0] == 1
     db.close()
+
+
+def test_skipped_collection_health_keeps_last_unread_time(tmp_path, monkeypatch):
+    """A tick that skipped collection on a mismatched MCS account did not
+    collect unread: unread_at must stay put so outage_since() still sees
+    the gap and the catch-up runs once the right account is back."""
+    import session_recovery
+    db = _ledger(tmp_path)
+    monkeypatch.setattr(health_report, 'HEALTH_FILE',
+                        str(tmp_path / "health.json"))
+    try:
+        run_check._write_health(db, {"errors": [], "notify": {}}, "ok")
+        first = json.loads((tmp_path / "health.json").read_text())
+        assert first["unread_at"] == first["at"]
+        run_check._write_health(
+            db, {"errors": ["account_mismatch"], "notify": {},
+                 "collection_skipped": "account_mismatch"}, "partial")
+        skipped = json.loads((tmp_path / "health.json").read_text())
+        assert skipped["unread_at"] == first["unread_at"]
+        later = first["unread_at"] + session_recovery.OUTAGE_CATCHUP_S + 60
+        assert session_recovery.outage_since(later) == first["unread_at"]
+    finally:
+        db.close()
 
 
 def test_jobs_only_health_keeps_last_unread_time(tmp_path, monkeypatch):

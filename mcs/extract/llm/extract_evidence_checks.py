@@ -6,8 +6,8 @@ import clinical_medication_text
 import clinical_values
 from extract_med_grounding import _med_name_spans, flat_text
 from extract_request_grounding import _direct_request_covers, _listed_request_covers
-from extract_validation_vocab import _MED_SUBJECTS
-from mcs_util import locate_quote_span
+from extract_validation_vocab import _KNOWN_SUBJECTS
+from mcs_util import locate_quote_span, quote_ambiguous
 
 
 class EvidenceChecks:
@@ -40,10 +40,16 @@ class EvidenceChecks:
                 if item.get(k) and not self.grounded(item[k]):
                     del item[k]
 
-    def uncertain(self, item, key, *, nullable=False):
+    def uncertain(self, item, key, *, nullable=False, conflict=False):
+        """Remove a value the located quote does not confirm and keep the item
+        unverified. ``conflict`` says the source states the opposite polarity,
+        which a repair can be asked to follow; otherwise the value is open."""
         value = item.get(key)
         if value is not None:
-            self.miss(value)
+            if conflict:
+                self.conflict(key, value)
+            else:
+                self.attr(value)
         if nullable:
             item[key] = None
         else:
@@ -53,7 +59,7 @@ class EvidenceChecks:
     def assertion(self, item, surfaces=(), *, request=False, sender=None, medication=False):
         """Locate one target assertion inside its exact evidence, never another item's clause."""
         quote = item.get("evidence")
-        span = locate_quote_span(self.body, quote) if isinstance(quote, str) and self.body is not None else None
+        span = locate_quote_span(self.body, quote, dashes=True) if isinstance(quote, str) and self.body is not None else None
         if span is None:
             return None
         normalize = clinical_values.request_action_key if request else flat_text
@@ -96,7 +102,7 @@ class EvidenceChecks:
             if inner is None or len(_med_name_spans(quote, term)) != 1:
                 return None
         else:
-            inner = locate_quote_span(text, term) if term is not None else None
+            inner = locate_quote_span(text, term, dashes=True) if term is not None else None
         start = span[0] + left + (inner[0] if inner else 0)
         end = span[0] + left + (inner[1] if inner else len(text))
         return text, start, end, span[0] + right
@@ -127,7 +133,7 @@ class EvidenceChecks:
         clauses of the same quote, stopping before the first clause that
         names any medication — a sibling drug's timing never attaches.
         """
-        quote_span = locate_quote_span(self.body, item.get("evidence"))
+        quote_span = locate_quote_span(self.body, item.get("evidence"), dashes=True)
         if quote_span is None:
             return ""
         start = assertion[1]
@@ -158,7 +164,7 @@ class EvidenceChecks:
     def medication_continuation(self, item, assertion):
         """Prove one positive current medication continuation inside a complete quoted sentence."""
         quote = item.get("evidence")
-        span = locate_quote_span(self.body, quote)
+        span = locate_quote_span(self.body, quote, dashes=True)
         start, end = assertion[1:3]
         left = max(self.body.rfind(mark, 0, start) for mark in "。！？!?;；\n") + 1
         stop = re.search(r"[。！？!?;；\n]", self.body[end:])
@@ -184,24 +190,32 @@ class EvidenceChecks:
     def identity_attributes(self, item, assertion, *, symptom=False):
         text, start, end, assertion_end = assertion
         subject, period = clinical_scope.source_axes(self.body, start, end)
-        if (item.get("subject") is not None and subject in _MED_SUBJECTS
-                and item["subject"] != subject):
+        item_subject = item.get("subject")
+        if item_subject in _KNOWN_SUBJECTS and subject in _KNOWN_SUBJECTS and item_subject != subject:
             self.uncertain(item, "subject")
-        elif subject == "unknown":
+        elif subject == "unknown" and item_subject in _KNOWN_SUBJECTS:
             self.uncertain(item, "subject")
+        elif item_subject == "unknown":
+            item["unverified"] = True
         status = item.get("status")
-        incompatible = ((period == "past" and status not in (None, "past", "resolved"))
-                        or period == "unknown" and status is not None
-                        or period in ("planned", "conditional") and status is not None
-                        and (symptom or status != "planned"))
-        if incompatible:
-            self.uncertain(item, "status")
+        if status == "unknown":
+            item["unverified"] = True
+        else:
+            incompatible = ((period == "past" and status not in (None, "past", "resolved"))
+                            or period == "unknown" and status is not None
+                            or period == "planned" and status is not None and (symptom or status != "planned")
+                            or period == "conditional" and status is not None
+                            and (symptom or status not in ("planned", "conditional")))
+            if incompatible:
+                self.uncertain(item, "status")
         tail = self.body[end:assertion_end]
         # The same source-bound polarity helper is also used by context views.
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
                                                   target_end=end, medication=not symptom)
-        if polarity is not None and item.get("negated") is not None and item["negated"] != polarity:
-            self.uncertain(item, "negated")
+        if item.get("negated") is None:
+            item["unverified"] = True
+        elif polarity is not None and item["negated"] != polarity:
+            self.uncertain(item, "negated", conflict=True)
         elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail):
             self.uncertain(item, "negated")
         if symptom:
@@ -216,13 +230,36 @@ class EvidenceChecks:
             elif status == "resolved" and (continuing or resolved is not True):
                 self.uncertain(item, "status")
 
-    def miss(self, q):
-        """Count an unlocated quote so the repair pass re-asks for it."""
-        self.ev_dropped += 1
+    def _note(self, bucket, value):
         if self.drops is not None:
-            lst = self.drops.setdefault("ev", [])
+            lst = self.drops.setdefault(bucket, [])
             if len(lst) < 5:
-                lst.append(str(q)[:60])
+                lst.append(str(value)[:60])
+
+    def miss(self, q):
+        """Count an unlocated quote so the repair pass re-asks for it: "ev_ambiguous"
+        when the body holds it more than once (a longer unique quote fixes it),
+        "ev" when the body does not hold it."""
+        self.ev_dropped += 1
+        ambiguous = isinstance(q, str) and self.body is not None and quote_ambiguous(self.body, q, dashes=True)
+        self._note("ev_ambiguous" if ambiguous else "ev", q)
+
+    def attr(self, value):
+        """Count a value the located quote does not confirm: an owner, time,
+        hedged polarity, dose or action the validator cannot settle from the
+        source, a request's paraphrased action or unnamed recipient. It stays
+        in the same evidence-drop count as before, but under "attr": the value
+        is removed or the item stays unverified, and no repair is asked for —
+        a re-ask cannot make the source state it, and the validator's own
+        reading of owner and time is not sure enough to correct the model."""
+        self.ev_dropped += 1
+        self._note("attr", value)
+
+    def conflict(self, key, value):
+        """Count a polarity the located quote states the other way. Same
+        evidence-drop count as before; a repair is asked to follow the source."""
+        self.ev_dropped += 1
+        self._note("conflict", f"{key}={value}")
 
     def drop_item(self, field: str, reason: str | None = None):
         self.items_dropped += 1
@@ -244,7 +281,7 @@ class EvidenceChecks:
             # cannot be quote-verified: keep it, mark it (F08)
             item["unverified"] = True
             return
-        span = locate_quote_span(self.body, q) if isinstance(q, str) \
+        span = locate_quote_span(self.body, q, dashes=True) if isinstance(q, str) \
             and q.strip() and self.body is not None else None
         if span is None:
             self.miss(q)

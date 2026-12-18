@@ -41,11 +41,11 @@ def test_choice_question_uses_criteria_wire_field():
 
 def test_choice_response_uses_probabilities_and_normalizes_distribution():
     out = jev.validate_answers(
-        {"model": jev.JEV_MODEL,
+        {"model": jev.default_model(),
          "answers": {"q": _choice_answer()},
          "usage": {"input_tokens": 3, "output_tokens": 2,
                     "total_tokens": 5}},
-        _choice(), jev.JEV_MODEL)
+        _choice(), jev.default_model())
     assert out["answers"]["q"]["distribution"] == {"yes": 0.9, "no": 0.1}
     assert out["usage"] == {"input_tokens": 3, "output_tokens": 2,
                               "total_tokens": 5}
@@ -59,9 +59,9 @@ def test_answer_type_is_required_and_matches_question():
     ):
         with pytest.raises(jev.JevError, match="protocol_error"):
             jev.validate_answers(
-                {"model": jev.JEV_MODEL, "answers": {"q": answer},
+                {"model": jev.default_model(), "answers": {"q": answer},
                  "usage": {"input_tokens": 0, "output_tokens": 0}},
-                questions, jev.JEV_MODEL)
+                questions, jev.default_model())
 
 
 def test_choice_probabilities_require_bounds_sum_and_maximum_choice():
@@ -75,20 +75,20 @@ def test_choice_probabilities_require_bounds_sum_and_maximum_choice():
     ):
         with pytest.raises(jev.JevError, match="protocol_error"):
             jev.validate_answers(
-                {"model": jev.JEV_MODEL,
+                {"model": jev.default_model(),
                  "answers": {"q": _choice_answer(
                      probabilities=probabilities)},
                  "usage": {"input_tokens": 0, "output_tokens": 0}},
-                _choice(), jev.JEV_MODEL)
+                _choice(), jev.default_model())
 
 
 def test_usage_is_required_but_extensions_are_ignored():
     valid = jev.validate_answers(
-        {"model": jev.JEV_MODEL,
+        {"model": jev.default_model(),
          "answers": {"q": {"type": "noul", "noul": 0.5}},
          "usage": {"input_tokens": 1, "output_tokens": 2,
                     "future_counter": "ignored"}},
-        _noul(), jev.JEV_MODEL)
+        _noul(), jev.default_model())
     assert valid["usage"] == {"input_tokens": 1, "output_tokens": 2}
     for usage in (None, {}, [], {"input_tokens": 1},
                   {"output_tokens": 1}, {"input_tokens": -1,
@@ -100,9 +100,9 @@ def test_usage_is_required_but_extensions_are_ignored():
                    "total_tokens": -1}):
         with pytest.raises(jev.JevError, match="protocol_error"):
             jev.validate_answers(
-                {"model": jev.JEV_MODEL,
+                {"model": jev.default_model(),
                  "answers": {"q": {"type": "noul", "noul": 0.5}},
-                 "usage": usage}, _noul(), jev.JEV_MODEL)
+                 "usage": usage}, _noul(), jev.default_model())
 
 
 def test_endpoint_is_exactly_allowlisted():
@@ -124,7 +124,7 @@ def test_post_body_uses_official_choice_shape_without_network():
     def post(body, timeout):
         sent.append(body)
         return 200, {}, json.dumps({
-            "model": jev.JEV_MODEL, "answers": {"q": _choice_answer()},
+            "model": jev.default_model(), "answers": {"q": _choice_answer()},
             "usage": {"input_tokens": 1, "output_tokens": 1},
         }).encode()
 
@@ -138,7 +138,7 @@ def test_post_body_uses_official_choice_shape_without_network():
 def test_usage_counts_returned_response_before_stale_hook_but_not_unknown_failure():
     def post(body, timeout):
         return 200, {}, json.dumps({
-            "model": jev.JEV_MODEL, "answers": {"q": _choice_answer()},
+            "model": jev.default_model(), "answers": {"q": _choice_answer()},
             "usage": {"input_tokens": 3, "output_tokens": 2},
         }).encode()
 
@@ -162,7 +162,7 @@ def test_constructor_preserves_truthiness_selection_with_stubbed_default(monkeyp
     sent = []
     false_checks = []
     response = json.dumps({
-        "model": jev.JEV_MODEL, "answers": {"q": _choice_answer()},
+        "model": jev.default_model(), "answers": {"q": _choice_answer()},
         "usage": {"input_tokens": 3, "output_tokens": 2},
     }).encode()
 

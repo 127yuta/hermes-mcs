@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "Slack 接続のSDKを slack-sdk 3.51.0 へ更新",
+  "summary": "独立接続で使う Slack のSDKを 3.50.0 から 3.51.0 へ更新します。上流の変更は Block Kit の要素と API メソッドの追加が中心で、通知・収集の動作は変わりません。",
+  "upgrade": "独立接続の既存環境では、通常の更新メニュー（`mcs update`）で計画に表示される再導入を確認してから実行してください。再導入までは旧版が使われます。",
+  "details": [
+    "上流の修正には表ブロックの行数・列数の制限を API に合わせて検査する変更と、OAuth のトークン交換で古いトークンを送らない変更が含まれます。この接続は表ブロックと OAuth 経路を使っていません。",
+    "あわせて開発用のワークフローで使う claude-code-action を v1.0.296 から v1.0.297 へ更新しました。こちらは製品の動作には関係しません。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock",
+    ".github/workflows/agent-claude.yml"
+  ]
+}

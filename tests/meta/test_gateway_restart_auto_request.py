@@ -497,3 +497,47 @@ def test_auto_helper_intent_carries_the_request_id_and_expected_pid(gateway, mon
         os.close(fd)
     assert recorded == [{"request_id": REQUEST_ID, "expected_pid": 101}]
     assert not (data / "gateway_restart_intent.json").exists()
+
+
+def _old_journal(data, request_id, age_s, now):
+    path = data / "gateway_restart_attempts" / (request_id + ".json")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"schema": "gateway-restart-attempt/1", "request_id": request_id}))
+    os.utime(path, (now - age_s, now - age_s))
+    return path
+
+
+def test_attempt_journals_past_retention_are_pruned_except_named_ones(gateway):
+    rec, data, *_ = gateway
+    prune = rec.mcs_recovery_gateway._gateway_attempt_journal_prune
+    now = 2_000_000_000.0
+    day = 86400
+    old, receipt, intent, own, recent = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
+    paths = {rid: _old_journal(data, rid, age, now) for rid, age in (
+        (old, 31 * day), (receipt, 40 * day), (intent, 40 * day), (own, 40 * day), (recent, 29 * day))}
+    other = data / "gateway_restart_attempts" / "notes.json"
+    other.write_text("{}")
+    os.utime(other, (now - 90 * day, now - 90 * day))
+    (data / "gateway_restart.json").write_text(json.dumps({"status": "requested", "request_id": receipt}))
+    (data / "gateway_restart_intent.json").write_text(json.dumps(
+        {"schema": "gateway-restart-intent/1", "request_id": intent}))
+    # Fails without the fix: journals were never removed and kept piling up.
+    assert prune(str(data), own, now=now) == 1
+    assert not paths[old].exists()
+    assert all(paths[rid].exists() for rid in (receipt, intent, own, recent))
+    assert other.exists()
+
+
+def test_attempt_journal_prune_keeps_all_when_the_receipt_is_unreadable(gateway):
+    rec, data, *_ = gateway
+    now = 2_000_000_000.0
+    path = _old_journal(data, "a" * 32, 90 * 86400, now)
+    (data / "gateway_restart.json").write_text("{broken")
+    assert rec.mcs_recovery_gateway._gateway_attempt_journal_prune(str(data), "d" * 32, now=now) == 0
+    assert path.exists()
+
+
+def test_frozen_program_carries_journal_prune(gateway):
+    rec, *_ = gateway
+    assert "_gateway_attempt_journal_prune(data, request_id)" in (
+        rec.mcs_recovery_gateway._GATEWAY_RESTART_PROGRAM)

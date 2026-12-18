@@ -164,7 +164,7 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     try:
         import mcs_util
         cfg = mcs_util.load_config()
-    except (OSError, ValueError):
+    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
         cfg = {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg, dict) else None
     if not isinstance(ocr, dict) or ocr.get("enabled") is not True:

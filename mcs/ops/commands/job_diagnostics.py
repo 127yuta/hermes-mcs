@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
+import artifact_content
 from mcs_util import payload_hash, positive, strict_json, until_epoch, valid_hash
 from operation_contract import read_retry_payload, retry_error, retry_job_row
 from semantic_runtime import payload_generation
@@ -117,10 +118,13 @@ def _metrics(db, job_ids, *, stop_when_bound=False):
                 try:
                     db.row_factory = None
                     raw = db.execute("SELECT CASE WHEN typeof(content)='text' "
-                                     "AND length(CAST(content AS BLOB))<=1048576 THEN content END "
+                                     "AND length(CAST(content AS BLOB))<=1048576 THEN content "
+                                     f"WHEN {artifact_content.encoded_sql('content')} AND "
+                                     f"{artifact_content.unsafe_sql('content', 1048576)}=0 THEN content END "
                                      "FROM main.artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()[0]
                 finally:
                     db.row_factory = factory
+                raw = artifact_content.text(raw, 1048576)
                 if raw is None:
                     return out
                 bytes_read += len(raw) * 4

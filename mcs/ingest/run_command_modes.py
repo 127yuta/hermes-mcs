@@ -249,9 +249,9 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
         return 1
     result = {"ok": True, "commands": 0, "errors": []}
-    cfg = load_config(CONF_PATH)
     root = os.path.join(HOME, "data")
     try:
+        cfg = load_config(CONF_PATH)
         db_baseline = run_snapshot_gate._db_identity(ledger)
         notify_spool.ensure_dirs(root)
         if notify_spool.restore_awaiting_consent(root) is not None:

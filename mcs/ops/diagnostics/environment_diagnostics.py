@@ -387,6 +387,26 @@ def bcp_power_warnings(run, *, platform: str) -> list[str]:
     return warnings
 
 
+def multi_user_cdp_warnings(*, platform: str) -> list[str]:
+    """Warn on multi-user Macs where loopback Chrome CDP auto-launch fails closed."""
+    if platform != "darwin":
+        return []
+    import mcs_authentication
+    try:
+        others = mcs_authentication._other_login_accounts()
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
+    if others <= 0:
+        return []
+    return [
+        f"このMacに他のログイン可能なユーザーアカウント（{others}件）が存在します。"
+        "複数ユーザーのMacではローカル通信の乗っ取り防止（manual_required:multi_user_host）のため、"
+        "専用Chromeの自動起動・自動再ログインを停止します。"
+        "専用Macとして使えるかは施設の管理担当者に相談してください。"
+        "ユーザーの削除や安全確認の解除で回避しないでください"
+    ]
+
+
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                       chrome_bin: str, credential_paths: tuple[str, ...],
                       agents_dir: str, deadline=None) -> tuple[list[str], list[str]]:
@@ -446,6 +466,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         f"パスワードを読み取れません（終了コード={w.returncode}）。"
                         "`mcs_setup.py init`で再登録してください")
     warnings.extend(bcp_power_warnings(run, platform=paths.platform))
+    warnings.extend(multi_user_cdp_warnings(platform=paths.platform))
     if not os.path.exists(chrome_bin):
         errors.append(f"Chromeが見つかりません。インストール先を確認してください: {chrome_bin}")
     llm_errors, llm_warnings = check_llm(cfg, **probe_args)
@@ -559,7 +580,16 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     f"常駐処理{label}は導入済みですが読み込まれていません。"
                     + ("" if label == lw else "`mcs_setup.py services`を実行してください。")
                     + f"個別の起動方法: `launchctl bootstrap gui/{paths.uid} {plist}`")
-            elif label == lw:
+            elif (stop := service_launchd.agent_os_stop(label, paths=paths, **probe_args)) is not None:
+                # Loaded is not running: launchd keeps a job the OS refused
+                # (code signing / launch constraint) loaded but never starts it
+                # again. A warning, like the LINE WORKS check: an updater
+                # postcheck baseline from older code never sees a new error.
+                warnings.append(
+                    f"常駐処理{label}はOSに起動を止められています（{stop}）。"
+                    "再登録・再起動は人の判断で行ってください。"
+                    f"状態は`launchctl print gui/{paths.uid}/{label}`で確認できます")
+            if loaded and label == lw:
                 # Like the gateway check: the adapter loads its code once at startup.
                 pid = launchd_pid(f"gui/{paths.uid}/{lw}", **probe_args)
                 started = process_started_at(pid, **probe_args) if pid else None

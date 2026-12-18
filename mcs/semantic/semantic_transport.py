@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial, wraps
@@ -18,12 +19,14 @@ LLM_MODEL = local_llm.MODEL
 _LLM_EPIN, _LLM_MPIN = LLM_ENDPOINT, LLM_MODEL
 _job_model = ContextVar("semantic_job_model", default=None)
 _inference_trace = ContextVar("semantic_inference_trace", default=None)
+_inference_requests_trace = ContextVar("semantic_inference_requests_trace", default=None)
 _inference_target = ContextVar("semantic_inference_target", default=None)
 _inference_generation = ContextVar("semantic_inference_generation", default=None)
 _inference_purpose = ContextVar("semantic_inference_purpose", default="backlog")
 _job_providers = ContextVar("semantic_job_providers", default=None)
 _member_dispatch = ContextVar("semantic_member_dispatch", default=None)
 _local_model_scope = ContextVar("semantic_local_model_scope", default=None)
+_summary_request = ContextVar("semantic_summary_request", default=None)
 
 
 @contextmanager
@@ -32,6 +35,8 @@ def quality_repair():
     purpose = _inference_purpose.set("quality_repair")
     model = _job_model.set(_job_model.get())
     try:
+        # Summary partitioning needs the repair ceiling before the first request.
+        _select_member_provider()
         yield
     finally:
         _job_model.reset(model)
@@ -51,12 +56,16 @@ def inference_targets(generation=None):
 
 def set_inference_target(message_id, phase="facts"):
     _inference_target.set((message_id, phase))
+    _select_member_provider()
+
+
+def _select_member_provider():
     dispatch = _member_dispatch.get()
     if dispatch is not None:
         # The local/owned route is fixed at member selection — before any
         # persisted-chunk read — so expected_provider/contract reflect the
         # producer the member will actually use.
-        dispatch(message_id)
+        dispatch()
 
 
 @contextmanager
@@ -74,6 +83,29 @@ def _record_inference(provider):
     providers = _inference_trace.get()
     if providers is not None and provider is not None:
         providers.append(provider)
+
+
+@contextmanager
+def trace_inference_requests():
+    """Capture restored paid reservation ids and models from cached stage parts."""
+    restored = {"requests": [], "models": []}
+    token = _inference_requests_trace.set(restored)
+    try:
+        yield restored
+    finally:
+        _inference_requests_trace.reset(token)
+
+
+def _record_restored_inference(requests, model=None):
+    restored = _inference_requests_trace.get()
+    if restored is None:
+        return
+    if isinstance(requests, list):
+        for item in requests:
+            if isinstance(item, str) and item not in restored["requests"]:
+                restored["requests"].append(item)
+    if isinstance(model, str) and model and model not in restored["models"]:
+        restored["models"].append(model)
 
 
 def llm_conf(cfg: dict | None = None) -> tuple[str, str]:
@@ -293,7 +325,7 @@ def cloud_lane_admission(cfg, *, lane, project_id=None) -> CloudLaneAdmission:
              and not local_judge(semantic)
              and settings["mode"] == "on" and "semantic_backlog" in settings["routes"]
              and cloud_send_capabilities(cfg, settings=settings)["worker"]
-             and bool(cloud_policy.selected_key()))
+             and bool(cloud_policy.selected_key(cfg=cfg)))
     if project_id is not None:
         open_ = open_ and (
             (settings["project_ids"] is None or project_id in settings["project_ids"])
@@ -376,11 +408,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def get_provider(purpose):
         if purpose not in providers:
             import semantic_llm
+            import semantic_summary_chunks
             providers[purpose] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
                 message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
-                cache_heads=semantic_llm._CLOUD_CACHE_HEADS)
+                cache_heads=(*semantic_llm._CLOUD_CACHE_HEADS,
+                             semantic_summary_chunks.SUMMARY_SYSTEM))
         return providers[purpose]
 
     try:
@@ -464,8 +498,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,
             identity=current_unit_identity(mid))
 
-    def member_dispatch(mid):
-        if not send_capable() and member_unbound(mid):
+    def stays_local(mid):
+        return switch_key(mid) in switched and not target_owned(mid)
+
+    def member_dispatch():
+        mid = target_id()
+        if stays_local(mid) or (not send_capable() and member_unbound(mid)):
             _job_model.set(None)
             return
         try:
@@ -522,7 +560,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def chat(prompt, timeout=None, max_tokens=None):
         mid = target_id()
-        if switch_key(mid) in switched and not target_owned(mid):
+        if stays_local(mid):
             if not local_open(mid):
                 raise local_refused(mid)
             _job_model.set(None)
@@ -558,8 +596,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         provider.input_binding = payload_hash(provider.owner) if provider.owner.get('semantic_source') else None
         sent_before = provider.possibly_sent
         try:
+            # A summary call carries the schema the local call would use; the cloud unit
+            # sends it as structured output only when its profile does.
+            schema = _cloud_summary_schema()
             response = provider(prompt, deadline=min(deadline, time.monotonic() + (timeout or LLM_TIMEOUT)),
-                                max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS)
+                                max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS, **schema)
         except cloud_client.CloudNotSent as error:
             reason = cloud_client.not_sent_reason(error)
             held_before = provider.message_id in possibly_sent_targets
@@ -700,8 +741,9 @@ LLM_SUMMARY_MAX_TOKENS = 2048
 # facts, summary, repairs all end in "JSON:"): the server's json_object
 # grammar removes prose-wrapped/unterminated replies that have no
 # parseable summary. Same probe/cooldown/degrade ladder as
-# extract_llm, minus the schema rung; a rejected format degrades to
-# plain for one retry and re-probes after the cooldown.
+# extract_llm; the facts prompts have no schema rung, while the summary
+# starts at its json_schema (_SUMMARY_FMT_CACHE). A rejected format
+# degrades one rung for the retry and re-probes after the cooldown.
 _FMT_MODE = None      # legacy newest verdict mirror: None=unprobed | "object" | "plain"
 _FMT_TS = 0.0
 _FMT_CACHE = {}
@@ -797,6 +839,45 @@ _SUMMARY_RESPONSE_SCHEMA = {
     "required": ["claims", "limitations"]}
 
 
+@contextmanager
+def summary_request(*, system: str | None, schema: dict | None):
+    """Shape of the summary requests sent inside: the fixed ``system`` part the
+    prompt starts with (sent as its own leading message to the local model;
+    a cloud send keeps the one prompt, whose cache head it is) and the
+    response schema of this part."""
+    token = _summary_request.set((system, schema))
+    try:
+        yield
+    finally:
+        _summary_request.reset(token)
+
+
+def summary_output_cap(local_llm_chars: int | None = None) -> int:
+    """Output ceiling of one summary request for the producer this job uses.
+
+    A cloud producer answers under its own selected ceiling. The local model
+    keeps LLM_SUMMARY_MAX_TOKENS, lowered to what one slot can still hold
+    when the prompt's size is given (local_llm.output_room)."""
+    provider = _job_model.get()
+    if provider is not None:
+        selection = getattr(provider, "selection", None)
+        cap = selection.get("max_tokens") if isinstance(selection, Mapping) else None
+        return cap if type(cap) is int and cap > 0 else LLM_LONG_MAX_TOKENS
+    if local_llm_chars is None:
+        return LLM_SUMMARY_MAX_TOKENS
+    return max(1, local_llm.output_room(None, local_llm_chars, LLM_SUMMARY_MAX_TOKENS))
+
+
+def _cloud_summary_schema() -> dict:
+    """The response schema keywords of a cloud summary call: the schema of the part being
+    asked (summary_request) or else the whole-summary schema; none outside a summary."""
+    if not _summary_target():
+        return {}
+    request = _summary_request.get()
+    schema = request[1] if request is not None and request[1] is not None else _SUMMARY_RESPONSE_SCHEMA
+    return {"response_schema": schema, "schema_name": _SUMMARY_SCHEMA_NAME}
+
+
 def _summary_target() -> bool:
     target = _inference_target.get()
     return isinstance(target, tuple) and len(target) == 2 and target[1] == "summary"
@@ -808,12 +889,10 @@ def _summary_target() -> bool:
 # budget. The prompt is remembered (1 = start at the long ceiling,
 # 2 = even that stopped on length: fail fast without a model call), so
 # later attempts spend the long call only once. The retry ceiling is
-# reduced to what the deployed 16384-token slot can hold, using the
-# server-reported prompt tokens when available and a conservative
-# one-token-per-character fallback when they are not.
+# reduced to what one slot can hold (local_llm.output_room: the
+# server-reported prompt tokens when available, a conservative
+# one-token-per-character fallback when they are not).
 LLM_LONG_MAX_TOKENS = 8192
-LOCAL_SLOT_TOKENS = 16384
-LOCAL_TOKEN_RESERVE = 256
 _LONG_PATH = os.path.join(HOME, "data", "semantic_long_output.json")
 _LONG_MAX = 500
 # A long-ceiling call is deferred when its remaining budget is too
@@ -826,20 +905,28 @@ LONG_MIN_CALL_S = 620.0
 _TURN_MIN_CALL_S = 60.0
 
 
-def _long_key(model: str, prompt: str) -> str:
+def _long_key(model: str, prompt: str, variant: str | None = None) -> str:
+    """Mark key of one request. ``variant`` names what else decides its output
+    length (budget, output form, meaning generation); without one the key keeps
+    its original spelling, so facts marks stay byte-identical."""
     import hashlib
-    return hashlib.sha256(f"{model}\0{prompt}".encode("utf-8")).hexdigest()
+    text = f"{model}\0{prompt}" if variant is None else f"{model}\0{prompt}\0{variant}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _long_output_budget(prompt: str, response: dict | None) -> int:
-    """Output tokens a long retry may use inside one deployed slot."""
-    usage = response.get("usage") if isinstance(response, dict) else None
-    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-    if type(prompt_tokens) is not int or prompt_tokens < 0:
-        # Worst case for CJK-dense text, not a tokenizer measurement.
-        prompt_tokens = len(prompt)
-    return max(0, min(LLM_LONG_MAX_TOKENS,
-                      LOCAL_SLOT_TOKENS - prompt_tokens - LOCAL_TOKEN_RESERVE))
+def _summary_long_variant(max_tokens: int, schema) -> str | None:
+    """Budget and output-form identity of a summary request's length mark.
+
+    Generation 1 keeps the original key. From generation 2 on a mark names the
+    meaning generation, the output ceiling and the schema, so a mark left by
+    an earlier budget or form never stops the corrected request."""
+    import semantic_summary_chunks
+    generation = semantic_summary_chunks.summary_meaning_generation()
+    if generation == 1:
+        return None
+    from mcs_util import payload_hash
+    form = "none" if schema is None else payload_hash(schema)[:16]
+    return f"summary-meaning:{generation}|cap:{max_tokens}|schema:{form}"
 
 
 def _long_marks() -> dict:
@@ -959,11 +1046,22 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # the probe spends the caller's budget, never adds to it: the
     # runtime sized ``timeout`` to the job deadline (absolute)
     call_deadline = time.monotonic() + timeout
-    key = _long_key(model, prompt)
-    level = _long_marks().get(key, 0)
     summary_target = _summary_target()
+    schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
+    system = None
     if summary_target:
         max_tokens = min(max_tokens, LLM_SUMMARY_MAX_TOKENS)
+        request = _summary_request.get()
+        if request is not None:
+            # a part request carries its own schema; its fixed head goes
+            # as the system message so the server can keep that prefix
+            schema = request[1]
+            if request[0] and prompt.startswith(request[0]):
+                system = request[0]
+    key = _long_key(model, prompt, _summary_long_variant(max_tokens, schema)
+                    if summary_target else None)
+    level = _long_marks().get(key, 0)
+    if summary_target:
         if level:
             if level < 2:
                 _long_mark(key, 2)
@@ -983,7 +1081,6 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # miss pays the probe margin inside the shared turn — a TTL crossing
     # between two reads must not split probe and body turns
     format_memory = _SUMMARY_FMT_CACHE if summary_target else _format_memory(endpoint, model)
-    schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
     schema_name = _SUMMARY_SCHEMA_NAME if summary_target else None
     cached = _cached_format(endpoint, model, format_memory)
     probe_due = cached is None and not summary_target
@@ -1046,7 +1143,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         probing = probe_due and first_call
         with local_llm.call_route(metric_route):
             result = local_llm.formatted_chat(
-                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                prompt[len(system):] if system else prompt, endpoint=endpoint, model=model, fmt=fmt,
                 client_route="mcs.semantic", timeout=timeout, schema=schema,
                 schema_name=schema_name,
                 deadline=call_deadline, max_tokens=max_tokens,
@@ -1058,7 +1155,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 turn_fit=_probe_turn_fit,
                 sender=send, prepare_send=_send_kwargs,
                 before_send=_send_budget_open, before_retry=_retry_budget_open,
-                on_downgrade=_format_downgraded)
+                on_downgrade=_format_downgraded, system=system)
         first_call = False
         response = result.response
         fmt = result.format
@@ -1098,7 +1195,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 _long_mark(key, level)
             else:
                 level += 1
-                long_ceiling = _long_output_budget(prompt, response)
+                usage = response.get("usage")
+                long_ceiling = local_llm.output_room(
+                    usage.get("prompt_tokens") if isinstance(usage, dict) else None,
+                    local_llm.message_chars(prompt), LLM_LONG_MAX_TOKENS)
                 if level == 1 and long_ceiling <= max_tokens:
                     # The retry cannot add output room inside this slot. Treat it
                     # as the already-exhausted ceiling so later runs do not keep

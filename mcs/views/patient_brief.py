@@ -19,18 +19,28 @@ def prepare_reader():
     import patient_context_refresh  # noqa: F401
 
 
-def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None) -> dict:
-    """One card view (notify_views projection) reduced to plain, patient-scoped fields."""
+def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None,
+            evidence=None, talk=None, care=None) -> dict:
+    """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
+    ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
+    snapshot."""
+    if evidence is not None or talk is not None or care is not None:
+        from patient_context_view import first_changes_baseline
+        _check_section(key, role, page)
+        baseline = first_changes_baseline(now) if since is None else since
+        result = notify_views.patient_context_list(
+            db, project_id, key, cfg=cfg, since=baseline, now=now, role=role, page=page,
+            first_view=since is None, keep_message_id=True, since_label="前回の訪問", evidence=evidence,
+            talk=talk, care=care)
+        return _card(project_id, key, result)
     return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page,
                      reply_statuses=reply_statuses)[0]
 
 
 def _sections(db, project_id, keys, *, cfg, now, since, role, page=0, reply_statuses=None):
     from patient_context_view import first_changes_baseline
-    if any(key not in notify_views.CONTEXT_SECTIONS or key == "measurements" for key in keys):
-        raise ValueError("unknown_section")
-    if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
-        raise ValueError("bad_arguments")
+    for key in keys:
+        _check_section(key, role, page)
     baseline = first_changes_baseline(now) if since is None else since
     cards = notify_views.patient_visit_cards(
         db, project_id, keys, cfg=cfg, since=baseline, now=now, role=role, page=page,
@@ -45,6 +55,13 @@ def _card(project_id, key, result):
     return {"key": key, "label": notify_views.CONTEXT_SECTIONS[key],
             **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages")},
             "items": items}
+
+
+def _check_section(key, role, page):
+    if key not in notify_views.CONTEXT_SECTIONS or key == "measurements":
+        raise ValueError("unknown_section")
+    if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
+        raise ValueError("bad_arguments")
 
 
 def open_signals(db, project_id, *, limit=50) -> dict:
@@ -86,6 +103,8 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
         raise ValueError("bad_since")
     if view.db.execute("SELECT 1 FROM patients WHERE project_id=?", (project_id,)).fetchone() is None:
         raise ValueError("unknown_project")
+    for key in sections:
+        _check_section(key, role, 0)
     now = view.meta["generated_at"]
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
             "since": since, "sections": _sections(view.db, project_id, tuple(sections), cfg=cfg, now=now,

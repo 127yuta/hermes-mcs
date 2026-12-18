@@ -26,6 +26,7 @@ from pathlib import Path
 from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
+import homecare_content
 from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as homecare_default_path
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
@@ -245,6 +246,9 @@ def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
     if has_sqlite_sidecars(tmp):
         raise MaintenanceError("backup_static_snapshot_required")
     _require_static_destination(dest)
+    if backup_class(os.path.basename(dest)) == "homecare_daily":
+        # Invalidate before replacement so a crash cannot pair new rows with a stale manifest.
+        Path(str(dest) + ".files").unlink(missing_ok=True)
     publish_tmp(tmp, dest, mode=0o600)
 
 
@@ -816,6 +820,12 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
+def _file_rows(path):
+    """Read attachment references from a home-care snapshot."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as probe:
+        return probe.execute("SELECT sha256,size FROM patient_files").fetchall()
+
+
 def _referenced_file_hashes(db_path):
     """The ``{sha256: size}`` every patient_files row of one home-care copy names; ``None`` when unreadable.
 
@@ -841,22 +851,29 @@ def _referenced_file_hashes(db_path):
     except (OSError, ValueError, UnicodeDecodeError):
         pass
     try:
-        probe = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            rows = probe.execute("SELECT sha256,size FROM patient_files").fetchall()
-        finally:
-            probe.close()
-    except sqlite3.Error:
+        if str(db_path).endswith(COMPRESS_SUFFIX):
+            with tempfile.TemporaryDirectory(prefix="probe-", dir=os.path.dirname(sidecar)) as work:
+                probe = Path(work) / "copy.db"
+                with lzma.open(db_path, "rb") as src, probe.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                rows = _file_rows(probe)
+        else:
+            rows = _file_rows(Path(db_path))
+    except (OSError, EOFError, lzma.LZMAError, sqlite3.Error):
         return None
     referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
+    tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix="files-", dir=os.path.dirname(sidecar))
         with os.fdopen(fd, "w", encoding="ascii") as handle:
             for sha, size in sorted(referenced.items()):
                 handle.write(f"{sha} {size}\n")
         os.replace(tmp, sidecar)
+        tmp = None
     except OSError:
-        pass
+        if tmp is not None:
+            with suppress(OSError):
+                os.unlink(tmp)
     return referenced
 
 
@@ -875,22 +892,11 @@ def _copy_one_file(sha, size, deadline):
     source = os.path.join(HOMECARE_FILES_DIR, sha)
     if not os.path.isfile(source):
         return "missing_source"
-    fd, tmp = tempfile.mkstemp(prefix="copy-", dir=FILES_BACKUP_DIR)
     try:
-        digest = hashlib.sha256()
-        with os.fdopen(fd, "wb") as out, open(source, "rb") as src:
-            while chunk := src.read(1024 * 1024):
-                out.write(chunk)
-                digest.update(chunk)
-        if digest.hexdigest() != sha:
-            raise ValueError("hash mismatch after copy")
-        if os.path.islink(dest):
-            os.unlink(dest)  # a planted link never redirects the replace below
-        os.replace(tmp, dest)
+        content = homecare_content.read_verified(Path(HOMECARE_FILES_DIR), sha, size)
+        atomic_write(dest, lambda out: out.write(content), mode=0o600, tmp_prefix="copy-", binary=True)
         return "copied"
     except (OSError, ValueError):
-        with suppress(OSError):
-            os.unlink(tmp)
         return "failed"
 
 
@@ -944,6 +950,8 @@ def daily_homecare_backup(*, deadline: float | None = None):
         files = daily_homecare_files_backup(deadline=deadline)
         if files and files["unreadable_copies"]:
             files_problem = "skipped_files_unreadable"
+        elif files and (files["failed"] or files["skipped_deadline"]):
+            files_problem = "skipped_files_failed"
     except Exception:
         files_problem = "skipped_files_failed"
     if outcome != "skipped_disk_low":
@@ -1066,6 +1074,13 @@ def marker_matches(path: str, st: os.stat_result | None = None) -> bool:
     return sig is not None and _read_ok_marker(path) == sig
 
 
+def _has_files_sidecar(path: str) -> bool:
+    candidates = [path + ".files"]
+    if path.endswith(COMPRESS_SUFFIX):
+        candidates.append(path[:-len(COMPRESS_SUFFIX)] + ".files")
+    return any(os.path.isfile(c) and not os.path.islink(c) for c in candidates)
+
+
 def homecare_copy_status():
     """Read only the owned daily ledger copy and manifest names. A list is no proof that every file was copied."""
     copies = [path for path in _daily_backups("homecare_daily", "homecare")
@@ -1073,8 +1088,9 @@ def homecare_copy_status():
     if not copies:
         return {"last_backup": None, "days_with_content": 0, "copy_state": "missing"}
     last = copies[-1]
-    manifests = sum(1 for path in copies if os.path.isfile(path + ".files") and not os.path.islink(path + ".files"))
-    return {"last_backup": os.path.basename(last).removeprefix("homecare-").removesuffix(".db"),
+    manifests = sum(1 for path in copies if _has_files_sidecar(path))
+    last_name = os.path.basename(last).removesuffix(COMPRESS_SUFFIX)
+    return {"last_backup": last_name.removeprefix("homecare-").removesuffix(".db"),
             "copy_state": "verified" if marker_matches(last) else "unverified", "days_with_content": manifests}
 
 

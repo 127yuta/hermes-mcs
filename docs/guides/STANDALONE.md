@@ -88,12 +88,14 @@ Bot tokenを非表示入力で登録します。カード・添付・modal・本
       "team_id": "T0123456789",
       "channel_id": "C0123456789",
       "allowed_user_ids": ["U0123456789"],
-      "project_ids": [101],
-      "project_ids_auto": false
+      "project_ids": [],
+      "project_ids_auto": true
     }
   }
 }
 ```
+
+新規導入では `"project_ids_auto": true`（`"project_ids": []`）が推奨既定です。公開スナップショット内のプロジェクトを自動で対象にし、特定のプロジェクトIDだけに限定したい場合のみ `"project_ids_auto": false` にして `"project_ids"` を列挙します。
 
 原文・要約・添付・解析結果は患者情報側に送ります。送り先と運用通知の分離条件は
 [患者情報と運用通知の送り先](#患者情報と運用通知の送り先)を参照してください。
@@ -105,9 +107,8 @@ actor/project範囲を設定します。`allowed_role_ids`は任意で、@everyo
 テキスト通知のみで`interactive=off`にしても、配信先のscopeと資格情報は必須です。
 
 秘密情報は`~/.mcs/data/slack-credentials.json`（`bot_token`・`app_token`）または
-`discord-credentials.json`（`bot_token`）へ0600で保存します。
-既存worktree版のroot配下 `.env`（0600）も互換入力として利用できます。
-`init`はその明示ファイルをJSONへ取り込み、既存ファイルは削除しません。
+`discord-credentials.json`（`bot_token`）へ0600で保存して管理します。
+`mcs setup init` で入力したトークン（または既存worktree版のroot配下 `.env`（0600）の互換入力）は `~/.mcs/.env`（0600）へ保存されたうえで、`mcs_standalone init` が上記の私有JSONへ取り込みます（既存の `.env` は削除しません）。
 JSONが存在して壊れている場合は `.env` へfallbackせず停止します。
 CLIのrun/sendは秘密値をargvで受け取らず、環境やHermes profileから自動取得しません。
 `"$PY" -m mcs_standalone init --transport slack`または`discord`で認証情報を登録できます。
@@ -123,7 +124,7 @@ CLIのrun/sendは秘密値をargvで受け取らず、環境やHermes profileか
 保留ファイルの状態を確認できます。この確認ではファイルを変更せず、旧版や手動で
 起動したプロセスの停止は確認できません。保留中や状態不明の場合は管理担当者に相談してください。
 
-LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも起動するため、別の常駐アダプターと併用しません。文章だけの通知ではアダプターの常駐は不要です。
+LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。文章だけの通知（`interactive=off`）でも `notify.lineworks` の接続範囲・認証設定を使い、本体が必要なときに独立アダプターのCLIを呼び出して送信します。文章だけの通知ではアダプターの常駐は不要です。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも常駐起動するため、別の常駐アダプターと併用しません。
 
 ### 患者情報と運用通知の送り先
 
@@ -185,8 +186,15 @@ hostは同じdata rootに1つだけ起動できます。本文・秘密値を含
   接続だけを30秒から倍々（上限30分）の間隔で再接続し、収集・抽出・定期ジョブは続けます。
   設定・認証情報の変更による終了はすぐ再接続します。hostの全体再起動は設定変更・
   `services`の再起動要求・停止シグナルのときだけです。
+- Slack/Discordのトークンが未登録のままhostを起動しても、hostは止まらず、収集・抽出を続けて登録を待ちます。
+  この待機（`connector`の`last_error`が`credentials_missing`）は接続断として警報せず、hostの再起動も要求しません。
+  登録には`mcs setup init`か`"$PY" -m mcs_standalone init`を使います。私有JSON（`data/slack-credentials.json`・
+  `data/discord-credentials.json`）が保存されると、待機中の間隔を待たずに接続し直します。
+  `.env`だけを書き換えた場合は、すぐには接続し直さず、待機の間隔が過ぎてから再試行します。
+  登録を待っていた時間はその後の接続失敗の継続時間に含めません。
 - 子プロセス（抽出worker・cmd・定期ジョブ）の異常終了も30秒から倍々（上限30分）で再起動し、
-  成功で間隔を戻します。回数は`status`の`exits`に、接続の状態は`connector`に出ます。
+  成功で間隔を戻します。常駐する子（LINE WORKSアダプター・各drainer）は、10分続けて動けば失敗の回数を0に戻します。
+  回数は`status`の`exits`に、接続の状態は`connector`に出ます。
 - 独立した監視`local.mcs-health`（Linuxは`mcs-health.timer`）をhostの外に置きます。
   `services`が配置し、5分ごとに`health.json`と`standalone-status.json`を読んで、
   hostの停止、同じ子の3回連続失敗、接続の10分超の未回復、2時間超の更新待ち、

@@ -187,7 +187,7 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                       else provider_settings.read)
             for attempt in range(3):
                 try:
-                    state = reader(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                    state = reader(root, model_owners=owners, jev_model=semantic_jev.default_model())
                     break
                 except ValueError as error:
                     if str(error) not in _TRANSIENT_PROVIDER_READ or attempt == 2 or not wait:
@@ -204,7 +204,7 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                 raise ValueError("provider_settings_invalid")
             return provider_settings.execution_view(state["common"], state["providers"],
                 selected_provider=selected["provider"] if provider is None else provider,
-                model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                model_owners=owners, jev_model=semantic_jev.default_model())
         except (OSError, ValueError, TypeError, RecursionError) as error:
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
     try:
@@ -641,7 +641,15 @@ def fold_find(text: str, term: str, casefold: bool = False) -> tuple[int, int] |
     return (starts[s], ends[e - 1])
 
 
-def locate_quote_span(body: str, quote: str) -> tuple[int, int] | None:
+def fold_dashes(text: str) -> str:
+    """``text`` with the wave dash and the minus/hyphen/dash variants NFKC
+    keeps apart (〜 U+301C, ‐ ‑ ‒ – — ― U+2010-2015, − U+2212) written as
+    ASCII ``~`` and ``-``. One char maps to one char, so offsets hold."""
+    return text.translate(str.maketrans("\u301c\u2010\u2011\u2012\u2013\u2014\u2015\u2212",
+                                        "~-------"))
+
+
+def locate_quote_span(body: str, quote: str, *, dashes: bool = False) -> tuple[int, int] | None:
     """Find quote's UNIQUE codepoint span in body. Ambiguous or absent
     quotes get no span — never a guessed one (INV-07, AT-029).
 
@@ -650,7 +658,10 @@ def locate_quote_span(body: str, quote: str) -> tuple[int, int] | None:
     and map the span back to original codepoints. Models routinely emit
     quotes with inserted/altered whitespace or width variants — the
     located span is still unique and the caller stores body[s:e]
-    verbatim, so span equality holds."""
+    verbatim, so span equality holds. ``dashes`` also folds the dash and
+    wave-dash variants (:func:`fold_dashes`) when nothing else located;
+    it is off by default because it changes which quotes the stored
+    results keep."""
     if not body or not quote or not quote.strip():
         return None
     first = body.find(quote)
@@ -658,7 +669,26 @@ def locate_quote_span(body: str, quote: str) -> tuple[int, int] | None:
         return (first, first + len(quote))
     if first >= 0:
         return None
-    return fold_find(body, quote)
+    span = fold_find(body, quote)
+    if span is None and dashes and fold_map(quote)[0] not in fold_map(body)[0]:
+        span = fold_find(fold_dashes(body), fold_dashes(quote))
+    return span
+
+
+def quote_ambiguous(body: str, quote: str, *, dashes: bool = False) -> bool:
+    """True when ``locate_quote_span`` refuses ``quote`` because ``body``
+    holds it more than once (verbatim, or after its folding) — the quote
+    is there, but only a longer quote can name one place."""
+    if not body or not isinstance(quote, str) or not quote.strip():
+        return False
+    first = body.find(quote)
+    if first >= 0:
+        return body.find(quote, first + 1) >= 0
+    flat, needle = fold_map(body)[0], fold_map(quote)[0]
+    if dashes and needle not in flat:
+        flat, needle = fold_map(fold_dashes(body))[0], fold_map(fold_dashes(quote))[0]
+    start = flat.find(needle) if needle else -1
+    return start >= 0 and flat.find(needle, start + 1) >= 0
 
 
 def search_fold(text):

@@ -1,6 +1,8 @@
 """Extract one source into validated structured clinical data."""
+import contextlib
 import sqlite3
 import functools
+import json
 import time
 import cloud_profile_contract
 import cloud_inference
@@ -17,8 +19,10 @@ from clinical_chunking import plan_chunks
 import extraction_medications
 from mcs_util import HOME
 
+import extract_llm_provider
 from extract_llm_call_context import (
     _CALL_NOTES,
+    wire_request,
 )
 from extract_llm_prompts import (
     _HINT_HEAD,
@@ -28,6 +32,8 @@ from extract_llm_prompts import (
     _hint_block,
     _hint_coverage,
     _piece_reference,
+    _prompt_head,
+    _repair_followup,
     _repair_prompt,
     _response_has_required_fields,
     _target_head,
@@ -170,6 +176,7 @@ def llm_extract(body: str, *, context: str | None = None,
     the error+backoff path exists to avoid."""
     call = _llm_call if provider is None else functools.partial(_llm_call, provider=provider)
     has_ctx = bool(context)   # thread and/or summary: lift guard on
+    head = _prompt_head(example_ids)
     prompt, context = _extract_prompt_context(context, references, feedback, example_ids=example_ids)
     thead = _target_head(posted_at)
     notes = _note_list()
@@ -341,15 +348,20 @@ def llm_extract(body: str, *, context: str | None = None,
         call_start = len(notes)
         first_answered = None
         repair_answered = None
+        piece_slot = extract_llm_provider._choose_slot() if provider is None else None
+        first_prompt = _call_prompt(prompt, thead, piece, start, body, piece_hints,
+                                    medication_hints, private=provider is None)
         if quality_status:
             d = {k: value for k, value in cached.items()
                  if k not in ("_quality_status", "_provider_leaf")}
             first_provider = leaf_parts(cached) or [None]
         else:
-            d, first_provider = evidenced_call(
-                _call_prompt(prompt, thead, piece, start, body, piece_hints,
-                             medication_hints, private=provider is None),
-                deadline=deadline, need_s=_MIN_CALL_S)
+            first_scope = (wire_request(system=head, slot=piece_slot)
+                           if provider is None else contextlib.nullcontext())
+            with first_scope:
+                d, first_provider = evidenced_call(
+                    first_prompt,
+                    deadline=deadline, need_s=_MIN_CALL_S)
             first_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
             first_provider = [first_provider]
         first_response = getattr(_CALL_NOTES, "cloud_response", None) if not quality_status else None
@@ -394,6 +406,8 @@ def llm_extract(body: str, *, context: str | None = None,
         piece_prior = extract_quality.protected_assertions(protected_prior, piece)
         protected_loss = extract_quality.protected_lost(piece_prior, v, body) if piece_prior else {}
         quality_repair_needed = bool(completeness or protected_loss)
+        # An unconfirmed attribute alone stays unverified; a re-ask cannot fix it.
+        repair_needed = extract_quality.repair_drops(drops)
 
         def _repair_proof(started_id, response):
             if not piece_prior:
@@ -408,7 +422,7 @@ def llm_extract(body: str, *, context: str | None = None,
                 note.get('finish_reason') == 'stop' and note.get('reused_response') is not True
                 for note in notes[call_start:]):
             bump('first_pass_evaluated_chunks')
-            bump('first_pass_accepted_chunks', int(v is not None and not drops and not thin
+            bump('first_pass_accepted_chunks', int(v is not None and not repair_needed and not thin
                                                    and not completeness and not protected_loss))
 
         quality_record = None
@@ -422,7 +436,7 @@ def llm_extract(body: str, *, context: str | None = None,
 
         quality_note("dispatch_unknown" if quality_status == "started" or not isinstance(piece_hints, dict)
                      else "pending" if completeness else "hint_gaps_resolved")
-        if d is not None and quality_status != "started" and (v is None or drops or thin or quality_repair_needed):
+        if d is not None and quality_status != "started" and (v is None or repair_needed or thin or quality_repair_needed):
             # Bounded repair: one re-ask showing the rejected output
             # and the concrete failures — converts a would-be failure
             # (or a lossy/under-complete extraction) into a clean one
@@ -434,7 +448,8 @@ def llm_extract(body: str, *, context: str | None = None,
                 # codes only, never issue text; counted before the budget
                 # check so it is the denominator of what failed validation
                 hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
-                for code in extract_quality._ISSUE_KEYS[:6]:
+                for code in ("ev", "ev_ambiguous", "conflict", "attr",
+                             "items", "reasons", "labs", "events", "vitals"):
                     hist[code] += len(drops.get(code) or [])
                 hist["structure"] += int(v is None)
                 hist["completeness"] += len(completeness)
@@ -532,9 +547,23 @@ def llm_extract(body: str, *, context: str | None = None,
                     medication_hints, body, start, piece, private=provider is None and repair_client is None)
                 repair_prompt = _repair_prompt(posted_at, issues, d, piece_hints, reference,
                     medication_reference, **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
+                if provider is None and repair_client is None:
+                    first_user = (first_prompt.removeprefix(head)
+                                  if first_prompt.startswith(head) else first_prompt)
+                    repair_scope = wire_request(
+                        system=head,
+                        history=[
+                            {"role": "user", "content": first_user},
+                            {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)},
+                        ],
+                        user_prompt=_repair_followup(issues, protected_prior=piece_prior if piece_prior else None),
+                        slot=piece_slot)
+                else:
+                    repair_scope = contextlib.nullcontext()
                 try:
-                    rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
-                        need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
+                    with repair_scope:
+                        rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
+                            need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
                 except cloud_inference.CloudFallback as err:
                     if v is None and isinstance(first_answered, dict):
                         existing = getattr(err, "failed_reservations", None)

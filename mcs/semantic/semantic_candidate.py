@@ -23,7 +23,7 @@ _MODULES = ('inference_version', 'inference_dependency_loss', 'patient_context_a
             'cloud_usage_accounting', 'cloud_history_scope',
             'ocr_model_contract', 'attachment_ocr', 'attachment_inference', 'attachment_paid_results', 'original_source_keys',
             'attachment_extraction', 'attachment_cloud_identity', 'patient_read_scope', 'attachment_feedback', 'attachment_observation_seeds', 'attachment_inference_checkpoints', 'extraction_provenance',
-            'clinical_scope', 'clinical_urgency', 'clinical_chunking', 'semantic_quantities', 'clinical_values', 'patient_context', 'extraction_context', 'mcs_queries', 'semantic_assembly', 'writer_lock', 'semantic_store', 'semantic_publication', 'semantic_conversion', 'patient_context_plan', 'patient_context_selection', 'patient_context_scan', 'patient_context_schedule', 'patient_context_scan_limits', 'patient_readiness_witness', 'patient_priority', 'semantic_runtime', 'llm_availability', 'self_identity', 'safe_io')
+            'clinical_scope', 'clinical_urgency', 'clinical_chunking', 'semantic_quantities', 'clinical_values', 'patient_context', 'extraction_context', 'mcs_queries', 'semantic_assembly', 'writer_lock', 'semantic_store', 'semantic_publication', 'semantic_conversion', 'patient_context_plan', 'patient_context_selection', 'patient_context_scan', 'patient_context_schedule', 'patient_context_scan_limits', 'patient_readiness_witness', 'patient_priority', 'semantic_runtime', 'llm_availability', 'self_identity', 'safe_io', 'semantic_summary_chunks')
 
 
 _MODULES += (
@@ -293,7 +293,7 @@ def loaded_source_contract():
 # to this constant instead of the module code bytes, so such edits no longer
 # invalidate every stored candidate (owner-approved #899). ci/meaning_contract_gate.py forces an
 # explicit decision whenever the pipeline modules change.
-MEANING_CONTRACT_VERSION = 1
+MEANING_CONTRACT_VERSION = 2
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
@@ -320,7 +320,7 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
     # The resolved Jev model, so an approval never carries over to another model:
     # no pin, the default and a retired pin all name the code default.
     defaults.update({key: value for key, value in sem.items() if key != 'model'})
-    defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.JEV_MODEL
+    defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.default_model()
     defaults.pop('fact_source_gate', None)
     defaults.pop('fact_source_evidence', None)
     defaults.pop('fact_source_approval', None)

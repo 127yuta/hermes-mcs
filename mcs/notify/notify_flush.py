@@ -2,7 +2,7 @@
 
 Slack/Discord delivery is delegated to Hermes's standard send path: the destination
 comes from ~/.mcs/config.json {notify_target} in `hermes send --to`
-syntax (e.g. "slack", "slack:#mcs", "discord:1234"), and Hermes owns
+syntax (e.g. "slack:<C/Gで始まるチャンネルID>", "discord:<チャンネルID>"), and Hermes owns
 platform connection, credentials, channel resolution and mentions
 policy. When config sets "notify_bot_profile" (e.g. "cco"), sends run
 under that Hermes profile so posts arrive under that bot's identity.

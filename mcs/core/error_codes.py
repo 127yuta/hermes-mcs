@@ -126,10 +126,10 @@ KNOWN_ERROR_CODES = frozenset({
     "read_model_scope_invalid", "reason_invalid", "reason_required", "already_ended", "receipt_file_mismatch", "receipt_invalid", "reconcile_receipt_changed", "reconcile_receipt_conflict", "record_conflict", "record_field_not_exportable",
     "record_identity_missing", "record_invalid", "record_not_object", "record_provenance_missing", "record_type_unknown", "recovery_pointer_too_large", "recovery_tool_too_large", "referral_scope_invalid", "refetch_state_invalid",
     "refstat_corrupt", "refstat_time_unrepresentable", "registry_corrupt", "regular_file_required", "reinstall_model_budget_unverified", "release_control_hold", "release_entry_hold", "release_journal_hold", "repair_reference_invalid",
-    "repair_reference_missing", "request_changed", "request_invalid", "request_not_found", "reservation_day_invalid", "restart_request_unverified", "restore_delivery_held", "restore_hold", "restore_in_progress",
+    "repair_reference_missing", "request_changed", "request_invalid", "request_not_found", "reservation_day_invalid", "response_format_invalid", "restart_request_unverified", "restore_delivery_held", "restore_hold", "restore_in_progress",
     "restore_journal_incomplete", "restore_marker_unreadable", "result_invalid", "rollup_model_unverified", "run_busy", "run_log_drain_fd_invalid", "run_log_exec_argv_invalid", "run_log_legacy_name_invalid",
     "run_log_rotation_limit_invalid", "runtime_edit_unavailable", "runtime_edit_unverified", "runtime_mode_invalid", "runtime_mode_or_marker_changed", "runtime_mode_unverifiable", "runtime_snapshot_changed", "runtime_symlink_loop",
-    "scope", "sdc_config_invalid", "sdc_root_invalid", "search_cursor_invalid", "search_query_empty", "search_source_changed", "search_source_invalid", "secret", "semantic_arrival_adoption_transaction_active",
+    "schema_unsupported", "scope", "sdc_config_invalid", "sdc_root_invalid", "search_cursor_invalid", "search_query_empty", "search_source_changed", "search_source_invalid", "secret", "semantic_arrival_adoption_transaction_active",
     "semantic_assessment_binding_invalid", "semantic_assessment_detail_invalid", "semantic_assessment_history_invalid", "semantic_audit_missing", "semantic_chunk_limit", "semantic_chunking_failed", "semantic_cloud_lane_invalid", "semantic_config_invalid",
     "semantic_config_unreadable", "semantic_coverage_missing", "semantic_daily_budget_invalid", "semantic_degraded_transaction_active", "semantic_extra_propositions_invalid", "semantic_hold_origin_too_large", "semantic_hold_origin_unverified", "semantic_hold_preview_args",
     "semantic_hold_preview_transaction_active", "semantic_hold_record_unverified", "semantic_hold_source_unverified", "semantic_input_holds_capacity", "semantic_intake_held", "semantic_intake_hold_unverified", "semantic_intake_project_unverified", "semantic_intake_scope_unverified", "semantic_job_payload_unreadable",
@@ -177,6 +177,8 @@ KNOWN_ERROR_CODES = frozenset({
     "activity_invalid", "device_not_approved", "unknown_device",
     "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
     "passkey_required",
+    "artifact_compress_confirmation_required", "artifact_compress_cursor_invalid", "artifact_compress_kind_not_enabled", "artifact_compress_kinds_invalid",
+    "artifact_compress_kinds_required", "artifact_compress_time_invalid", "history_invalid", "output_cap_invalid", "prompt_chars_invalid", "system_invalid",
 })
 
 

@@ -184,6 +184,49 @@ def _gateway_attempt_journal(data, request_id, fields):
         pass
 
 
+def _gateway_attempt_journal_prune(data, request_id, keep_s=30 * 86400, now=None):
+    """Remove restart-attempt journals older than keep_s, under the helper lock.
+
+    Only ``<32 hex>.json`` regular files directly in gateway_restart_attempts/
+    are candidates; this request's journal and the ones the current receipt or
+    intent names are always kept (the supervisor proves a request never acted
+    from its own journal). Best effort: a failure never blocks the restart.
+    Also frozen into _GATEWAY_RESTART_PROGRAM."""
+    keep = {request_id}
+    for name in ("gateway_restart.json", "gateway_restart_intent.json"):
+        try:
+            row = _read_local_json(os.path.join(data, name), 64 * 1024)
+            if type(row) is dict and type(row.get("request_id")) is str:
+                keep.add(row["request_id"])
+        except FileNotFoundError:
+            continue
+        except Exception:
+            # an unreadable receipt or intent may name any journal: keep them all
+            return 0
+    cutoff = (time.time() if now is None else now) - keep_s
+    removed = 0
+    try:
+        fd = os.open(os.path.join(data, "gateway_restart_attempts"),
+                     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0
+    try:
+        for name in os.listdir(fd):
+            match = re.fullmatch(r"([0-9a-f]{32})\.json", name)
+            if match is None or match.group(1) in keep:
+                continue
+            with suppress(OSError):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                    os.unlink(name, dir_fd=fd)
+                    removed += 1
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    return removed
+
+
 def _gateway_restart_run(data, agents, uid, request_id=None, expected_pid=None,
                          update_lock_fd=None):
     """Resolve the owned gateway, then verify a changed PID in a detached child."""
@@ -244,6 +287,7 @@ def _gateway_restart_run(data, agents, uid, request_id=None, expected_pid=None,
             "deadline_at": time.time(), "rounds": [], "pid_changed": False,
             "exited_at": time.time()})
         return 1
+    _gateway_attempt_journal_prune(data, request_id)
     journal = {"pid_changed": False, "rounds": []}
     _gateway_attempt_journal(data, request_id, {
         "state": "reserved", "helper_pid": os.getpid(),
@@ -566,6 +610,7 @@ _GATEWAY_RESTART_PROGRAM = (
     + "\n" + inspect.getsource(_gateway_self_started_at)
     + "\n" + inspect.getsource(_gateway_helper_lock)
     + "\n" + inspect.getsource(_gateway_attempt_journal)
+    + "\n" + inspect.getsource(_gateway_attempt_journal_prune)
     + "\n" + inspect.getsource(_gateway_restart_run)
     + "\nsys.exit(_gateway_restart_run(*sys.argv[1:]))\n")
 

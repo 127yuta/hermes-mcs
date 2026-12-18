@@ -38,6 +38,7 @@ def test_scope_selects_the_same_rows_as_the_or_form_without_scanning_artifacts(t
                 [("karte_summary", 1, None, "{}", "{}"),        # the room's own artifact
                  ("extract_llm", 1, 11, "{}", "{}"),           # a post's artifact naming the room
                  ("semantic_v4", None, 12, "{}", "{}"),        # a post's artifact without project_id
+                 (None, None, 11, "{}", "{}"),                 # a post's artifact without a kind
                  ("extract_llm", 2, 21, "{}", "{}"),           # another patient
                  ("semantic_v4", None, 21, "{}", "{}"),
                  ("extract_llm", None, None, "{}", "{}")])
@@ -49,7 +50,7 @@ def test_scope_selects_the_same_rows_as_the_or_form_without_scanning_artifacts(t
             ledger.db.execute("ANALYZE sqlite_schema")
         for project_id in (1, 2, 3):
             assert _rows(ledger.db, PATIENT_ARTIFACTS, project_id) == _rows(ledger.db, _OR_FORM, project_id)
-        assert len(_rows(ledger.db, PATIENT_ARTIFACTS, 1)) == 3
+        assert len(_rows(ledger.db, PATIENT_ARTIFACTS, 1)) == 4
         for project_id, message_id in ((1, 11), (1, 12), (1, 21), (2, 21), (1, 99)):
             assert (_rows(ledger.db, POST_ARTIFACTS, project_id, message_id)
                     == _rows(ledger.db, _POST_FORM, project_id, message_id))
@@ -58,7 +59,8 @@ def test_scope_selects_the_same_rows_as_the_or_form_without_scanning_artifacts(t
         for scope in (PATIENT_ARTIFACTS, POST_ARTIFACTS):
             plan = [row[3] for row in ledger.db.execute(
                 f"EXPLAIN QUERY PLAN SELECT sum(octet_length(content)) FROM artifacts WHERE {scope}", (1, 11))]
-            # A post's artifacts are searched by (kind, message_id); no step reads every artifact row.
+            # A post's artifacts are searched by (kind, message_id). Only the distinct kinds are listed,
+            # from the covering index, never the artifact rows themselves.
             assert not [step for step in plan if step in ("SCAN artifacts", "SCAN a")], plan
             assert [step for step in plan if step.startswith("SEARCH a USING") and "message_id=?" in step], plan
     finally:

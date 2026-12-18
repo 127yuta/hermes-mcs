@@ -340,11 +340,11 @@ def test_new_install_updates_opt_outs_without_a_legacy_record(tmp_path):
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
     # Complete synthetic setup through the checked writer, preserving split authority.
     with config_edit._edit_lock(config) as fd:
-        state = provider_settings.read(config.parent, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        state = provider_settings.read(config.parent, model_owners=owners, jev_model=semantic_jev.default_model())
         common = {**state['common'], 'mcs_login_id': 'synthetic', 'notify_target': 'local',
                   'unknown_example': {'synthetic': 1}}
         provider_settings.commit_locked(config.parent, state['snapshot'], common, state['providers'],
-            selected_provider='openai', model_owners=owners, lock_fd=fd, jev_model=semantic_jev.JEV_MODEL)
+            selected_provider='openai', model_owners=owners, lock_fd=fd, jev_model=semantic_jev.default_model())
     second = _run(env, hermes_home, '--no-brew', '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
     assert second.returncode == 0, second.stderr
     after = json.loads(config.read_text())

@@ -39,11 +39,12 @@ def test_first_list_page_builds_nothing_and_scales_with_the_page(snapshots, monk
         finally:
             view.close()
         assert len(page["items"]) == 60
-        # Every listed patient carries counts built at publish time, the same ones its heading shows.
-        assert all(item["replies"]["state"] != "not_computed" for item in page["items"])
+        # Every listed patient carries counts built at publish time, the same ones its heading shows; the
+        # list does not judge the analysis per row, so its counts stay a lower bound.
+        assert all(item["replies"]["state"] == "partial" for item in page["items"])
         for item in page["items"]:
             if item["project_id"] in counts:
-                assert item["replies"] == counts[item["project_id"]]["replies"]
+                assert item["replies"] == {**counts[item["project_id"]]["replies"], "state": "partial"}
                 assert item["open_signals"] == counts[item["project_id"]]["open_signals"]
         measured.append(stats)
         print(f"patient_list sort={sort} patients={patients} {json.dumps(stats, sort_keys=True)}")

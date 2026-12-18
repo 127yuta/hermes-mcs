@@ -205,7 +205,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
 
     A unit that already reached the cloud resumes the shape its paid work belongs to:
     ``('pinned', pin)`` when the newest reproducible reservation was written by a
-    contract-pinned unit, ``('unpinned',)`` when an unpinned unit wrote it. Rows that
+    contract-pinned unit, ``('unpinned', recorded_selection)`` when an unpinned unit wrote it. Rows that
     reproduce under no current shape belong to a rebound or superseded input -- the
     guard judges their reuse as before -- so the unit is new work and None is returned.
     Only the scope the row's own binding reproduces is used, so adoption keeps exactly
@@ -588,9 +588,14 @@ class CloudInferenceUnit:
                         pass   # naming the stop never changes the refusal
                 if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
                         and chosen["provider"] == self.selection["provider"]):
-                    self.selection = chosen
-                    self.model = chosen["model"]
-                    self.contract = cloud_provider_contract(selection=chosen)
+                    contract_keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
+                    same_contract = all(chosen.get(k) == self.selection.get(k) for k in contract_keys)
+                    if same_contract:
+                        self.selection = chosen
+                    elif inference:
+                        # self.client and the request body were built for self.selection; a changed
+                        # model/effort/max_tokens/profile must start a fresh unit instead of mutating in place.
+                        raise CloudObservationIncomplete("cloud_profile_changed")
                 if not denied and inference:
                     try:
                         waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= deadline
@@ -830,9 +835,9 @@ class CloudInferenceUnit:
                 and not (_terminal_loss_refusal(self.refusal) and terminal_loss == self.refusal[1])
                 or self._last_request is None):
             raise ValueError("cloud_supersede_scope_invalid")
-        prompt, tokens, prefix = self._last_request
+        prompt, tokens, prefix, response_format = self._last_request
         def request():
-            body = self.client.body(prompt, tokens, prefix)
+            body = self._body(prompt, tokens, prefix, response_format)
             candidate = cloud_request_guard._request_identity(
                 cloud_policy._cfg({"cloud_llm": _replacement_settings(self)}), body, route=self.route,
                 project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
@@ -858,7 +863,23 @@ class CloudInferenceUnit:
         same-pass runner may give its slot to the next candidate. Grants no resend."""
         return self._verified_repeat and not self.effect_started
 
-    def __call__(self, prompt, *, deadline, max_tokens, **unused):
+    def _response_format(self, schema, name):
+        """The structured-output request of this call: only a profile that sends schemas
+        (the provider's ``structured_profile``) and a schema with a strict form get one."""
+        module = provider_registry.provider_module(self.selection.get("provider"))
+        if schema is None or module is None or not module.structured_profile(self.selection.get("profile")):
+            return None
+        return cloud_client.response_format(schema, name)
+
+    def _body(self, prompt, tokens, prefix, response_format):
+        """The request body this unit's client builds; every send, recovery and guard uses it."""
+        if response_format is None:
+            return self.client.body(prompt, tokens, prefix)
+        return self.client.body(prompt, tokens, prefix, response_format=response_format)
+
+    def __call__(self, prompt, *, deadline, max_tokens, response_schema=None, schema_name=None, **unused):
+        """Answer ``prompt``; ``response_schema`` (the local JSON schema named ``schema_name``)
+        is sent as structured output when the selected profile sends schemas."""
         observation = ({'recovery_path': 'unknown'}
                        if self.route == 'reextract' and self.message_id is not None else None)
         self.refusal = None
@@ -866,18 +887,20 @@ class CloudInferenceUnit:
             http_deadline = min(self.deadline, deadline) - COMMIT_MARGIN
             if time.monotonic() >= http_deadline:
                 raise CloudObservationIncomplete("cloud_unit_deadline")
-            # the fixed extraction heads are long enough to cache; the small repair head is not
+            # a prompt led by one of the caller's fixed heads (repair heads included) marks it
+            # as the cache prefix; a head under the provider's minimum length is simply not cached
             prefix = next((head for head in self._cache_heads if prompt.startswith(head)), None)
             selected_tokens = self.selection["max_tokens"]
             tokens = max_tokens if selected_tokens is None else selected_tokens
-            self._last_request = (prompt, tokens, prefix)
+            response_format = self._response_format(response_schema, schema_name)
+            self._last_request = (prompt, tokens, prefix, response_format)
             def recover():
                 if self.input_binding is None:
                     cloud_usage_record._observe_recovery(observation, 'skipped_binding')
                     return None
                 self.commit_guard()
                 def read_once(ledger_view):
-                    body = self.client.body(prompt, tokens, prefix)
+                    body = self._body(prompt, tokens, prefix, response_format)
                     return cloud_usage_record.recover_response(ledger_view, route=self.route,
                         project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                         input_binding=self._input_binding(),
@@ -950,7 +973,7 @@ class CloudInferenceUnit:
                     try:
                         judged["cloud_llm"] = self._current_settings()
                         return cloud_policy.request_send_block_reason(self.ledger,
-                            {"cloud_llm": judged["cloud_llm"]}, self.client.body(prompt, tokens, prefix),
+                            {"cloud_llm": judged["cloud_llm"]}, self._body(prompt, tokens, prefix, response_format),
                             route=self.route, project_id=self.project_id, message_id=self.message_id,
                             unit_key=self.unit_key, owner=self.owner, selection=self.selection,
                             input_binding=self._input_binding(), answer_current=self._answer_current)
@@ -982,7 +1005,8 @@ class CloudInferenceUnit:
                         raise CloudBusy("cloud_capacity")
                     answer = self.client.complete(prompt, deadline=http_deadline, max_tokens=tokens,
                         before_attempt=self.guard, reserve_fn=self.reserve, after_result=self.result,
-                        cache_prefix=prefix)
+                        cache_prefix=prefix,
+                        **({"response_format": response_format} if response_format is not None else {}))
             self.commit_guard()
             return answer
         except CloudObservationIncomplete:

@@ -91,6 +91,10 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
                "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
 _NO_BODY = object()
+# How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
+# generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
+# read_timeout frees the socket instead of letting reloads pile more reads behind it.
+LIST_DEADLINE_S = 30
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
 
@@ -273,6 +277,44 @@ def _generation_meta(snapshot):
 _NO_LAUNCH_SCOPE = object()
 
 
+class _Flight:
+    """One running read and its outcome, shared by the identical reads that arrive while it runs."""
+
+    def __init__(self):
+        self.done, self.result, self.error = threading.Event(), None, None
+
+
+_FLIGHTS_LOCK = threading.Lock()
+_FLIGHTS: dict[tuple, _Flight] = {}
+
+
+def single_flight(key, compute, deadline):
+    """Run ``compute`` once for every identical read arriving while it runs; each waits until its own
+    ``deadline`` (monotonic) at most. The outcome is shared only while running: a finished or failed read
+    is never reused, so the next identical read computes again."""
+    with _FLIGHTS_LOCK:
+        flight = _FLIGHTS.get(key)
+        leader = flight is None
+        if leader:
+            flight = _FLIGHTS[key] = _Flight()
+    if leader:
+        try:
+            flight.result = compute()
+        except BaseException as error:
+            flight.error = error
+            raise
+        finally:
+            with _FLIGHTS_LOCK:
+                _FLIGHTS.pop(key, None)
+            flight.done.set()
+        return flight.result
+    if not flight.done.wait(max(0.0, deadline - time.monotonic())):
+        raise local_chat_view.ReadDeadline()
+    if flight.error is not None:
+        raise flight.error
+    return flight.result
+
+
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
@@ -361,12 +403,22 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed, project=project)
         if messages is not None:
             return local_chat_view.review_posts(view, allowed, project, messages)
-        if route in ("patients", "people", "board"):
-            with hc.directory_snapshot(homecare_path) as db:
-                if route == "patients":
+        if route == "patients":
+            # Reloads of the same list (same generation, arguments and resolved scope) share one read.
+            deadline = time.monotonic() + LIST_DEADLINE_S
+            key = ("patients", str(snapshot), view.meta["generation_id"], query,
+                   None if allowed is None else frozenset(allowed),
+                   None if homecare_path is None else str(homecare_path))
+
+            def read_patients():
+                with hc.directory_snapshot(homecare_path) as db:
                     return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                                     filters=filters, station=station, focus=focus, homecare_db=db,
-                                                    partial_id=partial_id == "1")
+                                                    partial_id=partial_id == "1", deadline=deadline)
+
+            return single_flight(key, read_patients, deadline)
+        if route in ("people", "board"):
+            with hc.directory_snapshot(homecare_path) as db:
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
@@ -456,16 +508,24 @@ def read_subject(route, query, result=None):
     return project, [] if project is None else [project], searched
 
 
+def route_surface(route):
+    """``static``, ``api`` or ``page``: the kind of path a request asked for, never the path or its query."""
+    if route and (route in FILES or route in local_chat_assets.BUNDLES):   # FILES[""] is the page itself
+        return "static"
+    return "api" if route.startswith("api/") else "page"
+
+
 class DenialRecords:
-    """Which refusals of one launch still go to the access log: one per login and reason in each window."""
+    """Which refusals of one launch still go to the access log: one per login, reason and kind of path
+    (``surface``) in each window."""
 
     def __init__(self):
         self._lock, self._recorded = threading.Lock(), {}
 
-    def due(self, login, reason, now=None):
+    def due(self, login, reason, now=None, *, surface=None):
         now = time.monotonic() if now is None else now
         with self._lock:
-            last = self._recorded.get((login, reason))
+            last = self._recorded.get((login, reason, surface))
             if last is not None and now - last < DENIED_RECORD_WINDOW_S:
                 return False
             if len(self._recorded) >= DENIED_RECORD_KEYS:
@@ -474,13 +534,13 @@ class DenialRecords:
                 if len(self._recorded) >= DENIED_RECORD_KEYS:
                     # More distinct refused logins within one window than the table holds: stay bounded.
                     return False
-            self._recorded[(login, reason)] = now
+            self._recorded[(login, reason, surface)] = now
             return True
 
-    def forget(self, login, reason):
+    def forget(self, login, reason, *, surface=None):
         """The record was not written after all: the next refusal tries again."""
         with self._lock:
-            self._recorded.pop((login, reason), None)
+            self._recorded.pop((login, reason, surface), None)
 
 
 class ChatServer(ThreadingHTTPServer):
@@ -739,16 +799,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _denied(self, login, reason):
-        """A security audit of a refused resident request: no patient data, only the fixed reason."""
-        if getattr(self.server, "access_log_dir", None) is None or not self.server.denials.due(login, reason):
+    def _denied(self, login, reason, route=None):
+        """A security audit of a refused resident request: no patient data, only the fixed reason and, when
+        the refused ``route`` is known, its kind (``route_surface``) in the record's channel."""
+        surface = None if route is None else route_surface(route)
+        if (getattr(self.server, "access_log_dir", None) is None
+                or not self.server.denials.due(login, reason, surface=surface)):
             return
         try:
             access_log.record(self.server.access_log_dir, via="local_chat",
                               actor=f"tailscale:{login}" if login else "tailscale:unknown",
-                              op="denied", kind=reason, outcome="denied")
+                              channel=surface, op="denied", kind=reason, outcome="denied")
         except (access_log.AccessLogError, OSError, ValueError):
-            self.server.denials.forget(login, reason)
+            self.server.denials.forget(login, reason, surface=surface)
 
     def _peer_login(self):
         if getattr(self.server, "https_identity", None):
@@ -783,7 +846,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
                 or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not landing
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
-            self._send(403)
+            if not resident and host in ([f"localhost:{self.server.server_port}"], ["localhost"]):
+                self._send(
+                    403,
+                    f"localhost ではなく 127.0.0.1 の URL（http://{local}/<専用トークン>/）をそのまま開いてください。\n".encode(),
+                )
+            else:
+                self._send(403)
             return None
         if len(self.path) > 8192:
             self._send(414)
@@ -813,7 +882,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             self.login = self._peer_login()
             if not self.login:
-                self._denied(None, "header_invalid")
+                self._denied(None, "header_invalid", route)
                 self._send(403)
                 return None
             # Only direct TLS can supply the verified node needed for explicit device grants.
@@ -823,7 +892,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             if (peer and (not identity or self.server.read_only
                           or peer.personal_owner and self.login != restricted)
                     or not peer and restricted is not None and self.login != restricted):
-                self._denied(self.login, "login_not_allowed")
+                self._denied(self.login, "login_not_allowed", route)
                 self._send(403)
                 return None
             try:
@@ -836,7 +905,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 else:
                     self.user = hc.session_user(self.server, hc.session_cookie(header), self.login)
             except ValueError:
-                self._denied(self.login, "device_not_approved")
+                self._denied(self.login, "device_not_approved", route)
                 self._send(403, DEVICE_REFUSED, headers=(("X-MCS-Session", "required"),))
                 return None
             except (OSError, sqlite3.Error, RuntimeError):
@@ -848,7 +917,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             # Only the sign-in flow can answer without an active staff session.
             auth_exchange = write and peer and route in passkeys.ROUTES and not self.server.read_only
             if self.user is None and route not in UNAUTHENTICATED_ROUTES and not auth_exchange:
-                self._denied(self.login, "session_required")
+                self._denied(self.login, "session_required", route)
                 # The fixed URL of a viewer or personal workspace carries no code, and a browser opening the
                 # bookmark can enroll even after its cookie expired: both open the code entry. Keep the
                 # non-HTML response and the owner-local readiness probe compatible.
@@ -902,6 +971,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
                 "build": getattr(self.server, "build", None),
+                "snapshot_ready": not hc.snapshot_unpublished(getattr(self.server, "snapshot", None)),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
@@ -963,7 +1033,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(404)
 
     def _recorded(self, route, query, result=None, outcome="ok"):
-        """Log the verified actor before a resident read (staff ID on a shared PC, Tailscale login elsewhere).
+        """Log the verified actor of a resident read (staff ID on a shared PC, Tailscale login elsewhere) after
+        it was computed and before it is answered, since a list is attributed to the patients its answer shows.
         Withhold any read that cannot be recorded. No names, query text or bodies are logged."""
         if not self.server.tailnet_host:
             return True
@@ -1059,6 +1130,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         except OverflowError:
             # An id beyond SQLite's integer range names no room.
             self._error(400, "bad_request")
+        except local_chat_view.ReadDeadline:
+            # Nothing of a read stopped at its deadline is answered.
+            self._error(503, "read_timeout")
         except ProviderSettingsUnreadable:
             # The settings file exists but cannot be read: not the same as "not configured".
             self._error(503, "config_unreadable")
@@ -1128,6 +1202,17 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # never one the page supplies — the cookie is HttpOnly for a reason
                     body["session"] = hc.session_cookie(self.headers.get("Cookie"))
             hc.handle(self, "POST", route[7:], body=body)
+
+
+# Codes the direct-TLS start can fail with; any other failure is recorded as https_start_failed.
+HTTPS_START_CODES = frozenset({"unavailable_personal_https", "certificate_unavailable", "invalid_tunnel",
+                               "tunnel_unavailable", "invalid_address", "not_tailnet"})
+
+
+def exit_record(reason):
+    """One JSON line on stderr (the agent's log) saying why the workspace stopped serving: a fixed code,
+    never a login, host name, address or path."""
+    print(json.dumps({"event": "local_chat_exit", "reason": reason}), file=sys.stderr, flush=True)
 
 
 def resident_argv(cfg, root):
@@ -1232,11 +1317,20 @@ def main(argv=None):
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.guidance_error("プロジェクトIDは1以上の整数、ポート番号は0〜65535で指定してください。")
     snapshot_ready = True
+    first_day = False
     try:
         view = View(args.snapshot)
         view.close()
     except (ValueError, OSError, sqlite3.Error):
+        first_day = hc.snapshot_unpublished(args.snapshot)
         if not args.tailnet_host:
+            if first_day:
+                parser.exit(
+                    2,
+                    "初回収集のスナップショットがまだ作成されていません。"
+                    "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts）の常駐ケアボードを使ってください。"
+                    "公開済みのスナップショットを開けないため、サーバーは起動していません。\n",
+                )
             parser.exit(2, "公開済みのスナップショットを開けないため、サーバーは起動していません。\n")
         # Resident enrollment and the staff register do not depend on the first
         # collection snapshot. Every MCS read still fails closed with 503 until
@@ -1266,21 +1360,30 @@ def main(argv=None):
             import tailnet_https
             from remote_access_setup import tailscale_cli
             try:
-                tailnet_https.serve(server, tailscale_cli(), ChatHandler)
-            except (OSError, ValueError, RuntimeError):
+                reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+            except (OSError, ValueError, RuntimeError) as exc:
+                exit_record(str(exc) if isinstance(exc, ValueError) and str(exc) in HTTPS_START_CODES
+                            else "https_start_failed")
                 parser.exit(2, "Tailscale専用のHTTPS画面を開始できません。Tailscaleの接続と証明書を確認してください。\n")
             except KeyboardInterrupt:
-                pass
+                exit_record("interrupted")
+                return
+            # The listeners closed: launchd starts the agent again and re-resolves the pinned identity.
+            exit_record(reason or "https_stopped")
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
-            if not snapshot_ready:
+            if first_day:
                 print("初回収集のsnapshotができるまでMCSの閲覧APIは503を返しますが、職員登録は進められます。", flush=True)
+            elif not snapshot_ready:
+                print("公開済みのスナップショットを開けないため、MCSの閲覧APIは503を返します。"
+                      "スナップショットの再公開・更新を確認してください。職員登録と在宅台帳は使えます。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)
         else:
-            print("この Mac で次の専用 URL を開いてください。この URL は共有しないでください。", flush=True)
+            print("この Mac で次の専用 URL を開いてください（localhost ではなく 127.0.0.1 の URL をそのまま開いてください）。"
+                  "この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)
         try:
             server.serve_forever()

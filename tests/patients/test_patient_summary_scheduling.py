@@ -15,6 +15,7 @@ import patient_context_quality_controller
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_state
+import scan_wire_testkit
 import json
 import time
 
@@ -58,9 +59,7 @@ def cloud_schedule(runtime, monkeypatch):
             if 'reports' in payload:
                 result = {'fact_ids': [item['id'] for item in payload['reports'][:12]]}
             else:
-                source = payload['source']
-                result = {'patient_context': [{'category': 'living', 'text': source,
-                    'evidence': source, 'subject': 'unspecified', 'details': []}]}
+                result = scan_wire_testkit.whole_chunk_answer(payload)
             return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(result)}
         def commit_guard(self):
             return None
@@ -111,7 +110,7 @@ def test_cloud_draft_reads_scanned_sources_before_their_audits(cloud_schedule, m
             choice = 'supports' if 'supports' in choices else 'complete'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {key: float(key == choice) for key in choices}}
-        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': semantic_jev.default_model(), 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(semantic_jev, 'JevClient', lambda **kwargs: real_client(post_fn=post, **kwargs))
     seed(led, mid=1, body='生活環境: 合成の記録一。')

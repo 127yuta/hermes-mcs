@@ -62,8 +62,12 @@ def migrations(folder) -> list[tuple[int, str, str]]:
     return [(number, name, sql) for number, name, sql, _digest in _compiled_migrations(folder)]
 
 
-def connect(path, modules) -> sqlite3.Connection:
-    """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical."""
+def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
+    """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical.
+
+    With ``migrate=False`` the file opens bare: no schema is written, so callers that only need the
+    write lock (never rows) can share this opener without depending on the module registry.
+    """
     path = Path(path)
     if not path.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -76,10 +80,11 @@ def connect(path, modules) -> sqlite3.Connection:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA cache_size=-8000")
-        _migrate(db, modules)
-        # Only once the file has proved itself a home-care database by migrating cleanly.
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=FULL")
+        if migrate:
+            _migrate(db, modules)
+            # Only once the file has proved itself a home-care database by migrating cleanly.
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=FULL")
     except BaseException:
         db.close()
         raise

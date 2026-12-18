@@ -5,6 +5,7 @@ import math
 import re
 import unicodedata
 
+import homecare_locations as locations
 import homecare_records as records
 from homecare_store import Conflict, audit
 import pharmacy_count_exceptions as exceptions
@@ -115,10 +116,10 @@ def distance_km(db, patient_id, office):
     Straight line understates the road; the 16km check stays a human confirmation either way."""
     if office is None:
         return None
-    row = db.execute("SELECT lon, lat FROM patient_locations WHERE patient_id=?", (patient_id,)).fetchone()
-    if row is None:
+    point = locations.patient_point(db, patient_id)
+    if point is None:
         return None
-    lon1, lat1 = math.radians(row["lon"]), math.radians(row["lat"])
+    lon1, lat1 = map(math.radians, point)
     lon2, lat2 = math.radians(office[1]), math.radians(office[0])
     central = math.acos(min(1.0, math.sin(lat1) * math.sin(lat2)
                             + math.cos(lat1) * math.cos(lat2) * math.cos(lon1 - lon2)))

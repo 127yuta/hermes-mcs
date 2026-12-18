@@ -1,0 +1,42 @@
+{
+  "category": "fixed",
+  "title": "バックエンド全体監査で見つかった収集・復旧・LLM・意味解析・通知・ケアボードの不具合21件を修正",
+  "summary": "gateway再起動時の早期yield無効化、設定読取不能時のクラッシュ・フェイルオープン、圧縮バックアップ復旧、クラウドプロファイル復旧・変更時の不整合、隠し再スキャン昇格・リセット漏れ、意味解析の空修復ループ・修復証跡検証、Discord/LINE WORKS/ケアボードの応答消失と除外漏れを修正しました。",
+  "upgrade": "追加の移行操作は不要です。更新後から新しい判定・保護がそのまま有効になります。",
+  "details": [
+    "writer_lock.py: restart_intent_active() が mcs_recovery_gateway.py の書き出す float 型の helper_started_at を受け入れるように修正。",
+    "session_recovery.py / run_command_modes.py / attachment_refetch.py / update_execution.py / mcs_cli.py: ProviderSettingsUnreadable の未捕捉と設定読取不能時のアカウント照合フェイルオープンを修正。",
+    "local_backup.py: 圧縮済み homecare-*.db.xz バックアップの .db.files サイドカー判定・last_backup 表記・欠損時展開復旧・一時ファイル掃除を修正。",
+    "extract_llm_prepare.py / cloud_inference.py / cloud_backlog_pool.py / semantic_transport.py: unpinned 予約復旧のタプル長不一致、進行中プロファイル変更時の client 不整合、selected_key() の cfg 渡し漏れを修正。",
+    "patient_context_refresh_save.py / patient_context_reset.py / patient_context_refresh_selection.py: 隠し再スキャン昇格の source_key 絞り込み、リセット対象への SCAN_RESCAN/CHUNK_RESCAN/WORK_COUNTS 追加、Lane A クォータ待ち中の rescan 候補保持を修正。",
+    "semantic_job_summary.py / semantic_job_audit.py / semantic_summary_stages.py / semantic_llm.py / semantic_due_selection.py: 世代/モード移行時の空要約 hold ループ、クラウド要約修復の単一パート証跡検証、一時除外ジョブの選択キャッシュ保持を修正。",
+    "adapters/discord/actions.py / adapters/lineworks/actions.py / read_model.py / registered_data.py / local_chat_files.py / local_chat_homecare.py: Discord 複数ルート遅延応答・スレッド内確定、LINE WORKS navigation 10件分割、read_model 除外プロジェクト適用、Care Board DB 接続失敗時の 503 応答を修正。"
+  ],
+  "refs": [
+    "mcs/core/writer_lock.py",
+    "mcs/core/local_backup.py",
+    "mcs/ingest/session_recovery.py",
+    "mcs/ingest/run_command_modes.py",
+    "mcs/ingest/attachment_refetch.py",
+    "mcs/ops/update/update_execution.py",
+    "mcs/ops/mcs_cli.py",
+    "mcs/extract/llm/extract_llm_prepare.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_backlog_pool.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_reset.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/semantic/semantic_job_summary.py",
+    "mcs/semantic/semantic_job_audit.py",
+    "mcs/semantic/semantic_summary_stages.py",
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_due_selection.py",
+    "adapters/discord/actions.py",
+    "adapters/lineworks/actions.py",
+    "mcs/views/read_model.py",
+    "mcs/views/registered_data.py",
+    "mcs/ops/local_chat/local_chat_files.py",
+    "mcs/ops/local_chat/local_chat_homecare.py"
+  ]
+}

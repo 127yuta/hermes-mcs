@@ -3,6 +3,7 @@ import semantic_audit
 import semantic_drain
 import semantic_jev
 import semantic_store
+import artifact_content
 import json
 import time
 import pytest
@@ -63,9 +64,9 @@ def test_repair_once_then_needs_review(tmp_path):
     assert meta["audit_status"] == "NEEDS_REVIEW"
     initial = db.artifacts("semantic_candidate", message_id=1)
     assert len(initial) == 1 and len(drafts) >= 2
-    assert json.loads(initial[0]["content"])["claims"][0]["text"] == drafts[0]
+    assert json.loads(artifact_content.text(initial[0]["content"]))["claims"][0]["text"] == drafts[0]
     final = db.artifacts("semantic_summary", message_id=1)[-1]
-    assert json.loads(final["content"])["claims"][0]["text"] == drafts[1]
+    assert json.loads(artifact_content.text(final["content"]))["claims"][0]["text"] == drafts[1]
     assert json.loads(initial[0]["meta"])["fingerprint"] == json.loads(final["meta"])["fingerprint"]
     db.close()
 
@@ -170,6 +171,100 @@ def test_quantity_untraced_needs_quote():
     findings = semantic_audit_rules.audit_code(
         {"members": [member]}, facts, {"claims": [], "limitations": []})
     assert not any(f["code"] == "quantity_untraced" for f in findings)
+
+
+def _quantity_findings(quantity, quote):
+    """audit_code over one synthetic fact whose quote is the whole body."""
+    member = {"message_id": 1, "revision": "r1", "body_original": quote}
+    fact = {"fact_id": "fact_1_0", "kind": "medication_event",
+            "statement": "合成薬Aの用量", "quantity": quantity,
+            "evidence_refs": ["ev_1_0"], "validation_status": "candidate",
+            "_evidence": {"evidence_id": "ev_1_0", "message_id": 1,
+                          "revision_id": "r1", "start_codepoint": 0,
+                          "end_codepoint": len(quote), "quote": quote}}
+    return [f for f in semantic_audit_rules.audit_code(
+        {"members": [member]}, [fact], {"claims": [], "limitations": []})
+        if f["code"] == "quantity_untraced"]
+
+
+@pytest.mark.parametrize("quantity,quote", [
+    ("5 mg", "合成薬Aを5mgで開始"),
+    ("5mg", "合成薬Aを５ｍｇで開始"),
+    ("5MG", "合成薬Aを5mgで開始"),
+    ("1日 3回", "合成薬Aを1日3回内服"),
+    ("5.0mg", "合成薬Aを5mgで開始"),
+    ("5mg、1日3回", "合成薬Aを5mgで1日3回内服"),
+    ("5mg・10mg", "合成薬Aは5mg、合成薬Bは10mg"),
+    ("5mg/2日", "合成薬Aを５ｍｇ ／ ２日で開始"),
+    ("5mg/2mL、1日3回", "合成薬Aは5mg/2mLで1日3回"),
+    ("5mg / 1日3回", "合成薬Aを5mgで1日3回内服"),
+    ("5mg/1日3回", "合成薬Aを5mgで1日3回内服"),
+    ("2錠 1日3回", "合成薬Aを2錠、1日3回"),
+    ("1-2錠", "合成薬Aを1〜2錠内服"),
+    ("10µg", "合成薬Aを10μg貼付"),
+    ("120/80mmHg", "血圧 120 / 80 mmHg"),
+    ("5mg", "合成薬5mg PO"),
+    ("5mg", "合成薬5 mg PO"),
+    ("5mg", "合成薬A, 5mgを使用"),
+    ("5mg", "終了. 5mg開始"),
+    ("10⁴/μL", "白血球10⁴/μL"),
+    ("½錠", "合成薬½錠を服用"),
+    ("1½錠", "合成薬1½錠を服用"),
+    ("5mg", "合成薬A5mg/合成薬B10mgを内服"),
+    ("5mg", "合成薬A5mg/月曜から開始"),
+    ("120", "血圧120/80"),
+    ("80", "血圧120/80"),
+])
+def test_quantity_notation_difference_still_traces(quantity, quote):
+    assert _quantity_findings(quantity, quote) == []
+
+
+@pytest.mark.parametrize("quantity", ["不明", "unknown", " 未記載 "])
+def test_quantity_placeholder_is_not_traced(quantity):
+    assert _quantity_findings(quantity, "合成薬Aを開始") == []
+
+
+@pytest.mark.parametrize("quantity,quote", [
+    ("10mg", "合成薬Aを5mgで開始"),
+    ("5mg", "合成薬Aを5gで開始"),
+    ("5mg、1日2回", "合成薬Aを5mgで1日3回内服"),
+    ("合成薬B 5mg", "合成薬Aを5mgで開始"),
+    ("1,500mL", "合成薬Aを1日1回500mL"),
+    ("1,200kcal", "合成薬Aを1日200kcal"),
+    ("5mg/2日", "合成薬Aを5mg服用。2日後に再診。"),
+    ("５ｍｇ ／ ２日", "合成薬Aを5mg服用。2日後に再診。"),
+    ("5mg/2mL", "合成薬Aは5mg、合成薬Bは2mL"),
+    ("5mg/0.5mL", "合成薬Aは5mg、合成薬Bは0.5mL"),
+    ("5mg/2日、10mg", "合成薬Aは5mg、2日後は10mg"),
+    ("5mg/日", "合成薬Aを5mgで開始する日"),
+    ("5 mg", "合成薬Aを15mgで開始"),
+    ("1日 3回", "合成薬Aを11日3回内服"),
+    ("5mg", "合成薬Aを5mg/mLで開始"),
+    ("5mg", "合成薬Aを5mg/日"),
+    ("20g", "照射20Gy"),
+    ("15mg", "合成薬Aを1 5mgで開始"),
+    ("5mg", "合成薬Aを0.5mgで開始"),
+    ("500mg", "合成薬Aを1,500mgで開始"),
+    ("102mg", "合成薬10²mg"),
+    ("2mg", "合成薬10²mg"),
+    ("104/μL", "白血球10⁴/μL"),
+    ("11/2錠", "合成薬1½錠"),
+    ("½錠", "合成薬1½錠"),
+    ("2錠", "合成薬½錠を服用"),
+    ("3錠", "合成薬⅓錠を服用"),
+    ("1", "合成薬½錠を服用"),
+    ("-5mg", "合成薬1–5mgの範囲"),
+])
+def test_quantity_absent_from_quote_stays_untraced(quantity, quote):
+    assert _quantity_findings(quantity, quote) == [
+        {"code": "quantity_untraced", "fact": "fact_1_0"}]
+
+
+def test_untraced_quantity_holds_for_review_without_repair():
+    """The repair rewrites only the summary, so it cannot trace the fact's quantity."""
+    findings = [{"code": "quantity_untraced", "fact": "fact_1_0"}]
+    assert semantic_audit_rules.audit_status_for(findings, [], True, False) == "NEEDS_REVIEW"
+    assert semantic_audit_rules.audit_status_for(findings, [], True, True) == "NEEDS_REVIEW"
 
 
 @pytest.mark.parametrize("code", [

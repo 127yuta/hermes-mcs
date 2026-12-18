@@ -167,8 +167,9 @@ def remote_access_problem(v):
         return "tailnet_host: このMacのTailscaleの名前（例: mac-mini.example.ts.net）を指定してください"
     if "port" in v and not (type(v["port"]) is int and 1024 <= v["port"] <= 65535):
         return "port: 1024から65535までの整数を指定してください"
-    if "viewer" in v and (v["viewer"] not in ("staff", "personal") or "route_settings" in v):
-        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、訪問ルートの設定は外してください"
+    if "viewer" in v and (v["viewer"] not in ("staff", "personal")
+                          or ("route_settings" in v and not (v["viewer"] == "personal" and "https_identity" in v))):
+        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、閲覧専用では訪問ルートの設定を外してください"
     if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
                                   or not isinstance(v["https_identity"], str)
                                   or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
@@ -291,6 +292,49 @@ def validate_standalone(cfg: dict) -> list[str]:
             errors.append(f"{key}: 独立動作ではslack:<C/G/Dで始まる会話ID>を指定してください "
                           "（スレッド・ユーザー宛ての指定はHermes経由のみ対応）")
     return errors
+
+
+def entry_problems(cfg: dict) -> list[str]:
+    """Rules for newly entered values only (common ID mistakes).
+
+    The setup wizard rejects an answer that breaks them; an existing config
+    that predates them stays valid and gets them as warnings, so an update or
+    an unrelated settings change never stops on a value that used to work."""
+    problems = []
+    target = cfg.get("notify_system_target")
+    if cfg.get("runtime_mode") == "standalone" and isinstance(target, str):
+        transport, _, channel = target.strip().partition(":")
+        if transport == "slack" and re.fullmatch(r"D[A-Z0-9]{8,}", channel):
+            problems.append("notify_system_target: 運用通知先にはDM（D...）ではなく専用チャンネル（slack:<CまたはGで始まるID>）を指定してください")
+    ntf = cfg.get("notify")
+    if not isinstance(ntf, dict):
+        return problems
+    for transport in ("slack", "discord"):
+        d = ntf.get(transport)
+        if not isinstance(d, dict):
+            continue
+        problems.extend(_connection_id_problems(f"notify.{transport}", transport, d))
+        users = d.get("allowed_user_ids")
+        if isinstance(users, list) and any(_id_mistake(u) for u in users):
+            problems.append(f"notify.{transport}.allowed_user_ids: @表示名ではなくユーザーIDを指定してください")
+    routes = ntf.get("routes")
+    for index, entry in enumerate(routes if isinstance(routes, list) else ()):
+        if isinstance(entry, dict) and entry.get("transport") in ("slack", "discord"):
+            problems.extend(_connection_id_problems(f"notify.routes[{index}]", entry["transport"], entry))
+    return problems
+
+
+def _connection_id_problems(prefix: str, transport: str, d: dict) -> list[str]:
+    """The ID mistakes in one Slack/Discord connection (the default scope or a route)."""
+    tenant = "team_id" if transport == "slack" else "guild_id"
+    return [f"{prefix}.{key}: #名やURL・空白を含まないIDを指定してください"
+            for key in ("profile", "application_id", tenant, "channel_id") if _id_mistake(d.get(key))]
+
+
+def _id_mistake(value) -> bool:
+    """A #name, @display name, URL or a value with spaces where an ID belongs."""
+    return isinstance(value, str) and bool(value.strip()) and (
+        any(ch.isspace() for ch in value) or any(ch in value for ch in "#@:/<>"))
 
 
 def _validate_llm(ll: dict) -> list[str]:
@@ -726,6 +770,7 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 and summary_schedule.shares_patient_destination(cfg, summary_target)):
             errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・通知経路（notify.routes）・"
                           "運用通知先とは別の専用チャンネルを指定してください")
+    warnings.extend(entry_problems(cfg))
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —

@@ -9,6 +9,7 @@ import pytest
 
 import inference_version as inference
 import patient_context_refresh as context_refresh
+import scan_wire_testkit
 import writer_lock
 from test_patient_context_refresh import document, runtime, seed, step
 
@@ -146,8 +147,8 @@ def test_lane_b_cursor_survives_short_contention(runtime, monkeypatch):
     assert result['status'] == 'progressed' and result['lane'] == 'B'
     assert result['lock_wait_s'] == 2 and len(calls) == 1
     assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
-    first = calls[0]['source']
-    assert step(runtime)['lane'] == 'B' and calls[-1]['source'] != first
+    first = scan_wire_testkit.scan_text(calls[0])
+    assert step(runtime)['lane'] == 'B' and scan_wire_testkit.scan_text(calls[-1]) != first
 
 
 def test_lane_b_local_result_is_kept_past_the_cap_and_saved_without_a_second_call(runtime, monkeypatch):
@@ -166,7 +167,7 @@ def test_lane_b_local_result_is_kept_past_the_cap_and_saved_without_a_second_cal
     assert len(calls) == 1 and document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
     # The pass after it is a new unit: the next chunk.
     assert step(runtime)['lane'] == 'B'
-    assert len(calls) == 2 and calls[1]['source'] != calls[0]['source']
+    assert len(calls) == 2 and scan_wire_testkit.scan_text(calls[1]) != scan_wire_testkit.scan_text(calls[0])
 
 
 def test_progressed_result_reports_zero_wait_when_lock_is_free(runtime):

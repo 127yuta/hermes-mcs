@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import artifact_content
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
 from patient_name_search import patient_name_key
 from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
@@ -1372,7 +1373,7 @@ def _scan_snapshot_text(db, pid, source, entry, *, cfg=None):
     if row is None:
         return None
     kind, project_id, message_id, raw = row
-    content = loads_dict(raw)
+    content = loads_dict(artifact_content.json_text(raw))
     if content is None:
         return None
     label = entry["kind"]

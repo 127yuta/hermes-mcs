@@ -67,6 +67,8 @@ class Unconfirmed(Exception):
     """The local state could not be read (a time limit or a temporary error): neither the same nor a change."""
 
 
+Unanswered = Unconfirmed
+
 # Backend states of a Tailscale that is still starting: they say nothing yet about this Mac's identity.
 STARTING_STATES = frozenset({"NoState", "Starting"})
 
@@ -175,15 +177,15 @@ def _members(status, suffix):
     return frozenset(peers)
 
 
-def device(cli, host):
+def device(cli, host, *, unanswered=None):
     """Resolve the approved MagicDNS name and exclusively owned interface. Never guess an address.
 
-    None both when the state is not the approved one and when it could not be read: setup and a start
-    need a positive answer. A running server tells the two apart with current_device."""
+    None when this Mac is not that device; ``unanswered`` (None unless given) when tailscale or ifconfig
+    did not answer, which proves neither."""
     try:
         return current_device(cli, host)
     except Unconfirmed:
-        return None
+        return unanswered
 
 
 def current_device(cli, host):

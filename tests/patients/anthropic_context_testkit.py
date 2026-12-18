@@ -14,6 +14,7 @@ import extract_llm_store
 import patient_context_refresh_state
 import patient_context_plan as context_plan
 import mcs_queries
+import scan_wire_testkit
 import json
 import time
 from datetime import date, datetime
@@ -120,7 +121,7 @@ def cloud(runtime, monkeypatch):
             assert choice in options
             answers[qid] = {"type": "choice", "choice": choice, "confidence": 1.0,
                             "probabilities": {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({"model": semantic_jev.JEV_MODEL, "answers": answers,
+        return 200, {}, json.dumps({"model": semantic_jev.default_model(), "answers": answers,
                                     "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
     monkeypatch.setattr(semantic_jev, "JevClient", lambda **kwargs: original_jev_client(post_fn=post, **kwargs))
     led.synthetic_jev_requests = jev_requests
@@ -203,9 +204,7 @@ def cloud(runtime, monkeypatch):
             if "reports" in payload:
                 result = {"fact_ids": [item["id"] for item in payload["reports"][:12]]}
             else:
-                body = payload["source"]
-                result = {"patient_context": [{"category": "living", "text": body,
-                    "evidence": body, "subject": "unspecified", "details": []}]}
+                result = scan_wire_testkit.whole_chunk_answer(payload)
             return {"status": 200, "finish_reason": "stop", "text": json.dumps(result)}
     monkeypatch.setattr(cloud_inference, "CloudInferenceUnit", Provider)
     return requests, mode, failure
@@ -270,8 +269,7 @@ def _source_repair_wire_protocol(monkeypatch, cloud):
     def post(body, timeout):
         prompt = json.loads(body['messages'][0]['content'])
         cloud[0].append(prompt)
-        text = prompt['source']
-        answer = {'patient_context':[{'category':'living','text':text,'evidence':text,'subject':'unspecified','details':[]}]}
+        answer = scan_wire_testkit.whole_chunk_answer(prompt)
         return 200, {}, json.dumps({'model':body['model'],'usage':{'input_tokens':1,'output_tokens':1},
             'stop_reason':'end_turn','content':[{'type':'text','text':json.dumps(answer)}]}).encode()
     monkeypatch.setattr(worker.anthropic_client, 'AnthropicClient',
@@ -303,9 +301,9 @@ def source_repair(runtime, cloud, monkeypatch):
             self.guard()
             cloud[0].append(payload)
             items = ([{'category':'living','subject':'patient','text':_REPAIR_HOME,
-                       'evidence':_REPAIR_HOME,'details':[]}] if _REPAIR_HOME in payload['source'] else [])
+                       'evidence':_REPAIR_HOME,'details':[]}] if _REPAIR_HOME in scan_wire_testkit.scan_text(payload) else [])
             self.possibly_sent = True
-            return {'status':200,'finish_reason':'stop','text':json.dumps({'patient_context':items})}
+            return {'status':200,'finish_reason':'stop','text':json.dumps(scan_wire_testkit.scan_answer(payload, items))}
     def post(body, timeout):
         assert not led.db.in_transaction and timeout > 0
         prompt = json.loads(body['messages'][0]['content'])
@@ -313,7 +311,7 @@ def source_repair(runtime, cloud, monkeypatch):
         if control['fault'] == 'timeout':
             raise TimeoutError('synthetic transport only')
         items = [{'category':'living','subject':'patient','text':text,'evidence':text,'details':[]}
-                 for text in (_REPAIR_HOME, _REPAIR_BED) if text in prompt['source']
+                 for text in (_REPAIR_HOME, _REPAIR_BED) if text in scan_wire_testkit.scan_text(prompt)
                  and not (control['fault'] == 'omit_bed' and text == _REPAIR_BED)]
         length = control['fault'] in ('length_once', 'thinking_length_once') and len(control['sent']) == 1
         stop = 'max_tokens' if length else 'end_turn'
@@ -321,7 +319,7 @@ def source_repair(runtime, cloud, monkeypatch):
             items = items * (context_refresh.context_plan.MAX_SCAN_ITEMS + 1)
         content = ([{'type':'redacted_thinking','data':'synthetic-hidden'}]
                    if length and control['fault'] == 'thinking_length_once' else
-                   [{'type':'text','text':json.dumps({'patient_context':items}, ensure_ascii=False)}])
+                   [{'type':'text','text':json.dumps(scan_wire_testkit.scan_answer(prompt, items), ensure_ascii=False)}])
         raw = json.dumps({'model':body['model'],
             'usage':{'input_tokens':1,'output_tokens':1}, 'stop_reason':stop,
             'content':content},
@@ -341,7 +339,7 @@ def source_repair(runtime, cloud, monkeypatch):
         marker = control.get('qa_fault_marker')
         qa_fault = (control['qa_fault'] if marker is None
                     or marker in json.dumps(body['state'].get('context'), ensure_ascii=False) else None)
-        sent = [prompt for prompt in control['sent'] if marker is None or marker in prompt['source']]
+        sent = [prompt for prompt in control['sent'] if marker is None or marker in scan_wire_testkit.scan_text(prompt)]
         if target['id'] == 'source_coverage' and qa_fault == 'unknown':
             raise TimeoutError('synthetic Jev result unknown')
         for qid, question in body['questions'].items():
@@ -363,7 +361,7 @@ def source_repair(runtime, cloud, monkeypatch):
                 'probabilities':{option:float(option == choice) for option in options}}
         if target['id'] == 'source_coverage' and qa_fault == 'invalid':
             answers = {}
-        return 200, {}, json.dumps({'model':_source_repair_jev.JEV_MODEL, 'answers':answers,
+        return 200, {}, json.dumps({'model':_source_repair_jev.default_model(), 'answers':answers,
                                    'usage':{'input_tokens':1,'output_tokens':1}}).encode()
     monkeypatch.setattr(_source_repair_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))
     body = _REPAIR_HOME + '合成の申し送りです。' * 310 + _REPAIR_BED

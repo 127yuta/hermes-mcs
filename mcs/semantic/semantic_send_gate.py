@@ -1,4 +1,5 @@
 """Recheck semantic send eligibility and current audited summaries at each delivery boundary."""
+import artifact_content
 import semantic_jev
 import semantic_policy
 import semantic_store
@@ -54,7 +55,7 @@ def _latest_receipt(db, kind, project_id, message_id):
     if row is None:
         return None
     try:
-        content, meta = strict_json(row["content"]), strict_json(row["meta"])
+        content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return None
     if not isinstance(content, dict) or not isinstance(meta, dict):
@@ -147,7 +148,7 @@ def _receipt_from_row(row):
     if row is None:
         return None
     try:
-        content, meta = strict_json(row["content"]), strict_json(row["meta"])
+        content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return None
     if not isinstance(content, dict) or not isinstance(meta, dict):

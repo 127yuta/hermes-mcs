@@ -123,7 +123,7 @@ def backlog_admits(root, cfg, settings, ledger):
     extract_open = cloud_policy.reextract_planned(settings)
     semantic_open = ("semantic_backlog" in settings["routes"] and not cloud_policy.semantic_kept_local(cfg)
                      and cloud_policy.semantic_backlog_window(settings))
-    if not (extract_open or semantic_open) or not cloud_policy.selected_key(root):
+    if not (extract_open or semantic_open) or not cloud_policy.selected_key(root, cfg):
         # Existing workers settle paid carry before retiring.
         return False
     _, reason = _backlog_admission(root, cfg, settings, ledger,

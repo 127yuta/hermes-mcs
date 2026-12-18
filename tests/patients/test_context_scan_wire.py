@@ -1,0 +1,368 @@
+"""Synthetic: the sentence-reference scan wire (scan generation 5).
+
+The model reads numbered sentences and names the ones each new fact covers, so its
+answer no longer copies the source; every answer is bounded, a stopped answer is
+re-planned with half the sentences down to one, and that one is a recorded gap."""
+import json
+
+import pytest
+
+import patient_context_plan as plan
+import patient_context_quality_controller as controller
+import patient_context_refresh as context_refresh
+import patient_context_refresh_readiness as readiness
+import patient_context_refresh_sources as sources
+import patient_context_refresh_state as state
+import patient_context_scan
+from test_patient_context_refresh import CFG, finish, runtime as runtime, seed, step
+
+__all__ = ['runtime']
+
+BODY = ('生活環境: 合成の住居は二階建て。階段に手すりがない。\n'
+        '服薬: 合成の家族が朝に薬を渡す！夜は本人が飲む？\n'
+        '予定: 来週に合成の訪問を追加。')
+
+
+def _source(body=BODY, items=()):
+    return {'body_text': body, 'items': list(items), 'content_hash': 'x', 'project_id': 1,
+            'message_id': 1, 'source': 'test'}
+
+
+def _bounded(schema, path='$'):
+    """Paths of strings or arrays in ``schema`` that a grammar would leave unbounded."""
+    loose = []
+    kind = schema.get('type')
+    if kind == 'string' and 'enum' not in schema and 'maxLength' not in schema:
+        loose.append(path)
+    if kind == 'array':
+        if 'maxItems' not in schema:
+            loose.append(path)
+        loose += _bounded(schema['items'], path + '[]')
+    if kind == 'object':
+        assert schema.get('additionalProperties') is False, path
+        for key, sub in schema['properties'].items():
+            loose += _bounded(sub, f'{path}.{key}')
+    return loose
+
+
+@pytest.mark.parametrize('units', [1, 2, 7, 64])
+def test_every_answer_field_is_bounded(units):
+    schema = plan.scan_response_schema(units)
+    assert _bounded(schema) == []
+    item = schema['properties']['new']['items']
+    assert item['properties']['u']['items']['enum'] == list(range(units))
+    assert schema['properties']['new']['maxItems'] == plan.answer_item_cap(units)
+    assert 'uniqueItems' not in json.dumps(schema) and 'minItems' not in json.dumps(schema)
+
+
+def test_one_sentence_worst_answer_fits_the_completion_budget():
+    # Every key at its longest, every list full, every value at its length limit.
+    assert plan.answer_worst_tokens(1) <= plan.LOCAL_COMPLETION_TOKENS
+    # The cap grows with the sentences only up to the per-call bound.
+    assert plan.answer_item_cap(1) < plan.answer_item_cap(4)
+    assert plan.answer_item_cap(10 ** 6) == plan.answer_item_cap(10 ** 7)
+
+
+@pytest.mark.parametrize('chunk', [
+    BODY,
+    '見出し\n\n合成の記録。続く文。',
+    '句読点のない合成の長い行' * 160,  # about 2000 characters on one line
+    '末尾が改行。\n',
+    '',
+])
+def test_sentences_partition_the_chunk(chunk):
+    units = plan.scan_units(chunk)
+    assert ''.join(units) == chunk
+    assert all(units) and all(len(unit) <= 400 for unit in units)
+    if len(chunk) > 400:
+        assert len(units) > 1
+
+
+def test_each_split_level_halves_the_sentences_and_keeps_the_text():
+    body = '。'.join(f'合成の記録{i}' for i in range(40)) + '。'
+    sizes = []
+    for level in range(plan.MAX_SCAN_SPLIT + 1):
+        chunks = plan.scan_chunks(body, level)
+        assert ''.join(chunks) == body
+        sizes.append(max(len(plan.scan_units(chunk)) for chunk in chunks))
+    assert sizes[0] == 40 and sizes[1] == 32 and sizes[2] == 16
+    assert sizes[-1] == 1
+    assert all(later <= earlier for earlier, later in zip(sizes, sizes[1:]))
+
+
+def test_answer_names_sentences_and_is_restored_to_quotes():
+    units = plan.scan_units(BODY)
+    answer = {'new': [
+        {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []},
+        {'u': [2, 3], 'category': 'medication_management', 'subject': 'family',
+         'details': [{'key': 'medication_manager', 'value': '合成の家族'}]},
+    ]}
+    quoted, capped, echo, cut, origin = plan.scan_answer(answer, units, [])
+    first, second = quoted['patient_context']
+    assert first['text'] == first['evidence'] == units[1].strip()
+    assert second['evidence'] == ''.join(units[2:4]).strip()
+    assert second['details'] == [{'key': 'medication_manager', 'value': '合成の家族',
+                                  'evidence': second['evidence']}]
+    assert (capped, echo, cut, origin) == (False, 0, 0, [0, 1])
+
+
+def test_known_and_repeated_items_are_counted_and_dropped():
+    units = plan.scan_units(BODY)
+    known = [{'category': 'living', 'subject': 'patient', 'evidence': units[1].strip(), 'details': []}]
+    assert plan.known_units(known, units) == [[1, 'living', 'patient', []]]
+    with_detail = [{'category': 'medication_management', 'subject': 'patient',
+                    'evidence': units[2].strip(),
+                    'details': [{'key': 'drug_name', 'value': '薬'}]}]
+    assert plan.known_units(with_detail, units) == [[2, 'medication_management', 'patient', [['drug_name', '薬']]]]
+    assert '同じkeyでも未出の値は返す。' in plan.SCAN_INSTRUCTION
+    row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
+    other = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, origin = plan.scan_answer({'new': [row, other, other]}, units, known)
+    assert echo == 2 and origin == [1]
+    assert [item['evidence'] for item in quoted['patient_context']] == [units[0].strip()]
+    # A known quote under another category, or with a new detail, is new.
+    novel = {**row, 'details': [{'key': 'medication_manager', 'value': '合成'}]}
+    quoted, _, echo, _, _ = plan.scan_answer(
+        {'new': [{**row, 'category': 'care_team'}, novel]}, units, known)
+    assert echo == 0 and len(quoted['patient_context']) == 2
+
+
+def test_known_values_distinguish_additions_from_echoes_for_the_same_key():
+    sentence = '本人の薬は一包化し、服薬カレンダーも使う。'
+    details = [{'key': 'support_method', 'value': value, 'evidence': sentence}
+               for value in ('一包化', '服薬カレンダー')]
+    item = {'category': 'medication_management', 'subject': 'patient', 'text': sentence,
+            'evidence': sentence, 'details': details[:1]}
+    calls = []
+
+    def answer(payload):
+        calls.append(payload['known'])
+        return {'new': [{'u': [0], 'category': item['category'], 'subject': 'patient',
+                         'details': [{'key': 'support_method', 'value': '服薬カレンダー'}]}]}
+
+    for known in (item, {**item, 'details': details[::-1]}):
+        saved = patient_context_scan.scan_source(_source(sentence, [known]), {}, 'w',
+                                                 answer_for=answer, clock=lambda: 1)
+        assert {d['value'] for fact in saved['facts'] for d in fact['details']} == {'一包化', '服薬カレンダー'}
+        assert saved.get('echo', 0) == len(known['details']) - 1
+    assert calls[0][0][3] == [['support_method', '一包化']]
+    assert calls[1][0][3] == [['support_method', '一包化'], ['support_method', '服薬カレンダー']]
+
+
+def test_oversize_scan_prompt_replans_but_never_drops_a_single_sentence():
+    def refuse(payload):
+        raise ValueError('patient_context_prompt_capacity')
+
+    saved = patient_context_scan.scan_source(_source(), {}, 'w', answer_for=refuse, clock=lambda: 1)
+    assert saved['split'] == 1 and not saved['complete']
+    with pytest.raises(ValueError, match='patient_context_prompt_capacity'):
+        patient_context_scan.scan_source(_source('合成の一文。'), {}, 'w', answer_for=refuse, clock=lambda: 1)
+
+
+def test_clipped_value_replans_and_marks_only_the_unsplittable_sentence():
+    full = 'あ' * 24
+    sentence = '合成の家族が' + full + 'に保管。'
+    answer = {'new': [{'u': [0], 'category': 'medication_management', 'subject': 'family',
+                       'details': [{'key': 'storage_place', 'value': full},
+                                   {'key': 'medication_manager', 'value': '合成の家族'}]}]}
+
+    def scan(body):
+        return patient_context_scan.scan_source(_source(body), {}, 'w', answer_for=lambda _: answer,
+                                                clock=lambda: 1)
+
+    split = scan(sentence + '別の文。')
+    assert not split['complete'] and split['split'] == 1 and not sources._scan_dropped(split)
+    single = scan(sentence)
+    assert single['detail_cut'] == single['dropped']['truncated'] == sources._scan_dropped(single) == 1
+    assert [d['value'] for d in single['facts'][0]['details']] == ['合成の家族']
+
+
+def test_value_at_its_limit_is_left_out_and_counted():
+    units = plan.scan_units(BODY)
+    full = 'x' * 24
+    answer = {'new': [{'u': [3], 'category': 'medication_management', 'subject': 'family',
+                       'details': [{'key': 'medication_manager', 'value': full},
+                                   {'key': 'medication_manager', 'value': '合成の家族'}]}]}
+    quoted, _, _, cut, _ = plan.scan_answer(answer, units, [])
+    assert cut == 1
+    assert [d['value'] for d in quoted['patient_context'][0]['details']] == ['合成の家族']
+
+
+@pytest.mark.parametrize('row', [
+    {'u': [9], 'category': 'living', 'subject': 'patient', 'details': []},
+    {'u': [2, 1], 'category': 'living', 'subject': 'patient', 'details': []},
+    {'u': [], 'category': 'living', 'subject': 'patient', 'details': []},
+    {'u': [True], 'category': 'living', 'subject': 'patient', 'details': []},
+    {'u': [0], 'category': 'unknown', 'subject': 'patient', 'details': []},
+    {'u': [0], 'category': 'living', 'subject': 'someone', 'details': []},
+    {'u': [0], 'category': 'living', 'subject': 'patient', 'details': [{'key': [], 'value': 'a'}]},
+    {'u': [0], 'category': 'living', 'subject': 'patient', 'details': [], 'text': 'copied'},
+    'not an item',
+])
+def test_wrong_rows_become_invalid_items(row):
+    quoted, *_ = plan.scan_answer({'new': [row]}, plan.scan_units(BODY), [])
+    assert quoted == {'patient_context': [None]}
+
+
+@pytest.mark.parametrize('answer', [{'patient_context': []}, {'new': {}}, [], 'text'])
+def test_other_answer_shapes_are_invalid(answer):
+    quoted, capped, *_ = plan.scan_answer(answer, plan.scan_units(BODY), [])
+    assert quoted == {'invalid': answer} and capped is False
+
+
+def test_answer_at_its_item_cap_is_a_stopped_answer():
+    units = plan.scan_units(BODY)
+    rows = [{'u': [0], 'category': 'living', 'subject': 'patient',
+             'details': [{'key': 'medication_manager', 'value': str(n)}]}
+            for n in range(plan.answer_item_cap(len(units)))]
+    assert plan.scan_answer({'new': rows}, units, [])[1] is True
+    assert plan.scan_answer({'new': rows[:-1]}, units, [])[1] is False
+
+
+def _payload(body):
+    units = plan.scan_units(body)
+    return {'instruction': plan.SCAN_INSTRUCTION, **plan.scan_schema(), 'known': [],
+            'units': [[i, text] for i, text in enumerate(units)]}
+
+
+def test_fixed_part_is_the_same_bytes_for_every_chunk():
+    one, other = _payload(BODY), {**_payload('合成の別の記録。'), 'known': [[0, 'living']]}
+    system, user, identity = plan.scan_wire(one)
+    assert system == plan.scan_wire(other)[0]
+    assert '合成' not in system and set(json.loads(user)) == {'known', 'units'}
+    assert identity == json.dumps(one, ensure_ascii=False)
+
+
+def test_ask_sends_the_fixed_part_as_system_and_bounds_the_answer(monkeypatch):
+    sent = []
+
+    def request(endpoint, method, body, timeout, deadline):
+        sent.append(body)
+        return 200, {}, json.dumps({'choices': [{'message': {'content': '{"new": []}'},
+                                                 'finish_reason': 'stop'}]}).encode()
+
+    endpoint = ('http://127.0.0.1:8080', 'synthetic')
+    monkeypatch.setattr(context_refresh.local_llm, 'bounded_request', request)
+    monkeypatch.setattr(context_refresh.local_llm, 'admission_enabled', lambda: False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: endpoint)
+    monkeypatch.setitem(controller._FORMAT_MODES, endpoint,
+                        ('schema', state.time.monotonic()))
+    calls = []
+    payload = _payload(BODY)
+    answer = controller._ask({}, payload, state.time.monotonic() + 600, lambda: True,
+                             call_metrics=calls)
+    assert answer == {'new': []}
+    system, user, _ = plan.scan_wire(payload)
+    assert len(sent) == 1
+    messages = sent[0]['messages']
+    assert messages == [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]
+    assert sent[0]['response_format']['json_schema']['schema'] == \
+        plan.scan_response_schema(len(payload['units']))
+    assert sent[0]['max_tokens'] == plan.LOCAL_COMPLETION_TOKENS
+    # The call record carries timings and counts, never the request or the answer.
+    assert calls and '合成' not in json.dumps(calls, ensure_ascii=False)
+
+
+def test_a_stopping_answer_splits_to_single_sentences_and_records_gaps():
+    source = _source()
+    sentences = len(plan.scan_units(BODY))
+    requests = []
+
+    def always_stops(payload):
+        requests.append(plan.scan_wire(payload)[:2])
+        raise ValueError('patient_context_length_stop')
+
+    saved = {}
+    for _ in range(4 * sentences + plan.MAX_SCAN_SPLIT):
+        saved = patient_context_scan.scan_source(source, saved, 'w', answer_for=always_stops,
+                                                 clock=lambda: 1)
+        if saved['complete']:
+            break
+    else:
+        pytest.fail('a stopping answer never finished the source')
+    # No request is sent twice; every sentence that still stopped alone is a recorded gap.
+    assert len(set(requests)) == len(requests)
+    assert saved['dropped']['truncated'] == sentences
+    assert saved['facts'] == []
+    assert all(len(json.loads(user)['units']) == 1 for _, user in requests[-sentences:])
+
+
+def test_capped_answer_is_replanned_finer_before_anything_is_kept():
+    source = _source()
+    calls = []
+
+    def full_then_one(payload):
+        calls.append(len(payload['units']))
+        units = len(payload['units'])
+        row = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
+        if units > 1:
+            return {'new': [{**row, 'details': [{'key': 'medication_manager', 'value': str(n)}]}
+                            for n in range(plan.answer_item_cap(units))]}
+        return {'new': [row]}
+
+    first = patient_context_scan.scan_source(source, {}, 'w', answer_for=full_then_one,
+                                             clock=lambda: 1)
+    assert first['complete'] is False and first['split'] == 1 and first['facts'] == []
+
+
+def test_full_detail_array_replans_then_keeps_grounded_details_with_a_gap():
+    sentence = '合成の家族が居間で朝に薬を渡す。'
+    details = [{'key': 'medication_manager', 'value': '合成の家族'},
+               {'key': 'storage_place', 'value': '居間'},
+               {'key': 'actual_frequency', 'value': '朝'}]
+    row = {'u': [0], 'category': 'medication_management', 'subject': 'patient', 'details': details}
+    answer = {'new': [row]}
+
+    def scan(body):
+        return patient_context_scan.scan_source(_source(body), {}, 'w', answer_for=lambda _: answer,
+                                                clock=lambda: 1)
+
+    below = {'new': [{**row, 'details': details[:-1]}]}
+    assert plan.scan_answer(below, [sentence], [])[1] is False
+    quoted, capped, *_ = plan.scan_answer(answer, [sentence], [])
+    assert capped is True
+    assert plan.scan_answer(answer, [sentence], quoted['patient_context'])[1:3] == (True, 1)
+    split = scan(sentence + '別の文。')
+    assert not split['complete'] and split['split'] == 1 and split['facts'] == []
+    single = scan(sentence)
+    assert single['dropped'] == {'unsupported': 0, 'invalid': 0, 'truncated': 1}
+    assert {detail['key'] for detail in single['facts'][0]['details']} == {d['key'] for d in details}
+
+
+def test_echoed_known_item_adds_no_fact_and_is_counted():
+    units = plan.scan_units(BODY)
+    known = {'category': 'living', 'text': units[1].strip(), 'evidence': units[1].strip(),
+             'subject': 'patient', 'details': []}
+    metrics = {}
+    result = patient_context_scan.scan_source(
+        _source(items=[known]), {}, 'w', clock=lambda: 1, metrics=metrics,
+        answer_for=lambda payload: {'new': [{'u': [1], 'category': 'living',
+                                             'subject': 'patient', 'details': []}]})
+    assert result['complete'] and metrics['echo'] == 1 and result['echo'] == 1
+    assert [fact['discovery'] for fact in result['facts']] == ['new_report']
+
+
+def test_overview_without_a_facts_digest_stays_shown_after_a_new_scan_row(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, body='生活環境: 合成の住居は階段のみ。')
+    seed(led, 2, body='生活環境: 合成の家族が週末に訪問。')
+    finish(runtime)
+    row_id, doc, meta = state._shown_row(led.db, 1)
+    # As stored before overviews recorded the facts they read: only the digest of every scan row.
+    meta.pop('scan_facts_sig')
+    meta['scan_sig'] = state._scan_sig(led.db, 1)
+    with led.db:
+        led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row_id))
+    assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+    monkeypatch.setattr(state, 'SCAN_GENERATION', state.SCAN_GENERATION + 1)
+    monkeypatch.setattr(state, '_SCAN_CODE', state._generation_code('scan', state.SCAN_GENERATION))
+    rows = state._scan_sig(led.db, 1)
+    for _ in range(10):
+        step(runtime)
+        if state._scan_sig(led.db, 1) != rows:
+            break
+    else:
+        pytest.fail('no scan row of the raised generation was saved')
+    # A row of the raised generation does not change the digest the earlier overview was bound to.
+    assert state._prior_scan_contract(state._shown(led.db, 1)[1]['contract'])
+    assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
