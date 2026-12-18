@@ -51,6 +51,21 @@ def receipt_successor(db, specs, receipt):
     db.execute("RELEASE receipt_successor")
 
 
+def settle_thread_binding(db, card, now, *, created_id, fallback_state):
+    """Bind the first proven thread id. A deleted thread cannot be rebound."""
+    thread_id = card["thread_id"]
+    state = fallback_state
+    if isinstance(created_id, str) and created_id:
+        if card["thread_state"] == "deleted":
+            state = "deleted"
+        else:
+            state, thread_id = "created", thread_id or created_id
+    db.execute(
+        "UPDATE notification_cards SET thread_id=?,thread_state=?,updated_at=? WHERE card_id=?",
+        (thread_id, state, now, card["card_id"]))
+    return state, thread_id
+
+
 def _not_sent_state(db, card, render, error_code):
     """(delivery_state, unbind_message_id) after a factual not_sent.
 

@@ -19,7 +19,7 @@ from notify_render import presenter, quiet_thread_card, source_fingerprint, thre
 from notify_scope import card_row, render_row, scope_matches, stored_scope
 from notify_transport_settle import (
     _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, receipt_successor,
-    settle_attempt_tx as settle_attempt_tx, transport_transaction as transport_transaction,
+    settle_attempt_tx as settle_attempt_tx, settle_thread_binding, transport_transaction as transport_transaction,
 )
 from notify_part_receipts import _discord_group_part_error as _discord_group_part_error, apply_part_receipt as apply_part_receipt, settle_part_receipt as settle_part_receipt
 
@@ -455,21 +455,9 @@ def apply_thread_receipt(ledger, req, cfg, now=None) -> dict:
         if card["message_id"] is not None \
                 and str(req["message_id"]) != card["message_id"]:
             return {"applied": False, "error": "message_id_mismatch"}
-        tid, err = req.get("thread_id"), req.get("error_code")
-        if isinstance(tid, str) and tid:
-            if card["thread_state"] == "deleted":
-                state, thread_id = "deleted", card["thread_id"]
-            else:
-                state = "created"
-                thread_id = card["thread_id"] or tid   # bind once
-        elif err == "thread_deleted":
-            state, thread_id = "deleted", card["thread_id"]
-        else:
-            state, thread_id = "failed", card["thread_id"]
-        db.execute(
-            "UPDATE notification_cards SET thread_id=?,thread_state=?,"
-            "updated_at=? WHERE card_id=?",
-            (thread_id, state, now, card["card_id"]))
+        state, thread_id = settle_thread_binding(
+            db, card, now, created_id=req.get("thread_id"),
+            fallback_state="deleted" if req.get("error_code") == "thread_deleted" else "failed")
         cards.mark_snapshot_dirty(db)
         return {"applied": True, "thread_state": state,
                 "thread_id": thread_id}
