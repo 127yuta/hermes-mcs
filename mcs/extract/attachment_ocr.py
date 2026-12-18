@@ -258,10 +258,15 @@ def _completed(doc):
             and (doc["state"] == "empty") == (not any(p["text"].strip() for p in doc["pages"])))
 
 
+def _may_have_text(state):
+    """Retained OCR pages can outlive a pruned original, but not a withdrawal."""
+    return state in ("downloaded", "pruned")
+
+
 def current(db, attachment_id, project_id=None):
     """Read only a current, validated completed attachment source, including retained text."""
     source = _source(db, attachment_id, project_id)
-    if source is None or source["state"] not in ("downloaded", "pruned"):
+    if source is None or not _may_have_text(source["state"]):
         return None
     doc = _latest(db, source)
     if not _matching(doc, source) or not _completed(doc):
@@ -318,7 +323,7 @@ def rejected_failure(db, attachment_id, project_id=None, *, cfg=None):
 def view(db, attachment_id, project_id=None, include_text=False, *, cfg=None):
     """Expose status without attachment text outside an explicit detail read."""
     source = _source(db, attachment_id, project_id)
-    if source is None or source["state"] not in ("downloaded", "pruned"):
+    if source is None or not _may_have_text(source["state"]):
         return {"state": "unavailable", "page_count": 0}
     doc = current(db, attachment_id, project_id)
     if doc:
@@ -368,8 +373,10 @@ def capture_dependencies_tx(db, *, attachment_id=None, message_id=None):
         raise ValueError("dependency_loss_transaction_required")
     column, value = ("attachment_id", attachment_id) if attachment_id is not None else ("message_id", message_id)
     snapshots = []
-    for row in db.execute(f"SELECT attachment_id FROM attachments WHERE {column}=?", (value,)):
-        document = current(db, row[0])
+    for aid, state in db.execute(f"SELECT attachment_id,state FROM attachments WHERE {column}=?", (value,)):
+        if not _may_have_text(state):
+            continue
+        document = current(db, aid)
         if document is None:
             continue
         for page in document["pages"]:

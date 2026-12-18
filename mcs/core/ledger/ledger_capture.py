@@ -74,6 +74,29 @@ _ATTACH_PERMANENT = frozenset({
     "download_too_large", "url_not_allowed", "download_empty"})
 
 
+# A relisted file or a rotated download URL starts a fresh attempt.
+# Rows withheld by policy or pruned by retention keep their state.
+_ATTACHMENT_RESTART = """
+    attachments.state='withdrawn'
+    OR (attachments.state IN ('pending','failed')
+        AND NULLIF(excluded.url,'') IS NOT NULL
+        AND excluded.url <> attachments.url)
+"""
+_UPSERT_ATTACHMENT = f"""
+    INSERT INTO attachments (message_id,file_id,name,url,created_at)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(message_id,file_id) DO UPDATE SET
+      name=COALESCE(NULLIF(excluded.name,''),attachments.name),
+      url=COALESCE(NULLIF(excluded.url,''),attachments.url),
+      state=CASE WHEN attachments.state='withdrawn' AND ? THEN 'downloaded'
+                 WHEN {_ATTACHMENT_RESTART} THEN 'pending'
+                 ELSE attachments.state END,
+      attempts=CASE WHEN {_ATTACHMENT_RESTART} THEN 0 ELSE attachments.attempts END,
+      next_try=CASE WHEN {_ATTACHMENT_RESTART} THEN NULL ELSE attachments.next_try END,
+      error=CASE WHEN {_ATTACHMENT_RESTART} THEN NULL ELSE attachments.error END
+"""
+
+
 def attachment_failure_permanent(kind: str) -> bool:
     """Whether a recorded download failure kind can never succeed on the same url:
     _ATTACH_PERMANENT, or a 4xx other than RETRY_LATER_4XX."""
@@ -173,59 +196,33 @@ class LedgerCaptureMixin:
             deleted = self.db.execute("SELECT 1 FROM messages WHERE message_id=? AND body_state='deleted'",
                                       (m.message_id,)).fetchone() is not None
         dependencies = attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
-        for a in m.attachments:
-            saved = self.db.execute(
-                "SELECT local_path FROM attachments WHERE message_id=? AND file_id=? "
-                "AND state='withdrawn'", (m.message_id, a.file_id)).fetchone()
-            has_payload = bool(saved and isinstance(saved[0], str)
-                               and os.path.isfile(saved[0]))
-            self.db.execute("""
-              INSERT INTO attachments
-                (message_id,file_id,name,url,created_at)
-              VALUES(?,?,?,?,?)
-              ON CONFLICT(message_id,file_id) DO UPDATE SET
-                name=COALESCE(NULLIF(excluded.name,''),attachments.name),
-                url=COALESCE(NULLIF(excluded.url,''),attachments.url),
-                -- a file listed again after being withdrawn is current
-                -- server-side: reuse only a payload that still exists.
-                -- A FRESH url (signed links rotate) revives a row that
-                -- failed on the stale one — back to pending, attempts
-                -- cleared (F11)
-                state=CASE WHEN attachments.state='withdrawn'
-                           THEN CASE WHEN ?
-                                     THEN 'downloaded' ELSE 'pending' END
-                           WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                           THEN 'pending'
-                           ELSE attachments.state END,
-                attempts=CASE WHEN attachments.state='withdrawn' THEN 0
-                              WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                              THEN 0 ELSE attachments.attempts END,
-                next_try=CASE WHEN attachments.state='withdrawn' THEN NULL
-                              WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                              THEN NULL ELSE attachments.next_try END,
-                error=CASE WHEN attachments.state='withdrawn' THEN NULL
-                           WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                           THEN NULL ELSE attachments.error END
-            """, (m.message_id, a.file_id, a.name, a.url, now, has_payload))
+        listed = json.dumps([a.file_id for a in m.attachments])
+        if m.attachments:
+            self.db.executemany(_UPSERT_ATTACHMENT, self._attachment_rows_tx(m, listed, now))
         # An omitted list cannot withdraw files. A deletion overrides even a
         # partial list. Bind one array so a large post fits SQLite's variable
         # limit, retaining the TEXT comparison used by the file_id column.
         if deleted or getattr(m, "files_present", False):
-            keep = [] if deleted else [a.file_id for a in m.attachments]
             self.db.execute("""
               UPDATE attachments SET state='withdrawn'
               WHERE message_id=? AND state != 'withdrawn'
                 AND file_id NOT IN (SELECT CAST(value AS TEXT) FROM json_each(?))
-            """, (m.message_id, json.dumps(keep)))
+            """, (m.message_id, "[]" if deleted else listed))
         attachment_ocr.record_dependencies_tx(self.db, dependencies)
+
+    def _attachment_rows_tx(self, m, listed, now):
+        """Look up only relisted paths, then check the actual file as each row is written."""
+        withdrawn = dict(self.db.execute("""
+            SELECT ids.value,a.local_path FROM json_each(?) ids
+            CROSS JOIN attachments a
+            WHERE a.message_id=? AND a.file_id=CAST(ids.value AS TEXT)
+              AND a.state='withdrawn'
+        """, (listed, m.message_id)))
+        for attachment in m.attachments:
+            # A duplicate in the same response has already been restored.
+            path = withdrawn.pop(attachment.file_id, None)
+            has_payload = isinstance(path, str) and os.path.isfile(path)
+            yield (m.message_id, attachment.file_id, attachment.name, attachment.url, now, has_payload)
 
     def _save_tree(self, m, new_ids: list, now: float,
                    project_id: int | None = None):
