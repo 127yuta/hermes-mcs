@@ -344,11 +344,15 @@ def _vitals(message, doc, ref, verified):
 
 
 
-def _canonical_measurements(db, message, projection_row, cfg, patient_name):
-    """Accept canonical measurements only under the current source and policy;
-    the binding, fingerprint, evidence and artifact currency are reproduced
-    here, but the audit's completion is not re-verified."""
-    import inference_version
+def canonical_source_chain(db, message, projection_row, cfg, *, max_facts=None):
+    """Reproduce a canonical row's evidence chain under the current source and policy.
+
+    Checks the explicit policy, source binding, thread fingerprint, reprojected
+    document, source revision and every evidence span. Returns ``(clean, raw,
+    meta, member)``, ``"too_many"`` when ``max_facts`` is given and the validated
+    document holds more facts (decided before the source comparison), or None
+    when any link fails. Read-only: no writes or transaction ownership.
+    """
     import semantic_facts
     import semantic_policy
     import semantic_projection
@@ -358,29 +362,29 @@ def _canonical_measurements(db, message, projection_row, cfg, patient_name):
     # Explicit mode prevents the omitted-mode API-key probe. Canonical promotion
     # validation may still read its separately owned approval receipt.
     if not isinstance(cfg, dict) or not isinstance(cfg.get("semantic"), dict) or "mode" not in cfg["semantic"]:
-        return None, 0
+        return None
     policy, errors = semantic_policy.runtime_config(cfg)
     if errors or policy.get("mode") == "off" or policy.get("fact_source") != "canonical":
-        return None, 0
+        return None
     meta = loads_dict(projection_row["meta"]) or {}
     mid, pid = message["message_id"], message["project_id"]
     binding = inference_dependency_loss.source_binding(db, pid, mid)
     if not binding or meta.get("source_binding") != binding:
-        return None, 0
+        return None
     bundle = semantic_store.thread_bundle(db, pid, message.get("parent_id") or mid)
     if (bundle is None or bundle.get("source_fingerprint") != meta.get("fingerprint")
             or semantic_policy.policy_fingerprint(policy) != meta.get("policy_fingerprint")):
-        return None, 0
+        return None
     member = next((item for item in bundle["members"] if item.get("message_id") == mid), None)
     raw, error = semantic_publication.reproject_doc(db, mid, meta)
     if member is None or error or raw is None:
-        return None, 0
+        return None
     try:
         clean = semantic_facts.validate_facts_doc(raw)
     except (semantic_facts.ContractError, KeyError, TypeError, ValueError):
-        return None, 0
-    if len(clean["facts"]) > _MAX_PER_SOURCE:
-        return None, _MAX_PER_SOURCE + 1
+        return None
+    if max_facts is not None and len(clean["facts"]) > max_facts:
+        return "too_many"
     body = message["body_text"]
     source = clean["source"]
     if (member.get("body_state") != "full" or member.get("body_original") != body
@@ -390,11 +394,27 @@ def _canonical_measurements(db, message, projection_row, cfg, patient_name):
             or source.get("body_codepoints") != len(body) or source.get("content_quality") != "full"
             or source.get("source_fingerprint") != bundle["source_fingerprint"]
             or loads_dict(projection_row["content"]) != semantic_projection.project_v2_doc_legacy(raw)):
-        return None, 0
+        return None
     for evidence in clean["evidence"]:
         start, end = evidence["start"], evidence["end"]
         if not 0 <= start < end <= len(body) or body[start:end] != evidence["quote"]:
-            return None, 0
+            return None
+    return clean, raw, meta, member
+
+
+def _canonical_measurements(db, message, projection_row, cfg, patient_name):
+    """Accept canonical measurements only under the current source and policy;
+    the binding, fingerprint, evidence and artifact currency are reproduced
+    here, but the audit's completion is not re-verified."""
+    import inference_version
+
+    chain = canonical_source_chain(db, message, projection_row, cfg, max_facts=_MAX_PER_SOURCE)
+    if chain == "too_many":
+        return None, _MAX_PER_SOURCE + 1
+    if chain is None:
+        return None, 0
+    clean, raw, meta, _ = chain
+    mid, pid = message["message_id"], message["project_id"]
     # Reproduce the current_artifact selection; the newest matching row is authoritative.
     canonical_id = None
     for candidate in db.execute("SELECT artifact_id,content,meta,project_id FROM artifacts WHERE kind=? "
