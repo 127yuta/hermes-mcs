@@ -30,7 +30,10 @@ UPDATE_FIELDS = (
 BULK_UPDATE_FIELDS = (
     "assignee_staff_id", "due_date", "due_time", "status", "completion_note",
 )
-_OVERDUE_SQL = "(t.due_date < ? OR (t.due_date = ? AND t.due_time != '' AND t.due_time < ?))"
+# Shared overdue condition: table alias t, params (today, today, now_hhmm) as ISO date
+# and "HH:MM" strings from a single site-time observation. Tasks due today without a
+# due_time are not overdue yet.
+OVERDUE_SQL = "(t.due_date < ? OR (t.due_date = ? AND t.due_time != '' AND t.due_time < ?))"
 
 STATUS_LABELS = {
     "open": "未着手",
@@ -207,7 +210,7 @@ def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
     # the transaction below does, so it is entered only when there is work.
     probe = db.execute(
         f"SELECT 1 FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') "
-        f"AND t.assignee_staff_id IS NULL AND t.due_date IS NOT NULL AND {_OVERDUE_SQL} LIMIT 1",
+        f"AND t.assignee_staff_id IS NULL AND t.due_date IS NOT NULL AND {OVERDUE_SQL} LIMIT 1",
         (today, today, now_hhmm),
     ).fetchone()
     if probe is None:
@@ -220,7 +223,7 @@ def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
             f"SELECT t.*, p.name AS patient_name FROM tenant_tasks t "
             f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
             f"WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL "
-            f"AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}",
+            f"AND t.due_date IS NOT NULL AND {OVERDUE_SQL}",
             (today, today, now_hhmm),
         ).fetchall()
         for row in rows:
@@ -1018,7 +1021,7 @@ def listing(
     counts = dict(db.execute(
         f"SELECT COUNT(*) FILTER (WHERE t.assignee_staff_id=?) AS mine_open, "
         f"COUNT(*) FILTER (WHERE t.assignee_staff_id IS NULL) AS unassigned_open, "
-        f"COUNT(*) FILTER (WHERE t.due_date IS NOT NULL AND {_OVERDUE_SQL}) AS overdue, "
+        f"COUNT(*) FILTER (WHERE t.due_date IS NOT NULL AND {OVERDUE_SQL}) AS overdue, "
         f"COUNT(*) FILTER (WHERE t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)) AS due_today, "
         f"COUNT(*) AS total_open "
         f"FROM tenant_tasks t WHERE t.status IN ('open','in_progress') AND {scope_sql}",
@@ -1044,7 +1047,7 @@ def listing(
     elif view == "unassigned":
         clauses.append("t.assignee_staff_id IS NULL")
     elif view == "overdue":
-        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}")
+        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {OVERDUE_SQL}")
         args.extend([today, today, now_hhmm])
     elif view == "due_today":
         clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)")
@@ -1059,7 +1062,7 @@ def listing(
         clauses.append("t.priority=?")
         args.append(priority)
     if due_bucket == "overdue":
-        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}")
+        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {OVERDUE_SQL}")
         args.extend([today, today, now_hhmm])
     elif due_bucket == "today":
         clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)")
@@ -1110,7 +1113,7 @@ def listing(
         sort_due_expr = "'9999-12-31'"
     else:
         rank_expr = (
-            f"CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL} THEN 0 "
+            f"CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {OVERDUE_SQL} THEN 0 "
             f"     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
             f"     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
             f"     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
