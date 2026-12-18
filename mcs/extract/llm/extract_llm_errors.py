@@ -30,6 +30,7 @@ from extract_llm_progress import (
     cloud_completion_any,
 )
 from extract_llm_proofs import (
+    _artifact_witness,
     _checkpoint_identity,
     _delete_checkpoint_keys_tx,
     _verify_atomic_witness,
@@ -160,9 +161,7 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
         (KIND, r['project_id'], r['message_id'], content_json, actual_model, meta_json, created_at))
     if cur.rowcount != 1:
         raise RuntimeError('extract_insert_unverified')
-    witness = {'artifact_id': cur.lastrowid, 'kind': KIND, 'project_id': r['project_id'],
-               'message_id': r['message_id'], 'content': content_json, 'model': actual_model,
-               'meta': meta_json, 'created_at': created_at}
+    witness = _artifact_witness(cur.lastrowid, KIND, r, content_json, actual_model, meta_json, created_at)
     _verify_atomic_witness(ledger.db, r, [witness])
     if result_witness is not None:
         result_witness.append(witness)

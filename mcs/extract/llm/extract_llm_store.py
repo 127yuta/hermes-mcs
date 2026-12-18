@@ -63,6 +63,7 @@ from extract_llm_proofs import (
     _extract_inline_proof,
     _replay_repair_leaf,
     _saved_chunk_state,
+    _artifact_witness,
     _verify_atomic_witness,
     _verify_completeness_claim,
     _verify_inline_extract_proof,
@@ -169,9 +170,7 @@ def _record_hold_tx(ledger, r, prior, reason, *, lost=None, lost_class=None, fee
             (UPGRADE_KIND, r['project_id'], r['message_id'], raw, '', meta_json, created_at))
         if cur.rowcount != 1:
             raise RuntimeError('extract_hold_unverified')
-        receipt_witness = {'artifact_id': cur.lastrowid, 'kind': UPGRADE_KIND,
-            'project_id': r['project_id'], 'message_id': r['message_id'], 'content': raw,
-            'model': '', 'meta': meta_json, 'created_at': created_at}
+        receipt_witness = _artifact_witness(cur.lastrowid, UPGRADE_KIND, r, raw, '', meta_json, created_at)
     else:
         receipt_witness = dict(saved)
     witnesses = [prior_witness, receipt_witness]
@@ -670,9 +669,8 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
                                     content=content, model=actual_model, meta=meta_json, created_at=created_at)
         _verify_unique_llm_current(ledger.db, r, cur.lastrowid)
         if result_witness is not None:
-            result_witness.append({'artifact_id': cur.lastrowid, 'kind': KIND,
-                'project_id': r['project_id'], 'message_id': r['message_id'],
-                'content': content, 'model': actual_model, 'meta': meta_json, 'created_at': created_at})
+            result_witness.append(
+                _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at))
     if held_prior and result_witness is not None:
         result_witness.extend(hold_witness)
         _verify_atomic_witness(ledger.db, r, result_witness)

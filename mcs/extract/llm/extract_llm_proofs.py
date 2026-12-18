@@ -1089,6 +1089,13 @@ def _verify_unique_llm_current(db, r, artifact_id):
         raise RuntimeError("extract_insert_unverified")
 
 
+def _artifact_witness(artifact_id, kind, r, content, model, meta, created_at) -> dict:
+    """The row an atomic commit inserted, in the shape _verify_atomic_witness reads back."""
+    return {'artifact_id': artifact_id, 'kind': kind, 'project_id': r['project_id'],
+            'message_id': r['message_id'], 'content': content, 'model': model, 'meta': meta,
+            'created_at': created_at}
+
+
 def _verify_atomic_witness(db, r, witnesses):
     if not _source_writable(db, r):
         raise RuntimeError("extract_source_changed_during_write")
