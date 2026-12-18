@@ -139,7 +139,9 @@ def _consent_only(lock_fd, commands_only=False) -> int:
     ONLY the ops.restore_approve channel (drain_commands defers every
     other file while the marker stands). No adapter, no ingest, no
     reconcile — nothing may write a table the loss report counts."""
-    return _run_locked_mode(lock_fd, _consent_store, _drain_consent, commands_only)
+    # Call _consent_store here (not by reference): ci/gates.py writer_lock traces
+    # the Ledger site to this caller, whose callers hold the run lock.
+    return _run_locked_mode(lock_fd, lambda: _consent_store(), _drain_consent, commands_only)
 
 
 def _drain_consent(ledger, _lock, commands_only):
