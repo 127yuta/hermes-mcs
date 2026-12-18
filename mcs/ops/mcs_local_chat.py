@@ -700,9 +700,10 @@ class ChatServer(ThreadingHTTPServer):
         return True
 
     def service_actions(self):
-        """Import new charts even when nobody has the board open."""
+        """Import new charts and sync background notifications even when nobody has the board open."""
         before = (self.patient_import.state or {}).get("state")
         self.patient_import.refresh()
+        hc.background_sync(self)
         after = (self.patient_import.state or {}).get("state")
         self.write_status(force=after != before)
 

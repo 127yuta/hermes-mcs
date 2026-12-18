@@ -1177,9 +1177,11 @@ def dismiss(db, notification_id, *, actor, allowed_projects=None):
         return dismiss_tx(db, notification_id, actor=actor, allowed_projects=allowed_projects)
 
 
-def sync_overdue_tasks(db, *, today=None):
-    """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date."""
+def sync_overdue_tasks(db, *, today=None, now_hhmm=None):
+    """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date/time."""
+    import homecare_tasks
     today = today or site_today()
+    now_hhmm = homecare_tasks._site_now_hhmm() if now_hhmm is None else now_hhmm
     # Polls normally find nothing new. Check both current recipients (including a
     # replacement assignee) before taking a writer lock, then recheck under it.
     pending = """
@@ -1187,7 +1189,8 @@ def sync_overdue_tasks(db, *, today=None):
             SELECT task_id, title, due_date, due_time, priority, assignee_staff_id, created_by,
                    patient_id, project_id, mcs_message_id, 'task_overdue:' || task_id || ':' || ? AS alert_key
             FROM tenant_tasks
-            WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<?
+            WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL
+              AND (due_date<? OR (due_date=? AND COALESCE(due_time,'')!='' AND due_time<?))
         )
         SELECT t.*, p.name AS patient_name
         FROM overdue t LEFT JOIN patients p ON p.patient_id=t.patient_id
@@ -1201,33 +1204,33 @@ def sync_overdue_tasks(db, *, today=None):
               )
         )
     """
-    args = (today, today, DEFAULT_PREFS["task_overdue"])
-    if db.execute(pending + " LIMIT 1", args).fetchone() is None:
-        return 0
+    args = (today, today, today, now_hhmm, DEFAULT_PREFS["task_overdue"])
     total = 0
-    with transaction(db):
-        rows = db.execute(pending, args).fetchall()
-        for row in rows:
-            targets = [sid for sid in (row["assignee_staff_id"], row["created_by"]) if sid is not None]
-            if not targets:
-                continue
-            prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
-            due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
-            created = emit_tx(
-                db,
-                recipients=targets,
-                category="task_overdue",
-                severity="urgent" if row["priority"] in ("urgent", "high") else "important",
-                title=f"期限超過: {prefix}{row['title']}",
-                summary=f"期限 {due_text} を過ぎています。対応状況を確認してください。",
-                entity_type="tenant_task",
-                entity_id=row["task_id"],
-                patient_id=row["patient_id"],
-                project_id=row["project_id"],
-                mcs_message_id=row["mcs_message_id"],
-                dedupe_key=row["alert_key"],
-            )
-            total += len(created)
+    if db.execute(pending + " LIMIT 1", args).fetchone() is not None:
+        with transaction(db):
+            rows = db.execute(pending, args).fetchall()
+            for row in rows:
+                targets = [sid for sid in (row["assignee_staff_id"], row["created_by"]) if sid is not None]
+                if not targets:
+                    continue
+                prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
+                due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
+                created = emit_tx(
+                    db,
+                    recipients=targets,
+                    category="task_overdue",
+                    severity="urgent" if row["priority"] in ("urgent", "high") else "important",
+                    title=f"期限超過: {prefix}{row['title']}",
+                    summary=f"期限 {due_text} を過ぎています。対応状況を確認してください。",
+                    entity_type="tenant_task",
+                    entity_id=row["task_id"],
+                    patient_id=row["patient_id"],
+                    project_id=row["project_id"],
+                    mcs_message_id=row["mcs_message_id"],
+                    dedupe_key=row["alert_key"],
+                )
+                total += len(created)
+    total += homecare_tasks.sync_overdue_unassigned(db, today=today, now_hhmm=now_hhmm)
     return total
 
 
