@@ -141,11 +141,13 @@ def enabled_local(cfg, actor) -> bool:
     return local_send_problem(cfg, actor) is None
 
 
+_INTENT_FIELDS = frozenset({"message_id", "source_hash", "expected_own", "reason", "mcs_user_id",
+                            "op", "reaction_type", "confirmed_at"})
+
+
 def validate_local_operation(req, base):
     """The resident-screen stamp command: server-resolved homecare actor, no card or token."""
-    fields = {"message_id", "source_hash", "expected_own", "reason", "mcs_user_id", "op",
-              "reaction_type", "confirmed_at"}
-    if req.keys() - (base | fields):
+    if req.keys() - (base | _INTENT_FIELDS):
         return "unknown_field"
     if any(not positive(req.get(k)) for k in ("project_id", "message_id", "mcs_user_id")):
         return "stamp_target_invalid"
@@ -154,11 +156,28 @@ def validate_local_operation(req, base):
         return "stamp_not_allowed"
     if not valid_hash(req.get("source_hash")):
         return "stamp_target_invalid"
+    return _validate_intent(req)
+
+
+def validate_operation(req, base):
+    if req.keys() - (base | _INTENT_FIELDS | {"card_id", "token", "form_hash"}):
+        return "unknown_field"
+    if any(not positive(req.get(k)) for k in ("card_id", "message_id", "mcs_user_id")):
+        return "stamp_target_invalid"
+    if (not isinstance(req.get("token"), str) or _TOKEN.fullmatch(req["token"]) is None
+            or not valid_hash(req.get("source_hash")) or not valid_hash(req.get("form_hash"))):
+        return "stamp_target_invalid"
+    return _validate_intent(req, allow_legacy_time=True)
+
+
+def _validate_intent(req, *, allow_legacy_time=False):
     if not valid_text(req.get("reason"), 200):
         return "reason_required"
     at = req.get("confirmed_at")
-    if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
-        return "stamp_target_invalid"
+    # Only older chat envelopes predate confirmed_at. Explicit null is always invalid.
+    if not allow_legacy_time or "confirmed_at" in req:
+        if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+            return "stamp_target_invalid"
     own = req.get("expected_own")
     if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
             or (own["type"] is not None and (not isinstance(own["type"], str)
@@ -284,37 +303,6 @@ def refresh_rejected(ledger, req, result, cfg, now=None):
         return {**result, "rerender_error": type(exc).__name__}
 
 
-def validate_operation(req, base):
-    fields = {"card_id", "token", "message_id", "source_hash", "form_hash", "expected_own",
-              "reason", "mcs_user_id", "op", "reaction_type", "confirmed_at"}
-    if req.keys() - (base | fields):
-        return "unknown_field"
-    if any(not positive(req.get(k)) for k in ("card_id", "message_id", "mcs_user_id")):
-        return "stamp_target_invalid"
-    if (not isinstance(req.get("token"), str) or _TOKEN.fullmatch(req["token"]) is None
-            or not valid_hash(req.get("source_hash")) or not valid_hash(req.get("form_hash"))):
-        return "stamp_target_invalid"
-    if not valid_text(req.get("reason"), 200):
-        return "reason_required"
-    at = req.get("confirmed_at")
-    # Absent only on envelopes from before confirmed_at existed; an explicit null is malformed.
-    if "confirmed_at" in req and (type(at) not in (int, float) or not math.isfinite(at) or at <= 0):
-        return "stamp_target_invalid"
-    own = req.get("expected_own")
-    if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
-            or (own["type"] is not None and (not isinstance(own["type"], str)
-                                             or own["type"] not in REACTION_LABELS))
-            or type(own["observed_at"]) not in (int, float)
-            or not math.isfinite(own["observed_at"]) or own["observed_at"] <= 0):
-        return "stamp_observation_required"
-    if req.get("op") == "add":
-        return (None if isinstance(req.get("reaction_type"), str)
-                and req["reaction_type"] in REACTION_LABELS else "stamp_type_invalid")
-    if req.get("op") == "cancel" and "reaction_type" not in req and own["type"] is not None:
-        return None
-    return "stamp_operation_invalid"
-
-
 def _private_dir(path):
     try:
         os.mkdir(path, 0o700)
@@ -381,25 +369,8 @@ def live_post_state(db, req):
     return _own(get_message_metadata(db, req["message_id"])), None
 
 
-def _check_live_intent_local(db, req, cfg, root, now, value):
-    """Live re-verification for the resident-screen command: no card, no token, no form.
-
-    The source hash stays what it was — audit evidence of what the operator saw —
-    while the send decision uses only the live state."""
-    if not enabled_local(cfg, req["actor"]) or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
-        raise StampRefused("stamp_not_allowed")
-    import notify_spool
-    if notify_spool.restore_pending(root) is not None:
-        raise StampRefused("stamp_restore_hold")
-    if now - value["queued_at"] > INTENT_MAX_AGE_S:
-        raise StampRefused("stamp_intent_expired")
-    own, error = live_post_state(db, req)
-    if error is not None:
-        raise StampRefused(error)
-    if own["state"] != "observed":
-        raise StampRefused("stamp_observation_required")
-    if req["op"] == "cancel" and own["type"] is None:
-        raise StampRefused("stamp_own_changed")
+def _local_account_matches(req, cfg):
+    return enabled_local(cfg, req["actor"]) and mcs_account.account_user_id(cfg) == req["mcs_user_id"]
 
 
 def enqueue_tx(db, req, cfg, root, now):
@@ -425,11 +396,37 @@ def enqueue_tx(db, req, cfg, root, now):
         return "stamp_target_changed", {}
     if post["own"]["state"] == "pending":
         return "stamp_result_unknown", {}
-    if post["own"]["state"] != "observed":
-        return "stamp_observation_required", {}
-    if (req["expected_own"]["type"] != post["own"]["type"]
-            or post["own"]["observed_at"] < req["expected_own"]["observed_at"]):
+    error = _observation_problem(req, post["own"])
+    if error is not None:
+        return error, {}
+    return _queue_intent_tx(db, req, root, now)
+
+
+def _enqueue_local_tx(db, req, cfg, root, now):
+    """Validate and enqueue a resident-screen stamp command on the live ledger; never perform HTTP."""
+    if root is None or not _local_account_matches(req, cfg):
+        return "stamp_not_allowed", {}
+    own, error = live_post_state(db, req)
+    if error is None:
+        error = _observation_problem(req, own)
+    if error is not None:
+        return error, {}
+    if req["op"] == "cancel" and own["type"] is None:
         return "stamp_own_changed", {}
+    return _queue_intent_tx(db, req, root, now)
+
+
+def _observation_problem(req, own):
+    if own["state"] != "observed":
+        return "stamp_observation_required"
+    expected = req["expected_own"]
+    if expected["type"] != own["type"] or own["observed_at"] < expected["observed_at"]:
+        return "stamp_own_changed"
+    return None
+
+
+def _queue_intent_tx(db, req, root, now):
+    """Bind a verified intent to the external attempt history in the receipt transaction."""
     try:
         directory, namespace = _namespace(db, root, create=True)
         _, witnesses = _scope_witnesses(directory, req, namespace)
@@ -651,45 +648,12 @@ def _fresh_post(adapter, ledger, req):
     return own["type"]
 
 
-def _enqueue_local_tx(db, req, cfg, root, now):
-    """Validate and enqueue a resident-screen stamp command on the live ledger; never perform HTTP."""
-    if root is None or not enabled_local(cfg, req["actor"]) \
-            or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
-        return "stamp_not_allowed", {}
-    own, error = live_post_state(db, req)
-    if error is not None:
-        return error, {}
-    if own["state"] != "observed":
-        return "stamp_observation_required", {}
-    if (req["expected_own"]["type"] != own["type"]
-            or own["observed_at"] < req["expected_own"]["observed_at"]):
-        return "stamp_own_changed", {}
-    if req["op"] == "cancel" and own["type"] is None:
-        return "stamp_own_changed", {}
-    try:
-        directory, namespace = _namespace(db, root, create=True)
-        _, witnesses = _scope_witnesses(directory, req, namespace)
-        if len(witnesses) >= MAX_SCOPE_OPERATIONS:
-            return "stamp_witness_capacity", {}
-        if any(w["state"] not in TERMINAL for w in witnesses.values()):
-            return "stamp_result_unknown", {}
-    except StampRefused as exc:
-        return str(exc), {}
-    except (OSError, ValueError, KeyError, TypeError):
-        return "stamp_restore_hold", {}
-    confirmed = req.get("confirmed_at", now)
-    if not now - INTENT_MAX_AGE_S <= confirmed <= now + 60:
-        return "stamp_intent_expired", {}
-    value = {"request": req, "namespace": namespace, "state": "queued", "queued_at": min(confirmed, now),
-             "frontier": payload_hash(witnesses)}
-    db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
-               "VALUES(?,?,?,?,?,?)", (KIND, req["project_id"], req["message_id"],
-               canonical(value).decode(), canonical({"command_id": req["command_id"]}).decode(), now))
-    return None, {"cmd": req["cmd"], "stamp_state": "queued", "scheduled": True, "stamp_op": req["op"]}
-
-
 def _check_authorized(req, cfg, root):
-    if not enabled(cfg, req["actor"]) or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
+    if req["cmd"] == "ops.mcs_reaction_local":
+        allowed = _local_account_matches(req, cfg)
+    else:
+        allowed = enabled(cfg, req["actor"]) and mcs_account.account_user_id(cfg) == req["mcs_user_id"]
+    if not allowed:
         raise StampRefused("stamp_not_allowed")
     import notify_spool
     if notify_spool.restore_pending(root) is not None:
@@ -697,9 +661,21 @@ def _check_authorized(req, cfg, root):
 
 
 def _check_live_intent(db, req, cfg, root, now, value):
+    """Recheck the same grant before and after fetching the fresh post."""
     _check_authorized(req, cfg, root)
     if now - value["queued_at"] > INTENT_MAX_AGE_S:
         raise StampRefused("stamp_intent_expired")
+    if req["cmd"] == "ops.mcs_reaction_local":
+        # The source hash records what was shown. Local sends use the live
+        # observation without a notification card, token or form.
+        own, error = live_post_state(db, req)
+        if error is not None:
+            raise StampRefused(error)
+        if own["state"] != "observed":
+            raise StampRefused("stamp_observation_required")
+        if req["op"] == "cancel" and own["type"] is None:
+            raise StampRefused("stamp_own_changed")
+        return
     card = notify_scope.card_row(db, req["card_id"])
     if card is None:
         raise StampRefused("card_missing")
@@ -713,6 +689,14 @@ def _check_live_intent(db, req, cfg, root, now, value):
 
 
 def _check_reconciliation(db, req, cfg, root):
+    if req["cmd"] == "ops.mcs_reaction_local":
+        # This read-only check uses the local operator and live patient scope.
+        if not _local_account_matches(req, cfg):
+            raise StampRefused("stamp_not_allowed")
+        _, error = live_post_state(db, req)
+        if error is not None:
+            raise StampRefused(error)
+        return
     _check_authorized(req, cfg, root)
     card = notify_scope.card_row(db, req["card_id"])
     scope = notify_scope.delivery_scope(cfg)
@@ -748,24 +732,13 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
         # Reconciliation remains GET-only after intent expiry; authorization and
         # patient scope still apply, but a stale token never grants another POST.
         if prior is None:
-            if req["cmd"] == "ops.mcs_reaction_local":
-                _check_live_intent_local(ledger.db, req, cfg, root, now, value)
-            else:
-                _check_live_intent(ledger.db, req, cfg, root, now, value)
+            _check_live_intent(ledger.db, req, cfg, root, now, value)
             if len(witnesses) >= MAX_SCOPE_OPERATIONS:
                 raise StampRefused("stamp_witness_capacity")
-        elif req["cmd"] == "ops.mcs_reaction_local":
-            if not enabled_local(cfg, req["actor"]) \
-                    or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
-                raise StampRefused("stamp_not_allowed")
-            _, error = live_post_state(ledger.db, req)
-            if error is not None:
-                raise StampRefused(error)
         else:
             _check_reconciliation(ledger.db, req, cfg, root)
         if any(k != req["command_id"] and w["state"] not in TERMINAL for k, w in witnesses.items()):
             raise StampRefused("stamp_result_unknown")
-        # the core module stays byte-identical (its digest feeds extraction fingerprints)
         # Write proof is the direct /users/self id only: the shared facility
         # account is excluded from staff rosters by design, so the is_self
         # roster fallback can never prove it and is not consulted. A response
@@ -780,10 +753,7 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
             raise StampRefused("stamp_account_mismatch")
         actual = _fresh_post(adapter, ledger, req)
         if prior is None:
-            if req["cmd"] == "ops.mcs_reaction_local":
-                _check_live_intent_local(ledger.db, req, cfg, root, time.time(), value)
-            else:
-                _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
+            _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
     except StampRefused as exc:
         # A pending restore holds the approved intent (drain keeps it queued) instead of ending it.
         if prior is None and str(exc) != "stamp_restore_hold":
