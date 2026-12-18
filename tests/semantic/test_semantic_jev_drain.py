@@ -77,6 +77,36 @@ def test_live_judge_change_cannot_reuse_a_client_from_an_earlier_generation(
     assert clients[1] is clients[2] and clients[1].uses_jev_window is False
 
 
+def test_shared_jev_client_reports_only_each_served_jobs_usage(threads, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    client = _FakeJev()
+    client.requests_made = 5
+    client.usage_totals = {"input_tokens": 200, "output_tokens": 80, "reported_requests": 5}
+    increments = iter([(2, 12, 3, 1), (1, 4, 2, 1)])
+
+    def process(ledger, scfg, job, judge, *args, **kwargs):
+        requests, tokens_in, tokens_out, reported = next(increments)
+        judge.requests_made += requests
+        judge.usage_totals["input_tokens"] += tokens_in
+        judge.usage_totals["output_tokens"] += tokens_out
+        judge.usage_totals["reported_requests"] += reported
+        token = semantic_drain.runtime.JobToken.from_row(job)
+        assert semantic_drain.runtime.transition(ledger, token, "done")
+        return "done"
+
+    monkeypatch.setattr(semantic_drain, "_process_job", process)
+    out = semantic_drain.run_due(threads, _cfg(), {"errors": []}, time.monotonic() + 300,
+                                 jev_client=client, llm_fn=_llm, max_jobs=2)
+    assert out["done"] == 2
+    assert [m["jev_requests"] for m in out["job_metrics"]] == [2, 1]
+    assert [m["usage"] for m in out["job_metrics"]] == [
+        {"input_tokens": 12, "output_tokens": 3, "reported_requests": 1, "unreported_requests": 1},
+        {"input_tokens": 4, "output_tokens": 2, "reported_requests": 1, "unreported_requests": 0},
+    ]
+    assert semantic_drain.jev_usage_today(threads) == 3
+
+
 def test_predicate_reads_the_resolved_semantic_config():
     scfg = semantic_policy.semantic_config(_cfg("shadow", **JEV_ONLY))[0]
     assert not semantic_policy.primary_verdicts_consumed(scfg)

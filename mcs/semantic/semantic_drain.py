@@ -168,6 +168,8 @@ from semantic_due_selection import (
 )
 from semantic_drain_accounting import (
     _start_accounting,
+    _JobAccounting,
+    _record_job_defer,
     _job_metric as _job_metric,
     _defer_note as _defer_note,
     _apply_job_status as _apply_job_status,
@@ -582,6 +584,36 @@ def _refund_unused(ledger, token, reservation, result):
         result["errors"].append("semantic: long_defer_refund_failed")
 
 
+def _settle_deferral(accounting, token, reservation, status, scfg, job_progressed, result):
+    """Settle the reserved defer, retaining the original short-budget stop signal."""
+    diagnostics = accounting.diagnostics
+    budget_short = status == "deferred_short"
+    if budget_short and not job_progressed and not (
+            diagnostics.get("not_sent") == "jev_next_call"
+            and float(scfg["job_budget_seconds"]) >= runtime.jev_start_reserve(scfg)):
+        # nothing persisted this pass: a free defer would loop
+        # forever (and re-spend Jev every minute) — charge a bounded
+        # attempt like any other overrun. A first Jev request the
+        # pre-send cutoff refused was never sent, and a job budget
+        # that fits one would let it start next pass: that stays free.
+        status = "retry"
+    if status in ("deferred", "deferred_backoff") \
+            and diagnostics.get("not_sent") == "long_output_needs_budget":
+        n = reservation[1]['n'] if reservation is not None else 0
+        if n > LONG_FREE_DEFER_CAP:
+            # this generation keeps meeting passes too short for
+            # its long-output call — stop the free loop: charge
+            # the attempt (ends 'failed' at the ceiling, where
+            # revive_failed and the operator can see it)
+            _why(diagnostics, "long_output_defer_capped")
+            out = accounting.out
+            out["long_output_capped"] = out.get("long_output_capped", 0) + 1
+            status = "retry"
+    else:
+        _refund_unused(accounting.ledger, token, reservation, result)
+    return status, budget_short
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
@@ -993,22 +1025,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 consumed_turns[mutation.get("turn_key", "turn")] = mutation["turn"]
             if lane == "backlog":
                 _note_backlog_turn(job["kind"])
-            # One client serves every job: an earlier job's error must not
-            # classify a job that never called Jev as a permanent failure.
-            if hasattr(jev_client, "last_error"):
-                jev_client.last_error = None
-            req0 = jev_client.requests_made if jev_client is not None else 0
-            usage_before = dict(getattr(jev_client, "usage_totals", {}))
-            job_started = time.perf_counter()
-            job_age = max(0.0, time.time() - job["created_at"])
-            # T14 phase split: queue wait (job_age_s) | model calls | Jev
-            # evaluation | post-processing (validate→facts→render). The
-            # wrappers only time calls — all attribution stays honest, and
-            # the residual post_s covers the work between them.
-            jev_timing = {"s": 0.0}
-            timed_llm, llm_acc = _timed_llm(llm_fn)
-            art0 = _last_stage_artifact(ledger, job["project_id"])
-            diagnostics = _job_diagnostics()
+            accounting = _JobAccounting(ledger, job, jev_client, llm_fn, out)
+            diagnostics = accounting.diagnostics
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
             job_run_deadline = runtime.job_deadline(scfg, deadline)
@@ -1023,26 +1041,26 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                         # other model calls; it is never Jev-window transport.
                         def qc_jev_transport(_generate, prompt, timeout):
                             return runtime.llm_call(
-                                timed_llm, prompt, job_run_deadline, timeout_cap=timeout,
+                                accounting.timed_llm, prompt, job_run_deadline, timeout_cap=timeout,
                                 max_tokens=getattr(job_jev, "max_tokens", None))
                     status = semantic_qc._process_qc_job(
                         ledger, scfg, job, job_jev, job_run_deadline,
                         reserve_fn=reserve_fn, cfg_path=cfg_path,
                         config_generation=cfg_generation,
                         jev_transport=qc_jev_transport if local_judge(scfg) else jev_transport,
-                        jev_timing=None if local_judge(scfg) else jev_timing,
+                        jev_timing=None if local_judge(scfg) else accounting.jev_timing,
                         skip_reason=job_skip, lane=lane, diagnostics=diagnostics)
                 else:
                     status = _process_job(
-                        ledger, scfg, job, job_jev, timed_llm, job_run_deadline,
+                        ledger, scfg, job, job_jev, accounting.timed_llm, job_run_deadline,
                         cfg_path=cfg_path,
                         config_generation=cfg_generation,
                         reserve_fn=reserve_fn, lane=lane, diagnostics=diagnostics, shadow_stats=shadow_stats,
                         jev_skip=job_skip,
                         jev_transport=None if local_judge(scfg) else jev_transport,
-                        jev_timing=None if local_judge(scfg) else jev_timing,
+                        jev_timing=None if local_judge(scfg) else accounting.jev_timing,
                         cloud_transport=partial(run_lock.call, "llm")
-                        if cloud_backlog else None, llm_timing=llm_acc, cloud_only=cloud_only)
+                        if cloud_backlog else None, llm_timing=accounting.llm_timing, cloud_only=cloud_only)
             except writer_lock.RunLockLost as e:
                 # An updater won the lock in a transport window (or the
                 # bounded reacquire expired). Make no further writes: the job
@@ -1068,86 +1086,15 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 out["failed"] += 1
                 status = None
             run_lock.job_deadline = None
-            job_elapsed = time.perf_counter() - job_started
-            skip_observed = diagnostics.get("jev_skip_reason")
-            if skip_observed and status == "done":
-                counts = out.setdefault("jev_skipped", {})
-                counts[skip_observed] = counts.get(skip_observed, 0) + 1
-                if skip_observed in ("daily_budget", "backlog_reserved"):
-                    out["budget_exhausted"] = True
-            job_progressed = _last_stage_artifact(ledger, job["project_id"]) > art0
-            if job_progressed:
-                out["progressed"] += 1
-            budget_short = status == "deferred_short"
-            if budget_short and not job_progressed and not (
-                    diagnostics.get("not_sent") == "jev_next_call"
-                    and float(scfg["job_budget_seconds"]) >= runtime.jev_start_reserve(scfg)):
-                # nothing persisted this pass: a free defer would loop
-                # forever (and re-spend Jev every minute) — charge a bounded
-                # attempt like any other overrun. A first Jev request the
-                # pre-send cutoff refused was never sent, and a job budget
-                # that fits one would let it start next pass: that stays free.
-                status = "retry"
-            if status in ("deferred", "deferred_backoff") \
-                    and diagnostics.get("not_sent") == "long_output_needs_budget":
-                n = reservation[1]['n'] if reservation is not None else 0
-                if n > LONG_FREE_DEFER_CAP:
-                    # this generation keeps meeting passes too short for
-                    # its long-output call — stop the free loop: charge
-                    # the attempt (ends 'failed' at the ceiling, where
-                    # revive_failed and the operator can see it)
-                    _why(diagnostics, "long_output_defer_capped")
-                    out["long_output_capped"] = \
-                        out.get("long_output_capped", 0) + 1
-                    status = "retry"
-            else:
-                _refund_unused(ledger, token, reservation, result)
-            # requests this attempt made — real clients already reserved one
-            # usage row per request before POST; the delta row below is only
-            # for fake clients without attempt hooks (jev_usage_today)
-            used = (jev_client.requests_made - req0) \
-                if jev_client is not None else 0
-            usage_after = getattr(jev_client, "usage_totals", {})
-            usage = {key: usage_after.get(key, 0) - usage_before.get(key, 0)
-                     for key in ("input_tokens", "output_tokens", "reported_requests")}
-            usage["unreported_requests"] = used - usage["reported_requests"]
-            llm_s = llm_acc["s"]
-            jev_s = jev_timing["s"]
-            metric = _job_metric(
-                job, token, cohort_name, status,
-                job_age, job_elapsed, llm_s, jev_s, used, usage,
-                jev_client, diagnostics=diagnostics)
-            if status == "done":
-                # every "done" return has already passed the
-                # generation-fenced transition
-                metric["completed_at"] = time.time()
-            out["job_metrics"].append(metric)
-            if status == "done":
-                out["done_by_kind"][job["kind"]] = \
-                    out["done_by_kind"].get(job["kind"], 0) + 1
-            if used and not local_judge(scfg):
-                runtime.record_circuit_result(ledger, getattr(jev_client, "last_error", None))
-            # Real Jev calls reserve one usage row before POST.  A crash after
-            # that commit therefore still spends the daily cap; adding the old
-            # post-job delta would double count it.  Injected fake clients keep
-            # the delta row for compatibility with offline tests.
-            if used and reserve_fn is None and not local_judge(scfg):
-                ledger.artifact_add(
-                    KIND_USAGE, json.dumps({"job_id": job["job_id"]}),
-                    project_id=job["project_id"],
-                    message_id=job["message_id"], model=jev.model_in_use(scfg),
-                    meta={"jev_requests": used})
+            job_progressed = accounting.stop(status)
+            status, budget_short = _settle_deferral(
+                accounting, token, reservation, status, scfg, job_progressed, result)
+            used = accounting.record(token, cohort_name, status, scfg, reserve_fn)
             if status is None:
                 continue
-            if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "stale"):
-                import cloud_backlog_codes
-                reason = diagnostics.get("not_sent") or diagnostics.get("code")
-                if reason not in cloud_backlog_codes._DEFER_REASONS:
-                    reason = "unclassified"
-                counts = out.setdefault("defer_reasons", {})
-                counts[reason] = counts.get(reason, 0) + 1
+            _record_job_defer(out, status, diagnostics)
             free_hold = _free_hold(job, lane, status, diagnostics,
-                                   used, llm_acc["dispatched"], job_progressed)
+                                   used, accounting.llm_timing["dispatched"], job_progressed)
             input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
             if input_wait and _input_hold_recordable(diagnostics):
                 try:
