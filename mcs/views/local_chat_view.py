@@ -21,7 +21,7 @@ from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
-from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, tiered_summary
+from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
 from patient_context import extract_context
 import notify_views
@@ -658,10 +658,11 @@ class _PageReads:
         # displayable lines need the much more expensive progress checks.
         visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
         candidates = message_extraction_candidates(db, visible) if len(visible) > 1 else set(visible)
+        sources = source_rows(db, [mid for mid in visible if mid in candidates])
         self.summaries = {}
         self._progress_ids = []
         for mid in visible:
-            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True)
+            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True, source=sources[mid])
                                      if mid in candidates else ([], None, ()))
             parts = [part for line in lines for part in line.splitlines()]
             self.summaries[mid] = parts, urgency, zones
