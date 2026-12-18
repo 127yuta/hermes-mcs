@@ -1,7 +1,7 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
-const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "本人か家族か未判定"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.followup_kinds?.[kind] || followupKindFallback[kind] || kind;
@@ -165,13 +165,15 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
     if (err?.name === "AbortError") throw err;
-    throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
+    // The connection band says it is waiting and retries; each place offers its own way to read again.
+    throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
   }
   if (reply.status === 304) return null;
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
+  if (kind === "session" && reply.ok) noteServerBuild(data?.build);
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
@@ -820,9 +822,14 @@ function fetchChips(patient) {
     chips.push(chip(reason && reason !== label ? `${label}（${reason}）` : label, "warn"));
   }
   if (patient.history_floor !== -1) chips.push(chip("履歴全体の取得は未確認", "warn"));
-  for (const item of chips) item.title = `取得状態: ${item.textContent}${patient.last_complete_fetch != null ? ` · 最終取得 ${postTime(patient.last_complete_fetch)}` : " · 完了した取得の記録なし"}`;
+  for (const item of chips) item.title = fetchStateNote(patient, item.textContent);
   if (imports[patient.initial_import]) chips.push(chip(...imports[patient.initial_import]));
   return chips;
+}
+// The same wording on the chip's pointer hint and in the patient background, where a touch reader finds it.
+function fetchStateNote(patient, label = fetchChips(patient).map(item => item.textContent).join("・")) {
+  if (!label) return "";
+  return `取得状態: ${label}${patient.last_complete_fetch != null ? ` · 最終取得 ${postTime(patient.last_complete_fetch)}` : " · 完了した取得の記録なし"}`;
 }
 // The MCS room, as a plain external link: https only, nothing from the local machine.
 function externalLink(url, text, cls) {
@@ -831,7 +838,7 @@ function externalLink(url, text, cls) {
   link.href = url; link.target = "_blank"; link.rel = "noreferrer noopener";
   return link;
 }
-const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link"); return link ? [link] : [];};
+const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link mcs-open-link"); return link ? [link] : [];};
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
 function patientHeadingHeight() {
@@ -926,33 +933,39 @@ async function loadCounts(initial = null) {
     const data = initial || await patientApi("counts", {project});
     if (!current()) return;
     checkPatientRead(project, data);
-    replacePatientInfo(box, ...countChips(data));
+    replacePatientInfo(box, ...countChips(data, project));
   } catch {
+    if (current()) state.countNotes = null;
     if (current()) replacePatientInfo(box, countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
   }
 }
 function countChip(text, tone, view) {
-  const button = el("button", text, `chip chip-${tone}`);
+  const button = el("button", text, `chip chip-${tone} count-chip`);
   button.type = "button"; button.onclick = () => showView(view);
   return button;
 }
-function countChips({open_signals: signals = {}, replies = {}}) {
+// A partial count stays open: some posts are still being judged. The panel it opens says what the count covers.
+const partialCountLabel = "判定途中の投稿あり";
+function countChips({open_signals: signals = {}, replies = {}}, project = state.project) {
+  const notes = {project};
   let signal;
   if (signals.state === "confirmed" && signals.count != null) signal = countChip(`未解消シグナル ${signals.count}`, signals.count ? "warn" : "muted", "signals");
   else if (signals.state === "partial" && signals.count != null) {
     // Partial is never 0件: either still being judged, or partly unreadable.
     const unreadable = signals.reason === "unreadable";
-    signal = countChip(signals.count ? `未解消シグナル ${signals.count}以上（${unreadable ? "一部読み取れません" : acquisitionLabel("pending")}）` : unreadable ? "未解消シグナル 一部読み取れません" : `未解消シグナル ${acquisitionLabel("pending")}`, signals.count ? "warn" : "muted", "signals");
-    signal.title = `${unreadable ? "一部状態不明" : "判定未完了の投稿あり"}。判定済み範囲で ${signals.count} 件`;
+    signal = countChip(signals.count ? `未解消シグナル ${signals.count}以上（${unreadable ? "一部読み取れません" : partialCountLabel}）` : unreadable ? "未解消シグナル 一部読み取れません" : `未解消シグナル ${partialCountLabel}`, signals.count ? "warn" : "muted", "signals");
+    notes.signals = unreadable ? `一部の投稿は状態を読み取れません。件数（${signals.count}件）は読み取れた範囲の数です。`
+      : `判定途中の投稿があります。件数（${signals.count}件）は判定を終えた範囲の数です。`;
   } else signal = countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals");
   let reply;
   const open = replyBreakdown(replies);
   if (replies.state === "observed" && replies.requests != null) reply = countChip(`${followupKindLabel("request")} ${replies.requests}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
   else if (replies.state === "partial" && replies.requests != null) {
     const seen = replies.requests ? `${replies.requests}以上・` : "";
-    reply = countChip(`${followupKindLabel("request")} ${seen}${acquisitionLabel("pending")}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
-    reply.title = "解析未完了の投稿あり。数は解析済みの範囲です。";
+    reply = countChip(`${followupKindLabel("request")} ${seen}${partialCountLabel}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
+    notes.replies = `判定途中の投稿があります。件数（${replies.requests}件）は判定を終えた範囲の数です。`;
   } else reply = countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies");
+  if (project === state.project) state.countNotes = notes;
   return [signal, reply];
 }
 // An incomplete sentence can conceal the negation or the person it refers to.
@@ -1067,7 +1080,10 @@ function contextDisclosure(current) {
     overview.tabIndex = -1;
     if (data.summary?.length) overview.append(el("div", null, "context-summary", el("h3", "まとめ"),
       ...data.summary.map(item => el("p", [roomSource(item), item.text].filter(Boolean).join("　")))));
+    const patient = state.openPatient?.project_id === state.project ? state.openPatient : null;
+    const fetched = patient ? fetchStateNote(patient) : "";
     overview.append(el("div", null, "context-status", el("h3", "取得・解析の状況"), el("p", contextState(data)),
+      ...(fetched ? [el("p", fetched, "context-fetch-state")] : []),
       ...(data.status || []).map(line => el("p", line)), el("p", null, "context-data-time")));
     keepReadingPosition(() => {
       describe(label, compact, failed);
@@ -1585,8 +1601,8 @@ function contextSection(row) {
     if (item.scope_note) context.append(el("p", item.scope_note, "context-scope"));
     if (item.source_evidence) {
       const source = el("details", null, "context-source");
-      source.append(el("summary", "原文全体（分類範囲は未確認）"), el("blockquote", item.source_evidence));
-      if (item.record_text) source.append(el("p", "保存された記載（分類範囲は未確認）"), el("p", item.record_text));
+      source.append(el("summary", "原文全体（どこまでがこの項目かは未判定）"), el("blockquote", item.source_evidence));
+      if (item.record_text) source.append(el("p", "保存された記載（どこまでがこの項目かは未判定）"), el("p", item.record_text));
       context.append(source);
     }
     for (const detail of item.details || []) {

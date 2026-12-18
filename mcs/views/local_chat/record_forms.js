@@ -467,6 +467,9 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     if (editors.some(editor => event.target === editor.node)) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
   });
+  // A create whose answer was lost. It is resent unchanged with the same request key, so the
+  // server returns the first answer instead of storing the record twice; the fields stay locked until then.
+  let pendingCreate = null;
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
@@ -476,37 +479,50 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       return;
     }
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
-    let data;
-    const creating = !current;
-    const values = {...formValues(form, spec), ...(creating ? fixed : {})};
-    if (editors.length) {
+    let data, write, owner;
+    const creating = !current, resend = pendingCreate, actor = hc.actor;
+    if (resend && resend.actor !== actor) {
+      message.dataset.tone = "warn";
+      message.textContent = "操作者が変わったため、送り直していません。登録したときの操作者に戻してから「もう一度送信」を押してください。";
+      return;
+    }
+    const values = resend ? null : {...formValues(form, spec), ...(creating ? fixed : {})};
+    if (!resend && editors.length) {
       const issues = editors.flatMap(editor => editor.collect(form, values));
       if (problems.show(issues)) return;
     }
     const fields = [...form.children].filter(node => node !== save && node !== message && node !== actions && node !== problems.summary);
     const lock = busy => {
       form.setAttribute("aria-busy", String(busy));
-      for (const node of fields) node.inert = busy;
+      for (const node of fields) node.inert = busy || Boolean(pendingCreate);
     };
-    const actor = hc.actor;
     save.disabled = true; lock(true);
     try {
-      const extra = prepare && creating ? await prepare(values) : {};
-      const accepted = extra && (!review || await review(values, current, form));
-      if (!accepted || actor !== hc.actor || ((prepare || review) && !form.isConnected)) {
-        save.disabled = false; lock(false);
-        if (actor !== hc.actor) message.textContent = "操作者が変わったため、登録を中止しました。";
-        if (form.isConnected) save.focus();
-        return;
+      if (resend) ({write, owner} = resend);
+      else {
+        const extra = prepare && creating ? await prepare(values) : {};
+        const accepted = extra && (!review || await review(values, current, form));
+        if (!accepted || actor !== hc.actor || ((prepare || review) && !form.isConnected)) {
+          save.disabled = false; lock(false);
+          if (actor !== hc.actor) message.textContent = "操作者が変わったため、登録を中止しました。";
+          if (form.isConnected) save.focus();
+          return;
+        }
+        write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
+        owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient ?? write.body.values?.patient_id;
+        const key = creating && hc.meta?.request_key_ops?.includes?.(write.op) && newRequestKey();
+        if (key) write = {...write, body: {...write.body, request_key: key}};
       }
       save.textContent = "保存中…";
-      const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
-      const owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient ?? write.body.values?.patient_id;
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (error) {
-      lock(false); save.textContent = creating ? createLabel : "保存";
-      saveFailed(error, save, message, creating);
-      if (compare && (error.code === "outcome_unknown" || !creating && error.code === "version_conflict")) {
+      // A lost answer, or a refused resend at the gate, says nothing about the earlier attempt: keep its key and body.
+      // A refusal from the create itself means nothing was stored under that key.
+      const keep = creating && write?.body?.request_key && (error.code === "outcome_unknown" || resend && error.code === "screen_changed");
+      pendingCreate = keep ? {write, owner, actor} : null;
+      lock(false); save.textContent = pendingCreate ? "もう一度送信" : creating ? createLabel : "保存";
+      saveFailed(error, save, message, creating, Boolean(pendingCreate));
+      if (compare && !pendingCreate && (error.code === "outcome_unknown" || !creating && error.code === "version_conflict")) {
         compareBeforeSaving({form, spec, record: current, save, message, compare, lock, resetDraft, onSaved,
           uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
       } else if (onConflict && error.code === "version_conflict") {
@@ -518,6 +534,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       else message.focus();
       return;
     }
+    pendingCreate = null;
     current = data.record;
     if (kind === "patient") syncRequirements?.();
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
@@ -593,12 +610,19 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
   };
 }
 
-// A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
+// A create whose answer was lost may be stored. Without a request key, saving again could register it twice,
+// so 登録 waits for a re-read; with one, the same request can be resent safely.
 // An update carries its version, so a second try is refused rather than applied twice.
-function saveFailed(error, save, message, creating) {
+function saveFailed(error, save, message, creating, resendable = false) {
   const unsure = creating && error.code === "outcome_unknown";
-  message.textContent = unsure ? "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。" : error.message;
-  save.disabled = unsure;
+  message.textContent = !unsure ? error.message : resendable ?
+    "登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。同じ内容を二重に登録することはありません。" :
+    "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+  save.disabled = unsure && !resendable;
+}
+// A random key for one create request. Without browser support the form keeps the re-read path above.
+function newRequestKey() {
+  return globalThis.crypto?.randomUUID?.() || null;
 }
 async function afterSave(save, message, refresh) {
   // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.

@@ -59,7 +59,7 @@ const document = {body: Object.assign(new Element("body"), {dataset: {}}), activ
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
-const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
+const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
@@ -93,11 +93,11 @@ assert.match(content(section), /対象: 家族/);
 assert.match(content(section), /母に糖尿病の既往あり/);
 assert.equal(section.children.find(node => node.tagName === "blockquote").textContent, "母に糖尿病の既往あり");
 const unknown = vm.runInContext('contextSection({patient_context:[{text:"合成記録",subject:"unspecified",evidence:"合成記録"}]})', sandbox);
-assert.match(content(unknown), /対象未確認/);
+assert.match(content(unknown), /本人か家族か未判定/);
 const mixed = vm.runInContext('contextSection({patient_context:[{text:"アレルギー：なし",subject:"unspecified",evidence:"アレルギー：なし",source_evidence:"アレルギー：なし\\n訪問しました。体温36.5℃。",scope_note:"続きあり・分類範囲は未確認"}]})', sandbox);
 assert.equal(mixed.children.find(node => node.tagName === "blockquote").textContent, "アレルギー：なし");
 assert.doesNotMatch(mixed.children.filter(node => node.tagName === "p").map(content).join("\n"), /訪問しました/);
-assert.match(content(mixed.children.find(node => node.className === "context-source")), /原文全体（分類範囲は未確認）[\s\S]*訪問しました/);
+assert.match(content(mixed.children.find(node => node.className === "context-source")), /原文全体（どこまでがこの項目かは未判定）[\s\S]*訪問しました/);
 async function checkReplyRecords() {
   sandbox.reply = {project_id: 101, message_id: 3, parent_id: 1};
   vm.runInContext("state.project = reply.project_id", sandbox);
@@ -469,6 +469,7 @@ async function checkMedsOutOfOrder() {
   assert.equal(document.activeElement, other, "keep focus when the reader moves elsewhere during loading");
 }
 function find(node, test) {if (test(node)) return node; for (const child of node.children || []) {const hit = find(child, test); if (hit) return hit;} return null;}
+function findAll(node, test, out = []) {if (test(node)) out.push(node); for (const child of node.children || []) findAll(child, test, out); return out;}
 const button = (node, text) => find(node, child => child.tagName === "button" && child.textContent === text);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function checkStateChips() {
@@ -876,7 +877,8 @@ async function checkDisplayGaps() {
   // F3: browser errors are worded for the reader.
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await assert.rejects(run("api")("timeline"), /ケアボードに接続できませんでした/);
+  await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
+    error.message === "通信できませんでした。電波やネットワークの状態を確かめてください。");
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
@@ -1003,19 +1005,53 @@ async function checkMcsData() {
   assert.equal(fetch({fetch_state: "complete", initial_import: "unknown"}), "初回取込 状態不明");
   assert.equal(fetch({fetch_state: "complete", history_floor: 5}), "履歴全体の取得は未確認");
   assert.match(run("fetchChips")({fetch_state: "failed", history_floor: -1, last_complete_fetch: null})[0].title, /完了した取得の記録なし/);
+  // The same note is shown in the patient background for touch readers.
+  assert.equal(run("fetchStateNote")({fetch_state: "failed", history_floor: 5, last_complete_fetch: null}), "取得状態: 取得失敗・履歴全体の取得は未確認 · 完了した取得の記録なし");
+  assert.equal(run("fetchStateNote")({fetch_state: "complete", history_floor: -1}), "");
+  {
+    const savedProject = run("state.project"), savedPatient = run("state.openPatient");
+    run("state.project = 77; state.openPatient = {project_id: 77, fetch_state: 'partial', history_floor: -1, last_complete_fetch: null}");
+    const background = run("contextDisclosure")(() => true);
+    background.show({sections: [], karte_summary: null, as_of: null});
+    const line = find(background.details, node => node.className === "context-fetch-state");
+    assert.equal(line?.textContent, "取得状態: 一部取得 · 完了した取得の記録なし");
+    run("state").project = savedProject;
+    run("state").openPatient = savedPatient;
+  }
   assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].rel, "noreferrer noopener");
   assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].target, "_blank");
   assert.equal(run("mcsRoomLink")("file:///synthetic").length, 0); assert.equal(run("mcsRoomLink")("http://example.invalid").length, 0);
   // 5. Counts: partial is never 0件, failed is 取得できません; list badges likewise.
   const counts = data => texts(run("countChips")(data));
   assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信記録なし 1・確認できない 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|依頼 取得失敗");
-  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|依頼 0");
+  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定途中の投稿あり|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定途中の投稿あり）|依頼 0");
   assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
-  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信記録なし 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 判定中");
-  assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部状態不明/);
+  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定途中の投稿あり（返信記録なし 1）");
+  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定途中の投稿あり）|依頼 判定途中の投稿あり");
+  // What a partial count covers is said on screen, at the top of the panel the chip opens, not in a hover-only title.
+  const partial = run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2}});
+  assert.equal(partial[0].title, undefined);
+  assert.equal(partial[0].className, "chip chip-muted count-chip");
+  assert.equal(run("state.countNotes.signals"), "一部の投稿は状態を読み取れません。件数（0件）は読み取れた範囲の数です。");
+  assert.equal(run("state.countNotes.replies"), "判定途中の投稿があります。件数（2件）は判定を終えた範囲の数です。");
+  assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].className, "chip chip-link mcs-open-link");
+  {
+    const savedPanel = run("state.panel"), savedApi = sandbox.api, savedNotes = run("state.countNotes");
+    run("state.project = 101; state.countNotes = {project: 101, signals: '判定途中の投稿があります。件数（1件）は判定を終えた範囲の数です。'}");
+    sandbox.api = async () => ({project_id: 101, panel: {title: "未解消のシグナル", head: ["合成の範囲"], items: []}});
+    run("state.panel = 'signals'");
+    await run("loadPanel()");
+    const intro = find(byId("panel-view"), node => node.className === "panel-intro");
+    assert.equal(texts(intro.children), "判定途中の投稿があります。件数（1件）は判定を終えた範囲の数です。|合成の範囲");
+    run("state.panel = 'replies'");
+    await run("loadPanel()");
+    assert.equal(texts(find(byId("panel-view"), node => node.className === "panel-intro").children), "合成の範囲");
+    sandbox.api = savedApi;
+    run("state").panel = savedPanel;
+    run("state").countNotes = savedNotes;
+  }
   assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   const badge = signals => run("signalBadge")(signals)?.textContent ?? null;
@@ -1268,6 +1304,16 @@ async function checkMcsData() {
   sandbox.api = async kind => {if (kind === "senders") throw Object.assign(new Error("x"), {code: "cursor_scope_or_generation_changed"}); return {state: "searched", items: [], notes: [], next_cursor: null};};
   await run("loadSearch()");
   assert.match(content(byId("panel-view")), /投稿者名での検索はできませんでした/);
+  // One lost connection fails both reads: one notice, one button that repeats both.
+  sandbox.api = async () => {throw Object.assign(new Error("通信できませんでした。合成"), {code: "connection_failed"});};
+  await run("loadSearch()");
+  const lost = find(byId("panel-view"), node => node.className === "read-problem");
+  assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 1);
+  assert.equal(content(lost).trim(), "検索できませんでした。\n通信できませんでした。合成\nもう一度読み込む");
+  sandbox.api = async kind => kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};
+  await lost.querySelector("button").onclick();
+  assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 0, "the one button repeated both reads");
+  assert.match(content(byId("panel-view")), /合成の一致なし。/);
   // Punctuation is a search word: it is searched, not refused.
   run("state.query = '、。'");
   sandbox.api = async (kind, params) => {assert.equal(params.q, "、。"); return kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};};
@@ -3299,6 +3345,25 @@ async function checkResidentExpiry() {
     sandbox.fetch = async () => ({status: 200, ok: true, json: async () => ({resident: true, authenticated: false})});
     await run("checkSnapshotGeneration()");
     assert.deepEqual(paths, ["./enroll#expired"], "check staff even without an open snapshot");
+    // On a shared PC, the server's answer that the login ended also drops the local unlock value.
+    const {history, clearTimeout} = sandbox, {cookie, body} = document, empty = body.replaceChildren;
+    try {
+      sandbox.history = {replaceState() {}};
+      sandbox.clearTimeout = () => {};
+      body.replaceChildren = () => {};
+      run('closingSession = false; state.generation = "g"; hc.device = {mode: "shared", session: "s1", idle_seconds: 300}');
+      paths.length = 0;
+      document.cookie = "__Host-mcs_unlocked=s1.proof";
+      sandbox.fetch = async () => denied(true);
+      await run("checkSnapshotGeneration()");
+      assert.match(document.cookie, /Max-Age=0/);
+      assert.deepEqual(paths, ["./enroll#expired"]);
+    } finally {
+      Object.assign(sandbox, {history, clearTimeout});
+      Object.assign(document, {cookie});
+      body.replaceChildren = empty;
+      run("hc.device = null; state.generation = null");
+    }
   } finally {
     Object.assign(sandbox, {fetch, location, window});
     Object.assign(document, {title, documentElement});
@@ -3506,22 +3571,51 @@ async function checkSharedWorkstation() {
   }
   const restored = tab();
   restored.doc.cookie = "__Host-mcs_unlocked=two.other";
-  restored.context.api = async () => {throw Error("offline");};
+  restored.context.api = async () => ({authenticated: false, resident: true});
   await restored.context.verifySharedScreen();
   assert.equal(restored.doc.body.children.length, 0);
   assert.equal(restored.doc.cookie, "__Host-mcs_unlocked=two.other", "a stale page cannot lock the next user");
+  // An update restart or a stalled reply is not a sign-out: stay hidden, keep the unlock value and ask again.
   const stalled = tab();
+  stalled.doc.title = "合成 | ケアボード";
   stalled.context.api = (_kind, _args, {signal}) => new Promise((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(Error("session timeout")));
   });
+  visited.length = 0;
   const verification = stalled.context.verifySharedScreen();
   assert.equal(stalled.doc.documentElement.hidden, true);
   const timeout = [...delays].find(([_fn, delay]) => delay === 10000);
   assert.ok(timeout, "a stalled shared screen check must have a deadline");
   timeout[0]();
   await verification;
-  assert.match(stalled.doc.cookie, /Max-Age=0/);
-  assert.equal(stalled.doc.body.children.length, 0);
+  assert.equal(stalled.doc.cookie, "__Host-mcs_unlocked=one.proof", "no answer must not erase the unlock value");
+  assert.equal(stalled.doc.documentElement.hidden, true);
+  assert.equal(stalled.doc.body.children.length, 1);
+  assert.equal(stalled.doc.title, "接続を待っています | ケアボード");
+  assert.deepEqual(visited, []);
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 5000, "the hidden screen asks again by itself");
+  stalled.context.api = async () => {throw Error("offline");};
+  await stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 5000);
+  Object.assign(stalled.context.hc, {login: "shared", readOnly: false, staffAdmin: false, personalViewer: false, enabled: true});
+  stalled.context.api = async () => ({...stalled.context.hc, login: "shared", read_only: false,
+    staff_admin: false, personal_viewer: false, homecare: true, csrf: "after-restart"});
+  await stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.documentElement.hidden, false, "a valid login reappears after the restart");
+  assert.equal(stalled.doc.title, "合成 | ケアボード");
+  assert.equal(stalled.context.hc.csrf, "after-restart");
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 300000);
+  // Only the server's answer that the login ended erases the unlock value.
+  const ended = tab();
+  ended.context.api = async () => {throw Error("offline");};
+  await ended.context.verifySharedScreen();
+  assert.equal(ended.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  ended.context.api = async () => ({authenticated: false, resident: true});
+  await ended.context.verifySharedScreen();
+  assert.match(ended.doc.cookie, /Max-Age=0/);
+  assert.equal(ended.doc.body.children.length, 0);
+  assert.deepEqual(visited, ["./enroll#expired"]);
 
   // Slow replies may span several input bursts. Send only the last real input, with its age.
   for (const outcome of ["active", "hidden", "idle"]) {
@@ -3577,6 +3671,72 @@ async function checkSignOutRecovery() {
     await signOut();
     assert.deepEqual(visits, ["サインアウト", "sent", "signed-out"]);
   } finally {Object.assign(sandbox, saved);}
+}
+// An update restart: one band that waits and retries, a re-read once the server answers, and a reload offer for a newer build.
+async function checkConnectionBand() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = {fetch: sandbox.fetch, restoreScreenFromHash: sandbox.restoreScreenFromHash, readingSnapshot: sandbox.readingSnapshot,
+    hasEditors: sandbox.hasEditors, leaveEditors: sandbox.leaveEditors, location: sandbox.location};
+  const residentBefore = run("hc.resident"), mode = document.body.dataset.mode, rereads = [], reloads = [];
+  const band = () => document.getElementById("connection-band");
+  const session = build => async () => ({ok: true, status: 200, json: async () => ({authenticated: true, resident: false, build})});
+  try {
+    run("hc.resident = false; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})");
+    timers.splice(0);
+    document.body.dataset.mode = "patients";
+    band().hidden = true;
+    sandbox.restoreScreenFromHash = async () => {rereads.push("screen");};
+    sandbox.readingSnapshot = () => false;
+    sandbox.hasEditors = () => false;
+    sandbox.location = {reload: () => reloads.push("reload")};
+    sandbox.fetch = session("b1");
+    await run('api("session")');
+    assert.equal(band().hidden, true, "a healthy connection shows no band");
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    await assert.rejects(run('api("counts")'));
+    assert.equal(band().hidden, false);
+    assert.match(content(band()), /接続を待っています/);
+    assert.equal(timers.length, 1, "one retry timer for any number of failed reads");
+    await runTimers();
+    assert.equal(timers.length, 1, "still away: try again later");
+    sandbox.fetch = session("b1");
+    await runTimers();
+    assert.deepEqual(rereads, []);
+    await runTimers();
+    assert.deepEqual(rereads, ["screen"], "the failed reads are repeated once the server answers");
+    assert.equal(band().hidden, true);
+    // An open entry is never re-read behind the operator's back.
+    sandbox.hasEditors = () => true;
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    sandbox.fetch = session("b1");
+    await runTimers();
+    await runTimers();
+    assert.deepEqual(rereads, ["screen"]);
+    assert.match(content(band()), /接続が戻りました。入力中の内容はそのまま残しています。/);
+    assert.deepEqual(buttonTexts(band()), ["もう一度読み込む"]);
+    // A newer build only offers a reload, through the unsaved-input guard.
+    sandbox.fetch = session("b2");
+    await run('api("session")');
+    assert.match(content(band()), /新しい版に更新されました。「再読み込み」を押すと/);
+    assert.deepEqual(buttonTexts(band()), ["再読み込み"]);
+    assert.deepEqual(reloads, [], "never reload by itself");
+    let guarded = 0;
+    sandbox.leaveEditors = async (_root, proceed, options) => {guarded++; assert.equal(options.reloading, true); return proceed();};
+    await band().children.find(child => child.tagName === "button").onclick();
+    assert.equal(guarded, 1);
+    assert.deepEqual(reloads, ["reload"]);
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    assert.match(content(band()), /新しい版/, "the reload offer stays while the server is away again");
+  } finally {
+    Object.assign(sandbox, saved);
+    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})`);
+    timers.splice(0);
+    document.body.dataset.mode = mode;
+    band().hidden = true;
+  }
 }
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
@@ -4117,6 +4277,52 @@ async function checkHomecareCreateOutcomeUnknown() {
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
       assert.equal(save.disabled, false, `${kind} ${mode}`);
     }
+  }
+  // With a request key the server stores a create once per key, so the same request can be resent as is.
+  {
+    const keys = ["synthetic-request-key-0001", "synthetic-request-key-0002"], sent = [], previousCrypto = sandbox.crypto;
+    sandbox.crypto = {randomUUID: () => keys.shift()};
+    run('hc.meta.request_key_ops = ["patient.create"]');
+    const form = run('recordForm("patient", PATIENT_FORM, null, () => {})');
+    form.querySelector('[name="name"]').value = "合成 花子";
+    const save = form.querySelectorAll("button").find(node => node.textContent === "登録");
+    const nameInput = form.querySelector('[name="name"]'), field = form.children.find(node => node.contains(nameInput));
+    const capture = answer => async (url, init) => {sent.push([url, JSON.parse(init.body)]); return answer();};
+    sandbox.fetch = capture(async () => {throw new TypeError("Failed to fetch");});
+    await form.onsubmit({preventDefault() {}});
+    assert.match(content(form), /登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。/);
+    assert.equal(save.disabled, false);
+    assert.equal(save.textContent, "もう一度送信");
+    assert.equal(field.inert, true, "the sent values stay as they were sent");
+    // Another lost answer and a stale screen keep the same key and body.
+    sandbox.fetch = capture(async () => {throw new TypeError("Failed to fetch");});
+    await form.onsubmit({preventDefault() {}});
+    sandbox.fetch = capture(async () => ({...reply({error: "screen_changed"}, false, 403), headers: {get: () => null}}));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(save.textContent, "もう一度送信");
+    assert.equal(sent.length, 3);
+    assert.ok(sent.every(([url]) => url.endsWith("patient.create")));
+    assert.equal(sent[0][1].request_key, "synthetic-request-key-0001");
+    assert.deepEqual(sent[1][1], sent[0][1]);
+    assert.deepEqual(sent[2][1], sent[0][1]);
+    // An operator change does not resend under someone else's name.
+    run("hc.actor = 2");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent.length, 3);
+    assert.match(content(form), /操作者が変わったため、送り直していません/);
+    run("hc.actor = 1");
+    // A refusal from the create itself stored nothing: the form opens again and the next try gets a new key.
+    sandbox.fetch = capture(async () => reply({error: "invalid_fields", fields: ["name"]}, false, 400));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(save.textContent, "登録");
+    assert.equal(field.inert, false);
+    const record = {patient_id: 5, version: 1, ...run("formValues")(form, run("PATIENT_FORM")), status: "active", preferred_contact: "patient"};
+    sandbox.fetch = capture(async () => reply({record}));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0002");
+    assert.equal(save.textContent, "保存");
+    run("delete hc.meta.request_key_ops");
+    sandbox.crypto = previousCrypto;
   }
   sandbox.reviewAction = previousReview;
   if (run("typeof rxForm") === "function") {
@@ -8422,7 +8628,7 @@ async function checkTenantCollabAndNotifications() {
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();

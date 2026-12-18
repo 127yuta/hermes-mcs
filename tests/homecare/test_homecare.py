@@ -27,6 +27,7 @@ import homecare_route as route
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
+import homecare_write_requests
 import pharmacy_prescriptions as prescriptions
 import local_chat_homecare as hc
 import mcs_local_chat as chat
@@ -596,7 +597,8 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
-                    "specified_kinds": list(facilities.SPECIFIED_KINDS)}
+                    "specified_kinds": list(facilities.SPECIFIED_KINDS),
+                    "request_key_ops": sorted(homecare_write_requests.OPS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
     assert homecare_api.error_body(ValueError("/private/path")) == {"error": "bad_request"}
     # A key the form does not know is reported as the whole input, so request text is never echoed.
