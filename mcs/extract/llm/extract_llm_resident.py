@@ -1,6 +1,7 @@
 """Run the resident extraction controller while preserving carry and update fences."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import extract_llm_call_context
 import hashlib
 import json
@@ -256,6 +257,16 @@ class _ContextScanShare:
         self.cap = cap
         self.scanning_since = None
         self.periods = deque()
+
+    @contextmanager
+    def measure(self):
+        """Include failed work in the lane's elapsed share."""
+        started = time.monotonic()
+        self.begin_scan(started)
+        try:
+            yield started
+        finally:
+            self.end_scan(time.monotonic())
 
     def begin_scan(self, now: float):
         if self.scanning_since is None:
@@ -771,6 +782,239 @@ class _ContextRole:
             os.close(fd)
 
 
+class _ContextScanCycle:
+    """Bound consecutive patient-context scans and yield to other due work."""
+
+    def __init__(self, active):
+        self.active = active
+        self.ready = extract_llm_call_context._SLOT_OVERRIDE != local_llm.LANES[2]
+        self.lane2 = False
+        self.selection = {}
+        self.share = _ContextScanShare(time.monotonic())
+        self.turns = 0
+        self.cycle = 0
+        self.yielded = False
+
+    def select(self, led, shard):
+        # Lane 2 joins only after its first extraction. If a scan cannot
+        # run anyway, no priority yield is consumed for the next turn.
+        scan_lane = context_lane_active()
+        self.lane2 = scan_lane and extract_llm_call_context._SLOT_OVERRIDE == local_llm.LANES[2]
+        self.selection = {"admitted_ids": _admitted(led)[0], "shard": shard} if scan_lane else {}
+        self.active = scan_lane and (not self.lane2 or self.ready)
+        if not self.active or not self.share.allow_scan(time.monotonic()):
+            self.yielded = False
+            self.cycle = 0
+            return False
+        if not self.yielded and _context_priority_pending(led, **self.selection):
+            self.yielded = True
+            return False
+        return True
+
+    def refresh(self, led, context_state, stop, lane):
+        self.yielded = False
+        with self.share.measure():
+            context_refresh = _background_context_refresh(led, context_state, stop)
+        self.cycle += 1
+        if context_refresh.get("status") != "off":
+            scan_obs = self.share.observation(time.monotonic())
+            print(json.dumps({
+                "event": "context_scan_share", "lane": lane,
+                "scan_s": round(scan_obs["scan_s"], 1),
+                "lane_s": round(scan_obs["lane_s"], 1),
+                "scan_share": round(scan_obs["scan_share"], 3),
+                "window_s": int(self.share.window_s), "cap": self.share.cap,
+                "cycle_units": self.cycle,
+                "pid": os.getpid(), "ts": time.time()}, ensure_ascii=False), flush=True)
+            # The same bounded record as a cloud child's pass: fixed codes and
+            # counts only, so no text a result may carry reaches the log.
+            print(json.dumps({"patient_context": cloud_backlog_codes._context_pass_observation(
+                context_refresh), "ts": time.time()}), flush=True)
+        return context_refresh
+
+    def should_continue(self, led, context_refresh):
+        """Recheck new arrivals between units, even after an incomplete scan."""
+        if context_refresh.get("done"):
+            self.turns += 1
+            scan_more = self.turns < _CONTEXT_FIRST_TURNS
+        else:
+            scan_more = _context_scan_may_remain(context_refresh)
+        if (scan_more and self.cycle < _CONTEXT_SCAN_CYCLE_MAX
+                and self.share.allow_scan(time.monotonic())
+                and not _context_priority_pending(led, **self.selection)):
+            return True
+        self.turns = self.cycle = 0
+        return False
+
+
+def _sync_context_pool(cloud_pool, led, pool_error):
+    """Report each failure streak once and keep running the lane's own work."""
+    try:
+        if cloud_pool.sync(load_config(), ledger=led):
+            return None
+    except Exception as error:
+        if pool_error != type(error).__name__:
+            pool_error = type(error).__name__
+            print(json.dumps({"event": "cloud_pool_sync_error",
+                              **cloud_backlog_codes._exception_observation(error),
+                              "pid": os.getpid(), "ts": time.time()}),
+                  file=sys.stderr, flush=True)
+    return pool_error  # A throttled sync made no decision.
+
+
+
+@dataclass(frozen=True, repr=False)
+class _ExtractionPass:
+    """What the extraction pass searched, for the following semantic and idle decisions."""
+
+    report: dict
+    elapsed: float
+    turn: str
+    admitted: set | None
+    floor: bool
+    windowed: bool
+    limit: int
+
+
+class _LaneSchedule:
+    """Share one lane between extraction, patient context, and semantic work."""
+
+    def __init__(self, led, args, stop, shard):
+        self.led = led
+        self.args = args
+        self.stop = stop
+        self.shard = shard
+        context_lane = context_lane_active()
+        self.first_until = 0.0
+        self.has_worked = False
+        self.quiet_drained_at = time.monotonic()
+        self.recent_turns = 0
+        self.approved_turns = 0
+        self.archive_turn = False
+        self.context = _ContextScanCycle(context_lane)
+        self.share = _ContextScanShare(time.monotonic(), cap=_EXTRACTION_SHARE_FLOOR)
+
+    def extraction_available(self, admitted):
+        """Probe the same admission and shard the lane's extraction would select."""
+        def check():
+            free = disk_free_mb(self.led.db)
+            return (not circuit_open_s(self.led.db)
+                    and not (free is not None and free < disk_floor_mb())
+                    and _extraction_pending(
+                        self.led, recent_only=False, admitted_ids=admitted, shard=self.shard))
+        return _probe(self.led, check)
+
+    def extraction_floor(self, admitted):
+        """While lane 2 is behind its floor, prefer selectable extraction at pass boundaries."""
+        return (self.args.lane == 2 and self.args.semantic
+                and self.share.allow_scan(time.monotonic()) and self.extraction_available(admitted))
+
+    def semantic_pass(self, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idle_drain=False, yield_to_extraction=False):
+        started = time.monotonic()
+        options = {**({"idle_drain": True} if idle_drain else {}),
+                   **({"yield_to_extraction": True} if yield_to_extraction else {})}
+        sem = _background_semantic(self.led, self.stop, wait_s, **options)
+        llm_availability.record_semantic_turn(
+            os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
+            sem.get("skipped") == "lock_busy")
+        print(json.dumps({"semantic": sem, "lane": self.args.lane, "pid": os.getpid(),
+                          "elapsed_s": round(time.monotonic() - started, 1),
+                          "ts": time.time()},
+                         ensure_ascii=False), flush=True)
+        jobs = [m for m in sem.get("job_metrics") or [] if m.get("kind") == "semantic"]
+        ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
+        if not yield_to_extraction and ran:
+            # Only a released pass that ran a semantic job restarts the hold:
+            # a QC-only, empty or lock-busy pass left the held history waiting.
+            self.quiet_drained_at = started
+        # Only a finished job or a saved stage (``progressed``) opens or extends the
+        # semantic-first window; a short, failed or erroring job and a busy lock did
+        # no semantic work, and narrowing extraction for them only idles it. Any job
+        # that ran still starts the oldest-first turn, as does a window it opened.
+        progressed = bool(jobs) and bool(
+            sem.get("progressed") or any(m.get("status") == "done" for m in jobs))
+        if ran or progressed:
+            self.has_worked = True
+        if progressed:
+            self.first_until = time.monotonic() + SEMANTIC_FIRST_S
+        return sem, ran
+
+    def extract(self, budget, carry):
+        led, args, shard = self.led, self.args, self.shard
+        # Maintain an oldest-first opportunity during continuous new work.
+        adm, vpol = _admitted(led)
+        semantic_priority = args.semantic and time.monotonic() < self.first_until
+        oldest_turn = (args.semantic and self.has_worked
+                       and self.recent_turns >= _SEMANTIC_RECENT_TURNS)
+        recent_window = semantic_priority and not oldest_turn
+        extraction_floor = self.extraction_floor(adm)
+        if extraction_floor and recent_window:
+            # Resume backfill if the recent-only window has no claimable work.
+            recent_window = _probe(led, lambda: _extraction_pending(
+                led, recent_only=True, admitted_ids=adm, shard=shard))
+        # Periodically let newly approved work compete, while keeping the
+        # regular walk restricted to notified arrivals.
+        approved_turn = False
+        window = None
+        if recent_window:
+            if self.approved_turns >= _APPROVED_FIRST_TURNS:
+                self.approved_turns = 0
+                approved_turn = True
+            else:
+                self.approved_turns += 1
+            recent = _recent_arrivals(led)
+            window = recent if adm is None else adm & recent
+        cloud_cfg = cloud_inference.resolve_cloud_settings(load_config())
+        turn = ("oldest" if oldest_turn else "approved" if approved_turn
+                else "recent_only" if recent_window else "normal")
+        with self.share.measure() as started:
+            pass_limit = 1 if args.semantic else 8
+            report = run_pending(
+                led, limit=pass_limit, budget_s=min(budget, 900),
+                oldest_first=oldest_turn,
+                archived_first=oldest_turn and self.archive_turn and cloud_cfg["mode"] != "on",
+                fair_oldest=oldest_turn, prioritize_patients=True, per_write_lock=True, vital_policy=vpol,
+                workers=max(1, min(args.workers, 8)), shard=shard, batch_k=args.batch,
+                admitted_ids=adm if window is None else window,
+                approved_first=not oldest_turn and (not recent_window or approved_turn),
+                approved_fill=recent_window, approved_adm_ids=adm,
+                allow_cloud=True, background=True, write_wait_s=_RESIDENT_WRITE_WAIT_S, carry=carry)
+        elapsed = time.monotonic() - started
+        self.context.ready = True
+        if oldest_turn:
+            self.archive_turn = not self.archive_turn
+            self.recent_turns = 0
+        elif args.semantic and self.has_worked:
+            self.recent_turns += 1
+        return _ExtractionPass(report, elapsed, turn, admitted=adm, floor=extraction_floor,
+                               windowed=window is not None, limit=pass_limit)
+
+    def semantic_after_extraction(self, batch, context_done):
+        """Drain on an idle full search. Give usable extraction a bounded head start on quiet jobs."""
+        # A windowed search says nothing about the wider queue. A row that
+        # is repeatedly selected but never committed must not starve semantic.
+        extraction_left = _extraction_left(batch.report, batch.limit)
+        hold_quiet = time.monotonic() - self.quiet_drained_at < _quiet_semantic_hold_max_s
+        return self.semantic_pass(
+            _RESIDENT_WRITE_WAIT_S if context_done or extraction_left else _SEMANTIC_LOCK_WAIT_S,
+            idle_drain=not batch.windowed and not context_done and _extraction_idle(batch.report),
+            yield_to_extraction=hold_quiet and extraction_left and self.extraction_available(batch.admitted))
+
+    def report(self, total, result, elapsed, turn, *, floor=None, semantic_floor=None):
+        """Report a completed turn only after removing the internal carry."""
+        total["done"] += result["done"]
+        total["failed"] += result["failed"]
+        total["left"] = result["left"]
+        record = {**result, "lane": self.args.lane, "pid": os.getpid(),
+                  "elapsed_s": round(elapsed, 1), "turn": turn,
+                  "ts": time.time()}
+        if self.args.lane == 2 and turn != "carry":
+            observed = self.share.observation(time.monotonic())
+            record.update(extraction_share=round(observed["scan_share"], 3),
+                          extraction_floor=floor, semantic_extraction_floor=semantic_floor)
+        print(json.dumps(record, ensure_ascii=False), flush=True)
+
+
 def _run_resident(led, args, stop, shard, cloud_pool, role):
     # Backlog drainer: per-write locking only — holding the run
     # lock across the whole backlog would starve the 10-min tick
@@ -783,7 +1027,7 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
         # wake for the earliest future due job, or at the floor while
         # a finished result is carried (保存待ち), instead of the fixed poll
         due = 0.0 if carry else _next_due_in(
-            led, time.time(), semantic=args.semantic, context=context_lane)
+            led, time.time(), semantic=args.semantic, context=schedule.context.active)
         if due is not None:
             seconds = min(seconds, max(_IDLE_FLOOR_S, due))
         print(json.dumps({"idle_s": round(seconds, 1),
@@ -793,40 +1037,7 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
         pause(seconds)
 
     total = {"done": 0, "failed": 0, "left": 0}
-    context_lane = context_lane_active()
-    semantic_first_until = 0.0
-    # Start fairness only after a semantic pass has actually worked.
-    # Waiting or an expired priority window must not reset it.
-    semantic_has_worked = False
-    # Last pass that could select notification-free semantic jobs (process start counts).
-    quiet_semantic_drained_at = time.monotonic()
-    semantic_recent_turns = 0
-    approved_recent_turns = 0
-    context_turns = 0
-    context_scan_cycle = 0
-    scan_priority_yielded = False
-    scan_share = _ContextScanShare(time.monotonic())
-    extraction_share = _ContextScanShare(time.monotonic(), cap=_EXTRACTION_SHARE_FLOOR)
-    lane2_scan_ready = extract_llm_call_context._SLOT_OVERRIDE != local_llm.LANES[2]
-
-    def extraction_available(adm) -> bool:
-        """Whether this lane's extraction turn could select work now (probe)."""
-        def available_extraction():
-            free = disk_free_mb(led.db)
-            return (not circuit_open_s(led.db)
-                    and not (free is not None and free < disk_floor_mb())
-                    and _extraction_pending(
-                        led, recent_only=False,
-                        admitted_ids=adm, shard=shard))
-        return _probe(led, available_extraction)
-
-    def lane2_extraction_floor(adm) -> bool:
-        """Whether lane 2 must spend its next pass boundary on extraction."""
-        if args.lane != 2 or not args.semantic:
-            return False
-        return (extraction_share.allow_scan(time.monotonic())
-                and extraction_available(adm))
-    semantic_archive_turn = False
+    schedule = _LaneSchedule(led, args, stop, shard)
     context_state = writer_lock.updater_state()
     carry: list = []   # finished results waiting for the run lock
     idle_delay = _IDLE_FLOOR_S
@@ -847,38 +1058,26 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
         print(json.dumps({"carry_waiting": True, "carried": len(carry), "lane": args.lane,
                           "pid": os.getpid(), "ts": time.time()}), flush=True)
 
-    def semantic_pass(wait_s=_SEMANTIC_LOCK_WAIT_S, idle_drain=False,
-                      yield_to_extraction=False):
-        # One background semantic/QC pass, logged; it reports whether semantic work ran.
-        nonlocal semantic_has_worked, semantic_first_until, quiet_semantic_drained_at
-        started = time.monotonic()
-        options = {**({"idle_drain": True} if idle_drain else {}),
-                   **({"yield_to_extraction": True} if yield_to_extraction else {})}
-        sem = _background_semantic(led, stop, wait_s, **options)
-        llm_availability.record_semantic_turn(
-            os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
-            sem.get("skipped") == "lock_busy")
-        print(json.dumps({"semantic": sem, "lane": args.lane, "pid": os.getpid(),
-                          "elapsed_s": round(time.monotonic() - started, 1),
-                          "ts": time.time()},
-                         ensure_ascii=False), flush=True)
-        jobs = [m for m in sem.get("job_metrics") or [] if m.get("kind") == "semantic"]
-        ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
-        if not yield_to_extraction and ran:
-            # Only a released pass that ran a semantic job restarts the hold:
-            # a QC-only, empty or lock-busy pass left the held history waiting.
-            quiet_semantic_drained_at = started
-        # Only a finished job or a saved stage (``progressed``) opens or extends the
-        # semantic-first window; a short, failed or erroring job and a busy lock did
-        # no semantic work, and narrowing extraction for them only idles it. Any job
-        # that ran still starts the oldest-first turn, as does a window it opened.
-        progressed = bool(jobs) and bool(
-            sem.get("progressed") or any(m.get("status") == "done" for m in jobs))
-        if ran or progressed:
-            semantic_has_worked = True
-        if progressed:
-            semantic_first_until = time.monotonic() + SEMANTIC_FIRST_S
-        return sem, ran
+    def wait_after(result):
+        """Wake for due work, retaining the bounded backoff on idle or failed turns."""
+        nonlocal idle_delay
+        if result["left"] == 0 or (
+                result["done"] == 0 and result["failed"] == 0 and result.get("selected", 0) == 0):
+            # Rows behind permanent gates may count as left forever.
+            idle(idle_delay)
+            idle_delay = min(30, idle_delay * 2)
+            return
+        idle_delay = _IDLE_FLOOR_S
+        if result["done"]:
+            pause(1)  # yield the write window between batches
+        elif result.get("circuit_open_s") or result.get("disk_low"):
+            pause(min(120, result.get("circuit_open_s") or 120))
+        elif result["failed"] == 0:
+            # Distinguish an unreachable endpoint from a skipped write.
+            pause(30 if result.get("deferred") else 5)
+        else:
+            retry = _next_retry(led, after=time.time())
+            idle(120 if retry is None else min(300.0, max(5.0, retry - time.time())))
 
     while True:
         if not _writer_current(full=True):
@@ -887,28 +1086,8 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
             total["stopped"] = "stop_after"
             break
         try:
-            # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2
-            # joins after its first extraction turn, then follows lane 1's share cap.
-            # Extraction and due semantic priority can defer a scan for one turn, but not starve it.
-            scan_lane = context_lane_active()
-            slot = extract_llm_call_context._SLOT_OVERRIDE
-            lane2_context = scan_lane and slot == local_llm.LANES[2]
-            # The yield probes ask what this lane's own extraction turn could select.
-            selection = ({"admitted_ids": _admitted(led)[0], "shard": shard}
-                         if scan_lane else {})
-            context_lane = scan_lane and (not lane2_context or lane2_scan_ready)
-            scan_now = context_lane
-            if not scan_now or not scan_share.allow_scan(time.monotonic()):
-                # A turn that could not scan anyway records no yield, so the first
-                # turn that can scan still yields to work waiting by then.
-                scan_now = False
-                scan_priority_yielded = False
-                context_scan_cycle = 0
-            elif not scan_priority_yielded:
-                if _context_priority_pending(led, **selection):
-                    scan_now = False
-                    scan_priority_yielded = True
-            role.update(context_lane)
+            scan_now = schedule.context.select(led, shard)
+            role.update(schedule.context.active)
             sem, ran_semantic, context_done = None, False, 0
             jev_drain = args.semantic and _jev_only_semantic(load_config())
             if jev_drain:
@@ -926,9 +1105,9 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
                         pause(2)
                         continue
                 if stop is None or time.monotonic() < stop:
-                    adm, _vpol = _admitted(led)
-                    if not lane2_extraction_floor(adm):
-                        sem, ran_semantic = semantic_pass()
+                    adm, _ = _admitted(led)
+                    if not schedule.extraction_floor(adm):
+                        sem, ran_semantic = schedule.semantic_pass()
                     if sem and sem.get("run_lock_lost") in ("held", "updated"):
                         _settle_carry(led, carry, write=False)
                         return 0
@@ -942,52 +1121,27 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
                     pause(1 if sem and (sem.get("done") or sem.get("progressed"))
                           else _JEV_DRAIN_IDLE_S if jev_drain else _IDLE_FLOOR_S)
                     continue
-            if carry and (not context_lane or lane2_context):
+            if carry and (not schedule.context.active or schedule.context.lane2):
                 resume_budget = _RESIDENT_WRITE_WAIT_S + 1
                 if stop is not None:
                     resume_budget = min(resume_budget, max(0.0, stop - time.monotonic()))
                 if resume_budget <= 0:
                     total["stopped"] = "stop_after"
                     break
-                started = time.monotonic()
-                extraction_share.begin_scan(started)
-                try:
+                with schedule.share.measure() as started:
                     resumed = run_pending(led, limit=1, budget_s=resume_budget,
-                        per_write_lock=True, write_wait_s=_RESIDENT_WRITE_WAIT_S, carry=carry)
-                finally:
-                    extraction_share.end_scan(time.monotonic())
+                                          per_write_lock=True, write_wait_s=_RESIDENT_WRITE_WAIT_S, carry=carry)
                 elapsed = time.monotonic() - started
                 carry = resumed.pop("carry", carry)
                 if resumed.get("updated"):
                     return retire()
-                total["done"] += resumed["done"]
-                total["failed"] += resumed["failed"]
-                total["left"] = resumed["left"]
-                print(json.dumps({**resumed, "lane": args.lane, "pid": os.getpid(),
-                                  "elapsed_s": round(elapsed, 1), "turn": "carry",
-                                  "ts": time.time()}, ensure_ascii=False), flush=True)
+                schedule.report(total, resumed, elapsed, "carry")
                 if carry:
                     pause(2)
                     continue
             if cloud_pool is not None:
-                try:
-                    if cloud_pool.sync(load_config(), ledger=led):
-                        pool_error = None   # a throttled or still-failing pool decided nothing
-                except Exception as error:
-                    # The pool is extra capacity: its failure must not
-                    # skip this lane's own extraction and semantic work.
-                    if pool_error != type(error).__name__:
-                        pool_error = type(error).__name__
-                        print(json.dumps({"event": "cloud_pool_sync_error",
-                                          **cloud_backlog_codes._exception_observation(error),
-                                          "pid": os.getpid(), "ts": time.time()}),
-                              file=sys.stderr, flush=True)
+                pool_error = _sync_context_pool(cloud_pool, led, pool_error)
             if scan_now:
-                # A context scan keeps going after an incomplete unit so the next pass can
-                # try a different patient, but yields when fresh extraction or due semantic
-                # is waiting, when this cycle reaches its bound, or when scan time reached
-                # the rolling-hour lane share cap. A run-lock deferral keeps the old wait:
-                # it falls through here instead of retrying another unit immediately.
                 if writer_lock.updater_state() != context_state:
                     # an updater ran since the last pass: old code
                     # must not write the carried result either
@@ -998,174 +1152,38 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
                     carry_waiting()
                     pause(2)
                     continue
-                scan_priority_yielded = False
-                scan_started = time.monotonic()
-                scan_share.begin_scan(scan_started)
-                try:
-                    context_refresh = _background_context_refresh(led, context_state, stop)
-                finally:
-                    scan_share.end_scan(time.monotonic())
-                context_scan_cycle += 1
-                if context_refresh.get("status") != "off":
-                    scan_obs = scan_share.observation(time.monotonic())
-                    print(json.dumps({
-                        "event": "context_scan_share", "lane": args.lane,
-                        "scan_s": round(scan_obs["scan_s"], 1),
-                        "lane_s": round(scan_obs["lane_s"], 1),
-                        "scan_share": round(scan_obs["scan_share"], 3),
-                        "window_s": int(scan_share.window_s), "cap": scan_share.cap,
-                        "cycle_units": context_scan_cycle,
-                        "pid": os.getpid(), "ts": time.time()}, ensure_ascii=False), flush=True)
-                    # The same bounded record as a cloud child's pass: fixed codes and
-                    # counts only, so no text a result may carry reaches the log.
-                    print(json.dumps({"patient_context": cloud_backlog_codes._context_pass_observation(
-                        context_refresh), "ts": time.time()}), flush=True)
-                if context_refresh.get("run_lock_lost") == "updated":
+                refreshed = schedule.context.refresh(led, context_state, stop, args.lane)
+                if refreshed.get("run_lock_lost") == "updated":
                     _settle_carry(led, carry, write=False)
                     return 0
-                context_done = context_refresh.get("done") or 0
-                scan_more = False
-                if context_done:
-                    context_turns += 1
-                    scan_more = context_turns < _CONTEXT_FIRST_TURNS
-                else:
-                    scan_more = _context_scan_may_remain(context_refresh)
-                if (scan_more and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
-                        and scan_share.allow_scan(time.monotonic())
-                        and not _context_priority_pending(led, **selection)):
+                context_done = refreshed.get("done") or 0
+                if schedule.context.should_continue(led, refreshed):
                     pause(1)
                     continue
-                context_turns = 0
-                context_scan_cycle = 0
-            # the inner batch must also honor --stop-after: its
-            # budget is the remaining allowance, not a fresh 3600 s
-            # (F13)
+
+            # The inner batch also honors the remaining --stop-after budget.
             budget = 3600
             if stop is not None:
                 budget = min(budget, stop - time.monotonic())
                 if budget <= 0:
                     total["stopped"] = "stop_after"
                     break
-            # One extraction per lane before semantic/QC; a bounded
-            # oldest-first turn gives admitted history a selection
-            # opportunity during continuous semantic and new work.
-            # The existing admission and lease gates apply.
-            adm, vpol = _admitted(led)
-            semantic_priority = (args.semantic
-                                 and time.monotonic() < semantic_first_until)
-            oldest_turn = (args.semantic and semantic_has_worked
-                           and semantic_recent_turns >= _SEMANTIC_RECENT_TURNS)
-            recent_window = semantic_priority and not oldest_turn
-            extraction_floor = lane2_extraction_floor(adm)
-            if extraction_floor:
-                # A starved lane must not keep narrowing selection to an
-                # arrival window with no claimable work: ordinary backfill
-                # is the only work that can raise the share. Live recent
-                # extraction still keeps the window and its priority.
-                recent_window = (recent_window
-                                 and _probe(led, lambda: _extraction_pending(
-                                     led, recent_only=True,
-                                     admitted_ids=adm, shard=shard)))
-            # Continuous semantic success keeps extending the arrival
-            # window, so a recent-only turn can run forever and an
-            # approval added after startup would never get a slot.
-            # Every _APPROVED_FIRST_TURNS windowed turns one of them
-            # adds an approved head take from the whole admission
-            # cohort — the walk itself stays narrowed to the arrival
-            # window, so a notified arrival is never outranked by an
-            # unnotified newer post, and with nothing provable the
-            # same pass's slots simply serve the arrivals it had.
-            approved_turn = False
-            if recent_window:
-                if approved_recent_turns >= _APPROVED_FIRST_TURNS:
-                    approved_recent_turns = 0
-                    approved_turn = True
-                else:
-                    approved_recent_turns += 1
-            window = None
-            if recent_window:
-                recent = _recent_arrivals(led)
-                window = recent if adm is None else adm & recent
-            cloud_cfg = cloud_inference.resolve_cloud_settings(load_config())
-            turn = ("oldest" if oldest_turn else "approved" if approved_turn
-                    else "recent_only" if recent_window else "normal")
-            started = time.monotonic()
-            pass_limit = 1 if args.semantic else 8
-            extraction_share.begin_scan(started)
-            try:
-                r = run_pending(led, limit=pass_limit,
-                            budget_s=min(budget, 900),
-                            oldest_first=oldest_turn,
-                            archived_first=oldest_turn and semantic_archive_turn and cloud_cfg["mode"] != "on",
-                            fair_oldest=oldest_turn,
-                            prioritize_patients=True,
-                            per_write_lock=True,
-                            vital_policy=vpol,
-                            workers=max(1, min(args.workers, 8)),
-                            shard=shard, batch_k=args.batch,
-                            admitted_ids=adm if window is None else window,
-                            approved_first=(not oldest_turn
-                                            and (not recent_window or approved_turn)),
-                            approved_fill=recent_window,
-                            approved_adm_ids=adm,
-                            allow_cloud=True, background=True,
-                            write_wait_s=_RESIDENT_WRITE_WAIT_S,
-                            carry=carry)
-            finally:
-                extraction_share.end_scan(time.monotonic())
-            elapsed = time.monotonic() - started
-            lane2_scan_ready = True
-            if oldest_turn:
-                semantic_archive_turn = not semantic_archive_turn
-            if oldest_turn:
-                semantic_recent_turns = 0
-            elif args.semantic and semantic_has_worked:
-                semantic_recent_turns += 1
-            if r.get("updated"):
+            batch = schedule.extract(budget, carry)
+            result = batch.report
+            if result.get("updated"):
                 # Preserve an incoming carry when an early fence check
                 # returned before run_pending could include it.
-                if "carry" in r:
-                    carry = r.pop("carry") or []
+                if "carry" in result:
+                    carry = result.pop("carry") or []
                 return retire()
-            carry = r.pop("carry", None) or []  # internal; never logged
-            extraction_clock_advanced = elapsed > 0
-            semantic_extraction_floor = (extraction_floor
-                                         and extraction_clock_advanced
-                                         and lane2_extraction_floor(adm))
-            if args.semantic and not jev_drain and not carry and not semantic_extraction_floor:
-                # Work with a local-model stage keeps one job per extraction.
-                # A pass that committed rows with more left, or finished
-                # patient context, goes straight back to that work: no
-                # long lock wait for semantic work. A turn not narrowed to
-                # the arrival window (normal or oldest) that found nothing to
-                # extract and finished no patient context drains several
-                # semantic jobs instead; a windowed (recent_only/approved)
-                # turn selecting nothing says nothing of the wider queue.
-                # While this lane's extraction is draining a backlog (it
-                # committed rows and can still select more), notification-
-                # free semantic jobs wait for it; notifiable arrivals do not
-                # (owner C-8, option A). A turn that committed nothing keeps
-                # the old order: a row selected every pass but never bound
-                # (prepare_source_unbindable) must not hold them forever,
-                # and the full-selection probe is spent only on progress.
-                # Nor does a long backlog: after _quiet_semantic_hold_max_s
-                # one pass drains in the normal order again.
-                extraction_left = _extraction_left(r, pass_limit)
-                hold_quiet = (time.monotonic() - quiet_semantic_drained_at
-                              < _quiet_semantic_hold_max_s)
-                sem, ran_semantic = semantic_pass(
-                    _RESIDENT_WRITE_WAIT_S if context_done or extraction_left
-                    else _SEMANTIC_LOCK_WAIT_S,
-                    idle_drain=(window is None and not context_done
-                                and _extraction_idle(r)),
-                    yield_to_extraction=(hold_quiet and extraction_left
-                                         and extraction_available(adm)))
+            carry = result.pop("carry", None) or []  # internal; never logged
+            semantic_floor = (batch.floor and batch.elapsed > 0
+                              and schedule.extraction_floor(batch.admitted))
+            if args.semantic and not jev_drain and not carry and not semantic_floor:
+                sem, ran_semantic = schedule.semantic_after_extraction(batch, context_done)
                 if sem.get("run_lock_lost") in ("held", "updated"):
-                    # an updater ran mid-transport: exit so launchd /
-                    # the standalone host respawns this resident on
-                    # the new code instead of re-locking. A plain
-                    # reacquire timeout under unchanged code left the
-                    # job pending — stay resident.
+                    # Leave on update. A plain reacquire timeout with unchanged
+                    # code keeps the resident alive and the job pending.
                     _settle_carry(led, carry, write=False)
                     return 0
         except Exception as e:
@@ -1178,63 +1196,12 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
                   file=sys.stderr, flush=True)
             pause(30)
             continue
-        total["done"] += r["done"]
-        total["failed"] += r["failed"]
-        total["left"] = r["left"]
-        record = {**r, "lane": args.lane, "pid": os.getpid(),
-                  "elapsed_s": round(elapsed, 1), "turn": turn,
-                  "ts": time.time()}
-        if args.lane == 2:
-            extraction_obs = extraction_share.observation(time.monotonic())
-            record.update(
-                extraction_share=round(extraction_obs["scan_share"], 3),
-                extraction_floor=extraction_floor,
-                semantic_extraction_floor=semantic_extraction_floor)
-        print(json.dumps(record, ensure_ascii=False), flush=True)
-        # A pass that finished patient context or semantic work extracts
-        # little: do not idle or back off on what its extraction turn found.
-        if context_done or (sem and (sem.get("done") or sem.get("progressed")
-                                     or ran_semantic)):
+        schedule.report(total, result, batch.elapsed, batch.turn,
+                        floor=batch.floor, semantic_floor=semantic_floor)
+        if context_done or (sem and (sem.get("done") or sem.get("progressed") or ran_semantic)):
             pause(1)
-            continue
-        if r["left"] == 0 or (
-                r["done"] == 0 and r["failed"] == 0
-                and r.get("selected", 0) == 0):
-            # Queue drained (or only poison-gated/permanent-failure
-            # rows remain — they count in `left` but can never be
-            # selected). Stay resident and poll instead of exiting:
-            # under launchd KeepAlive an exit just means a respawn
-            # every 30 s re-running the full scan forever, and the
-            # poll interval still beats the 10-min tick for picking up newly fetched messages.
-            idle(idle_delay)
-            idle_delay = min(30, idle_delay * 2)
-            continue
-        idle_delay = _IDLE_FLOOR_S
-        if r["done"] == 0 and (r.get("circuit_open_s")
-                               or r.get("disk_low")):
-            # the LLM lane is gated: re-scanning every few seconds
-            # cannot claim anything until the breaker/disk clears
-            pause(min(120, r.get("circuit_open_s") or 120))
-            continue
-        if r["done"] == 0 and r["failed"] == 0:
-            # rows were selected but nothing committed — either
-            # every write was skipped (lock/_current race → short
-            # yield) or all calls deferred on an unreachable
-            # endpoint (server down → longer backoff instead of
-            # re-firing refused connections every few seconds)
-            pause(30 if r.get("deferred") else 5)
-        elif r["done"] == 0:
-            # Everything selectable failed or is backed off —
-            # wait for the earliest retry instead of quitting.
-            nt = _next_retry(led, after=time.time())
-            if nt is None:
-                # no retriable error row (e.g. endpoint-down
-                # failures write none): stay resident and poll
-                idle(120)
-                continue
-            idle(min(300.0, max(5.0, nt - time.time())))
         else:
-            pause(1)  # yield the write window between batches
+            wait_after(result)
     _settle_carry(led, carry, fence=context_state)
     print(json.dumps(total, ensure_ascii=False))
     return 0
