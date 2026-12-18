@@ -45,13 +45,19 @@ def _sched_write(ledger, state: dict, *, commit=True) -> None:
 
 
 @contextmanager
-def _sched_update(ledger):
-    """Serialize a short scheduler read/modify/write against concurrent owners."""
+def _scheduler_transaction(ledger):
+    """Lock and validate scheduler state. The caller decides whether to write."""
     if ledger.db.in_transaction:
         raise ValueError('semantic_scheduler_transaction_active')
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        state, _ = _reservation_sched(ledger)
+        yield _reservation_sched(ledger)
+
+
+@contextmanager
+def _sched_update(ledger):
+    """Persist a scheduler update on normal exit."""
+    with _scheduler_transaction(ledger) as (state, _):
         yield state
         _sched_write(ledger, state, commit=False)
 
@@ -78,6 +84,14 @@ def _bounded_job_payload(db, job_id, limit):
         return None
 
 
+def _valid_job_key(key):
+    """Retain the scheduler's canonical nonnegative integer key format."""
+    if not isinstance(key, str) or len(key) > 19 or not key.isascii() or not key.isdigit():
+        return False
+    value = int(key)
+    return str(value) == key and value < 2**63
+
+
 def _reservation_sched(ledger):
     row = ledger.db.execute(
         "SELECT job_id FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0",
@@ -97,8 +111,7 @@ def _reservation_sched(ledger):
         raise ValueError('semantic_scheduler_invalid')
     entries = sched.get('long_defers', {})
     if not isinstance(entries, dict) or any(
-            not isinstance(key, str) or not key.isascii() or not key.isdigit()
-            or len(key) > 19 or str(int(key)) != key or int(key) >= 2**63
+            not _valid_job_key(key)
             or not isinstance(value, dict) or set(value) != {'g', 'n'}
             or not isinstance(value['g'], str) or not value['g']
             or type(value['n']) is not int or not 0 <= value['n'] < 2**63 - 1
@@ -106,8 +119,7 @@ def _reservation_sched(ledger):
         raise ValueError('semantic_scheduler_invalid')
     holds = sched.get('input_holds', {})
     if (not isinstance(holds, dict) or any(
-            not isinstance(key, str) or not key.isascii() or not key.isdigit()
-            or len(key) > 19 or str(int(key)) != key or int(key) >= 2**63
+            not _valid_job_key(key)
             or not isinstance(value, dict) or set(value) != {'p', 'd', 't', 'n'}
             or not isinstance(value['p'], str) or len(value['p']) != 64
             or not isinstance(value['d'], str) or len(value['d']) != 64

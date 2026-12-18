@@ -488,6 +488,21 @@ class _ExecutionRepair:
         return job, 'semantic: execution_repair_' + str(status)
 
 
+def _intake_unverified(out, result):
+    result["errors"].append("semantic: intake_hold_unverified")
+    out["intake_hold_unverified"] = True
+
+
+def _refund_unused(ledger, token, reservation, result):
+    """Return an unused long-output reservation, recording any failure."""
+    if reservation is None:
+        return
+    try:
+        _refund_long_defer(ledger, token, reservation)
+    except Exception:
+        result["errors"].append("semantic: long_defer_refund_failed")
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
@@ -743,8 +758,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     intake_held = semantic_intake_hold.has_held_root(
                         ledger.db, job['project_id'], job['message_id'])
                 except sqlite3.Error:
-                    result['errors'].append('semantic: intake_hold_unverified')
-                    out['intake_hold_unverified'] = True
+                    _intake_unverified(out, result)
                     break
                 if intake_held:
                     hold_job(job, mutation, 'semantic: intake_held')
@@ -758,8 +772,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 except ValueError as error:
                     if str(error) != 'semantic_intake_hold_unverified':
                         raise
-                    result['errors'].append('semantic: intake_hold_unverified')
-                    out['intake_hold_unverified'] = True
+                    _intake_unverified(out, result)
                     break
                 if job is None:
                     continue
@@ -936,22 +949,20 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 try:
                     reservation = _reserve_long_defer(ledger, token)
                 except Exception as error:
-                    if type(error) is ValueError and str(error) == 'semantic_intake_held':
+                    cause = str(error) if type(error) is ValueError else None
+                    if cause == 'semantic_intake_held':
                         hold_job(job, mutation, 'semantic: intake_held')
                         continue
-                    if type(error) is ValueError and str(error) == 'semantic_intake_hold_unverified':
-                        result['errors'].append('semantic: intake_hold_unverified')
-                        out['intake_hold_unverified'] = True
+                    if cause == 'semantic_intake_hold_unverified':
+                        _intake_unverified(out, result)
                         break
                     if 'semantic: long_defer_reservation_failed' not in result['errors']:
                         result['errors'].append('semantic: long_defer_reservation_failed')
                     out['long_defer_reservation_failed'] = True
-                    if type(error) is ValueError and str(error) in (
-                            'semantic_job_payload_unreadable', 'semantic_long_defers_capacity',
-                            'semantic_long_defer_generation_unknown'):
-                        hold_job(job, mutation, 'semantic: long_defer_capacity'
-                                 if str(error) == 'semantic_long_defers_capacity'
-                                 else 'semantic: job_payload_held')
+                    if cause == 'semantic_long_defers_capacity':
+                        hold_job(job, mutation, 'semantic: long_defer_capacity')
+                    elif cause in ('semantic_job_payload_unreadable', 'semantic_long_defer_generation_unknown'):
+                        hold_job(job, mutation)
                     continue
                 if reservation is None:
                     continue
@@ -959,11 +970,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 # the gates above (job lock, cloud re-read, quota checks,
                 # the long-defer reservation) can outlast the start window:
                 # undo the reservation and leave the job due, unserved
-                if reservation is not None:
-                    try:
-                        _refund_long_defer(ledger, token, reservation)
-                    except Exception:
-                        result['errors'].append('semantic: long_defer_refund_failed')
+                _refund_unused(ledger, token, reservation, result)
                 out["start_window_closed"] = True
                 break
             # only now has the job cleared every gate — the persisted
@@ -1081,11 +1088,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     out["long_output_capped"] = \
                         out.get("long_output_capped", 0) + 1
                     status = "retry"
-            elif reservation is not None:
-                try:
-                    _refund_long_defer(ledger, token, reservation)
-                except Exception:
-                    result['errors'].append('semantic: long_defer_refund_failed')
+            else:
+                _refund_unused(ledger, token, reservation, result)
             # requests this attempt made — real clients already reserved one
             # usage row per request before POST; the delta row below is only
             # for fake clients without attempt hooks (jev_usage_today)
