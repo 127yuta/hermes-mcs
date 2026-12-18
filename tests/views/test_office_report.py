@@ -473,3 +473,36 @@ def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeyp
     # 102と101はメンションなしと観測済みなので判定できる。100はstationメンションがあり自局不明で判定不能
     assert posts["本人・自局宛の記録"] == (0,)
     assert posts["本人・自局宛を判定できない記録"] == (1,)
+
+
+def test_multi_organization_sender_matches_each_organization_token(tmp_path, monkeypatch):
+    """A sender affiliated with multiple organizations (stored comma-joined) must match each single token."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, org in [(100, "A病院, 合成医院"), (101, "A病院"), (102, "別の医院")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), "医師", org, "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        for token, expected in [("A病院", 2), ("合成医院", 1), ("別の医院", 1)]:
+            result = office_report.build(view, homecare, office_report.options(
+                "start=2026-12-01&end=2026-12-07&filter=organization&value=" + token))
+            posts = rows_of(result["selected"], "投稿・削除済みを除く")
+            assert posts["投稿"] == (expected,), token
+    finally:
+        view.close()

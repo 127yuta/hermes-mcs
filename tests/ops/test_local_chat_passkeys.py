@@ -476,6 +476,31 @@ class PasskeyTests(unittest.TestCase):
             self.shared.request(route, {}, csrf=csrf, expect=403)
             self.assertFalse(self.shared.request("/api/session")["authenticated"])
 
+    def test_overlapping_activity_from_another_tab_never_shortens_the_idle_deadline(self):
+        key = self.register(self.shared, code=self.pair())
+        self.shared.login(key)
+        raw = self.shared.cookies[chat.hc.SESSION_COOKIE]
+        start = self.db.execute("SELECT created_at FROM staff_sessions WHERE staff_id=2").fetchone()[0]
+        now = start + 10
+        # The concurrent tab writes a later deadline after this resolve read its row but before its UPDATE.
+        pushed = now + devices.SHARED_IDLE + 120
+        original = sessions._load_session
+        interposed = []
+        def racing_load(db, digest, login, at):
+            row = original(db, digest, login, at)
+            if row is not None and row["idle_deadline"] is not None and not interposed:
+                interposed.append(True)
+                db.execute("UPDATE staff_sessions SET idle_deadline=? WHERE session_hash=?",
+                           (pushed, row["session_hash"]))
+            return row
+        with patch.object(sessions.time, "time", return_value=now), \
+                patch.object(sessions, "_load_session", racing_load):
+            answer = sessions.resolve(self.db, raw, SHARED.login, peer=SHARED, activity=True, delay_ms=0)
+        self.assertIsNotNone(answer)
+        self.assertTrue(interposed, "the race hook must have fired")
+        stored = self.db.execute("SELECT idle_deadline FROM staff_sessions WHERE staff_id=2").fetchone()[0]
+        self.assertEqual(stored, pushed, "a stale overlapping write must not shorten the deadline")
+
     def test_invitation_cannot_be_redeemed_as_a_cookie_or_on_another_pc(self):
         token = self.pair()
         self.shared.request("/api/hc/enroll", {"token": token}, expect=403)

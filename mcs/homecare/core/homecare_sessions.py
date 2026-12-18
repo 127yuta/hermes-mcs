@@ -148,10 +148,14 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
             new_deadline = min(row["expires_at"], max(deadline, now + devices.SHARED_IDLE - delay_ms / 1000))
             if new_deadline > deadline or last_used is None or now - last_used >= SHARED_TOUCH_INTERVAL:
                 with transaction(db):
+                    # Overlapping activity from two tabs must never shorten the deadline:
+                    # the comparison belongs to the value stored now, not the row read above.
                     cur = db.execute(
-                        "UPDATE staff_sessions SET idle_deadline=?, last_used_at=? "
+                        "UPDATE staff_sessions SET "
+                        "idle_deadline=CASE WHEN idle_deadline IS NULL OR idle_deadline<? THEN ? ELSE idle_deadline END, "
+                        "last_used_at=? "
                         "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>? AND idle_deadline>?",
-                        (new_deadline, now, digest, now, now))
+                        (new_deadline, new_deadline, now, digest, now, now))
                     if cur.rowcount == 0:
                         return None
             deadline = new_deadline

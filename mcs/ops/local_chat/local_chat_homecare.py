@@ -610,6 +610,10 @@ def _batch_pending_messages(view, in_scope_projects, existing_proj_cursors, *, g
 
     if untracked:
         seen_untracked = set()
+        # The scan shares one limit across every untracked room in the chunk. Once it is
+        # filled, a quiet neighbor can hide behind a busy room's rows, so only a chunk that
+        # came back whole may judge its absent rooms empty.
+        scan_complete = {}
         for start in range(0, len(untracked), 400):
             chunk = untracked[start:start + 400]
             marks = ",".join("?" for _ in chunk)
@@ -621,12 +625,17 @@ def _batch_pending_messages(view, in_scope_projects, existing_proj_cursors, *, g
                 f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
                 (*chunk, global_last_id, batch_limit + 1),
             ).fetchall()
+            complete = len(rows) <= batch_limit
+            for pid in chunk:
+                scan_complete[pid] = complete
             for row in rows:
                 seen_untracked.add(int(row["project_id"]))
             pending_rows.extend(rows)
         for pid in seen_untracked:
             new_project_baselines[pid] = (0.0, global_last_id)
-        empty_untracked = [pid for pid in untracked if pid not in seen_untracked]
+        # Rooms hidden behind the limit stay untracked and are scanned again on the next
+        # pass; initializing them at their latest message would skip those posts forever.
+        empty_untracked = [pid for pid in untracked if pid not in seen_untracked and scan_complete.get(pid)]
         for start in range(0, len(empty_untracked), 400):
             chunk = empty_untracked[start:start + 400]
             marks = ",".join("?" for _ in chunk)

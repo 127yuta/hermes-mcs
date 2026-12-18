@@ -138,15 +138,12 @@ def chat(r, db, stamp, links, choices):
             idx = int(targets[0])
             if 1 <= idx <= len(available):
                 targets = [available[idx - 1]]
-        if r.kind == "profession":
-            clauses = []
-            for target in targets:
-                clauses.append("(m.profession=? OR (',' || replace(replace(replace(coalesce(m.profession,''), '、', ','), ' ', ''), '　', '') || ',') LIKE ?)")
-                params.extend([target, "%," + target.replace(" ", "").replace("　", "") + ",%"])
-            where = " AND (" + " OR ".join(clauses) + ")"
-        else:
-            where = " AND m.organization IN (" + ",".join("?" for _ in targets) + ")"
-            params.extend(targets)
+        column = "m.profession" if r.kind == "profession" else "m.organization"
+        clauses = []
+        for target in targets:
+            clauses.append(f"({column}=? OR (',' || replace(replace(replace(coalesce({column},''), '、', ','), ' ', ''), '　', '') || ',') LIKE ?)")
+            params.extend([target, "%," + target.replace(" ", "").replace("　", "") + ",%"])
+        where = " AND (" + " OR ".join(clauses) + ")"
     has_metadata = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_metadata'").fetchone()
     meta_cols = "d.content,d.checked_at,d.last_error" if has_metadata else "NULL,NULL,NULL"
     meta_join = " LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture'" if has_metadata else ""
@@ -367,8 +364,13 @@ def build(view,path,parsed):
                     if cleaned:
                         prof_set.add(cleaned)
             choices["profession"] = sorted(prof_set)
-            choices["organization"] = [x[0] for x in db.execute(
-                "SELECT DISTINCT organization FROM messages WHERE organization IS NOT NULL AND organization!='' ORDER BY 1")]
+            org_set = set()
+            for x in db.execute("SELECT DISTINCT organization FROM messages WHERE organization IS NOT NULL AND organization!=''"):
+                for part in str(x[0]).replace("、", ",").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        org_set.add(cleaned)
+            choices["organization"] = sorted(org_set)
             for r in reports:
                 r.collect("投稿・反応",chat,db,stamp,links,choices)
                 if not kind and r.lo<=stamp:
