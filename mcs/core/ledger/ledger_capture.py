@@ -307,7 +307,7 @@ class LedgerCaptureMixin:
         invalidated_roots = set()
         with self._intake_transaction(stage="save_patient"):  # commit on success, rollback on exception
             t = monotonic()
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 p.messages, semantic=semantic)
             t = self._tx_stage_mark("sem_snap", t)
             self.db.execute('UPDATE patients SET project_id=project_id WHERE 0')
@@ -515,7 +515,7 @@ class LedgerCaptureMixin:
         invalidated_roots = set()
         with self._intake_transaction(stage="save_messages"):
             t = monotonic()
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 msgs, semantic=semantic)
             t = self._tx_stage_mark("sem_snap", t)
             for m in msgs:
@@ -588,7 +588,7 @@ class LedgerCaptureMixin:
         now = time.time()
         invalidated_roots = set()
         with self._intake_transaction(stage="save_thread_replies"):
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 replies, semantic=semantic)
             for m in replies:
                 self._save_tree(m, new_ids, now, project_id)

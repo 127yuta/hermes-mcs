@@ -299,15 +299,36 @@ def test_batch_reparent_deduplicates_both_changed_roots(world, semantic):
 
 def test_generation_snapshot_reserves_writer_before_membership_read(world, monkeypatch):
     store, messages, _, _ = world
-    fingerprint = store._semantic_message_fingerprint
+    members = store._semantic_members
+    transactions = []
 
-    def check_transaction(*args):
-        assert store.db.in_transaction
-        return fingerprint(*args)
+    def check_transaction(*args, **kwargs):
+        transactions.append(store.db.in_transaction)
+        return members(*args, **kwargs)
 
-    monkeypatch.setattr(store, '_semantic_message_fingerprint', check_transaction)
+    monkeypatch.setattr(store, '_semantic_members', check_transaction)
     _save(store, 'messages', [replace(messages[1], parent_id=None)], False)
+    assert transactions and all(transactions)
     assert not store.db.in_transaction
+
+
+def test_unchanged_batch_rechecks_members_and_files_once_per_project(world):
+    store, messages, _, _ = world
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO attachments(message_id,file_id,name) VALUES(?,?,'synthetic')",
+            [(m.message_id, str(m.message_id)) for m in messages])
+        before = store._semantic_generation_snapshot(iter(messages))
+        assert len(before) == len(messages)
+        reads = []
+        store.db.set_trace_callback(reads.append)
+        try:
+            assert store._semantic_changed_ids(before) == {}
+        finally:
+            store.db.set_trace_callback(None)
+        assert len(reads) <= 2
+        store.db.execute("UPDATE attachments SET state='withdrawn' WHERE message_id=2")
+        assert store._semantic_changed_ids(before) == {1: [2]}
 
 
 @pytest.mark.parametrize('semantic', [False, True])

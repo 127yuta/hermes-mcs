@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "投稿の保存前後で再解析の要否をまとめて確認",
+  "summary": "解析対象と再試行、通知の条件は変わりません。保存前後の投稿や添付を患者ごとにまとめて読み取り、再解析が必要な投稿を確認します。",
+  "upgrade": "設定や承認の更新、データの移行は不要です。",
+  "details": [
+    "投稿ごとの照合とスレッド全体の照合で、本文、送信者、更新履歴、取り下げられていない添付を同じ手順で読み取ります。返信先が変わった場合は、元のスレッドと新しいスレッドの両方を確認します。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/ledger/ledger_capture.py", "mcs/core/ledger/ledger_semantic_sources.py"]
+}

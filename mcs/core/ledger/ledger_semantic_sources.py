@@ -60,98 +60,52 @@ class LedgerSemanticSourcesMixin:
             affected.add(message_id)
         return affected
 
-    def _begin_semantic_generation_snapshot(self, messages, *,
-                                            semantic: bool) -> dict:
-        """Reserve the writer before checking tracking state in the intake transaction."""
+    def _semantic_generation_snapshot(self, messages, *, semantic=True) -> dict:
+        """Capture each original and its affected threads before saving a batch."""
         if not isinstance(messages, (list, tuple)):
             messages = list(messages)
         if not messages:
             return {}
+        # Reserve before checking tracking state or reading membership. A
+        # deferred transaction alone cannot exclude a concurrent projection.
         self._reserve_message_writer()
         if not (semantic or self._needs_semantic_source_tracking()):
             return {}
-        return self._semantic_generation_snapshot(messages)
 
-    def _semantic_generation_snapshot(self, messages) -> dict:
-        """Capture touched rows and their thread generation before a batch."""
-        if not isinstance(messages, (list, tuple)):
-            messages = list(messages)
-        if not messages:
-            return {}
-        # Reserve the writer before reading either membership or generation.
-        # The enclosing intake transaction owns rollback and commit.
-        self._reserve_message_writer()
-        flat = []
+        observed = {}
         for message in messages:
             for row in [message, *(getattr(message, "replies", None) or [])]:
                 project_id = getattr(row, "project_id", None)
                 message_id = getattr(row, "message_id", None)
                 if project_id is not None and message_id is not None:
-                    flat.append((row, project_id, message_id))
-        if not flat:
-            return {}
-        by_pid = {}
-        for _, project_id, message_id in flat:
-            by_pid.setdefault(project_id, set()).add(message_id)
-        # Membership, stored parents and fingerprints used to be per-message
-        # queries (~3 per row); batch them per project so a large intake does
-        # not spend its write transaction in thousands of point SELECTs.
-        has_children = {}
-        fingerprint_row = {}
-        attachments = {}
-        for project_id, mids in by_pid.items():
-            ids = json.dumps(list(mids))
-            # Drive both lookups with the captured IDs. Without ANALYZE, a
-            # project predicate alone can make SQLite scan the whole project.
-            has_children[project_id] = {r[0] for r in self.db.execute(
-                "SELECT DISTINCT parent_id FROM json_each(?) ids CROSS JOIN messages "
-                "ON parent_id=ids.value WHERE project_id=?", (ids, project_id))}
-            for r in self.db.execute(
-                    "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-                    "reply_count,sender_id,sender_name,sender_type,profession,"
-                    "organization,posted_at,(SELECT COALESCE(MAX(r.seq),1) FROM "
-                    "message_revisions r WHERE r.message_id=messages.message_id) "
-                    "AS source_occurrence FROM json_each(?) ids CROSS JOIN messages "
-                    "ON message_id=ids.value WHERE project_id=?", (ids, project_id)):
-                fingerprint_row[(project_id, r["message_id"])] = r
-            for r in self.db.execute(
-                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
-                    "AND state != 'withdrawn' ORDER BY attachment_id",
-                    (ids,)):
-                item = dict(r)
-                attachments.setdefault(item.pop("message_id"), []).append(item)
-        keys = {}
-        for row, project_id, message_id in flat:
-            key = (project_id, message_id)
-            stored = fingerprint_row.get(key)
-            old_root = (stored["parent_id"] if stored is not None
-                        and stored["parent_id"] is not None else message_id)
-            parent_id = getattr(row, "parent_id", None)
-            # The writer retains a stored parent when the capture omits it.
-            affected = keys.setdefault(key, set())
-            affected.add(old_root if parent_id is None else parent_id)
-            if stored is not None:
-                affected.add(old_root)
-            if message_id in has_children[project_id]:
-                affected.add(message_id)
-        needed_roots = {}
-        for (project_id, _), roots in keys.items():
-            needed_roots.setdefault(project_id, set()).update(roots)
-        generations = {}
-        for project_id, roots in needed_roots.items():
-            for root, generation in self._semantic_source_generations(
-                    project_id, roots).items():
-                generations[(project_id, root)] = generation
+                    parents = observed.setdefault(project_id, {}).setdefault(message_id, set())
+                    parents.add(getattr(row, "parent_id", None))
+
         snapshot = {}
-        for (project_id, message_id), roots in keys.items():
-            frow = fingerprint_row.get((project_id, message_id))
-            snapshot[(project_id, message_id)] = (
-                {root: generations[(project_id, root)] for root in roots},
-                self._semantic_digest(self._semantic_member(
-                    frow, attachments.get(message_id, [])))
-                if frow is not None else None,
-            )
+        for project_id, parents_by_id in observed.items():
+            members = self._semantic_members(project_id, parents_by_id)
+            has_children = {r[0] for r in self.db.execute(
+                "SELECT DISTINCT parent_id FROM json_each(?) ids CROSS JOIN messages "
+                "ON parent_id=ids.value WHERE project_id=?", (json.dumps(list(parents_by_id)), project_id))}
+            roots_by_id = {}
+            for mid, parents in parents_by_id.items():
+                member = members.get(mid)
+                roots = parents - {None}
+                # An omitted parent retains the stored root. An entirely new
+                # reply has no previous root, but may already have children.
+                if member is not None or None in parents:
+                    parent = member["parent_id"] if member is not None else None
+                    roots.add(parent if parent is not None else mid)
+                if mid in has_children:
+                    roots.add(mid)
+                roots_by_id[mid] = roots
+
+            generations = self._semantic_source_generations(
+                project_id, {root for roots in roots_by_id.values() for root in roots})
+            for mid, roots in roots_by_id.items():
+                snapshot[(project_id, mid)] = (
+                    {root: generations[root] for root in roots},
+                    self._semantic_digest(members[mid]) if mid in members else None)
         return snapshot
 
     def _needs_semantic_source_tracking(self) -> bool:
@@ -204,46 +158,80 @@ class LedgerSemanticSourcesMixin:
 
     def _semantic_changed_ids(self, before: dict, *,
                               invalidated_roots: set | None = None) -> dict[int, list[int]]:
-        """Return touched message IDs whose thread input actually changed."""
-        changed: dict[int, list[int]] = {}
+        """Invalidate changed threads and return only touched, changed members."""
         invalidated_roots = set() if invalidated_roots is None else invalidated_roots
-        generations = {}
-        for (project_id, message_id), (roots, row_before) in before.items():
-            row_after = self._semantic_message_fingerprint(project_id, message_id)
-            if row_after == row_before:
+        by_project = {}
+        for (project_id, mid), snapshot in before.items():
+            by_project.setdefault(project_id, {})[mid] = snapshot
+
+        changed = {}
+        for project_id, snapshots in by_project.items():
+            members = self._semantic_members(project_id, snapshots)
+            touched = {}
+            for mid, (roots, previous) in snapshots.items():
+                current = self._semantic_digest(members[mid]) if mid in members else None
+                if current != previous:
+                    touched[mid] = roots
+            if not touched:
                 continue
-            touched = False
-            for root, previous in roots.items():
-                thread_key = (project_id, root)
-                if thread_key not in generations:
-                    generations[thread_key] = self._semantic_source_generation(project_id, root)
-                if generations[thread_key] != previous:
-                    touched = True
-                    self._invalidate_thread_projections(
-                        project_id, root, invalidated_roots=invalidated_roots)
-            if touched:
-                changed.setdefault(project_id, []).append(message_id)
-        for ids in changed.values():
-            ids.sort()
+            generations = self._semantic_source_generations(
+                project_id, {root for roots in touched.values() for root in roots})
+            affected = set()
+            for mid, roots in touched.items():
+                for root, previous in roots.items():
+                    if generations[root] != previous:
+                        affected.add(mid)
+                        self._invalidate_thread_projections(
+                            project_id, root, invalidated_roots=invalidated_roots)
+            if affected:
+                changed[project_id] = sorted(affected)
         return changed
 
-    def _semantic_attachments(self, message_id: int) -> list:
-        return [dict(row) for row in self.db.execute(
-            "SELECT attachment_id,file_id,name,bytes,sha256,state FROM attachments "
-            "WHERE message_id=? AND state != 'withdrawn' "
-            "ORDER BY attachment_id", (message_id,))]
+    def _semantic_members(self, project_id, message_ids, *, include_replies=False):
+        """Read current inputs in thread order, including revisions and active files.
 
-    def _semantic_member(self, row, attachments=None) -> dict:
-        """Canonical member dict of the thread-input digest contract —
-        one shape shared by the per-thread and per-message fingerprints."""
-        body = row["body_text"] or ""
+        Drive point lookups with the captured IDs, even on databases without
+        ANALYZE statistics. A reply can itself be a requested root, so include
+        the union of requested IDs and direct children exactly once.
+        """
+        if not message_ids:
+            return {}
+        replies = ("UNION SELECT m.message_id FROM requested CROSS JOIN messages m "
+                   "ON m.parent_id=requested.mid" if include_replies else "")
+        # Only a thread digest depends on chronology. A point lookup by
+        # member ID does not need a temporary sort of all captured bodies.
+        order = "ORDER BY posted_at_ts,message_id" if include_replies else ""
+        rows = self.db.execute(f"""
+            WITH requested(mid) AS (SELECT value FROM json_each(?)),
+                 members(mid) AS (SELECT mid FROM requested {replies})
+            SELECT message_id,parent_id,content_hash,body_state,body_text,
+                   reply_count,sender_id,sender_name,sender_type,profession,
+                   organization,posted_at,
+                   (SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r
+                    WHERE r.message_id=messages.message_id) AS source_occurrence
+            FROM members CROSS JOIN messages ON message_id=members.mid
+            WHERE project_id=? {order}
+        """, (json.dumps(list(message_ids)), project_id))
+        members = {row["message_id"]: self._semantic_member(row) for row in rows}
+        if members:
+            for row in self.db.execute(
+                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
+                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
+                    "AND state != 'withdrawn' ORDER BY attachment_id", (json.dumps(list(members)),)):
+                item = dict(row)
+                members[item.pop("message_id")]["attachments"].append(item)
+        return members
+
+    @staticmethod
+    def _semantic_member(row) -> dict:
+        """Canonical member shared by per-thread and per-message fingerprints."""
+        body_digest = hashlib.sha256((row["body_text"] or "").encode()).hexdigest()
         return {
             "message_id": row["message_id"],
             "parent_id": row["parent_id"],
-            "revision": row["content_hash"]
-                        or hashlib.sha256(body.encode()).hexdigest(),
-            "body_digest": hashlib.sha256(body.encode()).hexdigest(),
-            "source_occurrence": row["source_occurrence"] if "source_occurrence" in row.keys() else 1,
+            "revision": row["content_hash"] or body_digest,
+            "body_digest": body_digest,
+            "source_occurrence": row["source_occurrence"],
             "body_state": row["body_state"] or "unknown",
             "reply_count": row["reply_count"] or 0,
             "sender_id": row["sender_id"],
@@ -252,8 +240,7 @@ class LedgerSemanticSourcesMixin:
             "profession": row["profession"] or "",
             "organization": row["organization"] or "",
             "posted_at": row["posted_at"] or "",
-            "attachments": (self._semantic_attachments(row["message_id"])
-                            if attachments is None else attachments),
+            "attachments": [],
         }
 
     @staticmethod
@@ -282,57 +269,21 @@ class LedgerSemanticSourcesMixin:
         roots = set(roots)
         if not roots:
             return {}
-        root_ids = json.dumps(list(roots))
-        thread_rows = {root: [] for root in roots}
-        for row in self.db.execute(
-                "WITH roots(mid) AS (SELECT value FROM json_each(?)), "
-                "members(mid) AS (SELECT mid FROM roots UNION "
-                "SELECT m.message_id FROM roots CROSS JOIN messages m ON m.parent_id=roots.mid) "
-                "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-                "reply_count,sender_id,sender_name,sender_type,profession,"
-                "organization,posted_at FROM members CROSS JOIN messages "
-                "ON message_id=members.mid WHERE project_id=? "
-                "ORDER BY posted_at_ts,message_id", (root_ids, project_id)):
-            message_id, parent_id = row["message_id"], row["parent_id"]
-            if message_id in roots:
-                thread_rows[message_id].append(row)
-            if parent_id in roots and parent_id != message_id:
-                thread_rows[parent_id].append(row)
-        mids = {row["message_id"] for rows in thread_rows.values() for row in rows}
-        attachments = {}
-        occurrences = {}
-        if mids:
-            ids = json.dumps(list(mids))
-            for row in self.db.execute(
-                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
-                    "AND state != 'withdrawn' ORDER BY attachment_id", (ids,)):
-                item = dict(row)
-                attachments.setdefault(item.pop("message_id"), []).append(item)
-            occurrences = {row[0]: row[1] for row in self.db.execute(
-                    "SELECT message_id,MAX(seq) FROM message_revisions "
-                    "WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id", (ids,))}
-        return {root: self._semantic_digest([
-                    self._semantic_member(
-                        {**dict(row),
-                         "source_occurrence": occurrences.get(row["message_id"], 1)},
-                        attachments.get(row["message_id"], []))
-                    for row in rows])
-                for root, rows in thread_rows.items()}
+        members = self._semantic_members(project_id, roots, include_replies=True)
+        threads = {root: [] for root in roots}
+        for mid, member in members.items():
+            parent_id = member["parent_id"]
+            if mid in roots:
+                threads[mid].append(member)
+            if parent_id in roots and parent_id != mid:
+                threads[parent_id].append(member)
+        return {root: self._semantic_digest(rows) for root, rows in threads.items()}
 
     def _semantic_message_fingerprint(self, project_id: int,
                                       message_id: int) -> str | None:
         """Digest one touched row using the thread input fields."""
-        row = self.db.execute(
-            "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-            "reply_count,sender_id,sender_name,sender_type,profession,"
-            "organization,posted_at,(SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r "
-            "WHERE r.message_id=messages.message_id) AS source_occurrence FROM messages "
-            "WHERE project_id=? AND message_id=?",
-            (project_id, message_id)).fetchone()
-        if row is None:
-            return None
-        return self._semantic_digest(self._semantic_member(row))
+        members = self._semantic_members(project_id, [message_id])
+        return self._semantic_digest(members[message_id]) if message_id in members else None
 
     def semantic_seed_tx(self, project_id: int, message_ids: list,
                           origin: dict, *, invalidated_roots: set | None = None,
