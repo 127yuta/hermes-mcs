@@ -1,6 +1,8 @@
 """Quiet history walks still announce a post newer than everything stored (2026-11-15)."""
 import json
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 from types import SimpleNamespace
 
 import command_drain
+import initial_import_state
 import job_ops
 import ledger
 import mcs_contract
@@ -26,6 +29,43 @@ def _iso(ts):
 def _events(db):
     return [json.loads(r[0]) for r in db.db.execute(
         "SELECT payload FROM notify_outbox WHERE kind='new_messages' ORDER BY event_id")]
+
+
+@pytest.mark.parametrize("source", ["late", "unread", "thread", "cohort"])
+def test_arrival_selection_works_beyond_sqlite_variable_limit(tmp_path, source, monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    with closing(_ledger(tmp_path)) as store:
+        store.ensure_patient(1)
+        store.save_messages([_message(mid=1, posted_at=_iso(now - 900))], project_id=1)
+        if source == "cohort":
+            with store.db:
+                initial_import_state.start_tx(store, 1, now - 70, now - 65, boundary_source="server")
+        posts = [_message(mid=mid, parent_id=1 if source == "thread" else None,
+                          unread=mid % 2 == 0, posted_at=_iso(now - 60 * (mid % 3)))
+                 for mid in range(139, 1, -1)]
+        store.db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+        options = dict(notify={"source": "realtime"}, notify_max_age_s=60,
+                       semantic=source in ("unread", "thread"))
+        if source == "unread":
+            patient = mcs_contract.UnreadPatient(1, "medical", "synthetic", "", "", "", messages=posts)
+            saved = store.save_patient(patient, **options)
+        elif source == "thread":
+            saved = store.save_thread_replies(posts, 1, **options)
+        else:
+            if source == "late":
+                options.update(notify=None, notify_late=True)
+            saved = store.save_messages(posts, project_id=1, **options)
+
+        assert saved == [post.message_id for post in posts]
+        event, = _events(store)
+        assert sorted(event["message_ids"]) == [mid for mid in range(2, 140) if mid % 3 < 2]
+        assert store.db.execute("SELECT count(*) FROM messages WHERE notify_age_excluded=1").fetchone()[0] == 46
+        if source == "cohort":
+            assert initial_import_state.message_ids(store.db, 1) == [mid for mid in range(2, 140) if mid % 3 == 2]
+        if options["semantic"]:
+            jobs = store.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic'")
+            assert sorted(mid for job in jobs for mid in json.loads(job[0])["targets"]) == list(range(2, 140))
 
 
 def _reconcile(db, messages, notify_max_age_s):

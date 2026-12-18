@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "一度に多くの投稿を取り込んだときの保存エラーを修正",
+  "summary": "一括取得した投稿の件数がSQLiteの変数の上限を超えても、投稿の保存、初回取り込みの分類、通知と解析の登録を続けられるようにしました。取得範囲、通知対象、既読化、解析の承認条件は変わりません。",
+  "upgrade": "設定変更やデータの移行は不要です。",
+  "details": [
+    "投稿IDをまとめて渡し、投稿とその直接の返信を既存の索引で読み取ります。初回取り込みと新着の境界、通知の期限、同じ投稿への重複通知を防ぐ条件は維持しています。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/ledger/ledger_capture.py", "mcs/core/ledger/ledger_semantic_sources.py", "mcs/core/initial_import_state.py"]
+}

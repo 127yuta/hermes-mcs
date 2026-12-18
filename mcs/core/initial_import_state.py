@@ -160,10 +160,11 @@ def classify_tx(ledger, project_id, ids, now):
     for offset in range(0, len(ids), 900):
         group = ids[offset:offset + 900]
         for row in ledger.db.execute(
-                "SELECT m.message_id,m.posted_at_ts,d.content FROM messages m "
+                "SELECT m.message_id,m.posted_at_ts,d.content FROM json_each(?) ids "
+                "CROSS JOIN messages m ON m.message_id=ids.value "
                 "LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture' "
-                "WHERE m.project_id=? AND m.message_id IN (" + ','.join('?' * len(group)) + ')',
-                (project_id, *group)).fetchall():
+                "WHERE m.project_id=? ORDER BY COALESCE(m.parent_id,m.message_id),m.posted_at_ts,m.message_id",
+                (json.dumps(group), project_id)).fetchall():
             try:
                 content = json.loads(row["content"]) if row["content"] is not None else {}
                 if not isinstance(content, dict):

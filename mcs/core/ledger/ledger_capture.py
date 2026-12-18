@@ -377,10 +377,8 @@ class LedgerCaptureMixin:
             # imports from announcing old or undated read context.
             if new_ids and notify_max_age_s is not None and not late_only:
                 recent = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN ("
-                    + ",".join("?" * len(new_ids))
-                    + ") AND posted_at_ts >= ?",
-                    [*new_ids, now - notify_max_age_s]).fetchall()
+                    "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+                    "AND posted_at_ts >= ?", (json.dumps(new_ids), now - notify_max_age_s)).fetchall()
                 notify_ids = list(dict.fromkeys(
                     notify_ids + self._unnotified([r[0] for r in recent if r[0] not in history])))
             # Opted-in realtime paths also consider read replies within the age bound.
@@ -388,10 +386,8 @@ class LedgerCaptureMixin:
             if (not late_only and self.notify_all_replies and new_ids
                     and notify.get("source") != "discovery"):
                 replies = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN ("
-                    + ",".join("?" * len(new_ids))
-                    + ") AND parent_id IS NOT NULL AND parent_id != 0",
-                    new_ids).fetchall()
+                    "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+                    "AND parent_id IS NOT NULL AND parent_id != 0", (json.dumps(new_ids),)).fetchall()
                 reply_ids = self._unnotified([r[0] for r in replies if r[0] not in history])
             notify_ids = self._filter_notify_age(
                 list(dict.fromkeys(notify_ids + reply_ids)), now, notify_max_age_s)
@@ -437,12 +433,10 @@ class LedgerCaptureMixin:
         Caller holds `with self.db`."""
         if not ids or max_age_s is None:
             return ids
-        q = ("SELECT message_id FROM messages WHERE message_id IN ("
-             + ",".join("?" * len(ids)) + ") AND "
-             "(posted_at_ts IS NULL OR posted_at_ts=0 "
-             "OR posted_at_ts >= ?)")
         keep = {r["message_id"] for r in self.db.execute(
-            q, (*ids, now - max_age_s))}
+            "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+            "AND (posted_at_ts IS NULL OR posted_at_ts=0 OR posted_at_ts >= ?)",
+            (json.dumps(ids), now - max_age_s))}
         stale = [i for i in ids if i not in keep]
         self._mark_notified(stale, now, age_excluded=True)
         return [i for i in ids if i in keep]
@@ -450,17 +444,17 @@ class LedgerCaptureMixin:
     def _posted_after(self, ids: list, ts: float) -> list:
         """Of ids, the rows with a known posted_at_ts strictly after ts."""
         return [r[0] for r in self.db.execute(
-            "SELECT message_id FROM messages WHERE message_id IN ("
-            + ",".join("?" * len(ids)) + ") AND posted_at_ts > ?", [*ids, ts])]
+            "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+            "AND posted_at_ts > ?", (json.dumps(ids), ts))]
 
     def _unnotified(self, ids: list) -> list:
         """Of caller-selected candidates, return rows never notified.
         Caller holds `with self.db`."""
         if not ids:
             return []
-        q = ("SELECT message_id FROM messages WHERE notified_at IS NULL "
-             "AND message_id IN (" + ",".join("?" * len(ids)) + ")")
-        return [r["message_id"] for r in self.db.execute(q, ids)]
+        return [r["message_id"] for r in self.db.execute(
+            "SELECT message_id FROM messages WHERE notified_at IS NULL "
+            "AND message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id", (json.dumps(ids),))]
 
     def _mark_notified(self, ids: list, now: float, *, age_excluded=False):
         """Caller holds `with self.db` — same commit as the outbox intent,
@@ -469,8 +463,8 @@ class LedgerCaptureMixin:
             return
         age_flag = ",notify_age_excluded=1" if age_excluded else ""
         self.db.execute(
-            f"UPDATE messages SET notified_at=?{age_flag} WHERE message_id IN ("
-            + ",".join("?" * len(ids)) + ")", [now, *ids])
+            f"UPDATE messages SET notified_at=?{age_flag} WHERE message_id IN (SELECT value FROM json_each(?))",
+            (now, json.dumps(ids)))
 
     def save_messages(self, msgs, project_id: int | None = None,
                       notify: dict | None = None,

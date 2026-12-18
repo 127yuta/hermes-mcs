@@ -96,52 +96,45 @@ class LedgerSemanticSourcesMixin:
         # Membership, stored parents and fingerprints used to be per-message
         # queries (~3 per row); batch them per project so a large intake does
         # not spend its write transaction in thousands of point SELECTs.
-        stored_root = {}
         has_children = {}
         fingerprint_row = {}
         attachments = {}
         for project_id, mids in by_pid.items():
-            q = ",".join("?" * len(mids))
-            for r in self.db.execute(
-                    "SELECT message_id,COALESCE(parent_id,message_id) FROM messages "
-                    f"WHERE project_id=? AND message_id IN ({q})",
-                    (project_id, *mids)):
-                stored_root[(project_id, r[0])] = r[1]
-            for r in self.db.execute(
-                    "SELECT DISTINCT parent_id FROM messages "
-                    f"WHERE project_id=? AND parent_id IN ({q})",
-                    (project_id, *mids)):
-                has_children.setdefault(project_id, set()).add(r[0])
+            ids = json.dumps(list(mids))
+            # Drive both lookups with the captured IDs. Without ANALYZE, a
+            # project predicate alone can make SQLite scan the whole project.
+            has_children[project_id] = {r[0] for r in self.db.execute(
+                "SELECT DISTINCT parent_id FROM json_each(?) ids CROSS JOIN messages "
+                "ON parent_id=ids.value WHERE project_id=?", (ids, project_id))}
             for r in self.db.execute(
                     "SELECT message_id,parent_id,content_hash,body_state,body_text,"
                     "reply_count,sender_id,sender_name,sender_type,profession,"
                     "organization,posted_at,(SELECT COALESCE(MAX(r.seq),1) FROM "
                     "message_revisions r WHERE r.message_id=messages.message_id) "
-                    "AS source_occurrence FROM messages "
-                    f"WHERE project_id=? AND message_id IN ({q})",
-                    (project_id, *mids)):
+                    "AS source_occurrence FROM json_each(?) ids CROSS JOIN messages "
+                    "ON message_id=ids.value WHERE project_id=?", (ids, project_id)):
                 fingerprint_row[(project_id, r["message_id"])] = r
             for r in self.db.execute(
                     "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    f"FROM attachments WHERE message_id IN ({q}) "
+                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
                     "AND state != 'withdrawn' ORDER BY attachment_id",
-                    tuple(mids)):
+                    (ids,)):
                 item = dict(r)
                 attachments.setdefault(item.pop("message_id"), []).append(item)
         keys = {}
         for row, project_id, message_id in flat:
-            stored = stored_root.get((project_id, message_id))
-            old_root = stored if stored is not None else message_id
+            key = (project_id, message_id)
+            stored = fingerprint_row.get(key)
+            old_root = (stored["parent_id"] if stored is not None
+                        and stored["parent_id"] is not None else message_id)
             parent_id = getattr(row, "parent_id", None)
             # The writer retains a stored parent when the capture omits it.
-            new_root = old_root if parent_id is None else parent_id
-            affected = {root for root in
-                        (new_root, stored if stored is not None else None)
-                        if root is not None}
-            if (message_id not in affected
-                    and message_id in has_children.get(project_id, ())):
+            affected = keys.setdefault(key, set())
+            affected.add(old_root if parent_id is None else parent_id)
+            if stored is not None:
+                affected.add(old_root)
+            if message_id in has_children[project_id]:
                 affected.add(message_id)
-            keys.setdefault((project_id, message_id), set()).update(affected)
         needed_roots = {}
         for (project_id, _), roots in keys.items():
             needed_roots.setdefault(project_id, set()).update(roots)
@@ -282,22 +275,24 @@ class LedgerSemanticSourcesMixin:
     def _semantic_source_generations(self, project_id: int, roots) -> dict:
         """Batch equivalent of _semantic_source_generation for many roots.
 
-        A row belongs to a thread root when message_id=root or parent_id=root;
-        one range scan per project replaces the per-root point scans so a large
-        intake does not spend its write transaction in repeated thread reads.
+        A row belongs to a thread root when message_id=root or parent_id=root.
+        Look up the union of the requested IDs and their direct replies once.
+        A reply may itself be a requested root, so COALESCE cannot replace it.
         """
         roots = set(roots)
         if not roots:
             return {}
-        q = ",".join("?" * len(roots))
+        root_ids = json.dumps(list(roots))
         thread_rows = {root: [] for root in roots}
         for row in self.db.execute(
+                "WITH roots(mid) AS (SELECT value FROM json_each(?)), "
+                "members(mid) AS (SELECT mid FROM roots UNION "
+                "SELECT m.message_id FROM roots CROSS JOIN messages m ON m.parent_id=roots.mid) "
                 "SELECT message_id,parent_id,content_hash,body_state,body_text,"
                 "reply_count,sender_id,sender_name,sender_type,profession,"
-                "organization,posted_at FROM messages WHERE project_id=? "
-                f"AND (message_id IN ({q}) OR parent_id IN ({q})) "
-                "ORDER BY posted_at_ts,message_id",
-                (project_id, *roots, *roots)):
+                "organization,posted_at FROM members CROSS JOIN messages "
+                "ON message_id=members.mid WHERE project_id=? "
+                "ORDER BY posted_at_ts,message_id", (root_ids, project_id)):
             message_id, parent_id = row["message_id"], row["parent_id"]
             if message_id in roots:
                 thread_rows[message_id].append(row)
@@ -307,16 +302,16 @@ class LedgerSemanticSourcesMixin:
         attachments = {}
         occurrences = {}
         if mids:
-            mq = ",".join("?" * len(mids))
+            ids = json.dumps(list(mids))
             for row in self.db.execute(
                     "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    f"FROM attachments WHERE message_id IN ({mq}) "
-                    "AND state != 'withdrawn' ORDER BY attachment_id", tuple(mids)):
+                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
+                    "AND state != 'withdrawn' ORDER BY attachment_id", (ids,)):
                 item = dict(row)
                 attachments.setdefault(item.pop("message_id"), []).append(item)
             occurrences = {row[0]: row[1] for row in self.db.execute(
                     "SELECT message_id,MAX(seq) FROM message_revisions "
-                    f"WHERE message_id IN ({mq}) GROUP BY message_id", tuple(mids))}
+                    "WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id", (ids,))}
         return {root: self._semantic_digest([
                     self._semantic_member(
                         {**dict(row),
@@ -363,10 +358,10 @@ class LedgerSemanticSourcesMixin:
                            "AND lower(name) IN ('fetch_jobs','artifacts','notify_outbox') LIMIT 1").fetchone():
             raise sqlite3.DatabaseError('semantic_seed_temp_shadow')
         q = ("SELECT message_id,COALESCE(parent_id,message_id) r "
-             "FROM messages WHERE project_id=? AND message_id IN ("
-             + ",".join("?" * len(message_ids)) + ")")
+             "FROM json_each(?) ids CROSS JOIN messages ON message_id=ids.value "
+             "WHERE project_id=? ORDER BY r,posted_at_ts,message_id")
         roots: dict[int, list] = {}
-        for r in self.db.execute(q, [project_id, *message_ids]):
+        for r in self.db.execute(q, (json.dumps(list(dict.fromkeys(message_ids))), project_id)):
             roots.setdefault(r["r"], []).append(r["message_id"])
         now = time.time()
         for root, ids in roots.items():
