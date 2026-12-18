@@ -1131,6 +1131,12 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     busy = false;
     onChanged?.({inPlaceBookmark: true, item});
   }
+  if (!compact && item.entity_type === "mcs_message" && opsAvailable()) {
+    const feedback = el("button", "却下・誤りを報告", "text-button", {type: "button",
+      title: "この投稿の判定を理由を付けて却下する、または読み取りの誤りを報告する"});
+    feedback.onclick = () => live() && !busy && notificationFeedback(item, feedback, status).catch(fail);
+    actions.append(feedback);
+  }
   const bookmark = add("しおり", "しおり", () => toggleItemBookmark("notification", id), bookmarkSaved, "bookmark");
   syncBookmark();
   if (!compact) add("一覧から隠す", "この通知を一覧から隠す", () =>
@@ -1139,6 +1145,87 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     () => animateRemoveNode(card, () => onChanged?.({removed: true})), "close");
   card.append(open, actions, status);
   return card;
+}
+
+// Reasoned dismissal and error report: the same human commands as the chat cards' 却下 and 誤りを報告.
+// The server picks the target from the stored notification; the browser only chooses among its options.
+const FEEDBACK_FIELD_LABELS = {summary: "要約", urgency: "緊急度", meds: "薬", symptoms: "症状", requests: "依頼",
+  vitals: "バイタル", patient_context: "患者情報", labs: "検査値", events: "出来事", other: "その他"};
+const DISMISS_REASON_LABELS = {false_positive: "誤検知", already_handled: "対応済み", duplicate: "重複",
+  out_of_scope: "対象外", other: "その他"};
+
+function feedbackSelect(entries, placeholder) {
+  const select = el("select", null, "", {required: true});
+  select.append(new Option(placeholder, ""));
+  for (const [value, label] of entries) select.append(new Option(label, value));
+  return select;
+}
+
+async function notificationFeedback(item, button, status) {
+  button.disabled = true;
+  status.textContent = "対象を確認しています…";
+  let options;
+  try {
+    options = await opsPost("api/ops/notification-feedback.preview", {notification_id: item.notification_id});
+  } catch (error) {
+    status.textContent = `操作の対象を確認できませんでした。${recordError(error.message)}`;
+    button.disabled = false;
+    return;
+  }
+  button.disabled = false;
+  status.textContent = "";
+  if (!button.isConnected) return;
+  const choices = [];
+  if (options.report) choices.push(["report", "読み取りの誤りを報告"]);
+  for (const signal of options.signals || []) choices.push(["dismiss:" + signal.signal_key, `却下：${signal.label}`]);
+  if (!choices.length) {
+    status.textContent = "この投稿には、却下できる判定も誤りを報告できる読み取り結果も今はありません。";
+    return;
+  }
+  const kind = feedbackSelect(choices, "操作を選んでください");
+  if (choices.length === 1) kind.value = choices[0][0];
+  const field = feedbackSelect((options.fields || []).map(key => [key, FEEDBACK_FIELD_LABELS[key] || key]), "誤りのある項目を選んでください");
+  if (item.category === "mcs_urgent") field.value = "urgency";
+  const code = feedbackSelect((options.reason_codes || []).map(key => [key, DISMISS_REASON_LABELS[key] || key]), "却下の理由を選んでください");
+  const fieldRow = reviewField("誤りのある項目（報告するとき必須）", field);
+  const codeRow = reviewField("却下の理由（却下するとき必須）", code);
+  const sync = () => {
+    const report = kind.value === "report";
+    fieldRow.hidden = !report; field.required = report;
+    codeRow.hidden = !kind.value.startsWith("dismiss:"); code.required = !codeRow.hidden;
+  };
+  kind.onchange = sync;
+  sync();
+  const fields = [["通知", item.title], ["MCS ID", options.project_id], ["投稿", `#${options.message_id}`]];
+  let draft = "";
+  while (button.isConnected) {
+    const reason = await reviewAction({title: "却下・誤りを報告", fields,
+      controls: [reviewField("操作（必須）", kind), fieldRow, codeRow],
+      reason: {label: "理由（必須・記録に残ります）", limit: 2000, value: draft}, accept: "内容を確認"});
+    if (!reason || !button.isConnected) return;
+    const report = kind.value === "report";
+    const body = report
+      ? {notification_id: item.notification_id, operation: "report", field: field.value, reason}
+      : {notification_id: item.notification_id, operation: "dismiss", signal_key: kind.value.slice(8),
+        reason_code: code.value, reason};
+    const picked = choices.find(([value]) => value === kind.value)?.[1] || "";
+    let revise = false;
+    const approve = async ({payload}) => {
+      if (payload.reason !== reason || (report ? payload.field !== body.field
+          : payload.signal_key !== body.signal_key || payload.reason_code !== body.reason_code)) throw new Error("request_changed");
+      const ok = await reviewAction({title: report ? "誤りを報告しますか" : "判定を却下しますか", fields: [...fields,
+        ["操作", picked], report ? ["項目", FEEDBACK_FIELD_LABELS[payload.field] || payload.field]
+          : ["却下の理由", DISMISS_REASON_LABELS[payload.reason_code] || payload.reason_code], ["理由", payload.reason]],
+        description: "記録はこの画面から取り消せません。MCSのチャットには送信しません。",
+        accept: report ? "誤りを報告" : "却下する"});
+      revise = !ok;
+      return ok;
+    };
+    const result = await recordToday({kind: "notification-feedback", body, button, status, approve,
+      applied: report ? "誤りを報告済み" : "却下済み", failure: report ? "誤りを報告できませんでした" : "却下できませんでした"});
+    if (!revise) return result;
+    draft = reason;
+  }
 }
 
 function buildNotificationPrefsForm({onSaved = null} = {}) {

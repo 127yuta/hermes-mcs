@@ -971,6 +971,25 @@ def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     return {"notification_id": notification_id, "dismissed_at": now}
 
 
+def mcs_post_of(db, notification_id, *, actor, allowed_projects):
+    """``(project_id, message_id)`` of one of ``actor``'s own MCS-post notifications inside the scope.
+
+    The target of a reasoned dismissal or error report always comes from the stored notification,
+    never from the page; another staff member's or an out-of-scope notification is ``not_found``."""
+    if type(notification_id) is not int or notification_id <= 0:
+        raise ValueError("bad_notification_id")
+    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
+    row = db.execute(
+        "SELECT project_id, mcs_message_id FROM staff_notifications "
+        f"WHERE notification_id=? AND recipient_staff_id=? AND entity_type='mcs_message' "
+        f"AND project_id IS NOT NULL AND mcs_message_id IS NOT NULL AND {scope_sql}",
+        (notification_id, actor, *scope_args),
+    ).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return int(row[0]), int(row[1])
+
+
 def dismiss(db, notification_id, *, actor, allowed_projects=None):
     """Hide one notification from ``actor``'s inbox."""
     with transaction(db):

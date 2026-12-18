@@ -1044,3 +1044,112 @@ def test_cooperation_statistics_missing_tables_are_empty():
     assert homecare_statistics.office_counts(db) == {}
     db.close()
 
+
+
+def _notification_feedback_env(env, monkeypatch, tmp_path):
+    """A synthetic extraction and open signal on post 100, and one MCS notification for the signed-in staff."""
+    import homecare_store
+    import local_chat_notifications
+    import local_chat_requests
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    import extract_llm
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        artifact = store.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES('extract_llm',1,100,'{\"urgency\":\"high\"}','test',?,1000)",
+            (json.dumps({"hash": HASH1, VERSION_KEY: CURRENT_VERSION,
+                         "extract_version": extract_llm.EXTRACT_VERSION}),)).lastrowid
+        signal = store.artifact_add_tx(
+            "signal_v1", json.dumps({"project_id": 1, "state": "open", "type": "med_followup",
+                                     "evidence": {"message_ids": [100]}, "detected_at": 1000}),
+            project_id=1, meta={"key": "synthetic-key", "type": "med_followup"})
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
+    with db:
+        ids = [db.execute(
+            "INSERT INTO staff_notifications(recipient_staff_id,category,severity,title,os_title,entity_type,"
+            "entity_id,project_id,mcs_message_id,dedupe_key,created_at) "
+            "VALUES(?,?,?,?,?,'mcs_message',100,?,100,?,1000)",
+            (env.staff["staff_id"], "mcs_urgent", "urgent", "【緊急MCS】合成", "合成", project, key)).lastrowid
+            for project, key in ((1, "mcs:1:100"), (2, "mcs:2:100"))]
+    db.close()
+    monkeypatch.setitem(chat.REQUEST_OPS, "api/ops/notification-feedback.preview",
+                        local_chat_notifications.feedback_preview)
+    monkeypatch.setitem(chat.REQUEST_OPS, "api/ops/notification-feedback.confirm", local_chat_requests.confirm)
+    return artifact, signal, ids
+
+
+def feedback(env, body):
+    return call(env.server, "POST", "/api/ops/notification-feedback.preview", body, cookie=env.cookie)
+
+
+def test_notification_feedback_builds_card_commands_from_the_stored_notification(env, monkeypatch, tmp_path):
+    artifact, signal, (nid, _other) = _notification_feedback_env(env, monkeypatch, tmp_path)
+    status, raw = feedback(env, {"notification_id": nid})
+    options = json.loads(raw)
+    assert status == 200 and options["phase"] == "options" and options["report"] is True
+    assert [s["signal_key"] for s in options["signals"]] == ["synthetic-key"]
+    assert "合成記録" not in raw.decode()
+    # the same vocabulary as the chat card forms and the runner
+    import operation_contract
+    assert options["fields"] == list(operation_contract.EXTRACT_FEEDBACK_FIELDS)
+    assert options["reason_codes"] == list(operation_contract.DISMISS_REASON_CODES)
+
+    status, raw = feedback(env, {"notification_id": nid, "operation": "dismiss", "signal_key": "synthetic-key",
+                                 "reason_code": "false_positive", "reason": "合成の却下理由"})
+    answer = json.loads(raw)
+    payload = answer["payload"]
+    assert status == 200 and payload["cmd"] == "ops.signal_dismiss" and payload["human_confirmed"] is True
+    assert payload["expected_signal_artifact_id"] == signal and payload["project_id"] == 1
+    assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
+    status, raw = call(env.server, "POST", "/api/ops/notification-feedback.confirm",
+                       {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 200 and json.loads(raw)["receipt"]["outcome"] == "queued"
+    assert json.loads(raw)["operation"] == "notification_feedback"
+    queued = [json.loads(path.read_text()) for path in env.inbox.glob("*.json")]
+    assert [q["cmd"] for q in queued] == ["ops.signal_dismiss"] and queued[0]["reason_code"] == "false_positive"
+
+    status, raw = feedback(env, {"notification_id": nid, "operation": "report", "field": "urgency",
+                                 "reason": "緊急ではない合成の理由"})
+    report = json.loads(raw)
+    assert status == 200 and report["payload"]["cmd"] == "ops.extract_feedback"
+    assert (report["payload"]["message_id"], report["payload"]["artifact_id"]) == (100, artifact)
+    import access_log
+    logged = [e for e in access_log.read(env.server.access_log_dir) if e.get("kind") == "notification_feedback_preview"]
+    assert logged and "合成の却下理由" not in json.dumps(logged, ensure_ascii=False)
+
+
+def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals(env, monkeypatch, tmp_path):
+    _artifact, _signal, (nid, outside) = _notification_feedback_env(env, monkeypatch, tmp_path)
+    assert json.loads(feedback(env, {"notification_id": nid, "actor": "homecare:999"})[1])["error"] == "bad_request"
+    env.server.allowed = {1}
+    status, raw = feedback(env, {"notification_id": outside})
+    assert status == 404 and json.loads(raw)["error"] == "not_found"
+    status, raw = feedback(env, {"notification_id": nid, "operation": "dismiss", "signal_key": "other-key",
+                                 "reason_code": "other", "reason": "合成"})
+    assert status == 400 and json.loads(raw)["error"] == "signal_not_open"
+    status, raw = feedback(env, {"notification_id": nid, "operation": "report", "field": "nope", "reason": "合成"})
+    assert status == 400 and json.loads(raw)["error"] == "bad_field"
+    assert json.loads(feedback(env, {"notification_id": nid, "operation": "report", "field": "urgency"})[1])[
+        "error"] == "reason_required"
+    answer = json.loads(feedback(env, {"notification_id": nid, "operation": "dismiss", "signal_key": "synthetic-key",
+                                       "reason_code": "duplicate", "reason": "合成"})[1])
+
+    def confirm(payload):
+        return call(env.server, "POST", "/api/ops/notification-feedback.confirm",
+                    {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}, cookie=env.cookie)
+    unpinned = {k: v for k, v in answer["payload"].items() if k != "expected_signal_artifact_id"}
+    assert json.loads(confirm(unpinned)[1])["error"] == "invalid_command"
+    # the signal moves to a new generation before confirm: nothing is enqueued
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.artifact_add_tx("signal_v1", json.dumps({"project_id": 1, "state": "resolved", "type": "med_followup",
+                                                       "evidence": {"message_ids": [100]}, "detected_at": 1000}),
+                              project_id=1, meta={"key": "synthetic-key", "type": "med_followup"})
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    status, raw = confirm(answer["payload"])
+    assert status == 409 and json.loads(raw)["error"] == "signal_changed"
+    assert not list(env.inbox.glob("*.json"))
