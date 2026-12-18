@@ -208,8 +208,7 @@ def confirm(handler, body):
         handler._error(503, "access_log_unavailable")
         return
     try:
-        inbox = handler.server.cmd_int if handler.server.cmd_int is not None else handler.server.command_inbox
-        receipt = mcs_requests.enqueue(payload, str(inbox))
+        receipt = mcs_requests.enqueue(payload, str(command_inbox(handler.server)))
     except (OSError, ValueError):
         handler._audit("command", payload["cmd"], project_id=payload["project_id"], outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
@@ -217,12 +216,24 @@ def confirm(handler, body):
     handler._json(200, {"operation": "round", "phase": "confirm", "receipt": receipt})
 
 
+def command_inbox(server):
+    """The inbox the round and closing commands are queued to: the resident intake when wired."""
+    return server.cmd_int if server.cmd_int is not None else server.command_inbox
+
+
+def live_ledger(handler):
+    """A read-only connection to the live ledger, rows by column name; the caller closes it."""
+    db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def local_gate(handler, *, write=False):
     """The resident authenticated-staff gate shared by the round operation endpoints."""
     server = handler.server
     if not server.tailnet_host:
         return 404
-    inbox = server.cmd_int if server.cmd_int is not None else server.command_inbox
+    inbox = command_inbox(server)
     if handler.user is None or inbox is None or not inbox.is_dir():
         return 403
     if write and not handler._csrf_ok():
@@ -301,8 +312,7 @@ def marks(handler, query):
     # The overlay only bridges the gap to the next snapshot; an older ``since`` reads no further back.
     since = max(since, time.time() - MARKS_LOOKBACK_S)
     try:
-        db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
-        db.row_factory = sqlite3.Row
+        db = live_ledger(handler)
         try:
             rows, withdrawn = _receipt_confirmations(db, set(ids), since)
         finally:

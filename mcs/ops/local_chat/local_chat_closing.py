@@ -19,12 +19,6 @@ def _scope(handler):
     return None if handler.server.allowed is None else sorted(handler.server.allowed)
 
 
-def _live(handler):
-    db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    return db
-
-
 def _first_day(handler):
     """True before the first collection: no live ledger was created and no snapshot was ever published.
     An unreadable or vanished ledger after that is a fault (closing_unavailable), not the first day."""
@@ -80,7 +74,7 @@ def preview(handler, body):
         return
     db = None
     try:
-        db = _live(handler)
+        db = local_chat_rounds.live_ledger(handler)
         current, payload = _payload(handler, db, close_date)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
@@ -130,7 +124,7 @@ def confirm(handler, body):
         return
     db = None
     try:
-        db = _live(handler)
+        db = local_chat_rounds.live_ledger(handler)
         current = closing_view.closing_input(db, payload["close_date"], payload.get("project_ids"), now=time.time())
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
@@ -174,7 +168,7 @@ def carryover(handler, query):
         return
     db = None
     try:
-        db = _live(handler)
+        db = local_chat_rounds.live_ledger(handler)
         row = db.execute(
             "SELECT unconfirmed_json FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT 1",
             (close_date,)).fetchone()
@@ -251,7 +245,7 @@ def history(handler, query):
         return
     db = None
     try:
-        db = _live(handler)
+        db = local_chat_rounds.live_ledger(handler)
         allowed = handler.server.allowed
         # The fortnight view returns counts only, so it names no patient in the audit.
         answer, projects = ((closing_view.fortnight(db, through, allowed), ()) if through is not None
