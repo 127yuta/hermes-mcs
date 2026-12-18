@@ -28,6 +28,7 @@ import extraction_audit
 import stats_contract
 import clinical_urgency
 from inflow_stats import st_chat_processing, st_inflow, st_stamps
+from snapshot_access import table_exists
 import mcs_queries
 from stats_interaction import _validate_interaction_options, st_interaction_latency
 from stats_medications import (
@@ -489,9 +490,7 @@ CLOSING_WINDOW_DAYS = 365
 
 def st_daily_closing(db, scope):
     """Daily-closing record coverage: latest version per close date, with zero-unconfirmed-day ratio."""
-    exists = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_closings'").fetchone()
-    if exists is None:
+    if not table_exists(db, "daily_closings"):
         return stats_contract.stat_result("unavailable", scope, {
             "reason": "daily_closings_table_absent",
             "notes": ["snapshots published before the closing feature carry no closing records"]})
