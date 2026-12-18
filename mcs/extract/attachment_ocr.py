@@ -164,6 +164,12 @@ def _hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _nonnegative_number(value):
+    """A non-negative int or finite float (a recorded time or a retry boundary)."""
+    return not (type(value) not in (int, float) or value < 0
+                or type(value) is float and not math.isfinite(value))
+
+
 def _source(db, attachment_id, project_id=None):
     if (type(attachment_id) is not int or attachment_id <= 0
             or project_id is not None and (type(project_id) is not int or project_id <= 0)):
@@ -185,8 +191,7 @@ def _source_occurrence(db, source):
     """Bind one acquisition and parent revision in a borrowed read snapshot."""
     import inference_dependency_loss
     downloaded = source.get("downloaded_at")
-    if (type(downloaded) not in (int, float) or downloaded < 0
-            or type(downloaded) is float and not math.isfinite(downloaded)):
+    if not _nonnegative_number(downloaded):
         return None
     db.execute("SAVEPOINT ocr_source_occurrence")
     try:
@@ -625,6 +630,14 @@ def _sandbox_profile(executable, python, source, hub):
             + '(allow file-write* (subpath ' + quote(source.parent.resolve()) + '))')
 
 
+def _kill_group(process):
+    """SIGKILL the engine's whole session; an already reaped group is not an error."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def _runtime(executable, source, output, timeout, hf):
     python = str(Path(executable).parent / "python")
     env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",
@@ -651,10 +664,7 @@ def _runtime(executable, source, output, timeout, hf):
         process.wait(timeout=timeout)
     except BaseException:
         if process is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_group(process)
             reap_worker(process)
         raise
     finally:
@@ -662,10 +672,7 @@ def _runtime(executable, source, output, timeout, hf):
             signal.signal(number, handler)
         # A successful leader must not leave a worker using private source bytes.
         if process is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_group(process)
     if process.returncode:
         raise ValueError({21: "engine_version", 22: "input_limits", 23: "output_limits",
                           24: "engine_load_failed", 25: "engine_inference_failed",
@@ -739,16 +746,11 @@ def _due(doc, source, *, retry_failed_before=None):
     if _predates_table_recovery(doc):
         return True
     attempts, next_try = doc.get("attempts"), doc.get("next_try")
-    if (type(attempts) is not int or not 1 <= attempts <= 3
-            or type(next_try) not in (int, float) or next_try < 0
-            or type(next_try) is float and not math.isfinite(next_try)):
+    if type(attempts) is not int or not 1 <= attempts <= 3 or not _nonnegative_number(next_try):
         return False
     if retry_failed_before is not None:
         recorded_at = doc.get("_recorded_at")
-        if (type(retry_failed_before) not in (int, float) or retry_failed_before < 0
-                or type(retry_failed_before) is float and not math.isfinite(retry_failed_before)
-                or type(recorded_at) not in (int, float) or recorded_at < 0
-                or type(recorded_at) is float and not math.isfinite(recorded_at)):
+        if not _nonnegative_number(retry_failed_before) or not _nonnegative_number(recorded_at):
             return False
         if recorded_at < retry_failed_before:
             return True
@@ -760,8 +762,7 @@ def _due(doc, source, *, retry_failed_before=None):
             return False
     if attempts == 3:
         recorded_at = doc.get("_recorded_at")
-        if (type(recorded_at) not in (int, float) or recorded_at < 0
-                or type(recorded_at) is float and not math.isfinite(recorded_at)):
+        if not _nonnegative_number(recorded_at):
             return False
         next_try = max(next_try, recorded_at + FAILURE_RETRY_S)
     return next_try <= time.time()

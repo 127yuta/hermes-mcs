@@ -12,7 +12,7 @@ import attachment_cloud_identity
 import cloud_policy
 import cloud_usage_record
 import original_source_keys
-from mcs_util import payload_hash, strict_json
+from mcs_util import payload_hash, strict_json, valid_hash
 from safe_io import atomic_write, fsync_dir, read_private_bytes
 
 SCHEMA = 'attachment-paid-result/v1'
@@ -41,8 +41,7 @@ def _identity(reservation, origin):
             or set(origin) != {'project_id', 'source_key', 'source_binding', 'contract', 'input_binding',
                                'selection', 'scope', 'purpose'}
             or type(origin['project_id']) is not int
-            or any(not isinstance(origin[key], str) or re.fullmatch(r'[0-9a-f]{64}', origin[key]) is None
-                   for key in ('source_binding', 'contract', 'input_binding', 'scope'))
+            or any(not valid_hash(origin[key]) for key in ('source_binding', 'contract', 'input_binding', 'scope'))
             or not isinstance(origin['selection'], dict)
             or origin['purpose'] not in ('backlog', 'quality_repair')):
         raise ValueError('attachment_paid_identity_invalid')
