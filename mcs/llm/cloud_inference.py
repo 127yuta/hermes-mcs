@@ -474,7 +474,7 @@ class CloudInferenceUnit:
         # ``changed`` proves the unit's input changed; without it every denial closes the unit.
         self._changed = changed
         self._denial_proven = False
-        self._unbilled = []
+        self._retryable_rejections = []
 
         reserved_caps = {}
 
@@ -630,49 +630,15 @@ class CloudInferenceUnit:
                     refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]))
                 raise
         self.reserve = lambda body, timeout: (reserve_dispatch or dispatch)(lambda: reserve(body, timeout))
+
         def record(reservation, metadata, *, answer=None):
-            # The callback also settles a reservation rejected before sending.
-            # Capture the other cases before owner-thread dispatch: acquiring the
-            # owner or saving accounting can fail after the HTTP attempt.
-            not_sent = metadata.get("http_class") == "not_sent"
-            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
-            if not not_sent:
-                billed = self._billed
-                self.possibly_sent = True
-                if cloud_usage_accounting._confirmed_account_rejection(metadata, self.model):
-                    self._billed = billed   # the provider's account stop billed nothing
-                # Named before the write: saving a 200 without usage raises.
-                refuse("after_send", _after_send_code(metadata))
+            rejected = self._observe_attempt(metadata)
+
             def write():
-                try:
-                    guard(inference=False)
-                except CloudObservationIncomplete:
-                    # Unknown readiness does not prove the paid response lost its scope.
-                    outcome = dict(metadata)
-                except CloudFallback:
-                    if unbilled or not self._proven_change():
-                        # Nothing billed to close, or no proof the answer went stale:
-                        # keep it recoverable instead of closing the unit for good.
-                        outcome = dict(metadata)
-                    else:
-                        if self.final_disposition is None:
-                            self.final_disposition = discard_reason() if discard_reason else "discarded_scope"
-                        outcome = {**metadata, "disposition": self.final_disposition}
-                else:
-                    outcome = dict(metadata)
+                outcome = self._result_outcome(guard, metadata, rejected, discard_reason)
                 value = _save_result(lambda: cloud_usage_record.record_result(ledger, reservation, outcome,
                     **({"answer": answer} if answer is not None else {})))
-                if (isinstance(metadata.get('http_class'), str)
-                        and re.fullmatch(r'http_[1-5][0-9]{2}', metadata['http_class'])
-                        # A 200 without usage is charged at the maximum and unsettled in the
-                        # receipts: the unit stays held like a send with no response.
-                        and not (metadata['http_class'] == 'http_200' and metadata.get('usage') is None)):
-                    self._unresolved = False
-                if unbilled:
-                    self._unbilled.append(reservation)
-                self.completed_reservations.append(reservation)
-                if answer is not None:
-                    self.answered_reservations.append(reservation)
+                self._complete_attempt(reservation, metadata, rejected, answer)
                 return value
             return dispatch(write, result=True)
         self.result = record
@@ -737,6 +703,44 @@ class CloudInferenceUnit:
             return
         self.refusal = (stage, code if code in cloud_send_admission.REFUSAL_CODES else "unknown")
 
+    def _observe_attempt(self, metadata):
+        """Remember a possible send even if owner dispatch or the accounting write fails."""
+        not_sent = metadata.get("http_class") == "not_sent"
+        rejected = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
+        if not not_sent:
+            billed = self._billed
+            self.possibly_sent = True
+            if cloud_usage_accounting._confirmed_account_rejection(metadata, self.model):
+                self._billed = billed   # this attempt adds no charge to any previous ones
+            self._refuse("after_send", _after_send_code(metadata))
+        return rejected
+
+    def _result_outcome(self, guard, metadata, rejected, discard_reason):
+        """Only discard an answer on a proven change, never on a failed observation."""
+        try:
+            guard(inference=False)
+        except CloudObservationIncomplete:
+            pass
+        except CloudFallback:
+            if not rejected and self._proven_change():
+                if self.final_disposition is None:
+                    self.final_disposition = discard_reason() if discard_reason else "discarded_scope"
+                return {**metadata, "disposition": self.final_disposition}
+        return dict(metadata)
+
+    def _complete_attempt(self, reservation, metadata, rejected, answer):
+        """Publish completion only after the accounting receipt has been saved."""
+        status = metadata.get("http_class")
+        # A 200 without usage is still unsettled, like a send with no response.
+        if (isinstance(status, str) and re.fullmatch(r"http_[1-5][0-9]{2}", status)
+                and not (status == "http_200" and metadata.get("usage") is None)):
+            self._unresolved = False
+        if rejected:
+            self._retryable_rejections.append(reservation)
+        self.completed_reservations.append(reservation)
+        if answer is not None:
+            self.answered_reservations.append(reservation)
+
     def _blocked_code(self, reason, cfg=None, *, settings=None):
         """A send-block code named for the classifier; ``cfg`` is the raw configuration the stop
         was observed under and ``settings`` the resolved settings it was judged under. Only the
@@ -756,8 +760,8 @@ class CloudInferenceUnit:
         """Append the unit's final disposition without mutating financial results."""
         for child in self._children:
             child.discard()
-        # A not-sent or confirmed-rejected reservation billed nothing and stays retryable.
-        reservations = [r for r in self.completed_reservations if r not in self._unbilled]
+        # A not-sent or confirmed-rejected reservation stays retryable, regardless of its cost.
+        reservations = [r for r in self.completed_reservations if r not in self._retryable_rejections]
         if not reservations or self.discarded:
             return
         def write():

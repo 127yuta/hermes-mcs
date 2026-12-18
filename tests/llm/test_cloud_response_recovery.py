@@ -505,8 +505,11 @@ def test_response_insert_failure_leaves_reservation_unknown_and_never_resends(pa
         ledger.db.execute("CREATE TRIGGER stop_result BEFORE INSERT ON artifacts "
                           "WHEN NEW.kind='cloud_usage_result' BEGIN SELECT RAISE(ABORT,'synthetic disk fault'); END")
         ledger.db.commit()
+        attempt = unit(ledger)
         with pytest.raises(cloud_inference.CloudFallback), legacy_cloud_routes():
-            _ask(unit(ledger))
+            _ask(attempt)
+        assert attempt.possibly_sent and attempt.possibly_billed and attempt.unresolved
+        assert not attempt.completed_reservations and not attempt.answered_reservations
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
         assert not ledger.artifacts('cloud_usage_result')
         ledger.db.execute('DROP TRIGGER stop_result')

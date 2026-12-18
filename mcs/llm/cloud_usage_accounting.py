@@ -246,9 +246,9 @@ def usage_cost(usage, *, model=MODEL, price_version=_CURRENT_PRICE):
 
 
 def _unbilled(http_class):
-    """Only an attempt proven never sent settles at zero. Every HTTP outcome keeps
-    the reserved maximum: the published error list does not state which statuses
-    are unbilled."""
+    """Only a proven non-send settles at zero by class alone.
+    HTTP refusals need separate provider evidence in _unbilled_refusal.
+    """
     return http_class == "not_sent"
 
 

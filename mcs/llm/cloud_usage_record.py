@@ -165,7 +165,7 @@ def _never_sent(result, settled):
 
 
 def _confirmed_rejection(result, settled, model):
-    # A known rejection permits another attempt while retaining its reserved cost.
+    # Retry eligibility is independent of whether accounting retained the reserved cost.
     return (_never_sent(result, settled)
             or result.get('http_class') == 'http_429' and result.get('error_kind') == 'rate_limited'
             and result.get('usage') is None or _confirmed_account_rejection(result, model))
