@@ -1,0 +1,221 @@
+"""The home-care schema contract (#935): table classification lint, migration file invariants,
+and the fresh-install versus stepwise-upgrade schema equality test."""
+from __future__ import annotations
+
+import dataclasses
+import sqlite3
+
+import pytest
+
+import homecare_modules
+import homecare_schema_contract as contract
+import homecare_store
+from homecare_schema_contract import APPEND_ONLY, CHILD, MUTABLE_ROOT, PROJECTION, Table
+
+import homecare_testkit
+
+REGISTRY = homecare_testkit.REGISTRY
+
+
+def bare_db():
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def module_with(tables):
+    return homecare_modules.Module("core", "共通", tables=tables)
+
+
+# The central invariant: the real schema as migrated passes every rule without violations.
+
+def test_the_migrated_schema_passes_the_contract_lint(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    try:
+        assert contract.lint_tables(db, REGISTRY.modules) == []
+    finally:
+        db.close()
+
+
+def test_migration_files_carry_no_masking_clause_or_double_creation():
+    assert contract.lint_migration_files(REGISTRY.modules) == []
+
+
+def test_recorded_migration_digests_match_the_current_files(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    try:
+        recorded = {(row["module"], row["number"]): row["sha256"]
+                    for row in db.execute("SELECT module, number, sha256 FROM schema_migrations")}
+    finally:
+        db.close()
+    current = {}
+    for module in REGISTRY.modules:
+        for number, _name, _sql, digest in homecare_store._compiled_migrations(module.migrations):
+            current[(module.name, number)] = digest
+    assert recorded == current
+
+
+# Fresh install versus stepwise upgrade: grouping of migration application must not shape the schema.
+
+def _partial_module(module, count, folder):
+    folder.mkdir(exist_ok=True)
+    entries = homecare_store._compiled_migrations(module.migrations)
+    for number, name, sql, _digest in entries[:count]:
+        (folder / name).write_text(sql)
+    return dataclasses.replace(module, migrations=folder), len(entries)
+
+
+def test_fresh_install_and_stepwise_upgrade_produce_the_same_schema(tmp_path):
+    fresh = homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)
+    try:
+        fresh_shape = contract.schema_dump(fresh)
+    finally:
+        fresh.close()
+
+    # Apply one migration per connection, core first as in production: grouping must not shape the schema.
+    stepped_path = tmp_path / "stepped.db"
+    core = REGISTRY.modules[0]
+    for module in REGISTRY.modules:
+        total = len(homecare_store._compiled_migrations(module.migrations))
+        for count in range(1, total + 1):
+            partial, _total = _partial_module(module, count, tmp_path / f"{module.name}-{count}")
+            db = homecare_store.connect(stepped_path, [partial] if module is core else [core, partial])
+            db.close()
+    stepped = homecare_store.connect(stepped_path, REGISTRY.modules)
+    try:
+        stepped_shape = contract.schema_dump(stepped)
+    finally:
+        stepped.close()
+    assert fresh_shape == stepped_shape
+
+
+# Violations fail with guidance: what to fix, reclassify, or record as a noted exemption.
+
+def test_an_unregistered_table_is_reported_with_registration_guidance():
+    db = bare_db()
+    db.execute("CREATE TABLE mystery (id INTEGER PRIMARY KEY)")
+    violations = contract.lint_tables(db, (module_with({}),))
+    assert len(violations) == 1
+    assert "mystery" in violations[0] and "register" in violations[0] and "mutable_root" in violations[0]
+
+
+def test_a_registered_but_absent_table_is_reported():
+    db = bare_db()
+    violations = contract.lint_tables(db, (module_with({"ghost": Table(PROJECTION)}),))
+    assert len(violations) == 1
+    assert "ghost" in violations[0] and "absent" in violations[0]
+
+
+def test_a_mutable_root_without_updated_at_is_reported_with_the_exemption_path():
+    db = bare_db()
+    db.execute("CREATE TABLE thing (thing_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, "
+               "created_at REAL NOT NULL)")
+    violations = contract.lint_tables(db, (module_with({"thing": Table(MUTABLE_ROOT, audit="audited as thing.*")}),))
+    assert len(violations) == 1
+    assert "updated_at" in violations[0] and "mutable_root.updated_at" in violations[0] and "note" in violations[0]
+
+
+def test_the_same_deviation_passes_when_recorded_with_a_note():
+    db = bare_db()
+    db.execute("CREATE TABLE thing (thing_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, "
+               "created_at REAL NOT NULL)")
+    tables = {"thing": Table(MUTABLE_ROOT, audit="audited as thing.*",
+                             allow=("mutable_root.updated_at",), note="legacy shape")}
+    assert contract.lint_tables(db, (module_with(tables),)) == []
+
+
+def test_an_append_only_table_without_guards_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+    violations = contract.lint_tables(db, (module_with({"events": Table(APPEND_ONLY)}),))
+    assert len(violations) == 2
+    assert any("update" in v and "append_only.update_guard" in v for v in violations)
+    assert any("delete" in v and "append_only.delete_guard" in v for v in violations)
+
+
+def test_an_append_only_table_with_partial_guards_reports_only_the_missing_one():
+    db = bare_db()
+    db.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+    db.execute("CREATE TRIGGER events_append_only_update BEFORE UPDATE ON events "
+               "BEGIN SELECT RAISE(ABORT, 'append_only'); END")
+    violations = contract.lint_tables(db, (module_with({"events": Table(APPEND_ONLY)}),))
+    assert len(violations) == 1 and "delete" in violations[0]
+
+
+def test_a_child_table_without_a_reference_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE rows_ (id INTEGER PRIMARY KEY)")
+    violations = contract.lint_tables(db, (module_with({"rows_": Table(CHILD)}),))
+    assert len(violations) == 1 and "child.foreign_key" in violations[0]
+
+
+def test_an_index_outside_the_naming_convention_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE thing (thing_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, "
+               "created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    db.execute("CREATE INDEX idx_thing_lookup ON thing(thing_id)")
+    violations = contract.lint_tables(db, (module_with({"thing": Table(MUTABLE_ROOT, audit="audited as thing.*")}),))
+    assert len(violations) == 1 and "idx_thing_lookup" in violations[0] and "naming.index" in violations[0]
+
+
+def test_a_rebuild_leftover_table_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE thing_v2 (id INTEGER PRIMARY KEY)")
+    violations = contract.lint_tables(db, (module_with({"thing_v2": Table(PROJECTION)}),))
+    assert any("leftover" in v for v in violations)
+
+
+def test_tables_of_a_non_core_module_must_carry_its_prefix():
+    db = bare_db()
+    db.execute("CREATE TABLE plain (id INTEGER PRIMARY KEY)")
+    module = homecare_modules.Module("pharmacy", "薬局", tables={"plain": Table(PROJECTION)})
+    violations = contract.lint_tables(db, (module,))
+    assert any("pharmacy_*" in v for v in violations)
+
+
+def test_one_table_cannot_be_declared_by_two_modules():
+    db = bare_db()
+    db.execute("CREATE TABLE shared (id INTEGER PRIMARY KEY)")
+    first = homecare_modules.Module("core", "共通", tables={"shared": Table(PROJECTION)})
+    second = homecare_modules.Module("pharmacy", "薬局", tables={"shared": Table(PROJECTION)})
+    violations = contract.lint_tables(db, (first, second))
+    assert any("exactly one owning module" in v for v in violations)
+
+
+def test_a_reference_to_an_absent_table_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE rows_ (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES nonexistent(id))")
+    violations = contract.lint_tables(db, (module_with({"rows_": Table(PROJECTION)}),))
+    assert any("nonexistent" in v and "absent" in v for v in violations)
+
+
+def test_migration_files_with_if_not_exists_are_reported(tmp_path):
+    (tmp_path / "0001_a.sql").write_text("CREATE TABLE IF NOT EXISTS thing (id INTEGER PRIMARY KEY);\n")
+    module = homecare_modules.Module("core", "共通", tmp_path)
+    violations = contract.lint_migration_files((module,))
+    assert len(violations) == 1 and "IF NOT EXISTS" in violations[0]
+
+
+def test_a_table_created_twice_across_migrations_is_reported(tmp_path):
+    (tmp_path / "0001_a.sql").write_text("CREATE TABLE thing (id INTEGER PRIMARY KEY);\n")
+    (tmp_path / "0002_b.sql").write_text("CREATE TABLE thing (id INTEGER PRIMARY KEY, extra TEXT);\n")
+    module = homecare_modules.Module("core", "共通", tmp_path)
+    violations = contract.lint_migration_files((module,))
+    assert len(violations) == 1 and "exactly once" in violations[0]
+
+
+# The declaration itself validates: unknown kinds, unknown rule ids, exemptions without reasons.
+
+def test_a_table_rejects_an_unknown_kind_or_rule_or_a_reasonless_exemption():
+    with pytest.raises(ValueError, match="unknown table kind"):
+        Table("versioned")
+    with pytest.raises(ValueError, match="unknown rule ids"):
+        Table(MUTABLE_ROOT, audit="x", allow=("mutable_root.created_by",), note="n")
+    with pytest.raises(ValueError, match="note"):
+        Table(MUTABLE_ROOT, audit="x", allow=("mutable_root.updated_at",))
+    with pytest.raises(ValueError, match="audit policy"):
+        Table(MUTABLE_ROOT)
+
+
+def test_projection_and_child_tables_need_no_audit_policy():
+    assert Table(PROJECTION).audit == "" and Table(CHILD).audit == ""
