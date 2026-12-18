@@ -677,7 +677,7 @@ def consume_start(store, deps, grant):
 # --- 観測 / tick ---------------------------------------------------------
 
 def resume(store, deps):
-    """active操作の観測的継続/復旧。START後は証拠収集のみで状態を進めない。
+    """進行中の更新を再開する。STARTEDとUNKNOWNは観測に限り、適用後は動作確認を1段階進める。
 
     PREPARING中断は期限内ならprepare再開、期限切れはDEFERRED+同版再起動。
     PREPAREDはabort証拠があればcancel_prestart経路で同bytes再送、期限切れも
