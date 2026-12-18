@@ -245,6 +245,8 @@ def test_choices_follow_the_question_and_explain_slack_recommendation(monkeypatc
         output = capsys.readouterr().out
         assert output.index('通知画面の形式') < output.index('1. カードを使わない（文字だけの通知）')
         assert 'Slack のカード通知（通知を使う場合の推奨）' in output
+        assert 'Discord のカード通知（非推奨。既存の接続はそのまま使えます）' in output
+        assert 'LINE WORKS のカード通知（非推奨。既存の接続はそのまま使えます）' in output
         assert '初期値' in output
         assert '番号を選んでください' in prompt
         return ''

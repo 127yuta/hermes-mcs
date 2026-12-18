@@ -884,6 +884,34 @@ complete_model_set_for() {
     esac
     printf '%s\n' "$_cmsf_key"
 }
+# Hardware ladder for a machine's first model, one pipe row per line of
+# minimum memory GiB|chip glob|profile key: the first row whose memory floor
+# the machine meets and whose glob matches the chip name wins, so rows stay
+# ordered from the largest floor down and specific globs before catch-alls.
+# The fallback list orders the first-file scan when no launch agent is active,
+# largest complete set first. mcs/ops/update/update_preflight.py parses both
+# quoted blocks for its reinstall budget, so keep the formats exact.
+MODEL_LADDER='512|*Ultra*|qwen3.5-397b-a17b
+512|*Max*|qwen3.5-122b-a10b
+512|*|qwen4-35b-a3b-q8kxl
+128|*Max*|qwen3.5-122b-a10b
+128|*Ultra*|qwen3.5-122b-a10b
+128|*|qwen4-35b-a3b-q8kxl
+64|*|qwen4-35b-a3b-q8kxl
+48|*|qwen4-35b-a3b-q6k
+36|*|qwen4-35b-a3b-q4kxl
+32|*|qwen4-35b-a3b-iq4xs
+0|*|qwen3.5-9b'
+MODEL_FALLBACK_FIRST_FILES='Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf
+Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf
+Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf
+Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf
+Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+Qwen3.8-27B-UD-Q4_K_M.gguf
+Qwen3.5-9B-Q4_K_M.gguf'
 select_model_profile() {
     _smp_request="$(printf '%s' "${MCS_LOCAL_MODEL:-auto}" | tr '[:upper:]' '[:lower:]')"
     if [ "$_smp_request" = auto ]; then
@@ -900,20 +928,13 @@ select_model_profile() {
             _smp_pick="$(profile_key_for_first_file "${_smp_active##*/}")"
         fi
         if [ -z "$_smp_pick" ]; then
-            for _smp_first in \
-                    Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf \
-                    Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf \
-                    Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf \
-                    Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf \
-                    Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
-                    Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
-                    Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
-                    Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
-                    Qwen3.8-27B-UD-Q4_K_M.gguf \
-                    Qwen3.5-9B-Q4_K_M.gguf; do
+            while IFS= read -r _smp_first; do
+                [ -n "$_smp_first" ] || continue
                 _smp_pick="$(complete_model_set_for "$_smp_first")"
                 [ -n "$_smp_pick" ] && break
-            done
+            done <<EOF_MODEL_FALLBACK
+$MODEL_FALLBACK_FIRST_FILES
+EOF_MODEL_FALLBACK
         fi
         if [ -n "$_smp_pick" ]; then
             _smp_request="$_smp_pick"
@@ -924,32 +945,26 @@ select_model_profile() {
         case "$_smp_mem_bytes" in ''|*[!0-9]*) _smp_mem_bytes=0 ;; esac
         _smp_mem_gib=$((_smp_mem_bytes / 1024 / 1024 / 1024))
         _smp_chip="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || :)"
-        _smp_request=qwen3.5-9b
         # Qwen4's engram is read from SSD. The Qwen4 quant steps use the
         # model-memory headroom for distribution fidelity; the 122B/397B
         # tiers begin only with enough headroom for their 4-bit weights.
         # Qwen4 starts at 32 GB: a 24 GB Mac keeps Qwen3.5-9B by default
         # (the IQ3_XXS quant stays available via MCS_LOCAL_MODEL).
-        if [ "$_smp_mem_gib" -ge 512 ]; then
+        _smp_request=""
+        while IFS='|' read -r _smp_min_gib _smp_chip_pattern _smp_ladder_profile; do
+            [ -n "$_smp_ladder_profile" ] || continue
+            case "$_smp_min_gib" in ''|*[!0-9]*) continue ;; esac
+            [ "$_smp_mem_gib" -ge "$_smp_min_gib" ] || continue
+            # shellcheck disable=SC2254  # the ladder's glob column is meant to match as a pattern.
             case "$_smp_chip" in
-                *Ultra*) _smp_request=qwen3.5-397b-a17b ;;
-                *Max*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen4-35b-a3b-q8kxl ;;
+                $_smp_chip_pattern)
+                    _smp_request="$_smp_ladder_profile"
+                    break ;;
             esac
-        elif [ "$_smp_mem_gib" -ge 128 ]; then
-            case "$_smp_chip" in
-                *Max*|*Ultra*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen4-35b-a3b-q8kxl ;;
-            esac
-        elif [ "$_smp_mem_gib" -ge 64 ]; then
-            _smp_request=qwen4-35b-a3b-q8kxl
-        elif [ "$_smp_mem_gib" -ge 48 ]; then
-            _smp_request=qwen4-35b-a3b-q6k
-        elif [ "$_smp_mem_gib" -ge 36 ]; then
-            _smp_request=qwen4-35b-a3b-q4kxl
-        elif [ "$_smp_mem_gib" -ge 32 ]; then
-            _smp_request=qwen4-35b-a3b-iq4xs
-        fi
+        done <<EOF_MODEL_LADDER
+$MODEL_LADDER
+EOF_MODEL_LADDER
+        [ -n "$_smp_request" ] || _smp_request=qwen3.5-9b
     fi
     MODEL_PROFILE=""
     case "$_smp_request" in

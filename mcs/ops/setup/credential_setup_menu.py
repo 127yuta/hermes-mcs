@@ -20,7 +20,7 @@ def run(root, cfg, *, current=None, admission=None, on_saved=None):
     unresolved = set()
     while True:
         print("\n設定する認証情報を選んでください。入力した秘密値は表示されません。")
-        print("1) Jev・Anthropic・OpenAI  2) Slack  3) Discord  4) LINE WORKS  5) AI利用先・予算  0) 終了")
+        print("1) Jev・Anthropic・OpenAI  2) Slack  3) Discord（非推奨）  4) LINE WORKS（非推奨）  5) AI利用先・予算  0) 終了")
         try:
             choice = input("選択 [0]: ").strip() or "0"
         except (EOFError, KeyboardInterrupt):

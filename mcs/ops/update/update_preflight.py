@@ -1,5 +1,6 @@
 """Inspect runtime and backup readiness before approved update effects."""
 from __future__ import annotations
+import fnmatch
 import http.client
 import json
 import os
@@ -12,6 +13,7 @@ from contextlib import closing, suppress
 import mcs_runtime  # noqa: E402
 import runtime_inspection  # noqa: E402
 import service_management  # noqa: E402
+import service_launchd  # noqa: E402
 import mcs_util  # noqa: E402
 import mcs_config  # noqa: E402
 import install_options  # noqa: E402
@@ -113,10 +115,6 @@ _MODEL_BLOCK_RE = {
     "qwen3.5-122b-a10b": r"qwen3\.5-122b-a10b\|122b-a10b",
     "qwen3.5-397b-a17b": r"qwen3\.5-397b-a17b\|397b-a17b",
 }
-_MODEL_ORDER = ["qwen3.5-397b-a17b", "qwen3.5-122b-a10b",
-                "qwen4-35b-a3b-q8kxl", "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl",
-                "qwen4-35b-a3b-iq4xs", "qwen4-35b-a3b-iq3xxs",
-                "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"]
 _MODEL_SPEC_RE = re.compile(r"(Qwen[^\s|]+\.gguf)\|[^|\s]+\|[0-9a-f]{64}\|(\d+)")
 
 
@@ -127,6 +125,36 @@ def _install_model_profiles(install_sh: str) -> dict[str, list[tuple[str, int]]]
         if match:
             profiles[key] = [(name, int(size)) for name, size in _MODEL_SPEC_RE.findall(match.group(1))]
     return profiles
+
+
+def _install_model_ladder(install_sh: str) -> list[tuple[int, str, str]]:
+    """install.sh's MODEL_LADDER rows of minimum memory GiB|chip glob|profile key."""
+    match = re.search(r"(?m)^MODEL_LADDER='([^']*)'", install_sh)
+    rows = []
+    for line in (match.group(1) if match else "").splitlines():
+        parts = line.strip().split("|")
+        if len(parts) == 3 and parts[0].isdecimal():
+            rows.append((int(parts[0]), parts[1], parts[2]))
+    return rows
+
+
+def _fallback_profile_order(install_sh: str, profiles: dict[str, list[tuple[str, int]]]) -> list[str]:
+    """install.sh's MODEL_FALLBACK_FIRST_FILES scan order as profile keys, mapped
+    through each profile's first file. When the block cannot be parsed, descending
+    total size keeps the "largest complete set first" approximation."""
+    match = re.search(r"(?m)^MODEL_FALLBACK_FIRST_FILES='([^']*)'", install_sh)
+    order = []
+    for line in (match.group(1) if match else "").splitlines():
+        first = line.strip()
+        if not first:
+            continue
+        for key, specs in profiles.items():
+            if specs and specs[0][0] == first and key not in order:
+                order.append(key)
+                break
+    if order:
+        return order
+    return sorted(profiles, key=lambda key: -sum(size for _name, size in profiles[key]))
 
 
 def _complete_model_set(model_dir: str, specs: list[tuple[str, int]]) -> bool:
@@ -146,7 +174,25 @@ def _requested_model_profile() -> str | None:
     raise ValueError("reinstall_model_budget_unverified")
 
 
-def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]]) -> str | None:
+def _plist_xml_unescape(text: str) -> str:
+    """Decode the same entities in the same order as install.sh's active-plist read
+    (``&amp;`` last, so a literal ``&amp;lt;`` stays an encoded ``<``)."""
+    for entity, char in (("&quot;", '"'), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")):
+        text = text.replace(entity, char)
+    return text
+
+
+def _agent_loaded(label: str) -> bool:
+    """install.sh's ``loaded()`` through the shared launchd probe: an agent still
+    bound in launchd owns its configured model even when its plist file was removed
+    by hand; treating the port as a foreign reusable server then would shrink the
+    disk budget wrongly. An unanswerable probe is not proof of a stop, exactly as
+    the shell's nonzero exit."""
+    return bool(service_launchd.agent_loaded(label, paths=_service_paths()))
+
+
+def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]],
+                            install_sh: str) -> str | None:
     requested = _requested_model_profile()
     if requested is not None or not profiles:
         return requested
@@ -154,15 +200,15 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
     plist = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "ai.mcs.llamaserver.plist")
     try:
         with open(plist, encoding="utf-8") as stream:
-            match = re.search(r"<string>-m</string><string>([^<]+)</string>", stream.read(65536))
-        if match and os.path.dirname(match.group(1)) == model_dir:
-            active = os.path.basename(match.group(1))
+            match = re.search(r"<string>-m</string><string>([^<]*)</string>", stream.read(65536))
+        if match and os.path.dirname(_plist_xml_unescape(match.group(1))) == model_dir:
+            active = os.path.basename(_plist_xml_unescape(match.group(1)))
             for key, specs in profiles.items():
                 if specs and specs[0][0] == active:
                     return key
     except (OSError, UnicodeError):
         pass
-    for key in _MODEL_ORDER:
+    for key in _fallback_profile_order(install_sh, profiles):
         specs = profiles.get(key)
         if specs and _complete_model_set(model_dir, specs):
             return key
@@ -177,19 +223,14 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
                                        stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.SubprocessError):
         chip = ""
-    if gib >= 512:
-        return "qwen3.5-397b-a17b" if "Ultra" in chip else \
-            "qwen3.5-122b-a10b" if "Max" in chip else "qwen4-35b-a3b-q8kxl"
-    if gib >= 128:
-        return "qwen3.5-122b-a10b" if "Max" in chip or "Ultra" in chip else "qwen4-35b-a3b-q8kxl"
-    if gib >= 64:
-        return "qwen4-35b-a3b-q8kxl"
-    if gib >= 48:
-        return "qwen4-35b-a3b-q6k"
-    if gib >= 36:
-        return "qwen4-35b-a3b-q4kxl"
-    if gib >= 32:
-        return "qwen4-35b-a3b-iq4xs"
+    ladder = _install_model_ladder(install_sh)
+    if not ladder:
+        # An unreadable ladder cannot predict the installer's choice; the largest
+        # profile keeps the budget on the safe side until the format drift is fixed.
+        return max(profiles, key=lambda key: sum(size for _name, size in profiles[key]))
+    for min_gib, chip_pattern, profile in ladder:
+        if gib >= min_gib and fnmatch.fnmatchcase(chip, chip_pattern):
+            return profile
     return "qwen3.5-9b"
 
 
@@ -238,14 +279,15 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
     if "--no-llm" in args or sys.platform != "darwin":
         return need
     profiles = _install_model_profiles(install_sh)
-    key = _selected_model_profile(cfg, profiles)
+    key = _selected_model_profile(cfg, profiles, install_sh)
     specs = profiles.get(key or "", [])
     if not specs:
         return need
     agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
     if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
         return need
-    if not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist")) and _model_server_ready():
+    if (not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist"))
+            and not _agent_loaded("ai.mcs.llamaserver") and _model_server_ready()):
         return need
     model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
     need += _missing_model_bytes(model_dir, specs)
