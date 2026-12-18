@@ -1978,7 +1978,7 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
       Number.isSafeInteger(projectId) && projectId > 0 &&
       Number.isSafeInteger(attachmentId) && attachmentId > 0) {
     const openOriginal = el("a", "原本を開く", "text-button", {
-      href: `/api/mcs-attachment?project=${encodeURIComponent(String(projectId))}&attachment=${encodeURIComponent(String(attachmentId))}`,
+      href: `/api/mcs-attachment?id=${encodeURIComponent(String(attachmentId))}&project=${encodeURIComponent(String(projectId))}`,
       target: "_blank",
       rel: "noreferrer noopener",
     });

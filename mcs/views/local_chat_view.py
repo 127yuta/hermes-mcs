@@ -939,6 +939,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
+        **({"measurements": result["measurements"]} if "measurements" in result else {}),
         "items": items}
 
 
@@ -1283,8 +1284,8 @@ def _measurements_panel(view, project, page, cfg):
     cur = min(page, pages - 1)
     start = cur * _MEASUREMENT_PAGE_SIZE
     end = start + _MEASUREMENT_PAGE_SIZE
-    return {**rendered, "items": all_items[start:end], "page": cur, "pages": pages,
-            "more": max(0, total - end)}
+    return {**rendered, "items": all_items[start:end], "measurements": src_items[start:end],
+            "page": cur, "pages": pages, "more": max(0, total - end)}
 
 
 def _excerpt(text, terms, *, width=160):

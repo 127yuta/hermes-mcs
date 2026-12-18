@@ -1011,12 +1011,12 @@ function notificationReadAllButton(refresh) {
   button.dataset.action = "read-all";
   button.bindPage = (mode, category, data) => {
     button.hidden = !["all", "unread"].includes(mode);
-    const first = data?.items?.[0];
-    const id = first?.notification_id;
+    const items = (data?.items || []).filter(item =>
+      Number.isSafeInteger(item?.notification_id) && item.notification_id > 0
+      && (!category || item.category === category) && item.recipient_staff_id === hc.actor);
+    const id = items.length ? Math.max(...items.map(item => item.notification_id)) : 0;
     const count = category ? data?.unread_by_category?.[category] : data?.unread_total;
-    scope = !button.hidden && count > 0 && Number.isSafeInteger(id) && id > 0
-      && (!category || first.category === category) && first.recipient_staff_id === hc.actor
-      ? {actor: hc.actor, category, id} : null;
+    scope = !button.hidden && count > 0 && id > 0 ? {actor: hc.actor, category, id} : null;
     button.disabled = !scope || button.getAttribute("aria-busy") === "true";
     label.textContent = category ? "この種別を既読" : "すべて既読";
     button.title = "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";

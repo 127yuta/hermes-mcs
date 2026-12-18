@@ -990,8 +990,15 @@ _READ_FIELDS = {
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
-    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before", "overview"}),
+    "tasks": frozenset({
+        "actor", "view", "status", "patient", "project", "bookmarked", "q",
+        "limit", "before", "overview", "assignee", "priority", "due_bucket", "sort", "scope",
+    }),
     "task": frozenset({"actor", "id"}),
+    "audit-log": frozenset({"actor", "tab", "kind", "staff", "range", "from", "to", "limit", "offset"}),
+    "staff-security": frozenset({"actor", "staff_id"}),
+    "staff-offboarding": frozenset({"actor", "staff_id"}),
+    "settings-history": frozenset({"actor", "module", "limit", "offset"}),
 }
 
 

@@ -170,16 +170,29 @@ function summaryDigestSection(current) {
     if (!current() || seq !== turn) return;
     loaded = true;
     const parts = data?.parts || {}, nodes = [];
-    if (parts.heading) nodes.push(el("h3", parts.heading));
-    for (const sec of parts.sections || []) {
-      const heading = Array.isArray(sec) ? sec[0] : sec?.title;
-      const text = Array.isArray(sec) ? sec[1] : sec?.body;
+    for (const container of parts.containers || []) {
+      const text = container?.text || "";
+      if (!text) continue;
+      if (container.type === "heading") {
+        nodes.push(el("h3", text));
+        continue;
+      }
       const cardBox = el("div", null, "summary-digest-section");
-      if (heading) cardBox.append(el("h4", heading));
-      if (text) cardBox.append(el("pre", text, "summary-digest-text"));
+      const lines = text.split("\n");
+      if (lines[0]?.startsWith("■ ")) {
+        cardBox.append(el("h4", lines[0].slice(2)));
+        const rest = lines.slice(1).join("\n").trim();
+        if (rest) cardBox.append(el("pre", rest, "summary-digest-text"));
+      } else {
+        cardBox.append(el("pre", text, "summary-digest-text"));
+      }
       nodes.push(cardBox);
     }
-    if (parts.footer) nodes.push(el("p", parts.footer, "hc-quiet summary-notes"));
+    const footerItems = Array.isArray(parts.footer) ? parts.footer : parts.footer ? [{text: String(parts.footer)}] : [];
+    for (const item of footerItems) {
+      const text = typeof item === "string" ? item : item?.text || "";
+      if (text) nodes.push(el("p", text, "hc-quiet summary-notes"));
+    }
     if (!nodes.length) nodes.push(el("p", "この期間に集計できる記録はありません。", "empty"));
     body.replaceChildren(...nodes);
   }
