@@ -586,8 +586,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
                 f"backfill {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
-        if batch.reached and not batch.error and merged.checkpoint_safe \
-                and ledger.pending_reply_jobs(pid) == 0:
+        if job_ops.walk_verified(ledger, pid, batch, merged):
             newest = wm or int(time.time())
             ledger.set_coverage(pid, newest)
             lag = ledger.coverage_lag(pid)

@@ -409,8 +409,7 @@ def _settle_history_job(ledger, job, pl, *, pid, since, sp, pages, initial,
     target = job["message_id"] if is_head else 0
     if target and activity_stored(ledger, pid, target):
         ledger.job_done(job["job_id"])
-    elif (target and batch.reached and not batch.error and merged.checkpoint_safe
-          and not ledger.pending_reply_jobs(pid)):
+    elif target and walk_verified(ledger, pid, batch, merged):
         ledger.job_fail(job["job_id"], reason_code="window_stalled")
         result["errors"].append(f"probe {pid}: history_incomplete")
     elif initial and invalid_observations:
@@ -433,8 +432,7 @@ def _settle_history_job(ledger, job, pl, *, pid, since, sp, pages, initial,
                          reason_code="window_stalled" if mismatches else None)
     elif initial and action == "accepted":
         floored = _settle_initial_history(ledger, job, pl, cohort_id)
-    elif not initial and not target and batch.reached and not batch.error and merged.checkpoint_safe \
-            and ledger.pending_reply_jobs(pid) == 0:
+    elif not initial and not target and walk_verified(ledger, pid, batch, merged):
         # floor only when the root walk AND all required reply bodies
         # completed (Oracle B08); non-terminal parent bodies already
         # forced checkpoint_safe=False inside merge (R3/F9).
@@ -496,6 +494,13 @@ def _settle_history_job(ledger, job, pl, *, pid, since, sp, pages, initial,
         # consuming attempts (only real failures do)
         ledger.job_defer(job["job_id"], 0, payload=pl)
     return floored
+
+
+def walk_verified(ledger, pid, batch, merged) -> bool:
+    """The root walk reached its floor without error, merge kept the checkpoint safe and
+    no live reply-fetch work remains — the shared precondition for certifying coverage."""
+    return (batch.reached and not batch.error and merged.checkpoint_safe
+            and ledger.pending_reply_jobs(pid) == 0)
 
 
 def activity_stored(ledger, pid, mid):
