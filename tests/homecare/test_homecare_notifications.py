@@ -57,6 +57,26 @@ def test_archive_rejects_invalid_actors_before_mutating_a_borrowed_transaction(d
         assert not db.execute("SELECT 1 FROM audit_events WHERE kind='tenant_message.archive'").fetchone()
 
 
+def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
+    admin, author, recipient, _ = _setup_tenant(db)
+    message = homecare_messages.create(
+        db, {"channel": "direct", "body": "合成連絡", "mentions": [recipient]}, actor=author)
+    mid = message["message_id"]
+    stale = message["version"] + 1
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.archive(db, mid, actor=admin, version=stale)
+    with pytest.raises(ValueError, match="admin_required"):
+        homecare_messages.update(db, mid, {"version": stale, "body": "合成編集"}, actor=recipient)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        homecare_messages.pin(db, mid, True, actor=recipient, version=stale)
+    task = homecare_tasks.create(db, {"title": "合成作業", "project_id": 101, "checklist": ["確認"]}, actor=author)
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_tasks.toggle_check(db, task["task_id"], 1, True, actor=author,
+                                    version=task["version"] + 1, allowed_projects=set())
+    assert homecare_messages.detail(db, mid, actor=author)["version"] == message["version"]
+    assert homecare_tasks.detail(db, task["task_id"], actor=author)["version"] == task["version"]
+
+
 def test_reference_ids_are_checked_before_sql_binding(db):
     actor, *_ = _setup_tenant(db)
     oversized = 2**63

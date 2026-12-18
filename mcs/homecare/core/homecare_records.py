@@ -195,6 +195,24 @@ def require_actor(db, actor, *, admin=False):
         raise ValueError("admin_required")
 
 
+def require_write_target(db, actor, kind, target_id) -> bool:
+    """Require a transaction, an active actor and a valid target ID. Return the actor's admin right."""
+    if not db.in_transaction:
+        raise RuntimeError(f"{kind} write outside transaction")
+    admin = actor_is_admin(db, actor)
+    if not positive(target_id):
+        raise InvalidFields([f"{kind}_id"])
+    return admin
+
+
+def require_version(row, version):
+    """Check the submitted version after the caller has authorized access to the row."""
+    if type(version) is not int:
+        raise InvalidFields(["version"])
+    if row["version"] != version:
+        raise Conflict("version_conflict")
+
+
 def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     """Check the person shown for review inside an authorized writer's transaction."""
     if not active and expected_version is None:

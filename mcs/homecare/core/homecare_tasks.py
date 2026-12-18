@@ -8,7 +8,6 @@ import time
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
-from mcs_util import positive
 from homecare_visits import site_today
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
@@ -173,6 +172,20 @@ def _fetch_row(db, task_id):
         "WHERE t.task_id=?",
         (task_id,),
     ).fetchone()
+
+
+def _require_visible_task(row, allowed_projects):
+    if row is None or (row["project_id"] is not None and allowed_projects is not None
+                       and row["project_id"] not in allowed_projects):
+        raise ValueError("not_found")
+    return row
+
+
+def _task_for_update(db, task_id, allowed_projects, version):
+    row = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
+    _require_visible_task(row, allowed_projects)
+    records.require_version(row, version)
+    return row
 
 
 def _task_heading(row):
@@ -360,22 +373,11 @@ def create(db, values, *, actor, allowed_projects=None):
 
 def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification_id=None):
     """Update a task's status, assignee, priority, checklist, due date, or details with version check."""
-    if not db.in_transaction:
-        raise RuntimeError("task write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(task_id):
-        raise records.InvalidFields(["task_id"])
+    records.require_write_target(db, actor, "task", task_id)
     if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
         raise records.InvalidFields(["values"])
-    before = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
-    if before is None or (before["project_id"] is not None and allowed_projects is not None
-                          and before["project_id"] not in allowed_projects):
-        raise ValueError("not_found")
     version = values.get("version")
-    if type(version) is not int:
-        raise records.InvalidFields(["version"])
-    if before["version"] != version:
-        raise Conflict("version_conflict")
+    before = _task_for_update(db, task_id, allowed_projects, version)
 
     if notification_id is not None:
         if "status" not in values or values.keys() - {"version", "status", "assignee_staff_id"}:
@@ -467,17 +469,10 @@ def update(db, task_id, values, *, actor, allowed_projects=None):
 
 def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
     """Toggle one checklist item of a task with optimistic version check."""
-    if not db.in_transaction:
-        raise RuntimeError("task write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(task_id) or type(item_id) is not int or type(done) is not bool or type(version) is not int:
+    records.require_write_target(db, actor, "task", task_id)
+    if type(item_id) is not int or type(done) is not bool or type(version) is not int:
         raise records.InvalidFields(["task_id"])
-    before = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
-    if before is None or (before["project_id"] is not None and allowed_projects is not None
-                          and before["project_id"] not in allowed_projects):
-        raise ValueError("not_found")
-    if before["version"] != version:
-        raise Conflict("version_conflict")
+    before = _task_for_update(db, task_id, allowed_projects, version)
     checklist = _parse_checklist(before["checklist_json"])
     matched = False
     for entry in checklist:
@@ -508,19 +503,12 @@ def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects
 
 def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
     """Add a progress comment to a task, resolve @mentions, and notify stakeholders."""
-    if not db.in_transaction:
-        raise RuntimeError("task write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(task_id):
-        raise records.InvalidFields(["task_id"])
+    records.require_write_target(db, actor, "task", task_id)
     bad = []
     clean_body = records.text_field({"body": body}, bad, "body", 1000, required=True)
     if bad:
         raise records.InvalidFields(bad)
-    row = _fetch_row(db, task_id)
-    if row is None or (row["project_id"] is not None and allowed_projects is not None
-                       and row["project_id"] not in allowed_projects):
-        raise ValueError("not_found")
+    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO tenant_task_comments(task_id, author_staff_id, body, created_at) VALUES(?,?,?,?)",
@@ -559,10 +547,7 @@ def comment(db, task_id, body, *, actor, allowed_projects=None):
 def detail(db, task_id, *, actor, allowed_projects=None):
     """Fetch one task with all comments."""
     records.require_actor(db, actor)
-    row = _fetch_row(db, task_id)
-    if row is None or (row["project_id"] is not None and allowed_projects is not None
-                       and row["project_id"] not in allowed_projects):
-        raise ValueError("not_found")
+    row = _require_visible_task(_fetch_row(db, task_id), allowed_projects)
     return _hydrate(
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 

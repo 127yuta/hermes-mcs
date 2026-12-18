@@ -459,28 +459,41 @@ def create(db, values, *, actor, allowed_projects=None):
         return create_tx(db, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def update_tx(db, message_id, values, *, actor, allowed_projects=None):
-    """Edit an existing message (author only) with optimistic version check and new-@mention detection."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(message_id):
-        raise records.InvalidFields(["message_id"])
-    if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
-        raise records.InvalidFields(["values"])
-    before = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
+def _message_for_write(db, message_id, actor, allowed_projects, *, content=False):
+    # Stamps, acknowledgments and status changes do not need the message text.
+    columns = "*" if content else (
+        "message_id, project_id, patient_id, channel, parent_id, author_staff_id, version, "
+        "pinned, needs_resolution, resolved_at, updated_at")
+    row = db.execute(
+        f"SELECT {columns} FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
         (message_id,),
     ).fetchone()
-    if before is None or not _can_see_message(db, before, actor, allowed_projects=allowed_projects):
+    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
+    return row
+
+
+def _thread_for_toggle(db, message_id, actor, allowed_projects, flag, version):
+    records.require_write_target(db, actor, "message", message_id)
+    if type(flag) is not bool or type(version) is not int:
+        raise records.InvalidFields(["message_id"])
+    row = _message_for_write(db, message_id, actor, allowed_projects)
+    if row["parent_id"] is not None:
+        raise ValueError("not_found")
+    records.require_version(row, version)
+    return row
+
+
+def update_tx(db, message_id, values, *, actor, allowed_projects=None):
+    """Edit an existing message (author only) with optimistic version check and new-@mention detection."""
+    records.require_write_target(db, actor, "message", message_id)
+    if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
+        raise records.InvalidFields(["values"])
+    before = _message_for_write(db, message_id, actor, allowed_projects, content=True)
     if before["author_staff_id"] != actor:
         raise ValueError("admin_required")
     version = values.get("version")
-    if type(version) is not int:
-        raise records.InvalidFields(["version"])
-    if before["version"] != version:
-        raise Conflict("version_conflict")
+    records.require_version(before, version)
 
     bad = []
     body = records.text_field(values, bad, "body", 2000, required=True) if "body" in values else before["body"]
@@ -676,11 +689,7 @@ _TOGGLE = object()
 
 def react_tx(db, message_id, reaction, *, actor, allowed_projects=None, active=_TOGGLE, version=None):
     """Set the desired stamp on the version seen. Legacy calls without either field toggle it."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(message_id):
-        raise records.InvalidFields(["message_id"])
+    records.require_write_target(db, actor, "message", message_id)
     if reaction not in REACTIONS:
         raise records.InvalidFields(["reaction"])
     if active is not _TOGGLE or version is not None:
@@ -688,15 +697,9 @@ def react_tx(db, message_id, reaction, *, actor, allowed_projects=None, active=_
             raise records.InvalidFields(["active"])
         if type(version) is not int or version <= 0:
             raise records.InvalidFields(["version"])
-    row = db.execute(
-        "SELECT message_id, project_id, channel, parent_id, author_staff_id, version "
-        "FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
-    ).fetchone()
-    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
-        raise ValueError("not_found")
-    if version is not None and row["version"] != version:
-        raise Conflict("version_conflict")
+    row = _message_for_write(db, message_id, actor, allowed_projects)
+    if version is not None:
+        records.require_version(row, version)
     existing = db.execute(
         "SELECT 1 FROM tenant_message_reactions WHERE message_id=? AND staff_id=? AND reaction=?",
         (message_id, actor, reaction),
@@ -729,19 +732,7 @@ def react(db, message_id, reaction, *, actor, allowed_projects=None):
 
 def resolve_tx(db, message_id, resolved, *, actor, version, allowed_projects=None):
     """Mark a top-level discussion/question message as resolved or reopen it."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(message_id) or type(resolved) is not bool or type(version) is not int:
-        raise records.InvalidFields(["message_id"])
-    row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
-    ).fetchone()
-    if row is None or row["parent_id"] is not None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
-        raise ValueError("not_found")
-    if row["version"] != version:
-        raise Conflict("version_conflict")
+    row = _thread_for_toggle(db, message_id, actor, allowed_projects, resolved, version)
     now = time.time()
     resolved_at = now if resolved else None
     resolved_by = actor if resolved else None
@@ -765,21 +756,12 @@ def resolve(db, message_id, resolved, *, actor, version, allowed_projects=None):
 
 def ack_tx(db, message_id, *, actor, note="", allowed_projects=None, notification_id=None):
     """Record explicit staff acknowledgement of a tenant message."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(message_id):
-        raise records.InvalidFields(["message_id"])
+    records.require_write_target(db, actor, "message", message_id)
     bad = []
     clean_note = records.text_field({"note": note}, bad, "note", 200)
     if bad:
         raise records.InvalidFields(bad)
-    row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
-    ).fetchone()
-    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
-        raise ValueError("not_found")
+    row = _message_for_write(db, message_id, actor, allowed_projects)
     if notification_id is not None and row["parent_id"] is not None:
         raise Conflict("version_conflict")
     now = time.time()
@@ -803,19 +785,7 @@ def ack(db, message_id, *, actor, note="", allowed_projects=None):
 
 def pin_tx(db, message_id, pinned, *, actor, version, allowed_projects=None):
     """Toggle pinned state of a top-level message with optimistic version check."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    records.require_actor(db, actor)
-    if not positive(message_id) or type(pinned) is not bool or type(version) is not int:
-        raise records.InvalidFields(["message_id"])
-    row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
-    ).fetchone()
-    if row is None or row["parent_id"] is not None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
-        raise ValueError("not_found")
-    if row["version"] != version:
-        raise Conflict("version_conflict")
+    row = _thread_for_toggle(db, message_id, actor, allowed_projects, pinned, version)
     now = time.time()
     db.execute(
         "UPDATE tenant_messages SET pinned=?, version=version+1, updated_at=? WHERE message_id=?",
@@ -833,21 +803,13 @@ def pin(db, message_id, pinned, *, actor, version, allowed_projects=None):
 
 def archive_tx(db, message_id, *, actor, version, allowed_projects=None):
     """Archive a message (author or admin only); rows remain for audit."""
-    if not db.in_transaction:
-        raise RuntimeError("message write outside transaction")
-    admin = records.actor_is_admin(db, actor)
-    if not positive(message_id) or type(version) is not int:
+    admin = records.require_write_target(db, actor, "message", message_id)
+    if type(version) is not int:
         raise records.InvalidFields(["message_id"])
-    row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-        (message_id,),
-    ).fetchone()
-    if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
-        raise ValueError("not_found")
+    row = _message_for_write(db, message_id, actor, allowed_projects)
     if row["author_staff_id"] != actor and not admin:
         raise ValueError("admin_required")
-    if row["version"] != version:
-        raise Conflict("version_conflict")
+    records.require_version(row, version)
     now = time.time()
     db.execute(
         "UPDATE tenant_messages SET archived_at=?, archived_by=?, version=version+1, updated_at=? "
