@@ -352,7 +352,8 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         import homecare_sessions
         homecare_sessions.revoke_on_staff_change(
             db, record_id, active=bool(row["active"]),
-            login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""), actor=actor)
+            login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""),
+            admin_changed=bool(before["admin"]) != bool(row["admin"]), actor=actor)
     after = get(db, kind, record_id)
     audit(db, actor, f"{kind}.update", record_id, before, after)
     return after

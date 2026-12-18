@@ -2004,6 +2004,7 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
 def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
     import uuid
     server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
     intake = tmp_path / "cmd_int"
     intake.mkdir()
     results = tmp_path / "cmd_results"

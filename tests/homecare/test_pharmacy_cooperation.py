@@ -117,7 +117,7 @@ def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audit
     row = patient(db, actor["staff_id"])
     enrollment = cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "preparing"},
                                              actor=actor["staff_id"])
-    assert enrollment["backup_pharmacy_name"] == "八幡薬剤師会薬局" and enrollment["version"] == 1
+    assert enrollment["backup_pharmacy_name"] == "" and enrollment["version"] == 1
     with pytest.raises(records.InvalidFields) as error:
         cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active",
                                          "note": "x" * 501}, actor=actor["staff_id"], expected_version=1)

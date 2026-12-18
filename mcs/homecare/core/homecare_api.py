@@ -104,8 +104,7 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
-        with transaction(db):
-            row, content = homecare_files.serve_tx(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
+        row, content = homecare_files.serve(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
         return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
