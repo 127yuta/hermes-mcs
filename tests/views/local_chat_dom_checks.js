@@ -2388,6 +2388,51 @@ async function checkChatSavedTray() {
   run('setScreen("patients", {view: "mcs"})');
 }
 
+
+async function checkChatReviewedMarker() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const day = 1793491200;
+  const post = id => ({project_id: 101, message_id: id, patient_name: "合成 花子",
+    posted_at_ts: day + id, body_state: "full", body_text: `合成の本文 ${id}`, sender_name: "合成 職員",
+    summary_lines: [], summary_zones: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  sandbox.api = async kind => kind === "chats" ? {items: [post(3), post(2), post(1)], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []; chatSavedPosts.clear()');
+  await run('setScreen("chats")');
+  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const feedEl = byId("timeline").querySelector(".chat-feed");
+  const toggles = () => feedEl.querySelectorAll(".chat-reviewed-toggle");
+  assert.equal(toggles().length, 3, "every card offers the review marker");
+
+  // One tap marks the frontier: the strip names it and no other card carries it.
+  toggles()[1].onclick();
+  assert.equal(run('chatColumnState.get("feed").reviewedKey'), "101:2", "the mark lands on the tapped card");
+  assert.equal(feedEl.querySelectorAll(".chat-reviewed").length, 1, "one card carries the mark");
+  const strip = feedEl.querySelector(".chat-reviewed-strip");
+  assert.ok(strip, "the strip shows at the frontier");
+  assert.match(content(strip), /ここまで確認済み/, "the strip says what it means");
+  assert.equal(strip.parentNode.dataset.message, "101:2", "the strip sits on the marked card");
+  assert.equal(toggles()[1].getAttribute("aria-pressed"), "true", "the toggle reflects the mark");
+  assert.equal(toggles()[0].getAttribute("aria-pressed"), "false", "other cards stay unmarked");
+
+  // Tapping another card moves the frontier; tapping it again clears it.
+  toggles()[0].onclick();
+  assert.equal(run('chatColumnState.get("feed").reviewedKey'), "101:3", "the frontier moves");
+  assert.equal(feedEl.querySelector(".chat-reviewed-strip").parentNode.dataset.message, "101:3", "the strip follows");
+  toggles()[0].onclick();
+  assert.equal(run('chatColumnState.get("feed").reviewedKey'), null, "a second tap clears the mark");
+  assert.ok(!feedEl.querySelector(".chat-reviewed-strip"), "the strip leaves with the mark");
+
+  // The mark survives leaving the screen and coming back, like the rest of the deck state.
+  toggles()[2].onclick();
+  await run('setScreen("patients", {view: "mcs"})');
+  await run('setScreen("chats")');
+  const back = byId("timeline").querySelector(".chat-feed");
+  assert.equal(back.querySelector(".chat-reviewed-strip")?.parentNode?.dataset.message, "101:1", "the frontier survives the round trip");
+  await run('setScreen("patients", {view: "mcs"})');
+}
+
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
@@ -9388,7 +9433,8 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatSavedTray(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatSavedTray();
+  await checkChatReviewedMarker(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

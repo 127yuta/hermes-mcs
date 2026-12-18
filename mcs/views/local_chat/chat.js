@@ -35,7 +35,7 @@ function chatColumn(key) {
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
-      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null,
+      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null,
       pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
       feedView: "time", expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false,
@@ -164,6 +164,25 @@ function chatFoldTiers(card, content) {
   if (keep.children.length) content.append(keep);
 }
 const CHAT_SHORT_BODY = 120;
+// ---------- review position: 「ここまで確認」 ----------
+// Review work breaks constantly — a phone call, a visitor — and the interruption costs the
+// mental position: which posts in this column are already absorbed. One tap on a card marks
+// it as the review frontier: the strip reads 「ここまで確認済み」 for this post and everything
+// newer above it, and the unread remainder below is where the review resumes. The mark is a
+// per-column session memory, so it survives moving between screens but never leaves memory.
+function chatToggleReviewed(cs, key) {
+  cs.reviewedKey = cs.reviewedKey === key ? null : key;
+  renderChatPosts(cs);
+}
+function chatReviewedButton(cs, key) {
+  const on = cs.reviewedKey === key;
+  const button = el("button", null, "chat-reviewed-toggle" + (on ? " active" : ""), {type: "button"});
+  button.setAttribute("aria-pressed", String(on));
+  button.title = on ? "確認の位置の印をはずす" : "この投稿まで確認した印をつける";
+  button.replaceChildren(icon("check"), el("span", on ? "確認位置" : "ここまで確認", "sr-only"));
+  button.onclick = () => chatToggleReviewed(cs, key);
+  return button;
+}
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const card = post(row, false);
   card.dataset.message = `${row.project_id}:${row.message_id}`;
@@ -214,9 +233,14 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   chatHoistRequests(card, content);
   // The save toggle is a card-level command, so it folds with the other operations in compact.
   const save = chatSaveButton(row);
+  const reviewed = chatReviewedButton(cs, card.dataset.message);
   const commands = content.querySelector(".post-commands");
-  if (commands) commands.append(save);
-  else content.append(el("div", null, "post-commands", save));
+  if (commands) commands.append(save, reviewed);
+  else content.append(el("div", null, "post-commands", save, reviewed));
+  if (cs.reviewedKey === card.dataset.message) {
+    card.className += " chat-reviewed";
+    card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
+  }
   if (chatWorkspace.density === "compact") chatFoldTiers(card, content);
   return card;
 }
