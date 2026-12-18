@@ -313,7 +313,7 @@ def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_
     context = SimpleNamespace(wrap_socket=lambda raw, server_side: nullcontext(stream) if server_side else None)
     monkeypatch.setattr(tls, "certificate", lambda *a: context)
     monkeypatch.setattr(tls, "dedicated", lambda cli: True)
-    monkeypatch.setattr(client, "device", lambda *a: LOCAL)
+    monkeypatch.setattr(client, "current_device", lambda *a: LOCAL)
     gateway = tls.Gateway("stub", server, LOCAL, lambda *args: sent.append(args))
     raw = SimpleNamespace(settimeout=lambda t: None)
 
@@ -382,7 +382,14 @@ def test_an_unconfirmed_tailscale_check_refuses_only_until_the_next_check(monkey
     monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
     serve_status, devices = [_answer({})], []
     monkeypatch.setattr(client, "run", lambda *a, **kw: serve_status[0])
-    monkeypatch.setattr(client, "device", lambda *a: devices.pop(0))
+
+    def current_device(*_args):
+        # None in this list stands for a `tailscale status` without an answer (time limit, temporary error).
+        found = devices.pop(0)
+        if found is None:
+            raise client.Unconfirmed("synthetic")
+        return found
+    monkeypatch.setattr(client, "current_device", current_device)
     clock = [1000.0]
     monkeypatch.setattr(tls.time, "monotonic", lambda: clock[0])
     gateway = tls.Gateway("stub", server, LOCAL, None)
@@ -423,6 +430,58 @@ def test_an_unconfirmed_tailscale_check_refuses_only_until_the_next_check(monkey
     gateway.stopped.clear()
     assert not check(LOCAL, _answer({"TCP": {"443": {}}})) and gateway.stopped.is_set()
 
+
+
+def _status(**self_changes):
+    node = {"DNSName": HOST + ".", "UserID": 17, "ID": "node-a", "TailscaleIPs": [V4, V6]} | self_changes
+    return {"BackendState": "Running", "Self": node, "User": {"17": {"ID": 17, "LoginName": LOGIN}},
+            "TailscaleIPs": [V4, V6], "CertDomains": [HOST], "MagicDNSSuffix": "example-tailnet.ts.net"}
+
+
+@pytest.mark.parametrize("answer,stops", [
+    (_answer(_status()), False),                                           # unchanged: served
+    (None, False),                                                         # time limit or failed start
+    (SimpleNamespace(returncode=1, stdout=""), False),                    # tailscaled not answering
+    (SimpleNamespace(returncode=0, stdout="not json"), False),
+    (_answer(_status() | {"BackendState": "Starting"}), False),
+    (_answer(_status() | {"BackendState": "NeedsLogin"}), True),           # signed out
+    (_answer(_status(Expired=True)), True),                                # node key expired
+    (_answer(_status(Tags=["tag:server"])), True),
+    (_answer(_status() | {"CertDomains": []}), True),
+    (_answer(_status(TailscaleIPs=[V4])), True),
+    (_answer(_status() | {"TailscaleIPs": [V4, "100.99.7.2"]}), True),
+])
+def test_only_an_answered_change_of_this_mac_stops_the_listeners(monkeypatch, answer, stops):
+    """A Tailscale answer that this Mac is no longer the pinned device stops serving, so launchd resolves it
+    again. A missing answer refuses only the connection at hand and keeps the listeners."""
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=False, viewer_login=LOGIN)
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    monkeypatch.setattr(client, "tunnel", lambda ips: 12)
+    status = [answer]
+    monkeypatch.setattr(client, "run", lambda cli, *argv, **kw: status[0] if argv[0] == "status" else _answer({}))
+    clock = [1000.0]
+    monkeypatch.setattr(tls.time, "monotonic", lambda: clock[0])
+    gateway = tls.Gateway("stub", server, LOCAL, None)
+    served = gateway.current()
+    assert gateway.stopped.is_set() is stops
+    assert served is (answer == _answer(_status()))
+    if not stops:
+        # the next connection asks again and is served once the answer is the pinned device
+        status[0] = _answer(_status())
+        clock[0] += 0.1
+        assert gateway.current() and not gateway.stopped.is_set()
+
+
+def test_unreadable_interfaces_are_unconfirmed_and_setup_still_sees_none(monkeypatch):
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    monkeypatch.setattr(client, "run", lambda cli, *argv, **kw: _answer(_status()) if argv[0] == "status" else None)
+    with pytest.raises(client.Unconfirmed):
+        client.current_device("stub", HOST)
+    assert client.device("stub", HOST) is None
+    monkeypatch.setattr(client, "run", lambda *a, **kw: None)
+    with pytest.raises(client.Unconfirmed):
+        client.current_device("stub", HOST)
+    assert client.device("stub", HOST) is None
 
 def test_a_link_in_another_site_opens_only_the_login_page(monkeypatch):
     """A browser chat app's link is a cross-site navigation. It gets the patient-free login page, never a session."""

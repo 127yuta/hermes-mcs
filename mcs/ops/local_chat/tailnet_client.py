@@ -63,13 +63,23 @@ def address(value):
     return ip
 
 
+class Unconfirmed(Exception):
+    """The local state could not be read (a time limit or a temporary error): neither the same nor a change."""
+
+
+# Backend states of a Tailscale that is still starting: they say nothing yet about this Mac's identity.
+STARTING_STATES = frozenset({"NoState", "Starting"})
+
+
 def tunnel(ips):
-    """Require all advertised addresses to belong uniquely to the same active macOS tunnel."""
+    """Require all advertised addresses to belong uniquely to the same active macOS tunnel.
+
+    Raises Unconfirmed when the interfaces could not be listed."""
     if sys.platform != "darwin":
         return None
     result = run("/sbin/ifconfig", "-a", timeout=3)
     if result is None or result.returncode:
-        return None
+        raise Unconfirmed("interfaces_unavailable")
     blocks = re.split(r"(?m)^(?=[^\s])", result.stdout)
     names = set()
     for ip in ips:
@@ -166,8 +176,25 @@ def _members(status, suffix):
 
 
 def device(cli, host):
-    """Resolve the approved MagicDNS name and exclusively owned interface. Never guess an address."""
-    status = response(run(cli, "status", "--json", timeout=5)) if cli else None
+    """Resolve the approved MagicDNS name and exclusively owned interface. Never guess an address.
+
+    None both when the state is not the approved one and when it could not be read: setup and a start
+    need a positive answer. A running server tells the two apart with current_device."""
+    try:
+        return current_device(cli, host)
+    except Unconfirmed:
+        return None
+
+
+def current_device(cli, host):
+    """The approved device, or None once Tailscale answered with anything else (signed out, expired, tagged,
+    another account, lost certificate domain or addresses). Raises Unconfirmed when there was no usable
+    answer: a time limit, a failed command, unreadable output, a backend still starting or unreadable interfaces."""
+    if not cli:
+        return None
+    status = response(run(cli, "status", "--json", timeout=5))
+    if status is None or status.get("BackendState") in STARTING_STATES:
+        raise Unconfirmed("status_unavailable")
     login = owner_login(status, host)
     if not login:
         return None
