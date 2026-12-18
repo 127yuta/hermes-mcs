@@ -48,18 +48,26 @@ const shell = {
     shell.placePatients();
     clearTimeline();
     $("panel-view").hidden = false; $("panel-view").replaceChildren(...nodes);
-    shell.openList(false);
   },
-  openList(open = true) {
+  openList(open = true, opener = document.activeElement) {
     // The phone sheet is modal: the page behind is inert, focus moves into the sheet and back to the opener.
     const wasOpen = document.body.classList.contains("list-open");
     if (open === wasOpen) return;
-    if (open) state.listOpener = document.activeElement;
+    if (open) state.listOpener = opener;
     document.body.classList.toggle("list-open", open);
     $("patients-toggle").setAttribute("aria-expanded", String(open));
     setModal($("sidebar"), open);
-    if (open) (revealSidebarPatient() || $("patient-search")).focus({preventScroll: true});
-    else if (listSheet?.matches !== false && ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body)) restoreFocus(state.listOpener, $("patients-toggle"));
+    const inList = $("sidebar").contains(document.activeElement);
+    fitPatientViewport(open || (listSheet?.matches === false && inList));
+    if (open) {
+      // Opening the drawer is navigation. Only an explicit edit should call up a keyboard.
+      if (!inList) (revealSidebarPatient() || $("close-list")).focus({preventScroll: true});
+    } else {
+      if (listSheet?.matches !== false && (inList || !document.activeElement || document.activeElement === document.body)) {
+        restoreFocus(state.listOpener, $("patients-toggle"));
+      }
+      state.listOpener = null;
+    }
   },
 };
 // The directory scrolls with the page. Its sidebar has its own scroll position,
@@ -73,7 +81,7 @@ function revealSidebarPatient() {
     filters.open = false;
   }
   const list = $("patients"), row = list.querySelector(".selected");
-  if (!row?.matches(".hc-patient")) {
+  if (!row?.matches(".patient")) {
     if (listSheet?.matches) sidebar.scrollTop = 0;
     return null;
   }
@@ -92,12 +100,51 @@ function restoreFocus(opener, fallback) {
   (visible ? opener : fallback)?.focus({preventScroll: true});
 }
 const listSheet = globalThis.matchMedia?.("(max-width: 899px)");
+let listViewport;
+function fitPatientViewport(active) {
+  if (!active) {
+    listViewport?.abort();
+    listViewport = null;
+    return;
+  }
+  const sidebar = $("sidebar");
+  listViewport ??= watchVisibleArea(area => {
+    sidebar.classList.toggle("fit-viewport", !!area);
+    if (!area) {
+      sidebar.style.removeProperty("--list-top");
+      sidebar.style.removeProperty("--list-height");
+      return;
+    }
+    sidebar.style.setProperty("--list-top", area.top + "px");
+    sidebar.style.setProperty("--list-height", area.height + "px");
+  });
+}
+// On a tablet the same controls can stay docked beside the chart.
+$("sidebar").addEventListener("focusin", () => fitPatientViewport(true));
+$("sidebar").addEventListener("focusout", event => {
+  if (!document.body.classList.contains("list-open") && !$("sidebar").contains(event.relatedTarget)) fitPatientViewport(false);
+});
+// Only scroll the pane around the field. A document-wide scrollIntoView can
+// otherwise move the chart behind the drawer as the keyboard changes height.
+function revealPatientInput() {
+  const sidebar = $("sidebar"), field = document.activeElement;
+  if (!sidebar.contains(field) || !field.matches("input, select")) return;
+  const tools = $("directory-tools");
+  const panel = tools.clientHeight && tools.scrollHeight > tools.clientHeight ? tools : sidebar;
+  const bounds = panel.getBoundingClientRect(), input = field.getBoundingClientRect();
+  const top = Math.max(bounds.top, $("close-list").getBoundingClientRect().bottom) + 6;
+  if (input.top < top) panel.scrollTop -= top - input.top;
+  else if (input.bottom > bounds.bottom - 6) panel.scrollTop += input.bottom - bounds.bottom + 6;
+}
+if (globalThis.ResizeObserver) new ResizeObserver(revealPatientInput).observe($("sidebar"));
 listSheet?.addEventListener?.("change", () => {
   if (!listSheet.matches) {
-    if (document.activeElement === $("close-list")) $("patient-search").focus();
+    const fromClose = document.activeElement === $("close-list");
     shell.openList(false);
-    revealSidebarPatient();
-  } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
+    if (!fromClose && $("sidebar").contains(document.activeElement)) return;
+    const selected = revealSidebarPatient();
+    if (fromClose) (selected || $("sidebar")).focus({preventScroll: true});
+  } else if ($("sidebar").contains(document.activeElement)) shell.openList(true, $("patients-toggle"));
 });
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
 function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
@@ -609,7 +656,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     const first = selection === "first" && !filtered && rows?.length;
     const stillSearching = samePatientQuery(params.q) &&
       (!fromSheet || document.body.classList.contains("list-open"));
-    if (stillSearching && (single || first)) return selectPatient(rows[0], {fresh: true});
+    if (stillSearching && (single || first)) {
+      if (fromSheet && single) shell.openList(false);
+      return selectPatient(rows[0], {fresh: true});
+    }
     if (!$("panel-view").querySelector(".board-panel")) {
       const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
       const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
@@ -711,7 +761,7 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
 }
 function selectPatient(patient, {fresh = false, button = null, firstPage = null, linked = null, info = null} = {}) {
   startPatientReads();
-  shell.openList(false);
+  if (button) shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
   const meta = [...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,

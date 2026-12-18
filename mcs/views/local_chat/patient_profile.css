@@ -23,10 +23,10 @@
   }
 }
 @container patient-bar (max-width: 25rem) {
-  .page-head:has(> #patient-edit:not([hidden])) :is(#patients-toggle > span, #refresh-label) {
+  .page-head:has(> #patient-edit:not([hidden])) #refresh-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
-  .page-head:has(> #patient-edit:not([hidden])) :is(#refresh, #patients-toggle) { min-width: 44px; }
+  .page-head:has(> #patient-edit:not([hidden])) #refresh { min-width: 44px; }
   .page-head:has(> #patient-edit:not([hidden])) #refresh .icon { display: block; }
 }
 .profile-heading { color: var(--ink-2); font-weight: 650; font-size: var(--fs); margin: 0; }

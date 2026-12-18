@@ -698,5 +698,5 @@ async function showMeds(target, message, request, page = 0, access = null) {
   } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page, access)));}
 }
 $("more-patients").onclick = () => loadPatients(true);
-$("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"));
+$("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"), $("patients-toggle"));
 $("close-list").onclick = () => shell.openList(false);

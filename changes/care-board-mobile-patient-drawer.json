@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "スマホで患者一覧を開いたときにキーボードが出る問題を修正",
+  "summary": "ケアボードで「患者」を押すと、キーボードを出さずに左側の患者一覧を開けます。検索中に前の患者情報の読み込みが終わっても、一覧は開いたままです。",
+  "upgrade": "更新後にケアボードを読み直してください。追加の設定は不要です。",
+  "details": [
+    "小さい画面でも、一覧を開くボタンに「患者」と表示します。横向きで高さが足りないときは、検索欄の右に候補が並びます。入力中も「閉じる」は隠れません。",
+    "タブレットを回転したり画面の分割幅を変えたりしても、入力中の検索語とカーソルの位置を保ちます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/patient_profile.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

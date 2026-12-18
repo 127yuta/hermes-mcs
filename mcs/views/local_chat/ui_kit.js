@@ -162,26 +162,35 @@ function fitReview(details, header, content) {
   fit();
   return observer;
 }
-function fitReviewViewport(dialog) {
+// Keyboards can shrink and pan the visible area without resizing the page.
+// Leave ordinary layout changes to CSS and never follow a pinch-zoom gesture.
+function watchVisibleArea(update) {
   const view = globalThis.visualViewport;
-  if (!view || !dialog.querySelector("input, textarea, select")) return;
+  if (!view) return;
   const sync = () => {
-    // A software keyboard can shrink only the visual viewport. Let pinch zoom pan normally.
     const height = Math.floor(view.height);
     const gap = innerHeight - height;
-    if (view.scale !== 1 || height <= 0 || gap <= 1) {
+    if (view.scale !== 1 || height <= 0 || gap <= 1) return update(null);
+    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
+    update({height, top, bottom: gap - top});
+  };
+  const watch = new AbortController();
+  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
+  watch.signal.addEventListener("abort", () => update(null), {once: true});
+  sync();
+  return watch;
+}
+function fitReviewViewport(dialog) {
+  if (!dialog.querySelector("input, textarea, select")) return;
+  return watchVisibleArea(area => {
+    if (!area) {
       dialog.style.removeProperty("--review-space");
       dialog.style.insetBlock = "";
       return;
     }
-    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
-    dialog.style.insetBlock = `${top}px ${gap - top}px`;
-    dialog.style.setProperty("--review-space", `${Math.max(1, height - 8)}px`);
-  };
-  const watch = new AbortController();
-  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
-  sync();
-  return watch;
+    dialog.style.insetBlock = `${area.top}px ${area.bottom}px`;
+    dialog.style.setProperty("--review-space", `${Math.max(1, area.height - 8)}px`);
+  });
 }
 // One elapsed time per operation for this page only. Never retain input, patient IDs, or responses.
 const batchTimes = {};

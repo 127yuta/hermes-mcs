@@ -34,7 +34,7 @@ hcScreens.register(EPISODE_TAB.key, {
     const patientId = options.patient ?? options.id ?? hc.patient;
     if (patientId != null) return showHcPatient(patientId);
     shell.heading("訪問記録", "患者を選んでください");
-    const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
+    const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true, open);
     const hint = el("div", null, "hc-start"); hint.append(el("p", "患者を選ぶと、訪問の記録と医師・ケアマネジャーへの報告を開けます。", "hc-quiet"), open);
     hcMain(hint);
   }

@@ -63,6 +63,9 @@ const sandbox = {document, Node: Element, URLSearchParams, Option, location: {},
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
+document.getElementById("sidebar").append(document.getElementById("close-list"), document.getElementById("patient-browser"));
+document.getElementById("patient-browser").append(document.getElementById("patient-form"), document.getElementById("patients"));
+document.getElementById("patient-form").append(document.getElementById("patient-search"));
 document.getElementById("workspace").inert = false;
 const storageUses = [];
 for (const name of ["localStorage", "sessionStorage"]) {
@@ -713,20 +716,32 @@ async function checkReviewFixes() {
   byId("detail").append(byId("close-detail")); byId("close-detail").focus();
   byId("detail").classList.add("open");
   run("shell.openList(true)");
-  assert.equal(document.activeElement, byId("patient-search")); assert.equal(byId("workspace").inert, true);
+  assert.equal(document.activeElement, byId("close-list"), "do not summon a keyboard just to open the drawer");
+  assert.equal(byId("workspace").inert, true);
   assert.equal(byId("site-header").inert, true);
   assert.equal(byId("sidebar").role, "dialog");
   assert.equal(byId("sidebar")["aria-modal"], "true");
-  byId("sidebar").append(byId("patient-search"));
+  byId("patient-search").focus();
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(document.body.classList.contains("list-open"), false); assert.equal(byId("workspace").inert, false);
   assert.equal(byId("site-header").inert, false);
   assert.equal(byId("sidebar").role, undefined);
   assert.equal(byId("sidebar")["aria-modal"], undefined);
+  assert.equal(byId("patients-toggle")["aria-expanded"], "false");
   assert.equal(document.activeElement, byId("close-detail"), "the sheet hands focus back to its opener");
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(byId("detail").classList.contains("open"), false);
   assert.equal(document.activeElement, opener, "the detail hands focus back to its opener");
+  // A touch can leave a previous input focused until the drawer opens.
+  const currentRow = new Element("button");
+  currentRow.className = "patient selected";
+  byId("patients").append(currentRow);
+  byId("message-search").focus();
+  byId("patients-toggle").click();
+  assert.equal(document.activeElement, currentRow, "focus the active MCS row without editing");
+  byId("close-list").click();
+  assert.equal(document.activeElement, byId("patients-toggle"), "do not reopen the keyboard behind the drawer");
+  currentRow.remove();
   // Context preview: the post date beside the label, the scope note on its own line.
   run("state.project = 101");
   sandbox.api = async () => ({sections: [{label: "アレルギー", items: [{subject: "patient", text: "合成", posted_at_ts: null, scope_note: "続きあり・分類範囲は未確認"}]}]});
@@ -1830,7 +1845,17 @@ async function checkIncrementalSearch() {
     edit(patient, "０１");
     byId("partial-id").checked = true;
     await byId("partial-id").onchange();
+    const submitButton = new Element("button");
+    submitButton.className = "search-submit";
+    byId("patient-form").append(submitButton);
+    byId("sidebar").classList.add("fit-viewport");
+    patient.focus();
     await submit("patient-form");
+    assert.equal(document.activeElement, submitButton, "explicit Search releases the keyboard inside the drawer");
+    assert.equal(patient.value, "０１");
+    byId("sidebar").classList.remove("fit-viewport");
+    submitButton.remove();
+    patient.focus();
     await tick();
     assert.equal(run("state.patientPage.partial_id"), 1);
     assert.equal(run("state.project"), null, "a partial ID cannot implicitly open even a single candidate");
@@ -5421,8 +5446,14 @@ async function checkChartTabSwitch(patient) {
     const changed = run('showHcPatient(2, "sheet")');
     assert.equal(bar.children.length, 0, "a different patient cannot inherit the previous tabs");
     assert.doesNotMatch(content(byId("patient-name")), /合成 花子/);
+    byId("patients-toggle").click();
+    byId("patient-search").focus();
     late({patient}); await changed;
     assert.ok(byId("panel-view").querySelector(".read-problem"));
+    assert.equal(byId("sidebar")["aria-modal"], "true", "a late result must not dismiss a newer search");
+    assert.equal(document.activeElement, byId("patient-search"));
+    run("hcScreen()");
+    assert.equal(byId("sidebar")["aria-modal"], undefined, "navigation still dismisses the drawer");
   } finally {
     run("stopPatientReads()");
     Object.assign(sandbox, previous);
@@ -6088,6 +6119,7 @@ function checkReviewKeyboard() {
   const saved = {visualViewport: sandbox.visualViewport, innerHeight: sandbox.innerHeight, AbortController: sandbox.AbortController};
   const view = Object.assign(new EventTarget(), {height: 844, offsetTop: 0, scale: 1});
   const dialog = new Element("dialog");
+  const sidebar = document.getElementById("sidebar"), style = sidebar.style;
   dialog.style = {setProperty(key, value) {this[key] = value;}, removeProperty(key) {delete this[key];}};
   try {
     Object.assign(sandbox, {visualViewport: view, innerHeight: 844, AbortController});
@@ -6114,7 +6146,25 @@ function checkReviewKeyboard() {
     watch.abort();
     resize(345, 30);
     assert.equal(dialog.style.insetBlock, "", "no tracking after close");
+    sidebar.style = {...dialog.style};
+    sandbox.fitPatientViewport(true);
+    assert.equal(sidebar.classList.contains("fit-viewport"), true);
+    assert.equal(sidebar.style["--list-height"], "345px", "opening above an existing keyboard");
+    assert.equal(sidebar.style["--list-top"], "30px");
+    view.offsetTop = 800;
+    view.dispatchEvent(new Event("scroll"));
+    assert.equal(sidebar.style["--list-top"], "499px");
+    resize(300, 24, 2);
+    assert.equal(sidebar.classList.contains("fit-viewport"), false, "pinch zoom stays native");
+    assert.equal(sidebar.style["--list-height"], undefined);
+    resize(300, 24);
+    sandbox.fitPatientViewport(false);
+    resize(240, 10);
+    assert.equal(sidebar.style["--list-height"], undefined, "no residual keyboard height after close");
+    assert.equal(sidebar.style["--list-top"], undefined);
   } finally {
+    sandbox.fitPatientViewport(false);
+    sidebar.style = style;
     Object.assign(sandbox, saved);
   }
 }

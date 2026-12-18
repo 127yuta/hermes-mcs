@@ -340,6 +340,9 @@ function historyPages(list, first, render, fetchPage, label, current) {
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
 function hcScreen() {
+  // Navigation closes the drawer. A later paint of this screen must not
+  // interrupt a search that the reader has opened in the meantime.
+  shell.openList(false);
   const turn = ++hc.view;
   hc.patientIdentity = null;
   return () => turn === hc.view;
@@ -784,7 +787,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
     hc.patient = null; closeDetail(); markPatient(null);
     shell.heading("患者を確認できません");
     const open = el("button", "患者の一覧を開く", "button hc-phone-only");
-    open.type = "button"; open.onclick = () => shell.openList(true);
+    open.type = "button"; open.onclick = () => shell.openList(true, open);
     hcMain(el("p", "指定された患者は選んだ範囲に見つかりません。患者の範囲を確かめるか、一覧から選び直してください。", "state-note"), open);
     return;
   }

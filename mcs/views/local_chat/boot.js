@@ -294,8 +294,15 @@ $("patient-browser").addEventListener("keydown", event => {
 $("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {
   event.preventDefault();
-  if (livePatientSearch.composing()) return;
+  if (event.isComposing || livePatientSearch.composing()) return;
   livePatientSearch.cancel();
+  // Explicit Search can dismiss a software keyboard without selecting a
+  // patient. Keep focus inside the drawer and leave the query intact.
+  const input = $("patient-search"), sidebar = $("sidebar");
+  if (document.activeElement === input && sidebar.contains(input) &&
+      (sidebar.classList.contains("fit-viewport") || globalThis.matchMedia?.("(pointer: coarse)").matches)) {
+    $("patient-form").querySelector(".search-submit").focus({preventScroll: true});
+  }
   return submitPatientSearch();
 };
 $("message-form").onsubmit = event => {

@@ -239,8 +239,10 @@ function requestPage(title, ...nodes) {
   const heading = el("h2", title);
   heading.tabIndex = -1;
   shell.main(el("section", null, "request-page", heading, ...nodes));
-  heading.focus({preventScroll: true});
-  heading.scrollIntoView({block: "start"});
+  if (!document.body.classList.contains("list-open")) {
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block: "start"});
+  }
 }
 
 async function openRequestsPanel(project, status = "open", focusTab = false) {
