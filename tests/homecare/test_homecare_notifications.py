@@ -1793,6 +1793,27 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
     assert non_admin_items == []
 
 
+def test_system_alerts_detect_the_current_llm_down_reason_code(db, tmp_path):
+    """health.json now carries the lane's episode as the local_llm_down reason code; the
+    stall_marks key is only a None-shaped leftover for older readers."""
+    import local_chat_notifications
+
+    _setup_tenant(db)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    server = SimpleNamespace(live_ledger=None, homecare=data_dir / "homecare.db",
+                             status_path=data_dir / "local_chat_status.json")
+    for shape, expected in [
+        ({"state_reasons": ["local_llm_down"], "stall_marks": {"llm_down_since": None}}, True),
+        ({"state_reasons": [], "stall_marks": {"llm_down_since": 1_800_000_000.0}}, True),
+        ({"state_reasons": [], "stall_marks": {"llm_down_since": None}}, False),
+        ({"state_reasons": ["semantic_backlog_stalled"]}, False),
+    ]:
+        (data_dir / "health.json").write_text(json.dumps(shape), encoding="utf-8")
+        codes = [alert["code"] for alert in local_chat_notifications.collect_system_alerts(server)]
+        assert ("llm_down" in codes) is expected, shape
+
+
 def test_signout_clear_session_headers_and_background_sync(tmp_path):
     headers = hc.clear_session_headers()
     cookie_values = [val for name, val in headers if name == "Set-Cookie"]

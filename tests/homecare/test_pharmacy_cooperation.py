@@ -143,6 +143,24 @@ def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audit
     assert kinds[-1] == "pharmacy.cooperation.case.update" and kinds.count("pharmacy.cooperation.case.update") == 2
 
 
+def test_a_blank_enrollment_backup_pharmacy_uses_the_configured_default(db):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    key = "pharmacy.cooperation.default_backup_pharmacy_name"
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,version,updated_by,updated_at,created_at) "
+               "VALUES(?,?,?,1,?,?,?)", (key, "pharmacy", '\"合成協力薬局\"', actor["staff_id"], 1.0, 1.0))
+    created = cooperation.save_enrollment(db, {"patient_id": row["patient_id"]}, actor=actor["staff_id"])
+    assert created["backup_pharmacy_name"] == "合成協力薬局"
+    # An explicit value wins, and an update that clears the field is never re-filled.
+    explicit = patient(db, actor["staff_id"], name="合成 次郎")
+    made = cooperation.save_enrollment(db, {"patient_id": explicit["patient_id"], "backup_pharmacy_name": "個別薬局"},
+                                       actor=actor["staff_id"])
+    assert made["backup_pharmacy_name"] == "個別薬局"
+    cleared = cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "backup_pharmacy_name": ""},
+                                          actor=actor["staff_id"], expected_version=created["version"])
+    assert cleared["backup_pharmacy_name"] == ""
+
+
 def test_template_classifier_recognizes_all_shared_templates():
     examples = {
         1: "■ 開始手続きの完了状況\n・患者との契約: 済\n\n■ 薬学的管理指導計画\n計画",

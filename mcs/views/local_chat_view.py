@@ -1383,6 +1383,7 @@ def search_all(view, allowed, query, *, limit=50):
         })
     ocr_truncated = False
     if table_exists(view.db, "artifacts"):
+        from attachment_ocr import KIND as OCR_KIND
         ocr_conds = " AND ".join("instr(mcs_fold(a.content), ?) > 0" for _ in terms)
         ocr_rows = view.db.execute(
             "SELECT a.artifact_id, a.project_id, a.message_id, a.content, "
@@ -1390,11 +1391,11 @@ def search_all(view, allowed, query, *, limit=50):
             "FROM artifacts a "
             "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
             "JOIN patients p ON p.project_id = a.project_id "
-            "WHERE a.kind = 'attachment_ocr' AND m.body_state IS NOT 'deleted' "
+            "WHERE a.kind = ? AND m.body_state IS NOT 'deleted' "
             "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
             f"{scope_sql} AND {ocr_conds} "
             f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, a.artifact_id DESC LIMIT ?",
-            [*terms, limit + 1],
+            [OCR_KIND, *terms, limit + 1],
         ).fetchall()
         ocr_truncated = len(ocr_rows) > limit
         for row in ocr_rows[:limit]:

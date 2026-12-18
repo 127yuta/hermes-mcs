@@ -66,15 +66,26 @@ def _migration_signature(modules) -> tuple:
     )
 
 
-def _file_identity(path: Path) -> tuple[str, int, int, int, int] | None:
+def _file_identity(path: Path) -> tuple[str, int, int, int, int, int, int] | None:
     # Content, not just the file slot: a ledger migrated forward by a newer process must miss the
-    # migrated-cache below, or the "newer than this code" refusal itself would be skipped.
+    # migrated-cache below, or the "newer than this code" refusal itself would be skipped. In WAL
+    # mode the write lands in the sidecar and the main file keeps its stamp until a checkpoint,
+    # so the sidecar's stamp is part of the content. An ordinary write never touches
+    # schema_migrations, but the file cannot say which rows changed; re-verifying is a few small
+    # reads and the safe direction, while a stale pass is the corruption this cache exists to catch.
     resolved = path.resolve()
     try:
         st = resolved.stat()
     except OSError:
         return None
-    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size) if st.st_size > 0 else None
+    if st.st_size <= 0:
+        return None
+    try:
+        wal = resolved.with_name(resolved.name + "-wal").stat()
+        wal_key = (wal.st_mtime_ns, wal.st_size)
+    except OSError:
+        wal_key = (0, 0)
+    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size) + wal_key
 
 
 def _is_migrated(path: Path, module_sig: tuple) -> bool:
@@ -94,7 +105,7 @@ def _record_migrated(path: Path, module_sig: tuple) -> None:
         if has_core:
             if len(_VERIFIED_FILES) >= 128:
                 _VERIFIED_FILES.clear()
-            _VERIFIED_FILES.add(file_key)
+            _VERIFIED_FILES.add(file_key[:3])
         if len(_MIGRATED_DBS) >= 128:
             _MIGRATED_DBS.clear()
         _MIGRATED_DBS.add((file_key, module_sig))

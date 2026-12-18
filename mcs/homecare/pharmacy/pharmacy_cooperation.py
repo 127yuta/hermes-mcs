@@ -8,6 +8,7 @@ import time
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 import homecare_records as records
+import homecare_settings
 from homecare_store import Conflict, audit, transaction
 
 JST = timezone(timedelta(hours=9))
@@ -190,6 +191,11 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
     row = _clean_enrollment(db, merged)
     now = time.time()
     if before is None:
+        # The office's configured cooperating pharmacy fills a blank at creation, so the agreements
+        # and reports carry it without retyping. An update can still clear or replace the value.
+        if not row["backup_pharmacy_name"]:
+            row["backup_pharmacy_name"] = homecare_settings.stored_value(
+                db, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
         enrollment_id = db.execute(
             f"INSERT INTO pharmacy_cooperation_enrollments({','.join(row)},created_at,updated_at) VALUES"
             f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid

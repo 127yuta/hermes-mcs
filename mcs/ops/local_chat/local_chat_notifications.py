@@ -573,8 +573,11 @@ def collect_system_alerts(server, *, now=None):
                 "title": "【システム】MCS の収集に失敗しました",
                 "summary": "直近の収集が失敗しています。運用状況を確認してください。",
             })
+        # The lane's episode is the local_llm_down reason code; health.json still carries
+        # stall_marks.llm_down_since only so older readers keep their shape, always None.
         stall_marks = health.get("stall_marks")
-        if isinstance(stall_marks, dict) and stall_marks.get("llm_down_since") is not None:
+        legacy_down = isinstance(stall_marks, dict) and stall_marks.get("llm_down_since") is not None
+        if "local_llm_down" in reasons or legacy_down:
             alerts.append({
                 "code": "llm_down",
                 "severity": "important",
