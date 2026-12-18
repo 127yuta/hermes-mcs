@@ -174,6 +174,7 @@ const requestErrors = {
   item_not_found: "対象の項目が変わった可能性があります。今日の一覧を更新してください。",
   message_not_found: "対象の投稿を読み取れません。投稿を開き直してください。",
   signal_changed: "対象のシグナルが更新されました。内容を確認し直してください。",
+  notification_mismatch: "通知の内容が変わっています。通知を開き直してください。",
   loop_not_current: "候補が変わりました。一覧を更新してください。",
   bad_channel: "対応手段を選んでください。",
   bad_preview: "確認内容を取得できませんでした。画面を更新してやり直してください。",
