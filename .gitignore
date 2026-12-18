@@ -29,7 +29,11 @@ uv.lock
 .codex/
 .debug-journal.md
 .senpi/
-.claude/
+.claude/*
+!.claude/hooks/
+!.claude/skills/
+!.claude/settings.json
+
 venv/
 .venv
 .venv/
