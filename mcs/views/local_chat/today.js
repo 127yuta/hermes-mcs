@@ -498,7 +498,7 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (action === "confirmed") {button.classList.add("button-primary"); waitForEvidence(button);}
       button.onclick = () => frame.guard(async () => {
         const result = action === "external_done"
-          ? await submitExternalDoneAction(item, button, frame)
+          ? await submitExternalDoneAction(item, button, frame.status, frame)
           : await submitRoundAction(item, action, button, frame.status, frame);
         if (result?.applied) {
           progress.advance(frame, item, [{item, action, commandId: result.commandId}]);

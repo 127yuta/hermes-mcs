@@ -254,7 +254,7 @@ function deviceSteps(person, {personal = false, manage = false}) {
 
 function loginSettings(close) {
   const registered = hc.device.has_passkey;
-  const passkey = el("button", registered ? "パスキーを追加" : "パスキーを登録", "button primary", {type: "button"});
+  const passkey = el("button", registered ? "パスキーを追加" : "パスキーを登録", "button button-primary", {type: "button"});
   const exit = el("button", "サインアウト", "button", {type: "button", "aria-haspopup": "dialog"});
   passkey.onclick = () => {
     close();

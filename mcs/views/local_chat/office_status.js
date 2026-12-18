@@ -176,7 +176,7 @@ function systemDetails(data) {
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"], ["まとめ配信", hc.summary ? "有効" : "無効"],
-      ["通知先の設定", hc.routes ? "利用可" : "利用不可"]])]));
+      ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]));
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
   const details = el("details", null, "system-notes", el("summary", "運用記録の詳細"));
   if (lines.length) details.append(...lines.map(line => el("p", line)));

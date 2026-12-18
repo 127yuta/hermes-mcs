@@ -2025,6 +2025,10 @@ async function checkScreenRegistryAndHash() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.day = null; hc.staff = []; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  // Pharmacy episode tab must be hidden when the pharmacy module is not active.
+  run('hc.meta = {...(hc.meta || {}), modules: []}');
+  assert.equal(run('hcScreens.definition("pharmacy.episode")'), null, "pharmacy episode tab stays hidden without pharmacy module");
+  run('hc.meta = {...(hc.meta || {}), modules: [{name: "pharmacy"}]}');
   sandbox.api = async kind => {
     if (kind === "hc/patients") return {items: []};
     if (kind === "hc/visits" || kind === "hc/days") throw new Error("合成 読込失敗");
@@ -5403,6 +5407,8 @@ async function checkOfficeSystem() {
   assert.match(text, /取得できていない患者/);
   assert.match(text, /1件（対象3件）/);
   assert.match(text, /要約・意味チェックの待ち/);
+  assert.match(text, /訪問ルートの計算/);
+  assert.doesNotMatch(text, /通知先の設定/);
   assert.match(text, /2件/);
   assert.match(text, /運用記録: 正常/);
   assert.doesNotMatch(text, /合成 花子/);
@@ -7340,6 +7346,31 @@ async function checkRoundFailures() {
   assert.equal(remaining(overlay), 2, "one withdrawal restores one item");
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
+  // Round screen "MCSの外で対応済み" must pass frame.status as status and frame as 4th argument.
+  const externalItem = {...mark(3, 3), external_target: {target_kind: "message", message_id: 13}};
+  sandbox.queue = [externalItem];
+  const prevSubmitExternal = sandbox.submitExternalDoneAction;
+  let capturedExternal = null;
+  sandbox.submitExternalDoneAction = async (item, btn, statusNode, frameObj) => {
+    capturedExternal = {item, btn, statusNode, frameObj};
+    return {applied: true, commandId: "ext-1"};
+  };
+  try {
+    await run('showRoundScreen(queue, {mention: "言及"}, {confirmed: "確認した", external_done: "MCSの外で対応済み"})');
+    await tick();
+    const extOverlay = document.body.children.at(-1);
+    const extBtn = button(extOverlay, "MCSの外で対応済み");
+    assert.ok(extBtn, "external_done button is rendered on round screen");
+    await extBtn.onclick();
+    await tick();
+    assert.ok(capturedExternal, "submitExternalDoneAction was called");
+    assert.equal(capturedExternal.item.item_id, "i3");
+    assert.ok(capturedExternal.frameObj && capturedExternal.statusNode === capturedExternal.frameObj.status,
+      "frame.status and frame must be passed in order");
+    extOverlay.remove();
+  } finally {
+    sandbox.submitExternalDoneAction = prevSubmitExternal;
+  }
 }
 async function checkDeviceGuide() {
   const person = {staff_id: 17, name: "合成 職員"};
@@ -7368,6 +7399,10 @@ async function checkDeviceGuide() {
     assert.match(steps, /--staff-id 18/);
     workspace.device = {mode: "personal", can_register: true, has_passkey: true};
     assert.match(guidance({manage: true}), /remote-device --shared 端末名.*remote-device --personal 端末名.*--staff-id 17 --device 端末名/);
+    const loginNodes = sandbox.loginSettings(() => {});
+    const passkeyBtn = button(loginNodes[1], "パスキーを追加");
+    assert.ok(passkeyBtn && passkeyBtn.className.split(" ").includes("button-primary"),
+      "passkey button uses button-primary class");
     assert.doesNotMatch(guidance({}), /remote-enroll|--shared|--personal/);
     assert.match(sandbox.loginSettings(() => {})[0].textContent, /登録済み/);
     workspace.device.can_register = false;
@@ -7744,30 +7779,99 @@ async function checkEnrollmentFromNotification() {
   }
 }
 
-function checkNotificationOperationsScreen() {
+async function checkNotificationOperationsScreen() {
   const run = code => vm.runInContext(code, sandbox);
-  run('hc.resident = true; hc.user = {staff_id: 3}');
-  const definition = run('hcScreens.definition("operations")');
-  assert.equal(definition.label, "運用");
-  assert.equal(definition.listKind, "none");
-  assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
-  run('hc.user = null');
-  assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
-  assert.equal(run('hcScreens.definition("operations")'), null);
-  const row = run(`operationHoldRow({event_id: 12, kind: "run_failed", created_at: 1793491200,
-    updated_at: 1793491260, attempts: 2, retirable: true}, () => {})`);
-  const text = content(row);
-  assert.match(text, /収集処理の失敗/);
-  assert.match(text, /送信結果不明/);
-  assert.match(text, /通知 12/);
-  assert.match(text, /試行 2回/);
-  assert.match(text, /実際に届いたかどうかは断定せず/);
-  assert.doesNotMatch(text, /synthetic_crash/);
-  assert.ok(button(row, "確認して取り下げる"));
-  const unavailable = run(`operationHoldRow({event_id: 13, kind: "run_failed", created_at: 1793491200,
-    updated_at: 1793491260, attempts: 1, retirable: false}, () => {})`);
-  assert.equal(button(unavailable, "確認して取り下げる"), null);
-  assert.match(content(unavailable), /取り下げ不可/);
+  const tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
+  const prevFetch = sandbox.fetch, prevOpsPost = sandbox.opsPost;
+  const prevPrompt = sandbox.prompt, prevConfirm = sandbox.confirm, prevAlert = sandbox.alert;
+  const prevReviewAction = sandbox.reviewAction;
+  const prevSetTimeout = sandbox.setTimeout;
+  try {
+    run('hc.resident = true; hc.csrf = "op-csrf"; hc.user = {staff_id: 3, admin: true}');
+    const definition = run('hcScreens.definition("operations")');
+    assert.equal(definition.label, "運用");
+    assert.equal(definition.listKind, "none");
+    assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
+    run('hc.user = null');
+    assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
+    assert.equal(run('hcScreens.definition("operations")'), null);
+    run('hc.user = {staff_id: 3, admin: true}');
+    const row = run(`operationHoldRow({event_id: 12, kind: "run_failed", created_at: 1793491200,
+      updated_at: 1793491260, attempts: 2, retirable: true}, () => {})`);
+    const text = content(row);
+    assert.match(text, /収集処理の失敗/);
+    assert.match(text, /送信結果不明/);
+    assert.match(text, /通知 12/);
+    assert.match(text, /試行 2回/);
+    assert.match(text, /実際に届いたかどうかは断定せず/);
+    assert.doesNotMatch(text, /synthetic_crash/);
+    assert.ok(button(row, "確認して取り下げる"));
+    const unavailable = run(`operationHoldRow({event_id: 13, kind: "run_failed", created_at: 1793491200,
+      updated_at: 1793491260, attempts: 1, retirable: false}, () => {})`);
+    assert.equal(button(unavailable, "確認して取り下げる"), null);
+    assert.match(content(unavailable), /取り下げ不可/);
+
+    // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds.
+    const fetched = [];
+    sandbox.fetch = async (route, options = {}) => {
+      fetched.push({route, headers: options.headers || {}});
+      return reply({items: [{event_id: 12, kind: "run_failed", created_at: 1793491200,
+        updated_at: 1793491260, attempts: 2, retirable: true}], more: false});
+    };
+    await run("showOperations()");
+    assert.equal(fetched.length, 1);
+    assert.equal(fetched[0].route, "api/ops/notification-holds");
+    assert.equal(fetched[0].headers["X-MCS-CSRF"], "op-csrf", "operationsGet must pass X-MCS-CSRF via workspaceFetch");
+
+    // retireOperationHold uses reviewAction (never prompt/alert/confirm), reuses a single status node, and guards setTimeout redraw.
+    sandbox.prompt = () => {throw new Error("prompt must not be used");};
+    sandbox.confirm = () => {throw new Error("confirm must not be used");};
+    sandbox.alert = () => {throw new Error("alert must not be used");};
+    const reviews = [];
+    const scheduled = [];
+    sandbox.setTimeout = fn => {scheduled.push(fn);};
+    let shouldFail = true;
+    sandbox.reviewAction = async opts => {
+      reviews.push(opts);
+      return opts.reason ? "運用確認済みのため取り下げ" : true;
+    };
+    sandbox.opsPost = async (route, body) => {
+      if (shouldFail) throw new Error("stale_plan");
+      if (route.endsWith(".preview")) return {command_id: "cmd-1", plan: {action: "retire_operational_alert", event_id: body.event_id}};
+      return {receipt: {outcome: "applied"}};
+    };
+    let redraws = 0;
+    let activeScreen = true;
+    const retireRow = sandbox.operationHoldRow(
+      {event_id: 12, kind: "run_failed", created_at: 1793491200, updated_at: 1793491260, attempts: 2, retirable: true},
+      () => {redraws += 1;},
+      () => activeScreen);
+    // First attempt fails -> creates one .operation-status
+    await button(retireRow, "確認して取り下げる").onclick();
+    await tick();
+    assert.equal(retireRow.querySelectorAll(".operation-status").length, 1);
+    assert.match(content(retireRow), /状態が変わっています/);
+    // Second attempt succeeds -> reuses the same single .operation-status node (no proliferation)
+    shouldFail = false;
+    await button(retireRow, "確認して取り下げる").onclick();
+    await tick();
+    assert.equal(retireRow.querySelectorAll(".operation-status").length, 1, "status element must not proliferate");
+    assert.match(content(retireRow), /取り下げました/);
+    assert.equal(reviews.length, 3, "reason dialog + reason dialog + confirm dialog via reviewAction");
+    assert.ok(reviews[0].reason && reviews[2].accept === "取り下げる");
+    // Navigating away before setTimeout fires must suppress redraw.
+    activeScreen = false;
+    for (const fn of scheduled) fn();
+    assert.equal(redraws, 0, "guarded setTimeout must not redraw after leaving the screen");
+  } finally {
+    sandbox.fetch = prevFetch;
+    sandbox.opsPost = prevOpsPost;
+    sandbox.prompt = prevPrompt;
+    sandbox.confirm = prevConfirm;
+    sandbox.alert = prevAlert;
+    sandbox.reviewAction = prevReviewAction;
+    sandbox.setTimeout = prevSetTimeout;
+  }
 }
 
 async function checkCollabComposer(run) {
@@ -8878,7 +8982,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
-  checkNotificationOperationsScreen();
+  await checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

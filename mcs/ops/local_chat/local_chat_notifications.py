@@ -116,6 +116,9 @@ def preview(handler, body):
     if denied:
         handler._send(denied)
         return
+    if not handler.user.get("admin"):
+        handler._error(403, "admin_required")
+        return
     if not isinstance(body, dict) or set(body) != {"event_id"} or not positive(body.get("event_id")):
         handler._error(400, "bad_request")
         return
@@ -169,6 +172,9 @@ def confirm(handler, body):
     denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
+        return
+    if not handler.user.get("admin"):
+        handler._error(403, "admin_required")
         return
     error = _request_error(body)
     if error is not None:
@@ -384,7 +390,7 @@ def feedback_confirm(handler, body):
         handler._error(404 if str(exc) == "not_found" else 400, fixed_code(exc))
         return
     except (OSError, sqlite3.Error):
-        handler._error(503, "snapshot_unavailable")
+        handler._error(503, "storage_unavailable")
         return
 
     def state_error(payload, view):

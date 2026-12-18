@@ -271,7 +271,7 @@ def parse_message(body):
         physician_name = _filled(physician.group(1)) if physician else ""
         parsed.update({
             "visit_at": _filled(_line_value(body, "訪問日時:")),
-            "visitor_name": _filled(re.sub(r"（八幡薬剤師会薬局）\s*$", "", _line_value(body, "訪問者:")).strip()),
+            "visitor_name": _filled(re.sub(r"[（(][^（）()]+?[）)]\s*$", "", _line_value(body, "訪問者:")).strip()),
             "service_category": service_category,
             "physician_requested": True if physician_name else None,
             "physician_name": physician_name,
@@ -421,7 +421,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
             (patient_id, "active" if complete else "preparing", int(bool(checklist.get("contracted"))), contracted_on,
              int(bool(checklist.get("patient_explained"))), int(bool(checklist.get("professions_explained"))),
              int(bool(checklist.get("initial_document_delivered"))), delivered_on,
-             _enrollment_text("professions_explained_detail", parsed), "八幡薬剤師会薬局", "MCSの共有から取り込み", now, now)).lastrowid
+             _enrollment_text("professions_explained_detail", parsed), "", "MCSの共有から取り込み", now, now)).lastrowid
         after = _enrollment_row(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
@@ -461,7 +461,7 @@ def _apply_termination(db, registry, patient_id, parsed, source, now):
             "INSERT INTO pharmacy_cooperation_enrollments(patient_id,status,contracted,contracted_on,patient_explained,"
             "professions_explained,initial_document_delivered,backup_pharmacy_name,note,ended_on,end_reason,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (patient_id, "ended", 0, None, 0, 0, 0, "八幡薬剤師会薬局", "MCSの終了連絡から取り込み",
+            (patient_id, "ended", 0, None, 0, 0, 0, "", "MCSの終了連絡から取り込み",
              ended_on, reason, now, now)).lastrowid
         after = _enrollment_row(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,

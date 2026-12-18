@@ -138,7 +138,7 @@ function coopCaseForm(patientId, record, onSaved) {
 }
 function coopEnrollmentForm(patientId, record, onSaved) {
   return recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
-    createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: "八幡薬剤師会薬局"},
+    createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
     idField: "enrollment_id", request: coopSave("enrollment", patientId)});
 }
 function coopTriStateShape(record) {

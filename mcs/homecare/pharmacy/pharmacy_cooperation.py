@@ -136,7 +136,7 @@ def _clean_enrollment(db, values):
     row = {"patient_id": patient_id}
     for field, limit in ENROLLMENT_TEXT_LIMITS.items():
         row[field] = text_field(values, bad, field, limit)
-    row["backup_pharmacy_name"] = row["backup_pharmacy_name"] or "八幡薬剤師会薬局"
+    row["backup_pharmacy_name"] = row["backup_pharmacy_name"] or ""
     row["status"] = values.get("status", "preparing")
     if row["status"] not in ENROLLMENT_STATUSES:
         bad.append("status")
@@ -934,9 +934,11 @@ MCS共有の当日完了率: {rate}
 def incident_report_text(db, incident_id):
     row = incident(db, incident_id)
     management_no = ""
+    backup_pharmacy_name = ""
     patient_row = None
     if row["patient_id"]:
         management_no = (profile_of(db, row["patient_id"]) or {}).get("management_no", "")
+        backup_pharmacy_name = (enrollment_of(db, row["patient_id"]) or {}).get("backup_pharmacy_name", "")
         patient_row = get(db, "patient", row["patient_id"])
     replacement = management_no or "対象患者"
     def deidentified(text):
@@ -956,7 +958,7 @@ def incident_report_text(db, incident_id):
 種別: {kinds[row['incident_kind']]}
 発生日時: {row['occurred_at'] or '＿＿'}
 患者（管理番号）: {management_no or '＿＿'}
-関係した薬局: 基幹薬局: ＿＿＿＿／協力薬局: 八幡薬剤師会薬局
+関係した薬局: 基幹薬局: ＿＿＿＿／協力薬局: {backup_pharmacy_name or '＿＿＿＿'}
 発生した場面: {scenes[row['scene']]}
 内容（事実のみ）: {deidentified(row['summary'])}
 患者への影響: {impacts[row['patient_impact']]}
