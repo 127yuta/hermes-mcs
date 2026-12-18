@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 
 import mcs_requests
 import round_batch_guard
+from local_chat_requests import signed_command_error, staff_actor
 from mcs_util import payload_hash, positive, valid_hash
 
 # How far back the post-receipt overlay reads; snapshots are republished well within this.
@@ -16,16 +17,13 @@ FIELDS = frozenset({"project_id", "message_id", "state"})
 WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_id"})
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
+_COMMANDS = ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
     "assigned": "巡回画面で「担当する」を選択",
     "deferred_to_summary": "巡回画面で「まとめへ回す」を選択",
     "external_done": "巡回画面で「MCSの外で対応済み」を選択",
 }
-
-
-def _actor(handler):
-    return f"homecare:{handler.user['staff_id']}"
 
 
 def _input_error(server, body):
@@ -67,12 +65,12 @@ def _payload(handler, view, body):
     source = _source(view, body["project_id"], body["message_id"])
     if "confirmation_command_id" in body:
         return {"version": 1, "cmd": "ops.round_confirmation_withdraw", "command_id": str(uuid.uuid4()),
-                "actor": _actor(handler), "human_confirmed": True,
+                "actor": staff_actor(handler), "human_confirmed": True,
                 "project_id": body["project_id"], "message_id": body["message_id"],
                 "confirmation_command_id": body["confirmation_command_id"],
                 "reason": "巡回画面で「やり直す」を選択"}
     return {"version": 1, "cmd": "ops.round_confirmation", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True,
+            "actor": staff_actor(handler), "human_confirmed": True,
             "project_id": body["project_id"], "message_id": body["message_id"],
             "state": body["state"], "source_hash": source["content_hash"],
             "reason": REASONS[body["state"]]}
@@ -115,7 +113,7 @@ def _batch_payload(handler, view, body):
         entries.append({"message_id": row["message_id"], "source_hash": source["content_hash"],
                         "entry_command_id": str(uuid.uuid4())})
     return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True, "project_id": body["project_id"],
+            "actor": staff_actor(handler), "human_confirmed": True, "project_id": body["project_id"],
             "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
 
 
@@ -154,15 +152,10 @@ def preview(handler, body):
 
 
 def _confirmation_error(handler, body):
-    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
-        return "bad_confirmation"
-    payload, supplied = body["payload"], body["payload_hash"]
-    if not valid_hash(supplied) or payload_hash(payload) != supplied:
-        return "payload_hash_mismatch"
-    if payload.get("cmd") not in ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw"):
-        return "invalid_command"
-    if payload.get("actor") != _actor(handler):
-        return "actor_mismatch"
+    error = signed_command_error(handler, body, _COMMANDS)
+    if error is not None:
+        return error
+    payload = body["payload"]
     error = mcs_requests.validate(payload)
     if error:
         return error

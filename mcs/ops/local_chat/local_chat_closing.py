@@ -11,11 +11,8 @@ import closing_view
 import local_chat_homecare
 import local_chat_rounds
 import mcs_requests
-from mcs_util import payload_hash, valid_hash
-
-
-def _actor(handler):
-    return f"homecare:{handler.user['staff_id']}"
+from local_chat_requests import signed_command_error, staff_actor
+from mcs_util import payload_hash
 
 
 def _scope(handler):
@@ -63,7 +60,7 @@ def _today():
 def _payload(handler, db, close_date):
     current = closing_view.closing_input(db, close_date, _scope(handler), now=time.time())
     return current, {"version": 1, "cmd": "ops.daily_close", "command_id": str(uuid.uuid4()),
-                     "actor": _actor(handler), "human_confirmed": True, "project_id": None,
+                     "actor": staff_actor(handler), "human_confirmed": True, "project_id": None,
                      "close_date": close_date, "input_hash": current["input_hash"],
                      "project_ids": _scope(handler), "reason": "巡回画面で今日を締める"}
 
@@ -105,15 +102,10 @@ def preview(handler, body):
 
 
 def _confirmation_error(handler, body):
-    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
-        return "bad_confirmation"
-    payload, supplied = body["payload"], body["payload_hash"]
-    if not valid_hash(supplied) or payload_hash(payload) != supplied:
-        return "payload_hash_mismatch"
-    if payload.get("cmd") != "ops.daily_close":
-        return "invalid_command"
-    if payload.get("actor") != _actor(handler):
-        return "actor_mismatch"
+    error = signed_command_error(handler, body, ("ops.daily_close",))
+    if error is not None:
+        return error
+    payload = body["payload"]
     error = mcs_requests.validate(payload)
     if error:
         return error
