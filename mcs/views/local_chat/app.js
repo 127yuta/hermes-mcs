@@ -749,14 +749,16 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
   try {
     const patient = focused === undefined ? await rememberedPatient(project, current) : focused;
     if (!current()) return;
-    const initial = opening ? await opening : null;
+    // A patient link checks its page before anything is shown. An information room shows the
+    // patient at once; its timeline waits for the early page and falls back to a regular read.
+    const initial = linked && opening ? await opening : null;
     if (!current() || closingSession) return;
-    // A failed early read of an information room is retried by the regular timeline.
-    if (linked && initial?.error) throw initial.error;
+    if (initial?.error) throw initial.error;
     if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient)) ||
         info && !sameChannel(patient, info)) return patientRoomUnavailable();
     if (!patient) return patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
-    const firstPage = linked ? initial?.page : initial?.page?.project_id === patient.project_id ? initial.page : null;
+    const firstPage = linked ? initial?.page
+      : opening?.then(({page}) => page?.project_id === patient.project_id ? page : null);
     return selectPatient(patient, {fresh: true, firstPage, linked, info});
   } catch (error) {
     if (!current() || state.project) return;
@@ -795,7 +797,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   else if (!shared) patientList();
   const timeline = loadMain(firstPage);
   const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false,
-    firstPosts: !firstPage && patient.message_count >= 1000 ? timeline : null});
+    firstPosts: (!firstPage || typeof firstPage.then === "function") && patient.message_count >= 1000 ? timeline : null});
   loadSideStatus(context);
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
@@ -1520,8 +1522,10 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
     const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
     try {
-      const initial = firstPage;
+      // The first page may still be arriving. An unusable early page means a regular read.
+      const initial = await firstPage;
       firstPage = null;
+      if (!active()) return;
       const data = initial || (room ? await readPage(cursor) : await patientApi("timeline", {project, cursor}));
       if (!active()) return;
       const channel = room || currentChannel();

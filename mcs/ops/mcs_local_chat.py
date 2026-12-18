@@ -506,11 +506,12 @@ def etag_matches(header, etag):
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
-    # A page load reuses a few connections instead of a new TLS handshake and peer lookup per file.
-    # Each request is still authorized from its own cookie, and the approval and session are read
-    # again from the ledger. Only the connection's verified Tailscale peer is reused, for a bounded time.
+    # On a direct Tailscale TLS connection (one device), a page load reuses a few connections instead of
+    # a new handshake and peer lookup per file. Each request is still authorized from its own cookie, and
+    # the approval and session are read again from the ledger. Only the verified peer is reused, for a
+    # bounded time. Serve's shared upstream connection is never kept open.
     protocol_version = "HTTP/1.1"
-    KEEPALIVE_IDLE = 5
+    KEEPALIVE_IDLE = 2
     KEEPALIVE_AGE = 30
     KEEPALIVE_REQUESTS = 100
 
@@ -529,24 +530,34 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def handle(self):
         started, served = time.monotonic(), 0
-        self.close_connection = True
-        self.handle_one_request()
-        while not self.close_connection:
+        while True:
             served += 1
-            if served >= self.KEEPALIVE_REQUESTS or time.monotonic() - started >= self.KEEPALIVE_AGE:
+            # Decide before answering, so the last response of a connection says so.
+            self._reusable = (self.verified_peer is not None and served < self.KEEPALIVE_REQUESTS
+                              and time.monotonic() - started < self.KEEPALIVE_AGE)
+            self._answered = False
+            self.handle_one_request()
+            if self.close_connection or not self._answered:
                 return
             # An idle browser connection releases its worker and the shared connection slot quickly.
             self.request.settimeout(self.KEEPALIVE_IDLE)
-            self.handle_one_request()
+
+    def _keeps_connection(self, status):
+        """Only a successful read without a request body, on a reusable connection, stays open."""
+        if not getattr(self, "_reusable", False) or status >= 400 or self.command not in ("GET", "HEAD"):
+            return False
+        # An unread body would be parsed as the next request.
+        return (self.headers.get("Content-Length", "0").strip() == "0"
+                and "Transfer-Encoding" not in self.headers and "Expect" not in self.headers)
 
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
     def log_message(self, *_args):
         pass
 
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
-        # Keep only successful reads open. A write may leave an unread body, and a refusal
-        # makes the browser start over on a fresh connection.
-        if getattr(self, "command", None) not in ("GET", "HEAD") or status >= 400:
+        # A write may leave an unread body, and a refusal makes the browser start over on a fresh connection.
+        self._answered = True
+        if not self._keeps_connection(status):
             self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -572,7 +583,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
+            self.close_connection = True
 
     def _accepts_gzip(self):
         encodings = self.headers.get_all("Accept-Encoding") or ()

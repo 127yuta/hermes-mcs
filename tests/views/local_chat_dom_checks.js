@@ -1459,6 +1459,24 @@ async function checkInfoRoomFirstPage() {
       assert.equal(run("state.project"), 44, label);
       assert.equal(calls.filter(k => k === "timeline").length, expectTimeline, label);
     }
+    {
+      // The patient opens at once while the first page is still on its way.
+      let nextList, nextPage;
+      const calls = [];
+      sandbox.api = async kind => {
+        calls.push(kind);
+        if (kind === "patients") return new Promise(resolve => {nextList = resolve;});
+        return new Promise(resolve => {nextPage = resolve;});
+      };
+      run("state.project = null; state.patients = []");
+      const pending = run("openRoomTarget")(44, {info: room, current: () => !run("state.project")});
+      nextList({items: [room], next_cursor: null});
+      await pending;
+      assert.equal(run("state.project"), 44, "a slow first page never holds back the patient screen");
+      nextPage({project_id: 44, items: [], next_cursor: null});
+      await new Promise(setImmediate);
+      assert.deepEqual(calls.filter(k => k === "timeline"), ["timeline"], "the early page is still used");
+    }
     // A room that changed while the information screen was open is not shown.
     const calls = [];
     let nextList;

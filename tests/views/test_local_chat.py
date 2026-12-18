@@ -658,17 +658,18 @@ def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
         def do_POST(self):
             self._send(200, b"ok")
 
-    def exchange(*requests):
+    def exchange(*requests, peer=SimpleNamespace(login="synthetic@example.invalid")):
         ours, theirs = socket.socketpair()
         with ours, theirs:
             theirs.sendall(b"".join(requests))
             theirs.shutdown(socket.SHUT_WR)
-            Probe(ours, ("", 0), SimpleNamespace(tailnet_host=None, https_identity=None))
+            Probe(ours, ("", 0), SimpleNamespace(tailnet_host=None, https_identity=None), verified_peer=peer)
             ours.close()
             answer = b""
             while chunk := theirs.recv(65536):
                 answer += chunk
-        return answer.split(b"HTTP/1.1 ")[1:]
+        # The interim 100 Continue of an Expect header is not an answer.
+        return [part for part in answer.split(b"HTTP/1.1 ")[1:] if not part.startswith(b"100 ")]
 
     def get(path="/"):
         return f"GET {path} HTTP/1.1\r\nHost: synthetic\r\n\r\n".encode()
@@ -680,9 +681,19 @@ def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
     assert refused.startswith(b"403") and b"Connection: close" in refused
     written, = exchange(post, get())
     assert b"Connection: close" in written
-    assert len(exchange(get(), get(), get(), get())) == 3
+    *kept, last = exchange(get(), get(), get(), get())
+    assert len(kept) == 2 and all(b"Connection: close" not in answer for answer in kept)
+    assert b"Connection: close" in last, "the last answer within the limit says the connection ends"
     closing = b"GET / HTTP/1.1\r\nHost: synthetic\r\nConnection: close\r\n\r\n"
     assert len(exchange(closing, get())) == 1
+    # Serve multiplexes several people over its upstream connection: never keep it open.
+    alone, = exchange(get(), get(), peer=None)
+    assert b"Connection: close" in alone
+    # An unread request body must never be parsed as the next request.
+    for header in (b"Content-Length: 5\r\n", b"Transfer-Encoding: chunked\r\n", b"Expect: 100-continue\r\n"):
+        smuggled = b"GET / HTTP/1.1\r\nHost: synthetic\r\n" + header + b"\r\n" + get("/refused")
+        answers = exchange(smuggled, get())
+        assert len(answers) == 1 and answers[0].startswith(b"200") and b"Connection: close" in answers[0]
 
 
 def test_resident_bundles_carry_one_tag_per_representation():
