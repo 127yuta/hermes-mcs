@@ -354,7 +354,7 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     assert promoted == 3  # s1, s2, and s3 all receive late urgent promotion
     s2_urgents = homecare_notifications.listing(db, actor=s2, category="mcs_urgent")["items"]
     assert len(s2_urgents) == 1
-    assert "後追い検出" in s2_urgents[0]["title"]
+    assert "あとから緊急と判明" in s2_urgents[0]["title"]
 
 
 @pytest.mark.parametrize("count", [100, 101, 201])

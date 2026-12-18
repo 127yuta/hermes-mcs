@@ -1,13 +1,17 @@
-"""ケアボードから、送信結果不明の運用通知を証拠を残したまま人が確認して取り下げる。"""
+"""ケアボードの通知への人の操作: 送信結果不明の運用通知の取り下げと、MCS投稿の通知の理由付き却下・誤りの報告。"""
 import json
 from pathlib import Path
 import sqlite3
 import uuid
 
+import homecare_notifications
+import homecare_store
 import notification_cancel
+import request_build
 from local_chat_requests import fixed_code, _actor, _gate
 from maintenance_errors import MaintenanceError
-from mcs_util import positive, valid_text, valid_uuid
+from mcs_util import payload_hash, positive, valid_text, valid_uuid
+from operation_contract import DISMISS_REASON_CODES, EXTRACT_FEEDBACK_FIELDS
 
 CONFLICT_ERRORS = frozenset({
     "stale_plan", "operation_lock_held", "lifecycle_operation_pending",
@@ -102,7 +106,12 @@ def holds(handler, query):
 
 
 def preview(handler, body):
-    """Pin the exact current state of one alert and issue the idempotent command id for its retirement."""
+    """Pin the exact current state of one alert and issue the idempotent command id for its retirement.
+
+    A body naming a ``notification_id`` is a staff notification's reasoned dismissal or error report instead."""
+    if isinstance(body, dict) and "notification_id" in body:
+        feedback_preview(handler, body)
+        return
     denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
@@ -150,7 +159,14 @@ def _request_error(body):
 
 
 def confirm(handler, body):
-    """Apply the pinned retirement through notification_cancel's audited, backup-taking operation."""
+    """Apply the pinned retirement through notification_cancel's audited, backup-taking operation.
+
+    A hashed command payload (a notification's dismissal or error report) goes to the shared human-command
+    confirm, which enqueues it for the runner instead."""
+    if isinstance(body, dict) and "payload_hash" in body:
+        import local_chat_requests
+        local_chat_requests.confirm(handler, body)
+        return
     denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
@@ -189,3 +205,206 @@ def confirm(handler, body):
         "kind", "outcome", "command_id", "processed_at", "event_ids",
         "action", "delivery_outcome", "residual", "remote_operations")}
     handler._json(200, {"operation": "notification_retire", "phase": "confirm", "receipt": answer})
+
+
+# Reasoned dismissal and error report on an MCS-post notification. They are the same human commands as the chat
+# card buttons (ops.signal_dismiss / ops.extract_feedback): built here from the stored notification and the
+# published snapshot, confirmed through local_chat_requests.confirm (payload hash, access log, command inbox),
+# and settled only by the runner's receipt.
+FEEDBACK_KEYS = frozenset({"notification_id", "operation", "reason", "reason_code", "field", "signal_key",
+                           "command_id"})
+FEEDBACK_CMDS = frozenset({"ops.signal_dismiss", "ops.extract_feedback"})
+
+
+def _notified_post(handler, notification_id):
+    """``(project_id, message_id)`` of the signed-in staff member's own MCS notification, from the home-care ledger."""
+    server = handler.server
+    if getattr(server, "homecare", None) is None:
+        raise ValueError("not_found")
+    db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+    try:
+        return homecare_notifications.mcs_post_of(
+            db, notification_id, actor=handler.user["staff_id"], allowed_projects=server.allowed)
+    finally:
+        db.close()
+
+
+def _open_signals(db, project_id, message_id):
+    """Open signals of this room whose stored evidence cites the notified post, newest generation only."""
+    from signal_store import signal_content, signal_message_ids
+    latest = {}
+    for artifact_id, content_s, meta_s in db.execute(
+            "SELECT artifact_id, content, meta FROM artifacts WHERE kind='signal_v1' AND project_id=? "
+            "ORDER BY artifact_id", (project_id,)):
+        try:
+            meta = json.loads(meta_s)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        key = meta.get("key") if isinstance(meta, dict) else None
+        if isinstance(key, str) and key:
+            latest[key] = (artifact_id, content_s)
+    signals = {}
+    for key, (artifact_id, content_s) in latest.items():
+        content = signal_content(content_s, project_id)
+        if content is not None and content["state"] == "open" and message_id in signal_message_ids(content):
+            signals[key] = {"artifact_id": artifact_id, "type": content["type"]}
+    return signals
+
+
+def _extract_ref(db, project_id, message_id):
+    from notify_action_context import _extract_ref as card_extract_ref
+    return card_extract_ref(db, project_id, mid=message_id)
+
+
+def feedback_options(db, project_id, message_id):
+    """What a reasoned dismissal or error report could act on for this post now: never patient text."""
+    from notify_signal_text import SIGNAL_TYPE_LABEL
+    signals = _open_signals(db, project_id, message_id)
+    return {"report": _extract_ref(db, project_id, message_id) is not None,
+            "fields": list(EXTRACT_FEEDBACK_FIELDS),
+            "reason_codes": list(DISMISS_REASON_CODES),
+            "signals": [{"signal_key": key, "type": value["type"],
+                         "label": SIGNAL_TYPE_LABEL.get(value["type"], "確認が必要な投稿")}
+                        for key, value in sorted(signals.items())]}
+
+
+def _feedback_payload(handler, db, body, project_id, message_id):
+    operation = body.get("operation")
+    error = request_build.reason_error(body)
+    if error:
+        raise ValueError(error)
+    fields = {"command_id": body.get("command_id")}
+    if operation == "report":
+        if body.keys() - {"notification_id", "operation", "reason", "field", "command_id"}:
+            raise ValueError("bad_request")
+        if body.get("field") not in EXTRACT_FEEDBACK_FIELDS:
+            raise ValueError("bad_field")
+        ref = _extract_ref(db, project_id, message_id)
+        if ref is None:
+            raise ValueError("extraction_changed")
+        payload = request_build.command_base(_actor(handler), fields, project_id, "ops.extract_feedback")
+        payload.update(message_id=ref["message_id"], artifact_id=ref["artifact_id"], field=body["field"],
+                       reason=body["reason"])
+    elif operation == "dismiss":
+        if body.keys() - {"notification_id", "operation", "reason", "reason_code", "signal_key", "command_id"}:
+            raise ValueError("bad_request")
+        if body.get("reason_code") not in DISMISS_REASON_CODES:
+            raise ValueError("bad_reason_code")
+        signal = _open_signals(db, project_id, message_id).get(body.get("signal_key"))
+        if signal is None:
+            raise ValueError("signal_not_open")
+        payload = request_build.command_base(_actor(handler), fields, project_id, "ops.signal_dismiss")
+        # The card gate (notify_cmds._human_cmd_check): a reason and the pinned signal generation are mandatory.
+        payload.update(signal_key=body["signal_key"], reason=body["reason"], reason_code=body["reason_code"],
+                       expected_signal_artifact_id=signal["artifact_id"])
+    else:
+        raise ValueError("bad_operation")
+    import mcs_requests
+    error = mcs_requests.validate(payload)
+    if error:
+        raise ValueError(error)
+    return payload
+
+
+def feedback_preview(handler, body):
+    """Without ``operation``: the options of one notification. With it: the pinned human command to confirm."""
+    denied = _gate(handler, write=True)
+    if denied:
+        handler._send(denied)
+        return
+    if (not isinstance(body, dict) or "actor" in body or not set(body) <= FEEDBACK_KEYS
+            or not positive(body.get("notification_id"))):
+        handler._error(400, "bad_request")
+        return
+    try:
+        project_id, message_id = _notified_post(handler, body["notification_id"])
+        with handler._view() as view:
+            if "operation" not in body:
+                if set(body) != {"notification_id"}:
+                    raise ValueError("bad_request")
+                answer = {"operation": "notification_feedback", "phase": "options",
+                          "project_id": project_id, "message_id": message_id,
+                          **feedback_options(view.db, project_id, message_id)}
+                payload = None
+            else:
+                payload = _feedback_payload(handler, view.db, body, project_id, message_id)
+    except ValueError as exc:
+        handler._error(404 if str(exc) == "not_found" else 400, fixed_code(exc))
+        return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return
+    if not handler._audit("view", "notification_feedback_preview", project_id=project_id, outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    if payload is not None:
+        answer = {"operation": "notification_feedback", "phase": "preview", "payload": payload,
+                  "payload_hash": payload_hash(payload)}
+    handler._json(200, answer)
+
+
+def verify_feedback_state(payload, view) -> str | None:
+    """Confirm-time check that the pinned signal generation or extraction is still the current one."""
+    if payload.get("cmd") == "ops.signal_dismiss":
+        row = view.db.execute(
+            "SELECT artifact_id, project_id, content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
+            (payload["signal_key"],)).fetchone()
+        if row is None:
+            return "signal_not_found"
+        if row["artifact_id"] != payload["expected_signal_artifact_id"]:
+            return "signal_changed"
+        from signal_store import signal_content
+        content = signal_content(row["content"], row["project_id"])
+        if content is None or content["project_id"] != payload["project_id"]:
+            return "signal_corrupt"
+        return None if content["state"] == "open" else "signal_not_open"
+    ref = _extract_ref(view.db, payload["project_id"], payload["message_id"])
+    return None if ref is not None and ref["artifact_id"] == payload["artifact_id"] else "extraction_changed"
+
+
+def renotify_urgent(db, snapshot, cfg, *, allowed=None, now=None):
+    """Re-alert unconfirmed urgent MCS notifications under the chat cards' escalation settings and limits.
+
+    ``urgency_escalation`` decides everything (default off; ``shadow`` shows staff nothing). Whether a post
+    still calls for a re-alert (current LLM verdict, QC veto, anyone's confirmation, request or reply) and the
+    wait, interval, count, daily cap and room cooldown come from notify_urgent, read on the published
+    snapshot. Only recipients inside ``allowed`` who have neither opened nor hidden any alert of the post are
+    re-alerted; the care board counts its own repeats, apart from the chat cards'."""
+    import time
+    import notify_urgent
+    from homecare_store import transaction
+    from mcs_view import View
+    opts = notify_urgent.settings(cfg or {})
+    if opts is None or opts["mode"] != "on":
+        return 0
+    now = time.time() if now is None else now
+    state = homecare_notifications.urgent_repeat_state(db, now=now)
+    posts = {key: post for key, post in state["posts"].items() if allowed is None or key[0] in allowed}
+    if not posts:
+        return 0
+
+    def entry(post, round_no, at):
+        return {"event_id": (post, round_no), "project_id": post[0], "state": "accepted",
+                "created_at": at, "updated_at": at,
+                "p": {"message_id": post[1], "hash": "", "stage": f"E2:{round_no}"}}
+    history = [entry(r["post"], r["round"], r["at"]) for r in state["rounds"]]
+    due = []
+    view = View(snapshot)
+    try:
+        # Newest posts first, as on the chat cards, so older ones never use up the daily cap first.
+        for key in sorted(posts, key=lambda key: key[1], reverse=True):
+            stage, reason = notify_urgent.next_repeat(history, opts, project_id=key[0], message_id=key[1],
+                                                      first_delivered_at=posts[key]["first_at"], now=now)
+            if reason or notify_urgent.still_unhandled(view.db, cfg, key[1], now):
+                continue
+            round_no = int(stage.split(":", 1)[1])
+            due.append((key, round_no))
+            history.append(entry(key, round_no, now))
+    finally:
+        view.close()
+    emitted = 0
+    for key, round_no in due:
+        with transaction(db):
+            emitted += len(homecare_notifications.emit_urgent_repeat_tx(db, posts[key], round_no, now=now))
+    return emitted

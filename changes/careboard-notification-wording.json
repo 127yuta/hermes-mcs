@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "ケアボードの通知で使う言葉を職員に通じる表現にします",
+  "summary": "通知の種類や設定欄の「テナント内連絡」を「事業所内の連絡」に、「トースト」を「画面のお知らせ」に、「後追い緊急検出」を「あとから緊急と分かった投稿」に言い換えました。MCS投稿の操作ボタンは「事業所内で連絡」になります。",
+  "upgrade": "追加操作は不要です。通知の届く条件・宛先・既定値・既読の扱いは変わりません。",
+  "details": [
+    "ブラウザのOS通知に出す固定の件名も「事業所内の連絡」に合わせました。患者名や本文を出さない扱いは変わりません。",
+    "あとから緊急と分かった投稿の通知の件名は「【緊急MCS・あとから緊急と判明】」になります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/notifications.js",
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/homecare/core/homecare_messages.py"
+  ]
+}
