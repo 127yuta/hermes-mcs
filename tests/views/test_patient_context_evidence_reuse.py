@@ -1,0 +1,122 @@
+"""Synthetic published snapshots: the patient-context evidence is read once per generation and settings."""
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+import generation_store
+import ledger
+import mcs_view
+import patient_context_view as pcv
+from extract_testkit import _ledger, _message
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    generation_store._CACHE.clear()
+    calls = []
+    real = pcv._evidence
+
+    def counted(db, project_id, *, cfg=None):
+        calls.append((project_id, cfg))
+        return real(db, project_id, cfg=cfg)
+
+    monkeypatch.setattr(pcv, "_evidence", counted)
+    yield calls
+    generation_store._CACHE.clear()
+
+
+def _publish(tmp_path, name):
+    return ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / name))
+
+
+@pytest.fixture
+def snapshot(tmp_path):
+    with closing(_ledger(tmp_path)) as db:
+        db.ensure_patient(1)
+        db.ensure_patient(2)
+        db.save_messages([_message(mid=1, body="合成の連絡です。体温36.5℃。"),
+                          _message(mid=2, body="別の部屋の合成投稿", project_id=2)])
+        yield db, _publish(tmp_path, "snap")
+
+
+def test_views_of_one_generation_share_one_read(reads, snapshot):
+    _, path = snapshot
+    with closing(mcs_view.View(path)) as first, closing(mcs_view.View(path)) as second:
+        fresh = pcv.evidence(first.db, 1, cfg={})
+        fresh["items"].append({"changed": "by the caller"})
+        fresh["coverage"]["read_model"] = None
+        again = pcv.evidence(second.db, 1, cfg={})
+        assert reads == [(1, {})]
+        assert again["coverage"]["read_model"] is not None
+        assert {"changed": "by the caller"} not in again["items"]
+        assert pcv.evidence(second.db, 2, cfg={})["project_id"] == 2
+        assert reads == [(1, {}), (2, {})]
+
+
+def test_reused_result_equals_a_fresh_read(reads, snapshot):
+    _, path = snapshot
+    with closing(mcs_view.View(path)) as view:
+        first = pcv.evidence(view.db, 1, cfg={})
+        reused = pcv.evidence(view.db, 1, cfg={})
+        generation_store._CACHE.clear()
+        assert reused == first == pcv.evidence(view.db, 1, cfg={})
+    assert len(reads) == 2
+
+
+def test_settings_generation_and_expiry_read_again(reads, snapshot, tmp_path, monkeypatch):
+    db, path = snapshot
+    clock = [100.0]
+    monkeypatch.setattr(pcv, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+        pcv.evidence(view.db, 1, cfg={"attachment_ocr": {"enabled": True}})
+        pcv.evidence(view.db, 1, cfg=None)
+        pcv.evidence(view.db, 1, cfg={})
+        assert len(reads) == 3
+        clock[0] += pcv.EVIDENCE_REUSE_S
+        pcv.evidence(view.db, 1, cfg={})
+        assert len(reads) == 4
+    db.save_messages([_message(mid=3, body="次の世代の合成投稿")])
+    newer = _publish(tmp_path, "snap-next")
+    with closing(mcs_view.View(newer)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+    assert len(reads) == 5
+
+
+def test_live_recorded_and_written_reads_are_never_reused(reads, snapshot):
+    db, path = snapshot
+    pcv.evidence(db.db, 1, cfg={})
+    pcv.evidence(db.db, 1, cfg={})
+    assert len(reads) == 2
+
+    class Recorded(sqlite3.Connection):
+        read_witness = object()
+
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, factory=Recorded)) as recorded:
+        recorded.row_factory = sqlite3.Row
+        pcv.evidence(recorded, 1, cfg={})
+        pcv.evidence(recorded, 1, cfg={})
+    assert len(reads) == 4
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+    with closing(sqlite3.connect(path)) as writer, writer:
+        writer.execute("UPDATE messages SET sender_name='合成の別名' WHERE message_id=1")
+    changed = os.stat(path)
+    os.utime(path, ns=(changed.st_atime_ns, changed.st_mtime_ns + 1_000_000_000))
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 1, cfg={})
+    assert len(reads) == 6
+
+
+def test_only_a_bounded_number_of_patients_is_kept(reads, snapshot, monkeypatch):
+    _, path = snapshot
+    monkeypatch.setattr(pcv, "_EVIDENCE_KEPT", 1)
+    with closing(mcs_view.View(path)) as view:
+        for project_id in (1, 2, 1, 1):
+            pcv.evidence(view.db, project_id, cfg={})
+    assert [project_id for project_id, _ in reads] == [1, 2, 1]

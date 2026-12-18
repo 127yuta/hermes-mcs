@@ -5,10 +5,10 @@ import json
 import math
 import re
 import sqlite3
-import threading
 import time
 
 from mcs_contract import project_url
+import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
@@ -21,7 +21,7 @@ from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
-from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, tiered_summary
+from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
 from patient_context import extract_context
 import notify_views
@@ -393,18 +393,13 @@ def _text(value, cap):
 
 
 # Values derived from one published snapshot alone (open signals, reply checks, room headings), kept for the
-# latest generation read only: a new snapshot starts empty. Failed reads are not kept.
-_CACHE = {}
-_CACHE_LOCK = threading.Lock()
+# latest generation read only: a new snapshot starts empty. Failed reads are not kept. The store is shared
+# with the patient-context evidence read (generation_store), so one reset clears both.
+_CACHE = generation_store._CACHE
 
 
 def _generation_store(view):
-    generation = view.meta["generation_id"]
-    with _CACHE_LOCK:
-        if generation not in _CACHE:
-            _CACHE.clear()
-            _CACHE[generation] = {}
-        return _CACHE[generation]
+    return generation_store.store(view.meta["generation_id"])
 
 
 def _signal_counts(view):
@@ -658,10 +653,11 @@ class _PageReads:
         # displayable lines need the much more expensive progress checks.
         visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
         candidates = message_extraction_candidates(db, visible) if len(visible) > 1 else set(visible)
+        sources = source_rows(db, [mid for mid in visible if mid in candidates])
         self.summaries = {}
         self._progress_ids = []
         for mid in visible:
-            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True)
+            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True, source=sources[mid])
                                      if mid in candidates else ([], None, ()))
             parts = [part for line in lines for part in line.splitlines()]
             self.summaries[mid] = parts, urgency, zones

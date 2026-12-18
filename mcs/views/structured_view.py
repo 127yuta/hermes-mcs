@@ -176,6 +176,18 @@ def _source_row(db, mid):
     return row, bool(join)
 
 
+def source_rows(db, mids):
+    """``{mid: _source_row(db, mid)}`` for a page of posts, with one schema read and one row query."""
+    fields, join = _source_context_columns(db)
+    found = {}
+    for start in range(0, len(mids), 500):
+        chunk = mids[start:start + 500]
+        found.update((row[4], row) for row in db.execute(
+            f"SELECT {fields},m.message_id FROM messages m {join} "
+            f"WHERE m.message_id IN ({','.join('?' * len(chunk))})", chunk))
+    return {mid: (found.get(mid), bool(join)) for mid in mids}
+
+
 def _source_context(db, mid):
     if db is None:
         return None, None, "patient"
@@ -700,22 +712,23 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
 
 
 def tiered_summary(db, mid: int, *, drug_candidates: bool = True, clarity=False,
-                   concise: bool = False) -> tuple[list[str], dict | None, tuple]:
+                   concise: bool = False, source=None) -> tuple[list[str], dict | None, tuple]:
     """``(structured_lines, urgency, zones)`` of the tiered summary. ``zones`` are the
     post_summary_tiers zones behind the lines, each item holding the rows and evidence it stands for;
-    empty when the post keeps its legacy lines."""
+    empty when the post keeps its legacy lines. ``source`` is the post's ``source_rows`` entry when the
+    caller read its page at once (on the same connection); otherwise it is read here."""
     return _summary(db, mid, drug_candidates=drug_candidates, plain=True, request_first=True,
-                    grouped=False, tiered=True, clarity=clarity, concise=concise)
+                    grouped=False, tiered=True, clarity=clarity, concise=concise, source=source)
 
 
 def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered, clarity=False,
-             concise=False):
+             concise=False, source=None):
     v1 = mcs_queries.current_message_extract(db, "extract_v1", mid) or {}
     selected = mcs_queries.current_message_facts(db, mid)
     llm = selected or {}
     if not v1 and not llm:
         return [], None, ()
-    source, joined = (None, False) if db is None else _source_row(db, mid)
+    source, joined = (None, False) if db is None else source if source is not None else _source_row(db, mid)
     # without a patients table the urgency read keeps its own source query (and its error)
     details = clinical_urgency.message_urgency_details(
         db, mid, facts=selected, rule=v1, **({"source": source} if joined else {}))

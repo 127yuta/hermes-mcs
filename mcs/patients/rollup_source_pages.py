@@ -212,11 +212,14 @@ def _rollup_inputs(db, messages, arts, refs, cfg, *, expected_model=_unresolved_
 
 def _current_extraction_page(db, project_id, message_ids):
     """Read current extractions for a message page in the original artifact order."""
+    # The page filter names a.message_id (equal to m.message_id by the join) so SQLite drops the other
+    # pages' artifacts before the current-row checks that read m. The patient's artifacts are still
+    # visited once per page, at a much smaller cost each.
     arts = {}
     for row in db.execute(f"""
         SELECT a.message_id,a.kind,a.content FROM artifacts a
         JOIN messages m ON m.message_id=a.message_id
-        WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))
+        WHERE m.project_id=? AND a.message_id IN (SELECT value FROM json_each(?))
           AND a.kind IN ({EXTRACTION_KINDS_SQL}) {current_extract_pred()}
           AND (a.kind IN ('extract_v1','extract_llm') OR (1=1 {current_fact_pred()}))
         ORDER BY a.artifact_id
@@ -241,7 +244,7 @@ def _rollup_source_pages(db, project_id, cursor, first_page, cfg, *, html_availa
             refs = _clinical_artifact_refs(db, project_id, arts, ids)
             ref_mids = {row[0] for row in db.execute(
                 "SELECT DISTINCT a.message_id FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-                "WHERE a.kind=? AND m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))",
+                "WHERE a.kind=? AND m.project_id=? AND a.message_id IN (SELECT value FROM json_each(?))",
                 (REF_KIND, project_id, json.dumps(ids)))}
             empty_proofs = {}
             if html_available:
@@ -314,7 +317,7 @@ def _check_deadline(deadline):
 
 def _clinical_artifact_refs(db, project_id, blobs, message_ids=None):
     """Read current source identities once for the same borrowed snapshot as the DTO blobs."""
-    scope = " AND m.message_id IN (SELECT value FROM json_each(?))" if message_ids is not None else ""
+    scope = " AND a.message_id IN (SELECT value FROM json_each(?))" if message_ids is not None else ""
     params = (project_id, json.dumps(message_ids)) if message_ids is not None else (project_id,)
     return {(row["message_id"], row["kind"]): row["artifact_id"] for row in db.execute(f"""
         SELECT a.artifact_id,a.message_id,a.kind,a.content FROM artifacts a JOIN messages m ON m.message_id=a.message_id

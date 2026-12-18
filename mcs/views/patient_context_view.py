@@ -7,14 +7,18 @@ current clinical state, a formal completion or which of two records is
 right; authorization stays with the caller and ``role_order`` only
 reorders sections.
 """
+import copy
 from datetime import timedelta
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import time
 
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
+import generation_store
 import mcs_queries
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
@@ -176,10 +180,60 @@ def _historical_karte_items(db, project_id, context):
     return records
 
 
+# A published snapshot's evidence is reused by the views one patient screen opens together. The
+# inference coverage also reads the clock (retry times, the work day) and the judge's availability,
+# so a kept result is read again after this many seconds even within one generation.
+EVIDENCE_REUSE_S = 60
+_EVIDENCE_KEPT = 16
+
+
 def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
+    key = _evidence_key(db, project_id, cfg)
+    if key is not None:
+        store = generation_store.store(key[0])
+        kept = store.get(key)
+        if kept is not None and time.monotonic() < kept[0]:
+            return copy.deepcopy(kept[1])
     with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
-        return _evidence(db, project_id, cfg=cfg)
+        result = _evidence(db, project_id, cfg=cfg)
+    if key is not None:
+        try:
+            copied = copy.deepcopy(result)
+        except (TypeError, copy.Error, RecursionError):
+            return result      # not kept: a value that cannot be copied could be changed by a caller
+        now = time.monotonic()
+        # At most _EVIDENCE_KEPT patients are kept, and expired ones are dropped.
+        entries = sorted(((entry[0], name) for name, entry in list(store.items())
+                          if type(name) is tuple and name[1:2] == ("patient_context_evidence",)),
+                         key=lambda item: item[0])
+        oldest = entries[:max(0, len(entries) + 1 - _EVIDENCE_KEPT)]
+        for _, name in oldest + [item for item in entries if item[0] <= now]:
+            store.pop(name, None)
+        store[key] = (now + EVIDENCE_REUSE_S, copied)
+    return result
+
+
+def _evidence_key(db, project_id, cfg):
+    """The reuse key of a published read-only snapshot, or None (live ledger, recorded read, unkeyable settings)."""
+    if getattr(db, "read_witness", None) is not None:
+        return None
+    meta = snapshot_meta(db)
+    if meta.get("published") is not True or db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+        return None
+    # A published file is never written again; its identity keeps a reused result from outliving
+    # any change to the file a caller reads.
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    try:
+        stat = os.stat(path) if path else None
+        settings = "none" if cfg is None else hashlib.sha256(json.dumps(
+            cfg, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    except (OSError, TypeError, ValueError, RecursionError):
+        return None
+    if stat is None:
+        return None
+    return (meta["generation_id"], "patient_context_evidence", project_id, settings,
+            path, stat.st_mtime_ns, stat.st_size)
 
 
 def _evidence(db, project_id, *, cfg=None) -> dict:
