@@ -815,11 +815,22 @@ def selectable_pending(ledger, *, admitted_ids: set | None = None,
                                             terminal_cloud_loss=terminal_cloud_loss,
                                             existence=True), (
         *adm_params,
-        shard[1] if shard else None,
-        shard[1] if shard else 1,
-        shard[0] if shard else 0,
+        *_shard_params(shard),
         now, now, 1)).fetchone() is not None
 
+
+
+def _shard_params(shard: tuple[int, int] | None) -> tuple:
+    """Bind the shard modulus, its non-NULL form and the remainder of the selection SQL."""
+    return (shard[1] if shard else None, shard[1] if shard else 1, shard[0] if shard else 0)
+
+
+def _count_fresh(db, rows) -> int:
+    """Count the never-extracted bodies among rows taken outside the fresh window."""
+    return db.execute(
+        "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
+        "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
+        (json.dumps([r["message_id"] for r in rows]),)).fetchone()[0]
 
 def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                          shard: tuple[int, int] | None,
@@ -933,9 +944,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                                                include_projection=include_projection,
                                                include_protected_holds=include_protected_holds), (
             *params, *scope_params,
-            shard[1] if shard else None,
-            shard[1] if shard else 1,
-            shard[0] if shard else 0,
+            *_shard_params(shard),
             now,
             now, *((n,) if not cloud_only else ())))
         try:
@@ -1156,10 +1165,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if selected:
             rows += selected
             if fresh_selected is not None:
-                fresh_selected += ledger.db.execute(
-                    "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
-                    "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
-                    (json.dumps([r["message_id"] for r in selected]),)).fetchone()[0]
+                fresh_selected += _count_fresh(ledger.db, selected)
             adm_sql += " AND m.message_id NOT IN (SELECT value FROM json_each(?))"
             adm_params.append(json.dumps(sorted({r["message_id"] for r in selected})))
     # Active patients normally precede archived ones; the resident's
@@ -1196,8 +1202,5 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if taken:
             rows += taken
             if fresh_selected is not None:
-                fresh_selected += ledger.db.execute(
-                    "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
-                    "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
-                    (json.dumps([r["message_id"] for r in taken]),)).fetchone()[0]
+                fresh_selected += _count_fresh(ledger.db, taken)
     return rows, fresh_selected
