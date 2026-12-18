@@ -36,7 +36,7 @@ function chatColumn(key) {
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
       scrollTop: 0, expandedPosts: new Set(), newestKey: null, pendingNew: 0,
-      feedView: "time", expandedGroups: new Set(),
+      feedView: "time", expandedGroups: new Set(), filter: null,
       el: null, postsEl: null, headEls: null,
     };
     chatColumnState.set(key, cs);
@@ -210,8 +210,29 @@ function chatGroupBrief(group) {
   return {bullets, unsummarized};
 }
 
-function renderChatPatientView(cs, fragment) {
-  for (const group of chatPatientGroups(cs.items)) {
+// ---------- quick filters ----------
+// Structured reads over the loaded window, no typing needed. A post matches a filter when
+// the already-processed fields say so; posts whose classification cannot be confirmed are
+// counted honestly under 未分類, and an active filter always says what it cannot cover.
+const CHAT_FILTERS = [
+  ["action", "依頼", row => chatZoneItems(row).some(item => item.zone === "action")],
+  ["medication", "薬剤", row => chatZoneItems(row).some(item => item.zone === "medication")],
+  ["condition", "症状・状態", row => chatZoneItems(row).some(item => item.zone === "condition")],
+  ["measurements", "測定", row => chatZoneItems(row).some(item => item.zone === "measurements")],
+  ["services", "予定", row => chatZoneItems(row).some(item => item.zone === "services")],
+  ["attachment", "添付", row => (row.attachments || []).length > 0],
+  ["own_station", "自事業所", row => Boolean(row.sender_own_station && !row.sender_self)],
+  ["reply", "返信", row => Boolean(row.parent_id)],
+  ["unclassified", "未分類", row => !chatZoneItems(row).length],
+];
+function chatFilteredItems(cs) {
+  if (!cs.filter) return cs.items;
+  const match = CHAT_FILTERS.find(([key]) => key === cs.filter)?.[2];
+  return match ? cs.items.filter(match) : cs.items;
+}
+
+function renderChatPatientView(cs, fragment, items) {
+  for (const group of chatPatientGroups(items)) {
     const card = el("section", null, "chat-group");
     const head = el("div", null, "chat-group-head");
     const name = el("h3", group.name || `MCS ID ${group.project}`);
@@ -263,9 +284,9 @@ function renderChatPatientView(cs, fragment) {
   }
 }
 
-function renderChatChangeView(cs, fragment) {
+function renderChatChangeView(cs, fragment, items) {
   const byZone = new Map(), unclassified = [];
-  for (const row of cs.items) {
+  for (const row of items) {
     const items = chatZoneItems(row);
     if (!items.length) {unclassified.push(row); continue;}
     for (const item of items) {
@@ -310,11 +331,12 @@ function renderChatPosts(cs) {
   const posts = cs.postsEl;
   if (!posts) return;
   const fragment = document.createDocumentFragment();
-  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment);
-  else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment);
+  const items = chatFilteredItems(cs);
+  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
+  else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment, items);
   else {
     let lastDay = null;
-    for (const row of cs.items) {
+    for (const row of items) {
       const day = chatDayLabel(row.posted_at_ts);
       if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
       fragment.append(chatPost(row, cs, {feed: cs.feed}));
@@ -349,6 +371,17 @@ function syncChatColumnTail(cs) {
   more.disabled = false;
   more.textContent = "さらに過去の投稿を表示";
   more.onclick = () => {if (cs.cursor) chatReadColumn(cs, {page: true});};
+  let filterNote = posts.querySelector(".chat-filter-note");
+  if (cs.filter && cs.loaded) {
+    if (!filterNote) {
+      filterNote = el("p", null, "chat-filter-note");
+      posts.append(filterNote);
+    }
+    const label = CHAT_FILTERS.find(([key]) => key === cs.filter)?.[1] || cs.filter;
+    const unclassified = cs.items.filter(row => !chatZoneItems(row).length).length;
+    filterNote.textContent = `「${label}」で絞込み中: 読込み済みの範囲から表示しています` +
+      (cs.filter !== "unclassified" && unclassified ? `。分類を確認できない投稿が${unclassified}件あります` : "") + "。";
+  } else filterNote?.remove();
   let note = posts.querySelector(".chat-replies-note");
   if (cs.repliesTruncated) {
     if (!note) {
@@ -535,6 +568,33 @@ function mountChatColumn(deck, cs) {
     close.onclick = () => closeChatColumn(cs.project);
     head.append(full, close);
   }
+  // Quick filters: one tap narrows the loaded window by structured kinds. The bar is part
+  // of the column chrome, so it remounts with the column and reflects the column state.
+  const filters = el("div", null, "chat-filters", {role: "group", "aria-label": "絞込み"});
+  for (const [key, label] of CHAT_FILTERS.map(([key, label]) => [key, label])) {
+    const chipButton = el("button", label, "chat-filter", {type: "button"});
+    chipButton.dataset.filter = key;
+    chipButton.setAttribute("aria-pressed", String(cs.filter === key));
+    if (cs.filter === key) chipButton.classList.add("active");
+    chipButton.onclick = () => {
+      cs.filter = cs.filter === key ? null : key;
+      for (const peer of filters.children) {
+        const on = peer.dataset.filter === cs.filter;
+        peer.classList.toggle("active", on);
+        peer.setAttribute("aria-pressed", String(on));
+      }
+      renderChatPosts(cs);
+    };
+    filters.append(chipButton);
+  }
+  filters.hidden = true;  // opened from the header button; closed by default to keep posts dense
+  const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.onclick = () => {
+    filters.hidden = !filters.hidden;
+    toggle.setAttribute("aria-expanded", String(!filters.hidden));
+  };
+  head.append(toggle);
   const posts = el("div", null, "chat-col-posts");
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
@@ -545,7 +605,7 @@ function mountChatColumn(deck, cs) {
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
-  section.append(head, posts);
+  section.append(head, filters, posts);
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;

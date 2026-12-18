@@ -613,3 +613,34 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-change-zone h3 { margin: 0 0 6px; font-size: 1em; }
 .chat-change-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .chat-change-list .timestamp { margin-inline-start: 8px; color: var(--muted); font-size: var(--fs-s, 0.85em); }
+
+/* Quick filters: structured one-tap narrowing over the loaded window. */
+.chat-filters {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px 10px;
+  border-block-end: 1px solid var(--line, #d8dde5);
+  background: var(--panel, #fff);
+}
+.chat-filter {
+  border: 1px solid var(--line, #c8cdd6);
+  background: var(--panel, #fff);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-size: var(--fs-s, 0.85em);
+  cursor: pointer;
+}
+.chat-filter.active {
+  background: var(--accent, #17635a);
+  border-color: var(--accent, #17635a);
+  color: #fff;
+}
+.chat-filter-toggle { margin-inline-start: auto; }
+.chat-feed-views + .chat-filter-toggle { margin-inline-start: 0; }
+.chat-filter-note, .chat-replies-note {
+  margin: 6px 10px;
+  font-size: var(--fs-s, 0.85em);
+  color: var(--muted);
+}
