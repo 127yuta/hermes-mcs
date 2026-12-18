@@ -16,6 +16,22 @@ from mcs_queries import posted_epoch
 from notify_outbox_contract import new_messages_key
 
 
+# Listing and unread capture have different write sets. Both replace the
+# same identity fields and clear stale group metadata on a type change.
+_PATIENT_IDENTITY_UPDATES = """
+    group_id=CASE WHEN patients.project_type IS NOT excluded.project_type
+                  THEN NULL ELSE patients.group_id END,
+    group_name=CASE WHEN patients.project_type IS NOT excluded.project_type
+                    THEN NULL ELSE patients.group_name END,
+    project_type=excluded.project_type,
+    patient_name=excluded.patient_name,
+    disease=excluded.disease,
+    station_name=excluded.station_name,
+    url=excluded.url,
+    karte_id=COALESCE(excluded.karte_id, patients.karte_id)
+"""
+
+
 def _patient_name_for_write(patient, previous):
     """Apply name presence without joining observed and stored components."""
     from mcs_contract import valid_id
@@ -192,6 +208,77 @@ class LedgerCaptureMixin:
             self._save_attachments(message, now)
             self._retire_reply_job(message, now)
 
+    def _patient_before_write_tx(self, project_id):
+        return self.db.execute(
+            "SELECT fetch_reason,project_type,karte_id,is_archived,fetch_state,patient_name "
+            "FROM patients WHERE project_id=?", (project_id,)).fetchone()
+
+    def _capture_fetch_state_tx(self, p, previous):
+        """A failed intake holds the fetch incomplete and preserves access restrictions."""
+        import semantic_intake_unstored
+        if not semantic_intake_unstored.has_unstored(self.db, p.project_id):
+            return p.fetch_state, p.fetch_reason
+        forbidden = p.fetch_state == "forbidden" or previous is not None and previous["fetch_state"] == "forbidden"
+        restricted = ("forbidden", "permission_denied", "access_revoked")
+        if p.fetch_reason in restricted:
+            reason = p.fetch_reason
+        elif previous is not None and previous["fetch_reason"] in restricted:
+            reason = previous["fetch_reason"]
+        else:
+            reason = "semantic_intake_unstored"
+        return ("forbidden" if forbidden else "incomplete"), reason
+
+    def _write_patient_tx(self, p, previous, now, *, archive_flag=None, fetch=None):
+        """Apply the identity and its source changes in the caller's transaction."""
+        import inference_dependency_loss as dependency_loss
+
+        karte_id = getattr(p, "karte_id", None)
+        karte_changed = previous is not None and karte_id is not None and previous["karte_id"] != karte_id
+        old_karte = dependency_loss.capture_current_karte_tx(self.db, p.project_id) if karte_changed else None
+        identity = (p.project_id, p.project_type, _patient_name_for_write(p, previous),
+                    p.disease, p.station_name, p.url, karte_id)
+        if fetch is None:
+            # A listing leaves all fetch columns untouched. A missing flag defaults
+            # to live only for a new row, so bind the original flag again on update.
+            self.db.execute(f"""
+              INSERT INTO patients(project_id,project_type,patient_name,disease,
+                station_name,url,karte_id,is_archived,last_seen,created_at)
+              VALUES(?,?,?,?,?,?,?,COALESCE(?,0),?,?)
+              ON CONFLICT(project_id) DO UPDATE SET
+                {_PATIENT_IDENTITY_UPDATES},
+                is_archived=COALESCE(?, patients.is_archived),
+                last_seen=excluded.last_seen
+            """, (*identity, archive_flag, now, now, archive_flag))
+            restriction_changed = False
+        else:
+            # The unread endpoint only sees live projects, proving reactivation.
+            archive_flag = 0
+            state, reason = fetch
+            self.db.execute(f"""
+              INSERT INTO patients(project_id,project_type,patient_name,disease,
+                station_name,url,karte_id,fetch_state,fetch_reason,
+                last_complete_fetch,last_seen,created_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(project_id) DO UPDATE SET
+                {_PATIENT_IDENTITY_UPDATES},
+                fetch_state=excluded.fetch_state,
+                fetch_reason=excluded.fetch_reason,
+                last_complete_fetch=COALESCE(excluded.last_complete_fetch,
+                                             patients.last_complete_fetch),
+                last_seen=excluded.last_seen,
+                is_archived=0
+            """, (*identity, state, reason, now if state == "complete" else None, now, now))
+            restriction_changed = (previous is not None and
+                                   (previous["fetch_reason"] == "forbidden") != (reason == "forbidden"))
+        if p.project_type == "group":
+            self._update_group_metadata_tx(p)
+        if old_karte is not None:
+            dependency_loss.record_tx(self.db, old_karte)
+        if (previous is None or karte_changed or restriction_changed
+                or previous["project_type"] != p.project_type
+                or archive_flag is not None and bool(archive_flag) != bool(previous["is_archived"])):
+            self.bump_inference_source_epoch_tx()
+
     def save_patient(self, p, notify: dict | None = None,
                      semantic: bool = False,
                      notify_max_age_s: float | None = None,
@@ -218,63 +305,11 @@ class LedgerCaptureMixin:
                 p.messages, semantic=semantic)
             t = self._tx_stage_mark("sem_snap", t)
             self.db.execute('UPDATE patients SET project_id=project_id WHERE 0')
-            previous = self.db.execute("SELECT fetch_reason,project_type,karte_id,is_archived,fetch_state,patient_name FROM patients WHERE project_id=?", (p.project_id,)).fetchone()
-            first = previous is None
-            import semantic_intake_unstored
-            unstored = semantic_intake_unstored.has_unstored(self.db, p.project_id)
-            fetch_state = ('forbidden' if unstored and (p.fetch_state == 'forbidden'
-                           or previous is not None and previous[4] == 'forbidden')
-                           else 'incomplete' if unstored else p.fetch_state)
-            restricted = ('forbidden', 'permission_denied', 'access_revoked')
-            if unstored and p.fetch_reason in restricted:
-                fetch_reason = p.fetch_reason
-            elif unstored and previous is not None and previous[0] in restricted:
-                fetch_reason = previous[0]
-            else:
-                fetch_reason = 'semantic_intake_unstored' if unstored else p.fetch_reason
+            previous = self._patient_before_write_tx(p.project_id)
+            fetch = self._capture_fetch_state_tx(p, previous)
             t = self._tx_stage_mark("patient_probe", t)
-            import inference_dependency_loss as dependency_loss
-            old_karte = (dependency_loss.capture_current_karte_tx(self.db, p.project_id)
-                if previous is not None and getattr(p, 'karte_id', None) is not None
-                and previous['karte_id'] != p.karte_id else None)
-            self.db.execute("""
-              INSERT INTO patients(project_id,project_type,patient_name,disease,
-                station_name,url,karte_id,fetch_state,fetch_reason,
-                last_complete_fetch,last_seen,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-              ON CONFLICT(project_id) DO UPDATE SET
-                group_id=CASE WHEN patients.project_type IS NOT excluded.project_type
-                              THEN NULL ELSE patients.group_id END,
-                group_name=CASE WHEN patients.project_type IS NOT excluded.project_type
-                                THEN NULL ELSE patients.group_name END,
-                project_type=excluded.project_type,
-                patient_name=excluded.patient_name,
-                disease=excluded.disease,
-                station_name=excluded.station_name,
-                url=excluded.url,
-                karte_id=COALESCE(excluded.karte_id, patients.karte_id),
-                fetch_state=excluded.fetch_state,
-                fetch_reason=excluded.fetch_reason,
-                last_complete_fetch=COALESCE(excluded.last_complete_fetch,
-                                             patients.last_complete_fetch),
-                last_seen=excluded.last_seen,
-                -- the unread path only sees live projects: presence here
-                -- is positive proof of reactivation (Oracle F4)
-                is_archived=0
-            """, (p.project_id, p.project_type, _patient_name_for_write(p, previous), p.disease,
-                  p.station_name, p.url, getattr(p, "karte_id", None),
-                  fetch_state, fetch_reason,
-                  now if fetch_state == "complete" else None,
-                  now, now))
-            if getattr(p, "project_type", None) == "group":
-                self._update_group_metadata_tx(p)
-            if old_karte is not None:
-                dependency_loss.record_tx(self.db, old_karte)
-            if (previous is None or (previous[0] == 'forbidden') != (fetch_reason == 'forbidden')
-                    or previous[1] != p.project_type or previous[3]
-                    or getattr(p, 'karte_id', None) is not None and previous[2] != p.karte_id):
-                self.bump_inference_source_epoch_tx()
-            if first and notify and observation_ts is not None:
+            self._write_patient_tx(p, previous, now, fetch=fetch)
+            if previous is None and notify and observation_ts is not None:
                 self._start_initial_import_tx(p.project_id, observation_ts, now)
             t = self._tx_stage_mark("patient_write", t)
             for m in p.messages:

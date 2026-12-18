@@ -1,6 +1,6 @@
 """SQLite ledger for MCS unread capture + history archive.
 
-Schema v12 (reuse-oriented):
+Schema v13 (reuse-oriented):
   runs          : one row per check run (kind: tick | init)
   patients      : per-project fetch state + history_floor (deepest completed
                   cutoff) + history_page (resume cursor for deep imports)
@@ -282,46 +282,9 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
     def _upsert_patient_info_tx(self, p, is_archived, notify_new, observation_ts, observation_source):
         flag = None if is_archived is None else int(bool(is_archived))
         now = time.time()
-        row = self.db.execute(
-            "SELECT is_archived a,project_type,karte_id,patient_name FROM patients WHERE project_id=?",
-            (p.project_id,)).fetchone()
-        prev = bool(row["a"]) if row else False
-        import inference_dependency_loss as dependency_loss
-        old_karte = (dependency_loss.capture_current_karte_tx(self.db, p.project_id)
-            if row is not None and getattr(p, 'karte_id', None) is not None
-            and row['karte_id'] != p.karte_id else None)
-        # VALUES gets COALESCE(flag,0) for the NOT NULL column on
-        # fresh inserts; the UPDATE side re-binds the raw flag so
-        # NULL means "preserve" rather than "clear" (COALESCE against
-        # excluded.is_archived would never see NULL)
-        self.db.execute("""
-          INSERT INTO patients(project_id,project_type,patient_name,disease,
-            station_name,url,karte_id,is_archived,last_seen,created_at)
-          VALUES(?,?,?,?,?,?,?,COALESCE(?,0),?,?)
-          ON CONFLICT(project_id) DO UPDATE SET
-            group_id=CASE WHEN patients.project_type IS NOT excluded.project_type
-                          THEN NULL ELSE patients.group_id END,
-            group_name=CASE WHEN patients.project_type IS NOT excluded.project_type
-                            THEN NULL ELSE patients.group_name END,
-            project_type=excluded.project_type,
-            patient_name=excluded.patient_name,
-            disease=excluded.disease,
-            station_name=excluded.station_name,
-            url=excluded.url,
-            karte_id=COALESCE(excluded.karte_id, patients.karte_id),
-            is_archived=COALESCE(?, patients.is_archived),
-            last_seen=excluded.last_seen
-        """, (p.project_id, p.project_type, _patient_name_for_write(p, row), p.disease,
-              p.station_name, p.url, getattr(p, "karte_id", None),
-              flag, now, now, flag))
-        if getattr(p, "project_type", None) == "group":
-            self._update_group_metadata_tx(p)
-        if old_karte is not None:
-            dependency_loss.record_tx(self.db, old_karte)
-        if (row is None or flag is not None and bool(flag) != prev
-                or row['project_type'] != p.project_type
-                or getattr(p, 'karte_id', None) is not None and row['karte_id'] != p.karte_id):
-            self.bump_inference_source_epoch_tx()
+        row = self._patient_before_write_tx(p.project_id)
+        prev = bool(row and row["is_archived"])
+        self._write_patient_tx(p, row, now, archive_flag=flag)
         if flag == 1 and not prev:
             # live -> archived transition: the final head-sync
             # reservation must be durable in the SAME commit —
