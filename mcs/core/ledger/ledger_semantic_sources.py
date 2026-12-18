@@ -387,8 +387,8 @@ class LedgerSemanticSourcesMixin:
               SELECT job_id,state,attempts,typeof(payload) AS payload_type FROM fetch_jobs
               WHERE kind='semantic' AND project_id=? AND message_id=?
             """, (project_id, root)).fetchone()
-            if ((existing is not None and not guard.supported_job(existing, project_id, root))
-                    or guard.has_held_root(project_id, root)):
+            previous = guard.validated_job(existing, project_id, root) if existing is not None else None
+            if ((existing is not None and previous is None) or guard.has_held_root(project_id, root)):
                 self._intake_hold_touched = True
                 try:
                     semantic_intake_hold.hold_tx(
@@ -406,7 +406,7 @@ class LedgerSemanticSourcesMixin:
             if existing is None:
                 self._insert_semantic_job_tx(intent, root, ids, source_generation)
             else:
-                self._reseed_semantic_job_tx(intent, root, ids, source_generation, existing["job_id"],
+                self._reseed_semantic_job_tx(intent, root, ids, source_generation, existing["job_id"], previous,
                                              invalidated_roots=invalidated_roots)
 
     def _preserve_live_arrival(self, intent, state, old, targets):
@@ -477,13 +477,14 @@ class LedgerSemanticSourcesMixin:
         """, ("semantic", intent.project_id, root, None,
               json.dumps(payload, ensure_ascii=False, sort_keys=True), intent.now, intent.now, intent.now))
 
-    def _reseed_semantic_job_tx(self, intent, root, ids, source_generation, job_id,
+    def _reseed_semantic_job_tx(self, intent, root, ids, source_generation, job_id, old,
                                 *, invalidated_roots):
         """Merge into an already validated job without widening its retry budget."""
         from inference_version import CURRENT_VERSION, VERSION_KEY
+        # A held job can have unreadable timing data. Consult it only
+        # after validation so the new arrival can still be preserved.
         existing = self.db.execute(
-            "SELECT state,attempts,next_try,payload FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
-        old = loads_dict(existing["payload"] or "{}") or {}
+            "SELECT job_id,state,attempts,next_try FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
         stored = old.get("targets")
         targets = {mid for mid in stored if type(mid) is int} if isinstance(stored, list) else set()
         preserve_live = self._preserve_live_arrival(intent, existing["state"], old, targets)
@@ -513,9 +514,9 @@ class LedgerSemanticSourcesMixin:
             self._invalidate_thread_projections(
                 intent.project_id, root, invalidated_roots=invalidated_roots,
                 source_changed=change.source_changed and intent.execution is None)
-        self._write_reseed_tx(intent.now, job_id, existing, payload, change)
+        self._write_reseed_tx(intent.now, existing, payload, change)
 
-    def _write_reseed_tx(self, now, job_id, existing, payload, change):
+    def _write_reseed_tx(self, now, existing, payload, change):
         """Reset attempts for new inputs and retain a capped retry on identical inputs."""
         state = "pending"
         attempts = 0
@@ -540,7 +541,7 @@ class LedgerSemanticSourcesMixin:
             "UPDATE fetch_jobs SET state=?,payload=?,attempts=?,next_try=?,updated_at=?,"
             "reason_code=CASE WHEN ? THEN reason_code END WHERE job_id=?",
             (state, json.dumps(payload, ensure_ascii=False, sort_keys=True),
-             attempts, next_try, now, int(state == "failed" or keep_backoff), job_id))
+             attempts, next_try, now, int(state == "failed" or keep_backoff), existing["job_id"]))
 
     def semantic_seed(self, project_id: int, message_ids: list,
                       origin: dict):

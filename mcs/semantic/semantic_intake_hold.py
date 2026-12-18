@@ -129,8 +129,8 @@ class SeedReader:
             except UnicodeError:
                 return None
 
-    def supported_job(self, row, project_id, root):
-        return _supported_payload(self.db, self.payload(row), project_id, root)
+    def validated_job(self, row, project_id, root):
+        return _validated_payload(self.db, self.payload(row), project_id, root)
 
     def has_held_root(self, project_id, root):
         return self._unstored(project_id, root) or self.db.execute(
@@ -141,56 +141,51 @@ class SeedReader:
 
 def supported_job(db, row, project_id, root):
     """Reject unknown or malformed job input without altering its stored bytes."""
-    return SeedReader(db).supported_job(row, project_id, root)
+    return SeedReader(db).validated_job(row, project_id, root) is not None
 
 
-def _supported_payload(db, raw, project_id, root):
-    class Object(dict):
-        def __init__(self, pairs):
-            super().__init__(pairs)
-            self.has_duplicates = len({key for key, _ in pairs}) != len(pairs)
-
+def _validated_payload(db, raw, project_id, root) -> dict | None:
+    """Return the checked input itself. A legacy empty object is still valid."""
     if raw is None:
-        return False
+        return None
     try:
-        value = json.loads(raw, object_pairs_hook=Object)
-        if (not isinstance(value, dict) or value.has_duplicates
+        value = strict_json(raw)
+        if (not isinstance(value, dict)
                 or read_version(value) not in (CURRENT_VERSION, LEGACY_VERSION)):
-            return False
+            return None
         canonical(value)
     except (TypeError, ValueError, RecursionError):
-        return False
+        return None
     stack = [(value, 0)]
     while stack:
         node, depth = stack.pop()
         if depth > 128 or (type(node) is int and not -(2**63) <= node < 2**63):
-            return False
+            return None
         if isinstance(node, dict):
-            if node.has_duplicates:
-                return False
             stack.extend((child, depth + 1) for child in node.values())
         elif isinstance(node, list):
             stack.extend((child, depth + 1) for child in node)
     if value.get('generation') is not None and not isinstance(value['generation'], str):
-        return False
+        return None
     notification_targets = value.get('intake_notification_targets')
     if notification_targets is not None and (not isinstance(notification_targets, dict)
             or any(not isinstance(mid, str) or not mid.isascii() or not mid.isdecimal()
                    or len(mid) > 19 or str(int(mid)) != mid or not 0 < int(mid) < 2**63 or not valid_hash(fp)
                    for mid, fp in notification_targets.items())):
-        return False
+        return None
     if 'targets' not in value:
-        return True
+        return value
     targets = value['targets']
     if (not isinstance(targets, list) or not targets
             or any(type(mid) is not int or not 0 < mid < 2**63 for mid in targets)):
-        return False
+        return None
     # A missing target is allowed by the legacy seed contract. A target that
     # exists under another thread is known to be out of scope and must hold.
-    return db.execute(
+    outside = db.execute(
         'SELECT 1 FROM json_each(?) target JOIN messages m ON m.message_id=target.value '
         'WHERE m.project_id IS NOT ? OR (m.message_id != ? AND COALESCE(m.parent_id,0) != ?) LIMIT 1',
-        (json.dumps(targets), project_id, root, root)).fetchone() is None
+        (json.dumps(targets), project_id, root, root)).fetchone()
+    return value if outside is None else None
 
 
 def has_held_root(db, project_id, root):
@@ -319,7 +314,7 @@ def preview_root(db, project_id, root, *, after=0, limit=16):
         raw = SeedReader(db).payload(job) if job is not None else None
         job_info = {'status': 'missing' if job is None else 'unverified'}
         if raw is not None:
-            job_info = {'status': 'supported' if _supported_payload(db, raw, project_id, root) else 'held',
+            job_info = {'status': 'supported' if _validated_payload(db, raw, project_id, root) is not None else 'held',
                         'payload_sha256': hashlib.sha256(raw.encode('utf-8')).hexdigest(),
                         'state': job['state'] if job['state'] in ('pending', 'failed', 'done') else 'unverified',
                         'attempts': job['attempts'] if type(job['attempts']) is int
@@ -513,7 +508,8 @@ def _release_plan(ledger, project_id, root, job_id, expected_job_sha256=None):
         "AND kind='semantic' AND project_id=? AND message_id=?",
         (job_id, project_id, root)).fetchone()
     raw = SeedReader(ledger.db).payload(job) if job is not None else None
-    if (job is None or not _supported_payload(ledger.db, raw, project_id, root)
+    payload = _validated_payload(ledger.db, raw, project_id, root)
+    if (payload is None
             or job['state'] not in ('pending', 'done', 'failed')
             or type(job['attempts']) is not int or not 0 <= job['attempts'] < 2**63
             or any(type(job[key]) not in (int, float) or not math.isfinite(job[key])
@@ -521,7 +517,6 @@ def _release_plan(ledger, project_id, root, job_id, expected_job_sha256=None):
         raise ValueError('semantic_release_job_unverified')
     if expected_job_sha256 is not None and hashlib.sha256(raw.encode('utf-8')).hexdigest() != expected_job_sha256:
         raise ValueError('semantic_release_stale')
-    payload = strict_json(raw)
     if (any(key in payload and type(payload[key]) is not bool
             for key in ('eligible', 'notification_free'))
             or 'origin' in payload and not isinstance(payload['origin'], dict)):
