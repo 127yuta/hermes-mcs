@@ -653,6 +653,7 @@ def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
         KEEPALIVE_REQUESTS = 3
 
         def do_GET(self):
+            timeouts.append(self.request.gettimeout())
             self._send(403 if self.path == "/refused" else 200, b"ok")
 
         def do_POST(self):
@@ -675,7 +676,9 @@ def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
         return f"GET {path} HTTP/1.1\r\nHost: synthetic\r\n\r\n".encode()
 
     post = b"POST / HTTP/1.1\r\nHost: synthetic\r\nContent-Length: 2\r\n\r\n{}"
+    timeouts = []
     first, second = exchange(get(), get())
+    assert timeouts == [10, 10], "the short idle wait never limits reading or answering a request"
     assert first.startswith(b"200") and b"Connection: close" not in first and second.startswith(b"200")
     refused, = exchange(get("/refused"), get())
     assert refused.startswith(b"403") and b"Connection: close" in refused

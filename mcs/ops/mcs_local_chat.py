@@ -542,6 +542,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             # An idle browser connection releases its worker and the shared connection slot quickly.
             self.request.settimeout(self.KEEPALIVE_IDLE)
 
+    def parse_request(self):
+        # The short wait applies only between requests. Bodies and answers keep the regular limit.
+        self.request.settimeout(10)
+        return super().parse_request()
+
     def _keeps_connection(self, status):
         """Only a successful read without a request body, on a reusable connection, stays open."""
         if not getattr(self, "_reusable", False) or status >= 400 or self.command not in ("GET", "HEAD"):
