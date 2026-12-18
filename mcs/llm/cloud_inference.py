@@ -70,6 +70,11 @@ def _coalesced_event(event, key, values):
     return values
 
 
+def _history_reason(error):
+    reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
+    return reason if type(reason) is str and reason in _HISTORY_ERROR_REASONS else None
+
+
 def _history_read_error(phase, error, *, observation=None):
     try:
         if type(phase) is not str or phase not in ("recover_response", "request_send_block_reason"):
@@ -96,9 +101,7 @@ def _history_read_error(phase, error, *, observation=None):
                     values[key] = (value if type(value) is str and value in allowed else
                                    'observation_unknown' if key == 'primary_reason' else 'unknown')
         if isinstance(error, ValueError):
-            reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
-            values["error_reason"] = (reason if type(reason) is str
-                                      and reason in _HISTORY_ERROR_REASONS else "ValueError")
+            values["error_reason"] = _history_reason(error) or "ValueError"
         if isinstance(error, sqlite3.Error):
             code = cloud_backlog._exception_observation(error).get("sqlite_errorcode")
             values["sqlite_primary_code"] = code & 0xff if type(code) is int else "unknown"
@@ -148,10 +151,27 @@ def _current_cloud_settings():
     return _read_settings(resolve_cloud_settings)
 
 
-# One fresh-snapshot retry of a transiently busy history read is a bounded
-# probe: its sqlite wait stays far under the connection's busy timeout, and
-# the retry is skipped unless the unit still has the probe's cost to spare.
-_TRANSIENT_READ_RETRY_S = 1.0  # pre-check margin scale only; the lock wait itself is the connection's own busy timeout
+_TRANSIENT_READ_RETRY_S = 1.0  # margin only, the connection retains its own lock timeout
+
+
+def _sqlite_busy(error):
+    return getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _read_with_busy_retry(ledger, read, deadline):
+    """Allow one fresh snapshot on the same connection after a transient lock."""
+    try:
+        return read(ledger)
+    except sqlite3.OperationalError as first:
+        # An open transaction might see its old snapshot. Reopening the path
+        # might see another file. Only retry in autocommit on the original DB.
+        if (not _sqlite_busy(first) or ledger.db.in_transaction
+                or time.monotonic() + 2 * _TRANSIENT_READ_RETRY_S >= deadline):
+            raise
+        retried = read(ledger)
+        if time.monotonic() >= deadline:
+            raise first
+        return retried
 
 
 def _after_send_code(metadata):
@@ -189,8 +209,7 @@ def _save_result(save):
         try:
             return save()
         except sqlite3.OperationalError as error:
-            busy = getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            if not busy:
+            if not _sqlite_busy(error):
                 raise
 
 
@@ -902,6 +921,99 @@ class CloudInferenceUnit:
             return self.client.body(prompt, tokens, prefix)
         return self.client.body(prompt, tokens, prefix, response_format=response_format)
 
+    def _history_denial(self, refusal):
+        # An unreadable history cannot rule out an earlier paid send.
+        self._refuse("history", refusal if type(refusal) is str else "unknown")
+        self.possibly_sent = True
+        return cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
+
+    def _recover_answer(self, request, observation, http_deadline):
+        if self.input_binding is None:
+            cloud_usage_record._observe_recovery(observation, "skipped_binding")
+            return None
+        self.commit_guard()
+
+        def read_once(ledger):
+            body = self._body(*request)
+            return cloud_usage_record.recover_response(ledger, route=self.route,
+                project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
+                input_binding=self._input_binding(),
+                request_fp=mcs_util.payload_hash(body),
+                logical_request_fp=cloud_request_guard._logical_request_fp(body),
+                model=self.selection["model"], effort=self.selection.get("effort"),
+                owner=self.owner, scope=self.scope,
+                **({"observation": observation} if observation is not None else {}))
+
+        try:
+            return _read_with_busy_retry(self.ledger, read_once, http_deadline)
+        except cloud_client.CloudNotSent:
+            raise
+        except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
+            _history_read_error("recover_response", error)
+            raise self._history_denial(_history_reason(error)) from None
+
+    def _adopt_answer(self, saved):
+        self._effect_started = True   # a recovered paid answer is used
+        evidence, answer = saved
+        answer["reused_response"] = True
+        self.possibly_sent = True
+        self._unresolved = False
+        self.refusal = None
+        # Adoption and validation each use the last reservation of their list.
+        reservation = evidence['reservation']
+        for history in (self.completed_reservations, self.answered_reservations):
+            if reservation in history:
+                history.remove(reservation)
+            history.append(reservation)
+        return answer
+
+    def _check_send_history(self, request, observation):
+        judged = {}
+
+        def send_block_reason():
+            # An exact recovery miss is not proof of no prior send: old
+            # envelopes and incomplete receipts use the reservation guard.
+            self.commit_guard()
+            try:
+                judged["cloud_llm"] = self._current_settings()
+                return cloud_policy.request_send_block_reason(self.ledger,
+                    {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
+                    route=self.route, project_id=self.project_id, message_id=self.message_id,
+                    unit_key=self.unit_key, owner=self.owner, selection=self.selection,
+                    input_binding=self._input_binding(), answer_current=self._answer_current)
+            except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
+                _history_read_error("request_send_block_reason", error, observation=observation)
+                # Only the guard's own classification names the stop; any other
+                # error (a locked database, say) may be gone by the next pass.
+                refusal = getattr(error, "history_refusal", None)
+                blocked_error = self._history_denial(refusal)
+                if getattr(error, "verified_repeat", False) is True:
+                    self._verified_repeat = True
+                blocked_error.history_refusal = refusal if type(refusal) is str else None
+                blocked_error.retry_cap_reached = getattr(error, "retry_cap_reached", False) is True
+                raise blocked_error from None
+
+        blocked = self.dispatch(send_block_reason, result=True)
+        if blocked:
+            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
+            # Only a history-checked fresh request may use caller local fallback.
+            self.commit_guard()
+            _send_blocked(blocked)
+            raise CloudFallback("cloud_send_blocked")
+
+    def _send_fresh(self, request, http_deadline):
+        prompt, tokens, prefix, response_format = request
+        capacity = self._current_settings()["max_concurrency"]
+        self._effect_started = True   # admission to new request work
+        with cloud_backlog.request_slot(HOME, capacity) as held:
+            if not held:
+                self._refuse("pre_send", "cloud_capacity")
+                raise CloudBusy("cloud_capacity")
+            return self.client.complete(prompt, deadline=http_deadline, max_tokens=tokens,
+                before_attempt=self.guard, reserve_fn=self.reserve, after_result=self.result,
+                cache_prefix=prefix,
+                **({"response_format": response_format} if response_format is not None else {}))
+
     def __call__(self, prompt, *, deadline, max_tokens, response_schema=None, schema_name=None, **unused):
         """Answer ``prompt``; ``response_schema`` (the local JSON schema named ``schema_name``)
         is sent as structured output when the selected profile sends schemas."""
@@ -918,120 +1030,15 @@ class CloudInferenceUnit:
             selected_tokens = self.selection["max_tokens"]
             tokens = max_tokens if selected_tokens is None else selected_tokens
             response_format = self._response_format(response_schema, schema_name)
-            self._last_request = (prompt, tokens, prefix, response_format)
-            def recover():
-                if self.input_binding is None:
-                    cloud_usage_record._observe_recovery(observation, 'skipped_binding')
-                    return None
-                self.commit_guard()
-                def read_once(ledger_view):
-                    body = self._body(prompt, tokens, prefix, response_format)
-                    return cloud_usage_record.recover_response(ledger_view, route=self.route,
-                        project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
-                        input_binding=self._input_binding(),
-                        request_fp=mcs_util.payload_hash(body),
-                        logical_request_fp=cloud_request_guard._logical_request_fp(body),
-                        model=self.selection["model"], effort=self.selection.get("effort"),
-                        owner=self.owner, scope=self.scope,
-                        **({'observation': observation} if observation is not None else {}))
-                try:
-                    try:
-                        return read_once(self.ledger)
-                    except sqlite3.OperationalError as first:
-                        # Only a locked database may be gone one snapshot later; every
-                        # other failure classifies below. The retry re-reads on the SAME
-                        # owner connection: file identity is intrinsic to the connection
-                        # (a path reopened elsewhere could be a replaced, divergent
-                        # database), and outside a transaction each statement is its own
-                        # fresh snapshot, so the retry genuinely observes a new snapshot.
-                        # Nothing about the connection is mutated. The lock wait can run
-                        # up to the connection's busy timeout regardless of the remaining
-                        # budget, so a result that arrives past the deadline is discarded
-                        # into the same hold as a failed read — correctness never depends
-                        # on how long the wait took.
-                        if (getattr(first, "sqlite_errorcode", 0) & 0xff
-                                not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-                                or self.ledger.db.in_transaction
-                                or time.monotonic() + 2 * _TRANSIENT_READ_RETRY_S >= http_deadline):
-                            raise
-                        retried = read_once(self.ledger)
-                        if time.monotonic() >= http_deadline:
-                            raise first
-                        return retried
-                except cloud_client.CloudNotSent:
-                    raise
-                except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
-                    _history_read_error("recover_response", error)
-                    # Only a reason recover_response proves names the stop; a read error
-                    # (a locked database, say) may be gone by the next pass.
-                    reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
-                    self._refuse("history", reason if type(reason) is str and reason in _HISTORY_ERROR_REASONS
-                                 else "unknown")
-                    # An unreadable recovery history cannot prove no prior
-                    # paid send: hold the unit like a blocked send check.
-                    self.possibly_sent = True
-                    raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
-            saved = self.dispatch(recover, result=True)
-            if saved is not None and _terminal_loss(self) is not None:
-                # Terminal cloud loss ends the unit instead of newly adopting
-                # cloud work after the loss; the settled request is superseded.
-                saved = None
-            if saved is not None:
-                self._effect_started = True   # a recovered paid answer is used
-                evidence, answer = saved
-                answer["reused_response"] = True
-                self.possibly_sent = True
-                self._unresolved = False
-                self.refusal = None
-                # Adoption and validation each use the last reservation of their list.
-                reservation = evidence['reservation']
-                for history in (self.completed_reservations, self.answered_reservations):
-                    if reservation in history:
-                        history.remove(reservation)
-                    history.append(reservation)
+            request = (prompt, tokens, prefix, response_format)
+            self._last_request = request
+            saved = self.dispatch(lambda: self._recover_answer(request, observation, http_deadline), result=True)
+            # After terminal loss the settled request is superseded, not newly adopted.
+            if saved is not None and _terminal_loss(self) is None:
+                answer = self._adopt_answer(saved)
             else:
-                judged = {}
-                def send_block_reason():
-                    # An exact recovery miss is not proof of no prior send: old
-                    # envelopes and incomplete receipts use the reservation guard.
-                    self.commit_guard()
-                    try:
-                        judged["cloud_llm"] = self._current_settings()
-                        return cloud_policy.request_send_block_reason(self.ledger,
-                            {"cloud_llm": judged["cloud_llm"]}, self._body(prompt, tokens, prefix, response_format),
-                            route=self.route, project_id=self.project_id, message_id=self.message_id,
-                            unit_key=self.unit_key, owner=self.owner, selection=self.selection,
-                            input_binding=self._input_binding(), answer_current=self._answer_current)
-                    except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
-                        _history_read_error("request_send_block_reason", error, observation=observation)
-                        # Only the guard's own classification names the stop; any other
-                        # error (a locked database, say) may be gone by the next pass.
-                        refusal = getattr(error, "history_refusal", None)
-                        self._refuse("history", refusal if type(refusal) is str else "unknown")
-                        self.possibly_sent = True
-                        if getattr(error, "verified_repeat", False) is True:
-                            self._verified_repeat = True
-                        blocked_error = cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
-                        blocked_error.history_refusal = refusal if type(refusal) is str else None
-                        blocked_error.retry_cap_reached = getattr(error, "retry_cap_reached", False) is True
-                        raise blocked_error from None
-                blocked = self.dispatch(send_block_reason, result=True)
-                if blocked:
-                    self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
-                    # Only a history-checked fresh request may use caller local fallback.
-                    self.commit_guard()
-                    _send_blocked(blocked)
-                    raise CloudFallback("cloud_send_blocked")
-                capacity = self._current_settings()["max_concurrency"]
-                self._effect_started = True   # admission to new request work
-                with cloud_backlog.request_slot(HOME, capacity) as held:
-                    if not held:
-                        self._refuse("pre_send", "cloud_capacity")
-                        raise CloudBusy("cloud_capacity")
-                    answer = self.client.complete(prompt, deadline=http_deadline, max_tokens=tokens,
-                        before_attempt=self.guard, reserve_fn=self.reserve, after_result=self.result,
-                        cache_prefix=prefix,
-                        **({"response_format": response_format} if response_format is not None else {}))
+                self._check_send_history(request, observation)
+                answer = self._send_fresh(request, http_deadline)
             self.commit_guard()
             return answer
         except CloudObservationIncomplete:
@@ -1040,14 +1047,11 @@ class CloudInferenceUnit:
             if str(error) == "cloud_unit_changed":
                 self.discard()
             raise
-        except writer_lock.RunLockLost:
-            raise
-        except cloud_client.CloudNotSent:
+        except (writer_lock.RunLockLost, cloud_client.CloudNotSent):
             raise
         except Exception as exc:
             # Client errors contain fixed categories; no remote body enters local errors.
             raise CloudFallback("cloud_unit_failed") from exc
-
 
 
 def _account_stop_refusal(refusal):
