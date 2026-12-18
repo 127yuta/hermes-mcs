@@ -2186,6 +2186,90 @@ async function checkChatScreen() {
   await run('setScreen("patients", {view: "mcs"})');
 }
 
+async function checkChatChannelIdentity() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const day = 1793491200;
+  const post = (id, project, name) => ({project_id: project, message_id: id, patient_name: name,
+    posted_at_ts: day + id, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  // chart 71: rooms 11 (medical) + 22 (patient) — one patient. Room 33 is a different chart
+  // with the same patient name; room 44 is a shared facility room with no chart.
+  const pair = {project_id: 11, project_ids: [11, 22], patient_name: "合成 あお", message_count: 3};
+  const other = {project_id: 33, patient_name: "合成 あお", message_count: 1};
+  sandbox.api = async (kind, values) => {
+    if (kind === "chats") {
+      if (values?.project == null) return {items: [post(4, 11, "合成 あお"), post(3, 22, "合成 あお"), post(2, 33, "合成 あお"), post(1, 44, "合成 施設")], next_cursor: null};
+      return {items: [], next_cursor: null};
+    }
+    if (kind === "patients") return {items: [], next_cursor: null};
+    return {items: [], next_cursor: null};
+  };
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+  await run('setScreen("chats")');
+  const timeline = byId("timeline");
+  const feedCol = timeline.querySelector(".chat-feed");
+  assert.ok(feedCol, "the feed mounted");
+
+  // The patient list has not loaded yet: the banner for a post in the channel's second
+  // room opens a column keyed by that room. Once the chart row arrives, the column migrates
+  // to the channel's primary key — the same chart can never appear as two columns.
+  const chips = feedCol.querySelectorAll(".chat-patient");
+  assert.equal(chips.length, 4, "every feed card names its origin");
+  await chips[1].onclick();
+  assert.ok(timeline.querySelector('.chat-col[data-project="22"]'), "before the chart row is known, the column keys by the post's room");
+  sandbox.pairRows = [pair, other];
+  run("state.patients = pairRows");
+  await run("patientList()");
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11", "the room-keyed column migrates to the channel primary");
+  assert.ok(timeline.querySelector('.chat-col[data-project="11"]'), "the migrated column carries the primary id");
+  assert.ok(!timeline.querySelector('.chat-col[data-project="22"]'), "no room-keyed column survives the migration");
+  assert.equal(params().get("cols"), "11", "the hash records the stable primary id");
+
+  // Opening either room of the same chart now focuses the one column — never a duplicate.
+  await run("openOrFocusChatColumn(22)");
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11", "the second room focuses the same column");
+  await run("openOrFocusChatColumn(11)");
+  assert.equal(run('chatWorkspace.columns.length'), 2, "no duplicate column for the same chart");
+
+  // A same-named post from a different chart is a different person: it never joins the column.
+  await chips[2].onclick();
+  assert.ok(timeline.querySelector('.chat-col[data-project="33"]'), "the other chart opens its own column");
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p33", "same names never merge across charts");
+
+  // A shared facility room keeps its own column labeled by the room, never a patient's.
+  await chips[3].onclick();
+  assert.ok(timeline.querySelector('.chat-col[data-project="44"]'), "the shared room opens as itself");
+  assert.equal(run('chatWorkspace.columns.length'), 4, "the shared room never joins a patient column");
+  const col44 = timeline.querySelector('.chat-col[data-project="44"]');
+  assert.match(content(col44.querySelector(".chat-col-head")), /合成 施設/, "the column is labeled by the room, not a patient");
+
+  // Rows mark by channel: the chart row shows open, the same-named other chart independent.
+  const rows = [...byId("patients").querySelectorAll(".patient")];
+  const mark = Object.fromEntries(rows.map(row => [row.dataset.project, row.className]));
+  assert.equal(mark["11"], "patient selected", "the chart row is marked while its column is open");
+  assert.equal(mark["33"], "patient selected", "the other chart marks independently once open");
+
+  // The patient grouping counts persons, not rooms: the chart's two rooms are one group,
+  // while the same-named other chart and the shared room stay their own groups.
+  const viewButton = [...feedCol.querySelectorAll(".chat-feed-view")].find(node => node.textContent === "患者別");
+  assert.ok(viewButton, "the feed offers the patient grouping");
+  viewButton.onclick();
+  const groups = feedCol.querySelectorAll(".chat-group");
+  assert.equal(groups.length, 3, "one group per person or place, never per room");
+  const merged = [...groups].find(card => content(card).includes("2件の投稿"));
+  assert.ok(merged, "the chart's rooms merge into one group");
+  const lines = [...merged.querySelectorAll("button")].find(node => node.textContent === "患者チャットを開く");
+  lines.onclick();
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p33,p44", "the merged group opens the chart column");
+  const split = [...groups].filter(card => !content(card).includes("2件の投稿"));
+  assert.equal(split.length, 2, "the other chart and the shared room never merge in");
+  assert.ok(split.some(card => content(card).includes("合成 施設")), "the shared room groups under its own name");
+  run('setScreen("patients", {view: "mcs"})');
+}
+
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
@@ -9186,7 +9270,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

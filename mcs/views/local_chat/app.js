@@ -520,6 +520,8 @@ function patientList(added = null, follow = false) {
   }
   $("patient-count").textContent = state.patientListError ? "" : `${state.patients.length}${state.patientPage.cursor ? "+" : ""}`;
   $("more-patients").hidden = !state.patientPage.cursor;
+  // Channel rows resolve lazily: re-key any room-keyed chat columns and refresh their marks.
+  if (hc.mode === "chats" && typeof syncChatRows === "function") syncChatRows();
   if (!added) {
     if (selected) selected.scrollIntoView({block: "nearest"});
     else list.scrollTop = 0;

@@ -457,6 +457,47 @@ class PatientChannelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bad_channel"):
             self.view.read("timeline", project=11, channel_projects=(11, 33))
 
+    def test_chats_columns_never_lend_rooms_across_charts(self):
+        """The deck's column reads are chart-bound: same names and shared rooms never mix."""
+        def read(query="", allowed=None):
+            return server.response(self.snapshot, allowed, "chats", query)
+        # The channel resolves identically from either room — the client relies on this when
+        # a column opened by one room migrates to the chart's primary key.
+        first, second = read("project=11"), read("project=22")
+        pair_rows = [(row["message_id"], row["project_id"], row["room_kind"]) for row in first["items"]]
+        self.assertEqual([(row["message_id"], row["project_id"], row["room_kind"]) for row in second["items"]], pair_rows)
+        self.assertTrue(pair_rows)
+        for _, project, kind in pair_rows:
+            self.assertIn(project, (11, 22), "a chart column never carries another chart's room")
+            self.assertEqual(kind, "medical" if project == 11 else "patient")
+        self.assertIn(54, [mid for mid, project, _ in pair_rows if project == 22],
+                      "both source rooms of the chart contribute")
+        reply_55 = [row for row in first["replies"] if row["message_id"] == 55]
+        self.assertEqual(len(reply_55), 1, "the channel's late reply surfaces independently")
+        self.assertEqual(reply_55[0]["project_id"], 22)
+        # Room 33 carries the same patient name as the chart but is a different chart: its
+        # post never appears in the pair's column, and its own column stays a single room.
+        self.assertNotIn(56, [mid for mid, _, _ in pair_rows])
+        single = read("project=33")
+        self.assertEqual({row["project_id"] for row in single["items"]}, {33})
+        self.assertNotIn("room_kind", single["items"][0] if single["items"] else {},
+                         "a single-room read never pretends a chart pairing")
+        # The feed attributes every post to its true room, never to a same-named chart.
+        feed_page = read()
+        feed = {row["message_id"]: row["project_id"] for row in feed_page["items"]}
+        self.assertEqual(feed.get(56), 33)
+        self.assertEqual(feed.get(54), 22)
+        feed_replies = {row["message_id"]: row["project_id"] for row in feed_page["replies"]}
+        self.assertEqual(feed_replies.get(55), 22, "the feed's reply lane attributes the true room")
+        # Scope narrowing binds the channel resolution itself: an out-of-scope room never
+        # leaks through the pair, and a foreign project cannot open as a column at all.
+        scoped = read("project=11", allowed={11, 33})
+        self.assertEqual({row["project_id"] for row in scoped["items"]}, {11})
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            read("project=11", allowed={33})
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            read("project=22", allowed={11})
+
     def test_requests_keep_source_room_and_scope(self):
         first = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1)
         self.assertEqual(first["project_ids"], [11, 22])

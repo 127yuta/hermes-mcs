@@ -230,10 +230,15 @@ function chatZoneItems(row) {
   return out;
 }
 function chatPatientGroups(items) {
+  // Group by the patient, not the room: the two rooms of one chart are one person. The
+  // channel resolution is whatever the loaded list knows; rooms it cannot resolve stay
+  // their own group, never merged into a patient they might not belong to.
   const groups = new Map();
   for (const row of items) {
-    const key = row.project_id;
-    if (!groups.has(key)) groups.set(key, {project: key, name: row.patient_name, rows: [], replies: 0, latest: 0});
+    const patient = chatPatientRow(row.project_id);
+    const ids = patient ? channelIds(patient) : [];
+    const key = ids.length ? ids[0] : row.project_id;
+    if (!groups.has(key)) groups.set(key, {project: key, name: patient ? patientTitle(patient) : row.patient_name, rows: [], replies: 0, latest: 0});
     const group = groups.get(key);
     group.rows.push(row);
     if (row.parent_id) group.replies += 1;
@@ -903,7 +908,48 @@ function toggleChatColumn(project, {name = null, button = null} = {}) {
   return openOrFocusChatColumn(project, {name, button});
 }
 
+// Column keys come from the patients list, which pages in lazily: a column opened by a
+// non-primary room id (before its chart row arrived) migrates to the channel's primary key
+// as soon as the row is known. The server resolves the same channel for either room id, so
+// the content is identical and only the key moves. If the canonical column already exists
+// the room-keyed duplicate closes instead — one chart never shows as two columns.
+function rekeyChatColumns() {
+  let changed = false;
+  for (const key of [...chatWorkspace.columns]) {
+    if (key === "feed") continue;
+    const cs = chatColumnState.get(key);
+    if (!cs) continue;
+    const canonical = chatKey(cs.project);
+    if (canonical === key) continue;
+    const at = chatWorkspace.columns.indexOf(key);
+    if (chatWorkspace.columns.includes(canonical)) {
+      // Both keys are open for the same chart: keep the canonical column, drop the duplicate.
+      chatWorkspace.columns.splice(at, 1);
+      chatCancelRead(cs);
+      cs.el?.remove();
+      chatColumnState.delete(key);
+      if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;
+    } else {
+      chatColumnState.delete(key);
+      cs.key = canonical;
+      cs.project = Number(canonical.slice(1));
+      chatColumnState.set(canonical, cs);
+      if (cs.el) {cs.el.dataset.chatKey = canonical; cs.el.dataset.project = String(cs.project);}
+      chatWorkspace.columns[at] = canonical;
+      if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;
+    }
+    changed = true;
+  }
+  if (changed) {
+    writeChatCols(chatColsOrder());
+    // Patient grouping keys sharpen as the list resolves: regroup the feed in place.
+    const feed = chatColumnState.get("feed");
+    if (feed?.loaded && feed.feedView === "patient" && feed.el) renderChatPosts(feed);
+  }
+  return changed;
+}
 function syncChatRows() {
+  rekeyChatColumns();
   const keys = new Set(chatWorkspace.columns);
   for (const button of $("patients").querySelectorAll(".patient")) {
     const project = Number(button.dataset.project);
