@@ -105,7 +105,8 @@ REVIEWED = {
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
-    'extract_llm_engine': '875aca98f1fd1ae28b8e3c283f2650fa8a42e9ea7f0dc35316c67e2dec04818c',
+    # The same unpaid calls are reserved once per sibling. Prompts, evidence and stored leaves agree.
+    'extract_llm_engine': '661351086a6ec9087cb999c4f3400a1c998134a91dcad6934cf8ff0bd922b85e',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': 'd060727665dfc4b04ce274116847da57b5ca0bda78166c58ee95471dba6d88d1',
