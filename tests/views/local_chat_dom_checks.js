@@ -3299,6 +3299,25 @@ async function checkResidentExpiry() {
     sandbox.fetch = async () => ({status: 200, ok: true, json: async () => ({resident: true, authenticated: false})});
     await run("checkSnapshotGeneration()");
     assert.deepEqual(paths, ["./enroll#expired"], "check staff even without an open snapshot");
+    // On a shared PC, the server's answer that the login ended also drops the local unlock value.
+    const {history, clearTimeout} = sandbox, {cookie, body} = document, empty = body.replaceChildren;
+    try {
+      sandbox.history = {replaceState() {}};
+      sandbox.clearTimeout = () => {};
+      body.replaceChildren = () => {};
+      run('closingSession = false; state.generation = "g"; hc.device = {mode: "shared", session: "s1", idle_seconds: 300}');
+      paths.length = 0;
+      document.cookie = "__Host-mcs_unlocked=s1.proof";
+      sandbox.fetch = async () => denied(true);
+      await run("checkSnapshotGeneration()");
+      assert.match(document.cookie, /Max-Age=0/);
+      assert.deepEqual(paths, ["./enroll#expired"]);
+    } finally {
+      Object.assign(sandbox, {history, clearTimeout});
+      Object.assign(document, {cookie});
+      body.replaceChildren = empty;
+      run("hc.device = null; state.generation = null");
+    }
   } finally {
     Object.assign(sandbox, {fetch, location, window});
     Object.assign(document, {title, documentElement});
@@ -3506,22 +3525,51 @@ async function checkSharedWorkstation() {
   }
   const restored = tab();
   restored.doc.cookie = "__Host-mcs_unlocked=two.other";
-  restored.context.api = async () => {throw Error("offline");};
+  restored.context.api = async () => ({authenticated: false, resident: true});
   await restored.context.verifySharedScreen();
   assert.equal(restored.doc.body.children.length, 0);
   assert.equal(restored.doc.cookie, "__Host-mcs_unlocked=two.other", "a stale page cannot lock the next user");
+  // An update restart or a stalled reply is not a sign-out: stay hidden, keep the unlock value and ask again.
   const stalled = tab();
+  stalled.doc.title = "合成 | ケアボード";
   stalled.context.api = (_kind, _args, {signal}) => new Promise((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(Error("session timeout")));
   });
+  visited.length = 0;
   const verification = stalled.context.verifySharedScreen();
   assert.equal(stalled.doc.documentElement.hidden, true);
   const timeout = [...delays].find(([_fn, delay]) => delay === 10000);
   assert.ok(timeout, "a stalled shared screen check must have a deadline");
   timeout[0]();
   await verification;
-  assert.match(stalled.doc.cookie, /Max-Age=0/);
-  assert.equal(stalled.doc.body.children.length, 0);
+  assert.equal(stalled.doc.cookie, "__Host-mcs_unlocked=one.proof", "no answer must not erase the unlock value");
+  assert.equal(stalled.doc.documentElement.hidden, true);
+  assert.equal(stalled.doc.body.children.length, 1);
+  assert.equal(stalled.doc.title, "接続を待っています | ケアボード");
+  assert.deepEqual(visited, []);
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 5000, "the hidden screen asks again by itself");
+  stalled.context.api = async () => {throw Error("offline");};
+  await stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 5000);
+  Object.assign(stalled.context.hc, {login: "shared", readOnly: false, staffAdmin: false, personalViewer: false, enabled: true});
+  stalled.context.api = async () => ({...stalled.context.hc, login: "shared", read_only: false,
+    staff_admin: false, personal_viewer: false, homecare: true, csrf: "after-restart"});
+  await stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.documentElement.hidden, false, "a valid login reappears after the restart");
+  assert.equal(stalled.doc.title, "合成 | ケアボード");
+  assert.equal(stalled.context.hc.csrf, "after-restart");
+  assert.equal(delays.get(stalled.context.verifySharedScreen), 300000);
+  // Only the server's answer that the login ended erases the unlock value.
+  const ended = tab();
+  ended.context.api = async () => {throw Error("offline");};
+  await ended.context.verifySharedScreen();
+  assert.equal(ended.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  ended.context.api = async () => ({authenticated: false, resident: true});
+  await ended.context.verifySharedScreen();
+  assert.match(ended.doc.cookie, /Max-Age=0/);
+  assert.equal(ended.doc.body.children.length, 0);
+  assert.deepEqual(visited, ["./enroll#expired"]);
 
   // Slow replies may span several input bursts. Send only the last real input, with its age.
   for (const outcome of ["active", "hidden", "idle"]) {

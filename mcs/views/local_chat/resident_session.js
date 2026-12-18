@@ -33,7 +33,14 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled &&
     session.device?.session === hc.device?.session && session.device?.mode === hc.device?.mode;
 }
-let checkingSession = null, sessionRevision = 0;
+// The latest check got no usable answer (a restart, a dropped network or a stalled reply).
+// That proves nothing about the login: only the server's answer can end it.
+let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
+// The server answered that this login has ended. On a shared PC the local unlock value goes with it.
+function endResidentSession() {
+  if (isSharedPC()) releaseSharedBrowser();
+  closeResidentScreen();
+}
 async function checkResidentSession({fresh = false} = {}) {
   if (!hc.resident || !hc.user || closingSession) return false;
   // A sign-out or registration can happen after an earlier check left this tab.
@@ -47,7 +54,8 @@ async function checkResidentSession({fresh = false} = {}) {
       const sent = Date.now();
       const session = await api("session", {}, {signal: controller?.signal});
       if (closingSession || checkingSession !== current) return false;
-      if (session.authenticated === false) {closeResidentScreen(); return false;}
+      sessionUnreachable = false;
+      if (session.authenticated === false) {endResidentSession(); return false;}
       if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
           typeof session.csrf !== "string" || !session.csrf ||
           ![session.read_only, session.staff_admin, session.personal_viewer, session.homecare].every(v => typeof v === "boolean")) return false;
@@ -59,10 +67,17 @@ async function checkResidentSession({fresh = false} = {}) {
       if (session.device) hc.device = session.device;
       if (isSharedPC()) {
         if (!armSharedClock(hc.device.idle_seconds, sent)) return false;
-        if (!document.hidden && !switchingStaff) document.documentElement.hidden = false;
+        if (!document.hidden && !switchingStaff) {
+          document.documentElement.hidden = false;
+          if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
+        }
       }
       return true;
-    } catch {return false;} // A temporary failure cannot establish that a session ended.
+    } catch {
+      // A temporary failure cannot establish that a session ended.
+      if (checkingSession === current) sessionUnreachable = true;
+      return false;
+    }
     finally {if (controller) clearTimeout(timer);}
   })();
   checkingSession = current;
@@ -140,7 +155,7 @@ function installDeviceButton() {
   });
 }
 
-let idleTimer, renewTimer, switchingStaff = false, idleUntil = 0;
+let idleTimer, renewTimer, switchingStaff = false, idleUntil = 0, waitingTitle = "";
 function stopSharedClock() {
   clearTimeout(idleTimer);
   clearTimeout(renewTimer);
@@ -201,9 +216,18 @@ async function verifySharedScreen() {
   const revision = sessionRevision;
   // A newer check may already have finished and cleared checkingSession.
   if (await check || revision !== sessionRevision || closingSession || switchingStaff) return;
+  if (sessionUnreachable) {
+    // An update restart or a dropped network is not a sign-out. Keep the screen hidden and ask again;
+    // the unlock value is erased only when the server answers that this login has ended.
+    if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | ケアボード";}
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(verifySharedScreen, sharedRetryMs);
+    return;
+  }
   releaseSharedBrowser();
   closeResidentScreen();
 }
+const sharedRetryMs = 5000;
 
 function watchSharedPC(sent) {
   armSharedClock(hc.device.idle_seconds, sent);

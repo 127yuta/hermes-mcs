@@ -549,7 +549,8 @@ async function workspaceFetch(route, options = {}) {
     if (await checkResidentSession() && read) reply = await send();
   }
   // A refusal for a single record or action must not discard the reader's other work.
-  if (signal(reply) === "required") closeResidentScreen();
+  // Only this answer ends the login; a shared PC also drops its local unlock value.
+  if (signal(reply) === "required") endResidentSession();
   return reply;
 }
 
