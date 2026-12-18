@@ -515,10 +515,14 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       }
       save.textContent = "保存中…";
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
-    } catch (error) {
-      // A lost answer, or a refused resend at the gate, says nothing about the earlier attempt: keep its key and body.
-      // A refusal from the create itself means nothing was stored under that key.
-      const keep = creating && write?.body?.request_key && (error.code === "outcome_unknown" || resend && error.code === "screen_changed");
+    } catch (failure) {
+      // The access log is written after a create commits, so its failure leaves the outcome as unknown as a lost answer.
+      const error = creating && failure.code === "access_log_unavailable" ?
+        Object.assign(new Error(failure.message), {code: "outcome_unknown", fields: []}) : failure;
+      // A lost answer may have stored the create. Once a key may be stored, only the server's word that the create
+      // itself refused (nothing stored under the key) releases it: a gate, session or storage refusal of a resend
+      // says nothing about the earlier attempt, and a new key could register the record twice.
+      const keep = creating && write?.body?.request_key && !error.requestKeyUnused && (resend || error.code === "outcome_unknown");
       pendingCreate = keep ? {write, owner, actor} : null;
       lock(false); save.textContent = pendingCreate ? "もう一度送信" : creating ? createLabel : "保存";
       saveFailed(error, save, message, creating, Boolean(pendingCreate));
@@ -615,7 +619,8 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
 // An update carries its version, so a second try is refused rather than applied twice.
 function saveFailed(error, save, message, creating, resendable = false) {
   const unsure = creating && error.code === "outcome_unknown";
-  message.textContent = !unsure ? error.message : resendable ?
+  message.textContent = !unsure ? error.message + (resendable ?
+    "前に送った登録はまだ確かめられていません。入力はそのまま残しています。「もう一度送信」で同じ内容を送り直せます。" : "") : resendable ?
     "登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。同じ内容を二重に登録することはありません。" :
     "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。";
   save.disabled = unsure && !resendable;

@@ -33,8 +33,10 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled &&
     session.device?.session === hc.device?.session && session.device?.mode === hc.device?.mode;
 }
-// The latest check got no usable answer (a restart, a dropped network or a stalled reply).
-// That proves nothing about the login: only the server's answer can end it.
+// The latest check got no answer from the board (a restart, a dropped network, a stalled reply, or the 502/504
+// a proxy gives while the board is stopped — what reachServer counts as a lost connection). That proves nothing
+// about the login. Any other answer, including a refusal without X-MCS-Session or a reply that is not JSON, is the
+// server's: a shared PC locks as before.
 let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
 // The server answered that this login has ended. On a shared PC the local unlock value goes with it.
 function endResidentSession() {
@@ -73,9 +75,10 @@ async function checkResidentSession({fresh = false} = {}) {
         }
       }
       return true;
-    } catch {
+    } catch (error) {
       // A temporary failure cannot establish that a session ended.
-      if (checkingSession === current) sessionUnreachable = true;
+      const answered = Number.isInteger(error?.status) && error.status !== 502 && error.status !== 504;
+      if (checkingSession === current) sessionUnreachable = !answered;
       return false;
     }
     finally {if (controller) clearTimeout(timer);}

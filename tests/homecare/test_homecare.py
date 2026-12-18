@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 45), ("pharmacy", 18)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 46), ("pharmacy", 18)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -1089,6 +1089,8 @@ def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(se
 
     server.tailnet_host = TAILNET
     server.access_log_dir = tmp_path
+    # Both rooms are inside the viewing scope, so only the session can keep the other member's room out of "mine".
+    server.allowed = {11, 12}
     cookie, me = enroll_session(server)
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     other = staff(db, me["staff_id"], name="合成 別の薬剤師", codes=("pharmacy.pharmacist",))
@@ -1126,7 +1128,9 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
     links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
-    # The linked room has left the current snapshot scope: no name is returned, but its id is.
+    # The linked room has left the current snapshot scope: no name is returned, but its id is. That holds for an
+    # unrestricted launch; a launch limited to other rooms names no id at all (care-board-channel-scope).
+    server.allowed = None
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
