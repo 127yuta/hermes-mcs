@@ -403,6 +403,85 @@ def _drain_preamble(ledger, cfg, scfg, result, out, *, deadline, lane, cloud_onl
     return initial_sched
 
 
+class _DrainJudge:
+    """Keep one judgment client bound to the configuration that created it."""
+
+    def __init__(self, scfg, generation, client, *, llm_fn, cloud_only):
+        self._llm_fn = llm_fn
+        self._cloud_only = cloud_only
+        self._injected = client is not None
+        self._generation = generation
+        self.client = client if self._injected else self._create(scfg)
+
+    def _create(self, scfg):
+        local = local_judge(scfg)
+        if local:
+            # A local judgment is itself a local-model call.
+            if self._cloud_only or scfg["mode"] == "off":
+                return None
+        elif scfg["daily_request_budget"] <= 0 or scfg["jev_held"]:
+            return None
+        limits = {"attempt_timeout": scfg["attempt_timeout_seconds"],
+                  "job_budget": scfg["job_budget_seconds"],
+                  "max_attempts": scfg["max_attempts_per_try"]}
+        if local:
+            return local_judge_module.LocalJevClient(
+                llm_fn=self._llm_fn, model=scfg["_judge_model"], **limits)
+        key = jev.api_key()
+        return jev.JevClient(
+            api_key=key, key_current=lambda: bool(key) and jev.api_key() == key,
+            model=scfg["model"], **limits)
+
+    def for_job(self, scfg, generation):
+        """Refresh a managed client. A mismatched injected client stays unavailable."""
+        client = self.client
+        local = client is not None and getattr(client, "uses_jev_window", True) is False
+        mismatch = client is not None and local != local_judge(scfg)
+        if self._injected:
+            return client, mismatch
+        if mismatch or client is None or self._generation != generation:
+            self.client = self._create(scfg)
+            self._generation = generation
+        return self.client, False
+
+    def preflight(self, ledger, scfg, lane, skip, out):
+        """Check this job's judge and set its live per-request quota and timeouts."""
+        client = self.client
+        cap = jev_lane_cap(scfg["daily_request_budget"], lane)
+        if local_judge(scfg):
+            return skip or (None if client is not None else "service_unavailable"), cap
+        skip = skip or jev_preflight_skip(
+            ledger, scfg, lane=lane, has_client=client is not None,
+            key_present=client is not None and bool(getattr(client, "api_key", True)),
+            usage_today=jev_usage_today)
+        if client is not None and skip in (None, "daily_budget", "backlog_reserved"):
+            if skip is None:
+                # A single job may make multiple requests. Charge each against
+                # the remaining quota even when earlier jobs used this client.
+                remaining = cap - jev_usage_today(ledger)
+                client.request_cap = client.requests_made + remaining
+            else:
+                out["budget_exhausted"] = True
+            if hasattr(client, "attempt_timeout"):
+                client.attempt_timeout = scfg["attempt_timeout_seconds"]
+            if hasattr(client, "job_budget"):
+                client.job_budget = scfg["job_budget_seconds"]
+        return skip, cap
+
+
+def _skip_verifiable(ledger, scfg, errors, cfg_path):
+    """A skipped external judgment still needs a readable window and usage ledger."""
+    if errors:
+        return False
+    if not local_judge(scfg):
+        try:
+            runtime._jev_window_check(config_path=cfg_path)
+            jev_usage_today(ledger)
+        except (jev.JevError, ValueError, sqlite3.Error):
+            return False
+    return True
+
+
 def _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out):
     """Revisit waiting inputs and seed QC before selecting the first batch."""
     if lane == "backlog":
@@ -555,7 +634,6 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     if previous_policy is None or previous_policy["content"] != policy:
         ledger.artifact_add(KIND_POLICY, policy)
     cloud_backlog = llm_fn is None and lane == "backlog"
-    injected_jev_client = jev_client is not None
     if llm_fn is None:
         llm_fn = semantic_transport.llm_chat
     original_llm = llm_fn
@@ -589,34 +667,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
 
     llm_fn = unlocked_llm
 
-    def judgment_client(current):
-        """Construct the judge client for the config live at one job boundary."""
-        if local_judge(current) and current["mode"] != "off" and not cloud_only:
-            # The cloud-only lane never runs the local model; a local judgment
-            # is another local-model call, not a cloud fallback.
-            return local_judge_module.LocalJevClient(
-                llm_fn=llm_fn, model=current["_judge_model"],
-                attempt_timeout=current["attempt_timeout_seconds"],
-                job_budget=current["job_budget_seconds"],
-                max_attempts=current["max_attempts_per_try"])
-        if (not local_judge(current) and current["daily_request_budget"] > 0
-                and not current["jev_held"]):
-            jev_key = jev.api_key()
-            return jev.JevClient(
-                api_key=jev_key, key_current=lambda: bool(jev_key) and jev.api_key() == jev_key,
-                model=current["model"],
-                attempt_timeout=current["attempt_timeout_seconds"],
-                job_budget=current["job_budget_seconds"],
-                max_attempts=current["max_attempts_per_try"])
-        return None
-
-    judgment_generation = cfg_generation
-    if jev_client is None:
-        jev_client = judgment_client(scfg)
-
+    judge = _DrainJudge(scfg, cfg_generation, jev_client, llm_fn=llm_fn, cloud_only=cloud_only)
     jev_transport = partial(run_lock.call, "jev") if run_lock_fd is not None else None
     if not cloud_only:
-        _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out)
+        _prepare_due_work(ledger, scfg, policy, lane, judge.client, result, out)
     qc_active = scfg["extract_qc"] == "annotate"
     # Semantic jobs whose results no feature reads are never run: they stay
     # pending, unchanged, and become due again once a reader is enabled.
@@ -822,16 +876,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     out["unread_semantic_pending"] = out.get(
                         "pending_by_kind", {}).get(JOB_KIND, 0)
                     continue
-            client_is_local = bool(jev_client is not None
-                                   and getattr(jev_client, "uses_jev_window", True) is False)
-            client_mismatch = bool(jev_client is not None and client_is_local != local_judge(scfg))
-            if (not injected_jev_client and
-                    (client_mismatch or jev_client is None or cfg_generation != judgment_generation)):
-                # Config is re-read at job boundaries; never let a client constructed for
-                # one judge/model/budget carry a judgment under another configuration.
-                jev_client = judgment_client(scfg)
-                judgment_generation = cfg_generation
-                client_mismatch = False
+            jev_client, client_mismatch = judge.for_job(scfg, cfg_generation)
             if client_mismatch:
                 job_skip = "service_unavailable"
             # A semantic job's first call is exempt from the in-call reserve
@@ -880,33 +925,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 else:
                     _defer_note(out, "commit_rejected")
                 continue
-            lane_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
-            # scfg is re-read per job (cfg_path), so a withdrawn review stops Jev at the next job.
-            if local_judge(scfg):
-                job_skip = job_skip or (None if jev_client is not None else "service_unavailable")
-            else:
-                job_skip = job_skip or jev_preflight_skip(
-                    ledger, scfg, lane=lane, has_client=jev_client is not None,
-                    key_present=(bool(getattr(jev_client, "api_key", True))
-                                 if jev_client is not None else False),
-                    usage_today=jev_usage_today)
-            if (not local_judge(scfg) and jev_client is not None
-                    and job_skip in (None, "daily_budget", "backlog_reserved")):
-                if job_skip is None:
-                    # the daily cap binds at REQUEST granularity, not just job
-                    # granularity — one job's claim-audit + loop-relation calls
-                    # must not overshoot it mid-flight (§13.5)
-                    remaining = lane_cap - jev_usage_today(ledger)
-                    jev_client.request_cap = (jev_client.requests_made
-                                              + remaining)
-                else:
-                    # Compatibility field: the Jev quota is unavailable;
-                    # the semantic job itself may still continue.
-                    out["budget_exhausted"] = True
-                if hasattr(jev_client, "attempt_timeout"):
-                    jev_client.attempt_timeout = scfg["attempt_timeout_seconds"]
-                if hasattr(jev_client, "job_budget"):
-                    jev_client.job_budget = scfg["job_budget_seconds"]
+            job_skip, lane_cap = judge.preflight(ledger, scfg, lane, job_skip, out)
             if job_skip in JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
                 # This job would complete with nothing but a skipped
                 # assessment: leave it due for the next quota window. With no
@@ -923,19 +942,12 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 out["floor_skipped"][job["kind"]] = \
                     out["floor_skipped"].get(job["kind"], 0) + 1
                 continue
-            if job_skip is not None:
-                try:
-                    if errors:
-                        raise ValueError("semantic_config_invalid")
-                    if not local_judge(scfg):
-                        runtime._jev_window_check(config_path=cfg_path)
-                        jev_usage_today(ledger)
-                except (jev.JevError, ValueError, sqlite3.Error):
-                    if "semantic: jev_skip_unverified" not in result["errors"]:
-                        result["errors"].append("semantic: jev_skip_unverified")
-                    runtime.transition(ledger, token, "defer", retry_in=300)
-                    _defer_note(out, "jev_skip_unverified")
-                    continue
+            if job_skip is not None and not _skip_verifiable(ledger, scfg, errors, cfg_path):
+                if "semantic: jev_skip_unverified" not in result["errors"]:
+                    result["errors"].append("semantic: jev_skip_unverified")
+                runtime.transition(ledger, token, "defer", retry_in=300)
+                _defer_note(out, "jev_skip_unverified")
+                continue
             job_jev = None if job_skip is not None else jev_client
             reserve_fn = None
             if (job_jev is not None and not local_judge(scfg)

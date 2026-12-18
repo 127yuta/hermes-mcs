@@ -51,6 +51,32 @@ def _pending(db):
                          (semantic_drain.JOB_KIND,)).fetchone()[0]
 
 
+def test_live_judge_change_cannot_reuse_a_client_from_an_earlier_generation(
+        threads, tmp_path, monkeypatch):
+    external, local = _cfg(), _cfg(judge="local")
+    settings = iter([external, local, local, external])
+    clients = []
+
+    def process(ledger, scfg, job, client, *args, **kwargs):
+        clients.append(client)
+        token = semantic_drain.runtime.JobToken.from_row(job)
+        assert semantic_drain.runtime.transition(ledger, token, "done")
+        return "done"
+
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *args: "synthetic")
+    monkeypatch.setattr(semantic_jev, "JevClient", lambda **kw: _FakeJev())
+    monkeypatch.setattr(semantic_drain, "load_config", lambda path: next(settings))
+    monkeypatch.setattr(semantic_drain, "reprocess_step", lambda *a, **kw: {})
+    monkeypatch.setattr(semantic_drain, "_process_job", process)
+    out = semantic_drain.run_due(
+        threads, external, {"errors": []}, time.monotonic() + 300,
+        cfg_path=str(tmp_path / "synthetic.json"), llm_fn=_llm)
+    assert out["done"] == 4 and out["observation"]["complete"] is False
+    assert isinstance(clients[0], _FakeJev) and isinstance(clients[3], _FakeJev)
+    assert clients[0] is not clients[3]
+    assert clients[1] is clients[2] and clients[1].uses_jev_window is False
+
+
 def test_predicate_reads_the_resolved_semantic_config():
     scfg = semantic_policy.semantic_config(_cfg("shadow", **JEV_ONLY))[0]
     assert not semantic_policy.primary_verdicts_consumed(scfg)
