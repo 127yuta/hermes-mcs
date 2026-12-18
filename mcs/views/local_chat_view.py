@@ -5,10 +5,10 @@ import json
 import math
 import re
 import sqlite3
-import threading
 import time
 
 from mcs_contract import project_url
+import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
@@ -393,18 +393,13 @@ def _text(value, cap):
 
 
 # Values derived from one published snapshot alone (open signals, reply checks, room headings), kept for the
-# latest generation read only: a new snapshot starts empty. Failed reads are not kept.
-_CACHE = {}
-_CACHE_LOCK = threading.Lock()
+# latest generation read only: a new snapshot starts empty. Failed reads are not kept. The store is shared
+# with the patient-context evidence read (generation_store), so one reset clears both.
+_CACHE = generation_store._CACHE
 
 
 def _generation_store(view):
-    generation = view.meta["generation_id"]
-    with _CACHE_LOCK:
-        if generation not in _CACHE:
-            _CACHE.clear()
-            _CACHE[generation] = {}
-        return _CACHE[generation]
+    return generation_store.store(view.meta["generation_id"])
 
 
 def _signal_counts(view):
