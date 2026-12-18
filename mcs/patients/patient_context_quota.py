@@ -56,6 +56,10 @@ def _body(content):
         raise ValueError("patient_context_generation_unverified") from None
 
 
+# `_document` reads these columns by position.
+_ROW = "SELECT artifact_id,content,created_at,model,meta,message_id FROM artifacts "
+
+
 def _document(row):
     doc = _body(row[1])
     if row[2] != doc["reserved_at"] or row[3] != "" or row[4] != "{}" or row[5] is not None:
@@ -118,8 +122,7 @@ def _bound(past, own, later):
 def _history(db, pid, now):
     """Usable rows, and {at, unreadable} for each row that is unreadable or stamped after `now`."""
     usable, unresolved = [], []
-    for row in db.execute("SELECT artifact_id,content,created_at,model,meta,message_id FROM artifacts "
-                          "WHERE kind=? AND project_id=? ORDER BY artifact_id", (KIND, pid)):
+    for row in db.execute(_ROW + "WHERE kind=? AND project_id=? ORDER BY artifact_id", (KIND, pid)):
         doc = _readable(row)
         if doc is not None and max(_stamps(doc)) <= now:
             usable.append((row, doc))
@@ -184,8 +187,7 @@ def census(db, *, now):
     if not _time(now):
         raise ValueError("patient_context_generation_input_invalid")
     counts = dict.fromkeys(("live", "unreadable", "future"), 0)
-    for row in db.execute("SELECT artifact_id,content,created_at,model,meta,message_id FROM artifacts "
-                          "WHERE kind=?", (KIND,)):
+    for row in db.execute(_ROW + "WHERE kind=?", (KIND,)):
         doc = _readable(row)
         if doc is None:
             counts["unreadable"] += 1
@@ -246,8 +248,7 @@ def _owned(db, pid, claim, now):
             or set(claim) != {"artifact_id", "input_key", "token"}
             or type(claim["artifact_id"]) is not int or claim["artifact_id"] <= 0):
         return None
-    row = db.execute("SELECT artifact_id,content,created_at,model,meta,message_id FROM artifacts "
-                     "WHERE artifact_id=? AND kind=? AND project_id=?", (claim["artifact_id"], KIND, pid)).fetchone()
+    row = db.execute(_ROW + "WHERE artifact_id=? AND kind=? AND project_id=?", (claim["artifact_id"], KIND, pid)).fetchone()
     if row is None:
         return None
     doc = _readable(row)

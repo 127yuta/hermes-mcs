@@ -3,9 +3,8 @@ import time
 
 import attachment_extraction
 import attachment_ocr
-from measurement_reader import patient_scope_valid
 from mcs_util import load_config, payload_hash, positive
-from patient_read_scope import read_snapshot
+from patient_read_scope import patient_scope_valid, read_snapshot
 from snapshot_access import table_exists
 
 MAX_ATTACHMENTS = 50
