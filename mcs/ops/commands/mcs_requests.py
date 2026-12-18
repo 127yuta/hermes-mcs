@@ -222,6 +222,17 @@ def replay_receipt(db, command_id, digest) -> tuple:
     return True, json.loads(old["receipt_json"])
 
 
+def newest_applied_receipt(db, cmd) -> dict | None:
+    """The newest applied receipt of ``cmd``, in commit order (never the wall clock).
+
+    command_receipts is only appended to and its writers are serialized by
+    BEGIN IMMEDIATE, so a later commit always has the larger rowid."""
+    row = db.execute("SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
+                     "AND json_extract(receipt_json,'$.cmd')=? ORDER BY rowid DESC LIMIT 1",
+                     (cmd,)).fetchone()
+    return json.loads(row[0]) if row is not None else None
+
+
 def apply_local_operation(req):
     """Apply one human-confirmed projectless ops.* command from a local CLI.
 
