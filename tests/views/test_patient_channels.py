@@ -498,6 +498,58 @@ class PatientChannelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
             read("project=22", allowed={11})
 
+    def test_chats_column_honors_care_board_channel_holds(self):
+        """A sibling room on hold never merges into a patient chat column (P1 review)."""
+        app, writer, _ = self._sheet_app()
+        writer.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=22")
+        writer.commit()
+
+        def read(query):
+            return server.response(app.snapshot, None, "chats", query, homecare_path=app.homecare)
+        column = read("project=11")
+        self.assertTrue(column["items"], "the undisputed room still reads")
+        self.assertEqual({row["project_id"] for row in column["items"]}, {11},
+                         "the held sibling never lends its posts to the column")
+        self.assertNotIn(22, {row["project_id"] for row in column["replies"]},
+                         "the held sibling never lends its replies either")
+        self.assertNotIn("room_kind", column["items"][0],
+                         "a separated channel never pretends a pairing")
+        # Lifting the hold restores the pair: both rooms read again, tagged by kind.
+        writer.execute("UPDATE mcs_patient_channels SET hold_reason=NULL WHERE project_id=22")
+        writer.commit()
+        healed = read("project=11")
+        self.assertEqual({row["project_id"] for row in healed["items"]}, {11, 22})
+
+    def test_chats_never_reads_forbidden_rooms(self):
+        """Forbidden rooms stay out of scoped feeds, columns and reply lanes (Major review)."""
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(tmp)
+        path = root / "ledger.db"
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state)
+                                  VALUES(?,?,?,?,?)""", [
+                    (11, "合成 あお", "medical", 71, "complete"),
+                    (22, "合成 あお", "patient", 71, "forbidden"),
+                    (33, "合成 たか", "medical", 72, "complete"),
+                ])
+                for mid, pid in ((1, 11), (2, 22), (3, 33), (4, 22)):
+                    db.execute("""INSERT INTO messages(message_id,project_id,parent_id,sender_name,profession,
+                                  posted_at_ts,body_text,body_state,content_hash,reply_count)
+                                  VALUES(?,?,?,'合成 職員','合成職種',?,?,'full',?,0)""",
+                               (mid, pid, 1 if mid == 4 else None, DAY + mid, f"合成記録 {mid}", f"{mid:064x}"))
+                db.execute("UPDATE messages SET first_seen=posted_at_ts,updated_seen=posted_at_ts")
+        snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        # The scoped feed takes the caller's set at face value: forbidden rooms must still stay out.
+        feed = server.response(snapshot, {11, 22, 33}, "chats", "")
+        self.assertNotIn(22, {row["project_id"] for row in feed["items"]}, "posts of a forbidden room never feed")
+        self.assertNotIn(22, {row["project_id"] for row in feed["replies"]}, "replies of a forbidden room never feed")
+        self.assertEqual({row["project_id"] for row in feed["items"]}, {11, 33})
+        # A room forbidden mid-channel never opens as a column, even directly.
+        direct = server.response(snapshot, None, "chats", "project=22")
+        self.assertEqual(direct["items"], [])
+        self.assertEqual(direct["replies"], [])
+
     def test_requests_keep_source_room_and_scope(self):
         first = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1)
         self.assertEqual(first["project_ids"], [11, 22])

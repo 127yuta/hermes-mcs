@@ -439,7 +439,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         local_chat_view.require_project(project, allowed)
     view = View(snapshot)
     try:
-        if route in ROOM_ROUTES:
+        if route in ROOM_ROUTES or route == "chats":
             view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed, project=project)
         if messages is not None:
             return local_chat_view.review_posts(view, allowed, project, messages)

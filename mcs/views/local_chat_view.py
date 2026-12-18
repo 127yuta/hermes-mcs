@@ -1439,6 +1439,13 @@ def chats(view, allowed, *, project=None, cursor=None):
         projects = [row["project_id"] for row in view.db.execute(
             "SELECT project_id FROM patients"
             " WHERE is_archived = 0 AND COALESCE(fetch_state, '') != 'forbidden' ORDER BY project_id")]
+    if projects:
+        # Scope selection names rooms directly: a forbidden room (access revoked at the source)
+        # never reads through any branch, whether the caller scoped it in or opened it as a column.
+        forbidden = {row[0] for row in view.db.execute(
+            "SELECT project_id FROM patients WHERE fetch_state = 'forbidden' AND project_id IN ("
+            + ",".join("?" for _ in projects) + ")", tuple(projects))}
+        projects = [pid for pid in projects if pid not in forbidden]
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False}
     page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
