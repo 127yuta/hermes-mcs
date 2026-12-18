@@ -66,13 +66,15 @@ def _migration_signature(modules) -> tuple:
     )
 
 
-def _file_identity(path: Path) -> tuple[str, int, int] | None:
+def _file_identity(path: Path) -> tuple[str, int, int, int, int] | None:
+    # Content, not just the file slot: a ledger migrated forward by a newer process must miss the
+    # migrated-cache below, or the "newer than this code" refusal itself would be skipped.
     resolved = path.resolve()
     try:
         st = resolved.stat()
     except OSError:
         return None
-    return (str(resolved), st.st_dev, st.st_ino) if st.st_size > 0 else None
+    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size) if st.st_size > 0 else None
 
 
 def _is_migrated(path: Path, module_sig: tuple) -> bool:

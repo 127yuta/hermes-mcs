@@ -741,7 +741,7 @@ def test_visit_rows_include_facility_rounds_once(monkeypatch):
     import homecare_rounds
     import homecare_visits
     import notify_morning_brief
-    monkeypatch.setattr(homecare_links, "current_rows", lambda hc: [
+    monkeypatch.setattr(homecare_links, "current_rows", lambda hc, **_kw: [
         {"patient_id": 11, "project_id": 1, "kind": "facility"}])
     visit = {"visit_id": 5, "patient_id": 11, "status": "planned", "start_time": "10:00",
              "kind": "care", "absence_kind": None}

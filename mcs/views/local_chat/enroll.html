@@ -141,15 +141,15 @@ function loadAddress() {
 // session cookie although this browser is still signed in. Same-origin requests carry it, so ask
 // the server once and reopen the workspace without a new sign-in. Never on a shared PC or after
 // a sign-out; the workspace request still passes the normal session and device checks.
-const RESUME_KEY = "mcs-login-resume", RESUME_GAP = 60000;
+const RESUME_GAP = 60000;
+let resumeLast = 0;
 function resumeAllowed() {
-  try {
-    const last = Number(sessionStorage.getItem(RESUME_KEY)), now = Date.now();
-    // One attempt per tab and minute. A page that comes back again shows the regular login.
-    if (last > 0 && now - last >= 0 && now - last < RESUME_GAP) return false;
-    sessionStorage.setItem(RESUME_KEY, String(now));
-    return true;
-  } catch { return false; }
+  // One attempt per page and minute; browser storage stays unused on this page. A page that comes
+  // back again shows the regular login.
+  const now = Date.now();
+  if (resumeLast > 0 && now - resumeLast >= 0 && now - resumeLast < RESUME_GAP) return false;
+  resumeLast = now;
+  return true;
 }
 async function resumeSession() {
   const text = intro.textContent;

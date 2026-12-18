@@ -1006,9 +1006,9 @@ def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
     status, raw = call(env.server, "GET", path, cookie=env.cookie)
     assert status == 200
     result = json.loads(raw)
-    assert set(result) == {"selected", "previous", "current", "choices", "favorites", "snapshot"}
+    assert set(result) == {"selected", "previous", "current", "choices", "favorites", "favorite_actors", "snapshot"}
     for report in (result["selected"], result["previous"], result["current"]):
-        assert set(report) == {"start", "end", "sections", "series", "missing"}
+        assert set(report) == {"start", "end", "sections", "series", "tables", "missing"}
     assert result["selected"]["start"] == "2026-12-01" and result["selected"]["end"] == "2026-12-07"
     assert result["previous"]["end"] == "2026-11-30"
     assert result["favorites"] == []
@@ -1388,9 +1388,12 @@ def test_stamp_status_enforces_scope_actor_and_audit(env):
     # Create a non-admin staff member
     db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
     try:
-        token = homecare_sessions.issue_enrollment(db)
+        db.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at) "
+                   "VALUES('合成 一般職員','other@example.invalid',0,1,1,0,0)")
+        other_id = db.execute("SELECT staff_id FROM staff WHERE tailscale_login='other@example.invalid'").fetchone()[0]
+        token = homecare_sessions.issue_enrollment(db, staff_id=other_id)
         other_cookie, other_staff = homecare_sessions.redeem(
-            db, token, "other@example.invalid", registry=env.server.homecare_registry, name="合成 一般職員")
+            db, token, "other@example.invalid", registry=env.server.homecare_registry)
     finally:
         db.close()
     (results / f"{cid}.json").write_text(json.dumps({

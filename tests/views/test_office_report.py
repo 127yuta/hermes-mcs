@@ -217,9 +217,13 @@ def test_build_counts_the_synthetic_scene(scene):
     stamps = rows_of(selected, "スタンプ・公開時点の観測")
     assert stamps["観測率"] == (100.0, "%")
     # Nothing but fixed labels, aggregate values and dates: no name from the fixture anywhere.
+    # The one exception is favorite_actors, which names each favorite's registrant by design.
     text = json.dumps(result, ensure_ascii=False)
-    for name in ("合成 花子", "合成 次郎", "合成 患者", "合成 薬剤師", "合成記録", "合成依頼", "合成薬A", "合成医院"):
+    for name in ("合成 花子", "合成 次郎", "合成 患者", "合成記録", "合成依頼", "合成薬A", "合成医院"):
         assert name not in text
+    without_actors = json.dumps({key: value for key, value in result.items() if key != "favorite_actors"},
+                                ensure_ascii=False)
+    assert "合成 薬剤師" not in without_actors
 
 
 def test_build_filters_by_patient(scene):

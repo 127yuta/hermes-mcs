@@ -132,7 +132,7 @@ function fileRows(info) {
 function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
-  const MODULE_NAME = {core: "共通", pharmacy: "薬局"};
+  const moduleNames = names => names.map(m => (hc.meta.modules || []).find(module => module.name === m)?.label || m).join("、");
   const cli = el("details", null, "system-cli",
     el("summary", "運用構成を確認・変更するコマンド"),
     el("p", "収集や通知・クラウド費用上限などの運用構成は、配信元のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
@@ -145,7 +145,7 @@ function configSummaryCard(summary, notes) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
     if (Array.isArray(summary?.homecare_modules) && summary.homecare_modules.length) {
-      fallbackRows.push(["有効なモジュール", summary.homecare_modules.map(m => MODULE_NAME[m] || m).join("、")]);
+      fallbackRows.push(["有効なモジュール", moduleNames(summary.homecare_modules)]);
     }
     fallbackRows.push(["運用構成ファイル", "未取得（配信元のMacで確認してください）"]);
     return card("運用構成のサマリ", [kv(fallbackRows), cli]);
@@ -163,7 +163,7 @@ function configSummaryCard(summary, notes) {
   if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。配信元のMacで mcs_setup.py check を実行してください。`);
   else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。配信元のMacで mcs_setup.py check を確認してください。`);
   const mods = Array.isArray(summary.homecare_modules) && summary.homecare_modules.length ?
-    summary.homecare_modules.map(m => MODULE_NAME[m] || m).join("、") : "未確認";
+    moduleNames(summary.homecare_modules) : "未確認";
   const rows = [
     ["収集間隔", Number.isInteger(summary.collection_interval_min) ? `${summary.collection_interval_min}分ごと` : "未確認"],
     ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
