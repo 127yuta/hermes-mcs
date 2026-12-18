@@ -9,6 +9,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -389,3 +390,19 @@ def test_install_sh_model_tables_parse_completely():
         "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl", "qwen4-35b-a3b-iq4xs",
         "qwen4-35b-a3b-iq3xxs", "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.5-9b",
     ]
+
+
+def test_shell_first_file_mapping_matches_fallback_order():
+    # install.sh's profile_key_for_first_file case table is shell-native while the
+    # budget derives the same mapping from MODEL_SPECS. If a first file is added to
+    # MODEL_FALLBACK_FIRST_FILES without extending the shell case table, the shell
+    # stops reusing that set while the budget still expects it: pin them together.
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    mapping = dict(re.findall(r"(Qwen[^\s)]+\.gguf)\) printf '%s\\n' (\S+) ;;", install_sh))
+    profiles = update_preflight._install_model_profiles(install_sh)
+    order = update_preflight._fallback_profile_order(install_sh, profiles)
+    block = re.search(r"(?m)^MODEL_FALLBACK_FIRST_FILES='([^']*)'", install_sh).group(1)
+    files = [line.strip() for line in block.splitlines() if line.strip()]
+    assert len(files) == len(order)
+    for first, key in zip(files, order):
+        assert mapping.get(first) == key
