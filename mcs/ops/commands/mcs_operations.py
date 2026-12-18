@@ -495,11 +495,12 @@ def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[st
                   "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
 
 
-def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    """Human dismissal of an open review-candidate signal. Appends a
-    'dismissed' signal_v1 transition row carrying actor+reason — the
-    evaluator keeps the key dismissed while its evidence is unchanged
-    and reopens only if the underlying evidence moves on."""
+def _open_signal(db, req: dict, details: dict, *, require_pin: bool) -> tuple:
+    """``(error, error_details, row, content)`` of the newest signal_v1 transition of ``req['signal_key']``.
+
+    The row and its decoded content come back only while that transition is still the open
+    signal of ``req['project_id']`` the card showed; ``require_pin`` makes the displayed
+    ``expected_signal_artifact_id`` mandatory instead of optional."""
     row = db.execute(
         """SELECT artifact_id, project_id, content FROM artifacts
            WHERE kind='signal_v1' AND json_valid(meta)
@@ -507,30 +508,38 @@ def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dic
            ORDER BY artifact_id DESC LIMIT 1""",
         (req["signal_key"],)).fetchone()
     if row is None:
-        return "signal_not_found", {"signal_key": req["signal_key"]}
+        return "signal_not_found", details, None, None
     if row["project_id"] != req["project_id"]:
         # scope first — another project's row id must never leak
-        return "project_mismatch", {"signal_key": req["signal_key"]}
-    if req.get("expected_signal_artifact_id") is not None \
-            and row["artifact_id"] != req["expected_signal_artifact_id"]:
+        return "project_mismatch", details, None, None
+    pinned = req["expected_signal_artifact_id"] if require_pin else req.get("expected_signal_artifact_id")
+    if (require_pin or pinned is not None) and row["artifact_id"] != pinned:
         # the card pinned the signal row it displayed — a newer signal
         # transition since then means the human acted on stale content
-        return "signal_changed", {"signal_key": req["signal_key"],
-                                  "current_artifact_id":
-                                      row["artifact_id"]}
+        return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}, None, None
     try:
         content = json.loads(row["content"])
     except (ValueError, TypeError, RecursionError):
         # Select the latest transition before validating it. An unreadable
         # latest row must never revive an older open signal.
-        return "signal_corrupt", {"signal_key": req["signal_key"]}
+        return "signal_corrupt", details, None, None
     if not isinstance(content, dict):
         # The payload is a scalar/array — a corrupt
         # row must reject cleanly, not crash the whole command drain
-        return "signal_corrupt", {"signal_key": req["signal_key"]}
+        return "signal_corrupt", details, None, None
     if content.get("state") != "open":
-        return "signal_not_open", {"signal_key": req["signal_key"],
-                                   "state": content.get("state")}
+        return "signal_not_open", {**details, "state": content.get("state")}, None, None
+    return None, None, row, content
+
+
+def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Human dismissal of an open review-candidate signal. Appends a
+    'dismissed' signal_v1 transition row carrying actor+reason — the
+    evaluator keeps the key dismissed while its evidence is unchanged
+    and reopens only if the underlying evidence moves on."""
+    error, details, row, content = _open_signal(db, req, {"signal_key": req["signal_key"]}, require_pin=False)
+    if error:
+        return error, details
     evidence = content.get("evidence", {})
     if not isinstance(evidence, dict):
         return "signal_corrupt", {"signal_key": req["signal_key"]}
@@ -561,26 +570,9 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
     details = {"target_kind": target, "channel": req["channel"]}
     message_id = None
     if target == "signal":
-        row = db.execute(
-            """SELECT artifact_id, project_id, content FROM artifacts
-               WHERE kind='signal_v1' AND json_valid(meta)
-                 AND json_extract(meta,'$.key')=?
-               ORDER BY artifact_id DESC LIMIT 1""",
-            (req["signal_key"],)).fetchone()
-        if row is None:
-            return "signal_not_found", details
-        if row["project_id"] != req["project_id"]:
-            return "project_mismatch", details
-        if row["artifact_id"] != req["expected_signal_artifact_id"]:
-            return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}
-        try:
-            content = json.loads(row["content"])
-        except (ValueError, TypeError, RecursionError):
-            return "signal_corrupt", details
-        if not isinstance(content, dict):
-            return "signal_corrupt", details
-        if content.get("state") != "open":
-            return "signal_not_open", {**details, "state": content.get("state")}
+        error, error_details, row, content = _open_signal(db, req, details, require_pin=True)
+        if error:
+            return error, error_details
         evidence = content.get("evidence") if isinstance(content.get("evidence"), dict) else {}
         message_id = evidence.get("message_id") or evidence.get("discharge_message_id")
         details["signal_key"] = req["signal_key"]
