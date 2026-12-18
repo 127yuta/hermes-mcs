@@ -378,14 +378,17 @@ class LedgerSemanticSourcesMixin:
         for r in self.db.execute(q, (json.dumps(list(dict.fromkeys(message_ids))), project_id)):
             roots.setdefault(r["r"], []).append(r["message_id"])
         intent = _SeedIntent.from_origin(project_id, origin, _reprocess_reasons)
+        # Standalone seeds can reach this point before the first write
+        # opens a transaction. Never share schema checks across snapshots.
+        reader = semantic_intake_hold.SeedReader(self.db) if self.db.in_transaction else None
         for root, ids in roots.items():
+            guard = reader or semantic_intake_hold.SeedReader(self.db)
             existing = self.db.execute("""
               SELECT job_id,state,attempts,typeof(payload) AS payload_type FROM fetch_jobs
               WHERE kind='semantic' AND project_id=? AND message_id=?
             """, (project_id, root)).fetchone()
-            if ((existing is not None and not semantic_intake_hold.supported_job(
-                    self.db, existing, project_id, root))
-                    or semantic_intake_hold.has_held_root(self.db, project_id, root)):
+            if ((existing is not None and not guard.supported_job(existing, project_id, root))
+                    or guard.has_held_root(project_id, root)):
                 self._intake_hold_touched = True
                 try:
                     semantic_intake_hold.hold_tx(

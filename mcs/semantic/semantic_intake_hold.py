@@ -8,11 +8,13 @@ import os
 import sqlite3
 import time
 import uuid
+from functools import cached_property
 
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, read_version
 from mcs_util import canonical, strict_json, valid_hash
 from semantic_intake_unstored import (
-    UNSTORED_KIND, has_unstored_root, rowid_primary_key, unstored_epoch, unstored_project_epoch, unstored_unique_index)
+    UNSTORED_KIND, has_unstored_root, rowid_primary_key, unstored_epoch, unstored_project_epoch,
+    unstored_root_check, unstored_unique_index)
 import sql_deadline
 
 HOLD_KIND = 'semantic_intake_hold_v1'
@@ -97,26 +99,57 @@ def _codec(db):
     return codec
 
 
-def _payload(db, row, limit):
-    if row['payload_type'] != 'text' or not rowid_primary_key(db, 'fetch_jobs', 'job_id'):
-        return None
-    with db.blobopen('fetch_jobs', 'payload', row['job_id'], readonly=True) as blob:
-        if len(blob) > limit:
+class SeedReader:
+    """Reuse schema checks only within one seed transaction. Never cache job or hold data."""
+
+    def __init__(self, db):
+        self.db = db
+
+    @cached_property
+    def _job_identity(self):
+        return rowid_primary_key(self.db, 'fetch_jobs', 'job_id')
+
+    @cached_property
+    def _codec(self):
+        return _codec(self.db)
+
+    @cached_property
+    def _unstored(self):
+        return unstored_root_check(self.db)
+
+    def payload(self, row):
+        """Read a single bounded job without asking SQLite to decode untrusted text."""
+        if row['payload_type'] != 'text' or not self._job_identity:
             return None
-        try:
-            return blob.read().decode(_codec(db))
-        except UnicodeError:
-            return None
+        with self.db.blobopen('fetch_jobs', 'payload', row['job_id'], readonly=True) as blob:
+            if len(blob) > 1024 * 1024:
+                return None
+            try:
+                return blob.read().decode(self._codec)
+            except UnicodeError:
+                return None
+
+    def supported_job(self, row, project_id, root):
+        return _supported_payload(self.db, self.payload(row), project_id, root)
+
+    def has_held_root(self, project_id, root):
+        return self._unstored(project_id, root) or self.db.execute(
+            "SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
+            "WHERE kind='semantic_intake_hold_v1' AND project_id=? AND model=? LIMIT 1",
+            (project_id, str(root))).fetchone() is not None
 
 
 def supported_job(db, row, project_id, root):
     """Reject unknown or malformed job input without altering its stored bytes."""
+    return SeedReader(db).supported_job(row, project_id, root)
+
+
+def _supported_payload(db, raw, project_id, root):
     class Object(dict):
         def __init__(self, pairs):
             super().__init__(pairs)
             self.has_duplicates = len({key for key, _ in pairs}) != len(pairs)
 
-    raw = _payload(db, row, 1024 * 1024)
     if raw is None:
         return False
     try:
@@ -161,10 +194,7 @@ def supported_job(db, row, project_id, root):
 
 
 def has_held_root(db, project_id, root):
-    return has_unstored_root(db, project_id, root) or db.execute(
-        "SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
-        "WHERE kind='semantic_intake_hold_v1' AND project_id=? AND model=? LIMIT 1",
-        (project_id, str(root))).fetchone() is not None
+    return SeedReader(db).has_held_root(project_id, root)
 
 
 def quarantine_invalid_job(ledger, job):
@@ -286,10 +316,10 @@ def preview_root(db, project_id, root, *, after=0, limit=16):
             "typeof(payload) AS payload_type FROM main.fetch_jobs "
             "WHERE kind='semantic' AND project_id=? AND message_id=? LIMIT 1",
             (project_id, root)).fetchone()
-        raw = _payload(db, job, 1024 * 1024) if job is not None else None
+        raw = SeedReader(db).payload(job) if job is not None else None
         job_info = {'status': 'missing' if job is None else 'unverified'}
         if raw is not None:
-            job_info = {'status': 'supported' if supported_job(db, job, project_id, root) else 'held',
+            job_info = {'status': 'supported' if _supported_payload(db, raw, project_id, root) else 'held',
                         'payload_sha256': hashlib.sha256(raw.encode('utf-8')).hexdigest(),
                         'state': job['state'] if job['state'] in ('pending', 'failed', 'done') else 'unverified',
                         'attempts': job['attempts'] if type(job['attempts']) is int
@@ -482,13 +512,13 @@ def _release_plan(ledger, project_id, root, job_id, expected_job_sha256=None):
         "SELECT *,typeof(payload) AS payload_type FROM main.fetch_jobs WHERE job_id=? "
         "AND kind='semantic' AND project_id=? AND message_id=?",
         (job_id, project_id, root)).fetchone()
-    if (job is None or not supported_job(ledger.db, job, project_id, root)
+    raw = SeedReader(ledger.db).payload(job) if job is not None else None
+    if (job is None or not _supported_payload(ledger.db, raw, project_id, root)
             or job['state'] not in ('pending', 'done', 'failed')
             or type(job['attempts']) is not int or not 0 <= job['attempts'] < 2**63
             or any(type(job[key]) not in (int, float) or not math.isfinite(job[key])
                    or not 0 <= job[key] < 2**63 for key in ('next_try', 'created_at', 'updated_at'))):
         raise ValueError('semantic_release_job_unverified')
-    raw = _payload(ledger.db, job, 1024 * 1024)
     if expected_job_sha256 is not None and hashlib.sha256(raw.encode('utf-8')).hexdigest() != expected_job_sha256:
         raise ValueError('semantic_release_stale')
     payload = strict_json(raw)

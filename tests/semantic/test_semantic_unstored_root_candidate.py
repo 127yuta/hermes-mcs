@@ -46,6 +46,35 @@ def test_new_arrival_on_unstored_root_keeps_new_intent_held(tmp_path):
         db.close()
 
 
+def test_batch_checks_schema_once_but_observes_new_failure_scope(tmp_path):
+    db = _seeded(tmp_path)
+    try:
+        db.save_messages([_message(mid) for mid in (101, 102, 103)], project_id=1)
+        db.db.execute(f"""
+            CREATE TEMP TRIGGER mark_next_root AFTER INSERT ON main.fetch_jobs
+            WHEN NEW.kind='semantic' AND NEW.message_id=101 BEGIN
+                INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,payload)
+                VALUES('{semantic_intake_unstored.UNSTORED_ROOT_KIND}',1,102,'pending',1,'{{}}');
+            END
+        """)
+        statements = []
+        with db.db:
+            db.db.execute("BEGIN IMMEDIATE")
+            db.db.set_trace_callback(statements.append)
+            try:
+                db.semantic_seed_tx(1, [101, 102, 103], {"source": "history_import"})
+            finally:
+                db.db.set_trace_callback(None)
+        assert statements.count("PRAGMA main.index_list(fetch_jobs)") == 1
+        assert [r[0] for r in db.db.execute(
+            "SELECT message_id FROM fetch_jobs WHERE kind='semantic' AND message_id>=101 "
+            "ORDER BY message_id")] == [101, 103]
+        assert db.db.execute(
+            "SELECT count(*) FROM artifacts WHERE kind=? AND model='102'", (hold.HOLD_KIND,)).fetchone()[0] == 1
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize('messages', [[], None, [_message(7, pid=2)],
                                         [_message(i + 100) for i in range(513)]])
 def test_undeterminable_or_large_input_marks_scope_unknown(tmp_path, messages):

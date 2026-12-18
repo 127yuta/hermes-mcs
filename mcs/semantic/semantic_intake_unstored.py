@@ -145,20 +145,32 @@ def has_unstored(db, project_id):
 
 def has_unstored_root(db, project_id, root):
     """Hold a known affected root, or all roots when scope cannot be proven."""
+    return unstored_root_check(db)(project_id, root)
+
+
+def unstored_root_check(db):
+    """Verify the index once for a batch, but consult live markers on each call."""
     name = unstored_unique_index(db)
     query = f'SELECT 1 FROM main.fetch_jobs INDEXED BY "{name}" '
-    if db.execute(query + 'WHERE kind=? AND project_id=? AND message_id IN (0,?) LIMIT 1',
-                  (UNSTORED_ROOT_KIND, project_id, root)).fetchone():
-        return True
-    if not unstored_project_epoch(db, project_id):
-        return False
-    return db.execute(query + 'WHERE kind=? AND project_id=? LIMIT 1',
-                      (UNSTORED_ROOT_KIND, project_id)).fetchone() is None
+
+    def check(project_id, root):
+        if db.execute(query + 'WHERE kind=? AND project_id=? AND message_id IN (0,?) LIMIT 1',
+                      (UNSTORED_ROOT_KIND, project_id, root)).fetchone():
+            return True
+        if not _project_epoch(db, project_id, name):
+            return False
+        return db.execute(query + 'WHERE kind=? AND project_id=? LIMIT 1',
+                          (UNSTORED_ROOT_KIND, project_id)).fetchone() is None
+
+    return check
 
 
 def unstored_project_epoch(db, project_id):
     """Observe one patient's failure count for last-moment presentation guards."""
-    name = unstored_unique_index(db)
+    return _project_epoch(db, project_id, unstored_unique_index(db))
+
+
+def _project_epoch(db, project_id, name):
     row = db.execute(
         f"SELECT state,attempts,payload='{{}}' COLLATE BINARY AND reason_code IS NULL "
         f'FROM main.fetch_jobs INDEXED BY "{name}" '
