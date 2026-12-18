@@ -27,10 +27,9 @@ from patient_context import extract_context
 import notify_views
 import original_source_keys
 
-# The patient views the chat cards open, minus the Slack-only measurement page.
-PANEL_LABELS = {"summary": "記録のまとめ", **{
-    key: label for key, label in notify_views.CONTEXT_SECTIONS.items() if key != "measurements"},
-    "signals": "未解消のシグナル"}
+# The patient views the chat cards open, including the source-bound measurement view.
+PANEL_LABELS = {"summary": "記録のまとめ", **notify_views.CONTEXT_SECTIONS,
+                "signals": "未解消のシグナル"}
 CONTEXT_PANELS = frozenset(PANEL_LABELS) - {"summary", "signals"}
 
 
@@ -928,6 +927,8 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
         result = {"title": title, "body": body}
     elif section == "signals":
         result = _signals(view, project)
+    elif section == "measurements":
+        result = _measurements_panel(view, project, page, cfg)
     elif section in CONTEXT_PANELS:
         # Without a visit to count from, changes compare against the first-view baseline.
         result = patient_brief.section(view.db, project, section, cfg=cfg, now=now, since=since, role=role, page=page,
@@ -1234,3 +1235,234 @@ def source_search(view, allowed, project, query, *, cursor=None):
             "notes": result["notes"], "empty": result["empty"], "range_complete": result["range_complete"],
             "next_cursor": None if next_cursor is None else base64.urlsafe_b64encode(
                 json.dumps(next_cursor, separators=(",", ":")).encode()).decode()}
+
+
+_MEASUREMENT_PAGE_SIZE = 20
+SEARCH_ALL_LIMIT = 100
+
+
+def _measurements_panel(view, project, page, cfg):
+    """Source-bound measurement view for one authorized patient."""
+    import measurement_reader
+
+    now = view.meta["generated_at"]
+    if not measurement_reader.patient_scope_valid(view.db, project):
+        return notify_views.patient_context_list(
+            view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement={})
+    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {})
+    coverage = raw.get("coverage") or {}
+    proj_cov = raw.get("projection_coverage") or {}
+    if coverage.get("reader_state") != "bounded" or coverage.get("scope_state") != "observed":
+        reason = coverage.get("reader_state")
+        measurement = {"project_id": project, "items": [], "reason": reason}
+    elif (coverage.get("deleted") or coverage.get("incomplete") or coverage.get("truncated")
+          or coverage.get("correction_candidates") or coverage.get("invalid_items")
+          or proj_cov.get("invalid_count")):
+        measurement = {"project_id": project, "items": [], "reason": "source_relation_unconfirmed"}
+    else:
+        verified = [
+            {key: item.get(key) for key in (
+                "project_id", "message_id", "state", "kind", "key", "name", "value", "unit", "condition",
+                "measured_on", "posted_at")}
+            for item in raw.get("records") or []
+            if (item.get("state") in ("observed", "history")
+                and item.get("subject") == "patient"
+                and item.get("verification") == "quote_supported")
+        ]
+        measurement = ({"project_id": project, "items": verified}
+                       if verified else {"project_id": project, "items": [], "reason": "observations_unavailable"})
+    rendered = notify_views.patient_context_list(
+        view.db, project, "measurements", cfg=cfg or {}, since=None, now=now, measurement=measurement)
+    all_items = rendered.get("items") or []
+    src_items = measurement.get("items") or []
+    for rendered_row, src_row in zip(all_items, src_items):
+        if src_row.get("message_id") is not None:
+            rendered_row["message_id"] = src_row["message_id"]
+    total = len(all_items)
+    pages = max(1, (total + _MEASUREMENT_PAGE_SIZE - 1) // _MEASUREMENT_PAGE_SIZE)
+    cur = min(page, pages - 1)
+    start = cur * _MEASUREMENT_PAGE_SIZE
+    end = start + _MEASUREMENT_PAGE_SIZE
+    return {**rendered, "items": all_items[start:end], "page": cur, "pages": pages,
+            "more": max(0, total - end)}
+
+
+def _excerpt(text, terms, *, width=160):
+    """Build a bounded plain-text excerpt around the first matched term."""
+    from mcs_util import search_fold
+
+    clean = " ".join((text or "").split())
+    if len(clean) <= width:
+        return clean
+    folded = search_fold(clean)
+    pos = -1
+    for term in terms:
+        idx = folded.find(term)
+        if idx >= 0 and (pos < 0 or idx < pos):
+            pos = idx
+    if pos < 0:
+        return clean[:width] + "…"
+    start = max(0, pos - width // 3)
+    end = min(len(clean), start + width)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(clean) else ""
+    return prefix + clean[start:end] + suffix
+
+
+def _ocr_match_page(content, terms):
+    """Extract (page_number, matching_text) from an attachment_ocr artifact content."""
+    from mcs_util import search_fold
+
+    if not isinstance(content, str) or not content:
+        return None, ""
+    try:
+        parsed = json.loads(content)
+    except (ValueError, TypeError, RecursionError):
+        return None, content
+    if isinstance(parsed, dict) and isinstance(parsed.get("pages"), list):
+        for entry in parsed["pages"]:
+            if not isinstance(entry, dict):
+                continue
+            page_text = entry.get("text")
+            if isinstance(page_text, str):
+                folded = search_fold(page_text)
+                if all(term in folded for term in terms):
+                    return entry.get("page"), page_text
+        for entry in parsed["pages"]:
+            if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"].strip():
+                return entry.get("page"), entry["text"]
+    return None, ""
+
+
+def search_all(view, allowed, query, *, limit=50):
+    """Search MCS posts and OCR attachment text across all authorized patients in scope."""
+    from mcs_util import search_fold
+
+    if not isinstance(query, str) or len(query) > QUERY_LIMIT:
+        raise ValueError("bad_query")
+    if type(limit) is not int or not 1 <= limit <= SEARCH_ALL_LIMIT:
+        raise ValueError("bad_arguments")
+    trimmed = query.strip()
+    terms = [search_fold(word) for word in trimmed.split() if search_fold(word)]
+    if not terms:
+        raise ValueError("search_query_empty")
+    if allowed is not None and not allowed:
+        return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": False, "items": []}
+    register_search_fold(view.db)
+    scope_sql = ""
+    if allowed is not None:
+        import scope_temp
+        scope_sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(
+            view.db, sorted(allowed)) + ")"
+    chat_conds = " AND ".join("instr(mcs_fold(m.body_text), ?) > 0" for _ in terms)
+    chat_rows = view.db.execute(
+        "SELECT m.project_id, m.message_id, m.sender_name, m.posted_at, m.posted_at_ts, "
+        "m.body_text, p.patient_name "
+        "FROM messages m JOIN patients p ON p.project_id = m.project_id "
+        "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
+        "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
+        f"{scope_sql} AND {chat_conds} "
+        f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC LIMIT ?",
+        [*terms, limit + 1],
+    ).fetchall()
+    chat_truncated = len(chat_rows) > limit
+    hits = []
+    for row in chat_rows[:limit]:
+        hits.append({
+            "source": "chat",
+            "project_id": row["project_id"],
+            "patient_name": row["patient_name"],
+            "message_id": row["message_id"],
+            "sender_name": row["sender_name"],
+            "posted_at": row["posted_at"],
+            "posted_at_ts": row["posted_at_ts"],
+            "excerpt": _excerpt(row["body_text"], terms),
+            "page": None,
+            "artifact_id": None,
+        })
+    ocr_truncated = False
+    if table_exists(view.db, "artifacts"):
+        ocr_conds = " AND ".join("instr(mcs_fold(a.content), ?) > 0" for _ in terms)
+        ocr_rows = view.db.execute(
+            "SELECT a.artifact_id, a.project_id, a.message_id, a.content, "
+            "m.sender_name, m.posted_at, m.posted_at_ts, p.patient_name "
+            "FROM artifacts a "
+            "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
+            "JOIN patients p ON p.project_id = a.project_id "
+            "WHERE a.kind = 'attachment_ocr' AND m.body_state IS NOT 'deleted' "
+            "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
+            f"{scope_sql} AND {ocr_conds} "
+            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, a.artifact_id DESC LIMIT ?",
+            [*terms, limit + 1],
+        ).fetchall()
+        ocr_truncated = len(ocr_rows) > limit
+        for row in ocr_rows[:limit]:
+            page_num, page_text = _ocr_match_page(row["content"], terms)
+            if not page_text:
+                continue
+            hits.append({
+                "source": "attachment_ocr",
+                "project_id": row["project_id"],
+                "patient_name": row["patient_name"],
+                "message_id": row["message_id"],
+                "sender_name": row["sender_name"],
+                "posted_at": row["posted_at"],
+                "posted_at_ts": row["posted_at_ts"],
+                "excerpt": _excerpt(page_text, terms),
+                "page": page_num,
+                "artifact_id": row["artifact_id"],
+            })
+    hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float) else UNKNOWN_TIME,
+                                item["message_id"] or 0), reverse=True)
+    truncated = chat_truncated or ocr_truncated or len(hits) > limit
+    return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
+            "items": hits[:limit]}
+
+
+def digest(view, allowed, *, days=1, actor=None):
+    """Cross-patient digest over 1-7 days within the caller's authorized scope (/mcs-summary equivalent)."""
+    import notify_digest
+
+    if type(days) is not int or not 1 <= days <= notify_digest.MAX_DAYS:
+        raise ValueError("bad_arguments")
+    cfg = _settings()[0] or {}
+    result = notify_digest.view(view.db, cfg, f"days:{days}", allowed=allowed,
+                                now=view.meta["generated_at"], names=True, actor=actor)
+    if "error" in result:
+        raise ValueError("bad_arguments")
+    return {"snapshot": view.meta, "days": days,
+            "parts": result["parts"], "project_ids": result["project_ids"]}
+
+
+def drug_search(view, query):
+    """Search the active approved drug dictionary, falling back to the bundled drug catalog."""
+    import notify_drug_views
+
+    if not isinstance(query, str) or len(query) > QUERY_LIMIT:
+        raise ValueError("bad_query")
+    trimmed = query.strip()
+    if not trimmed:
+        return {"query": "", "source": "none", "head": [], "items": [], "more": 0,
+                "empty": "検索する薬名を入力してください。"}
+    cfg = _settings()[0] or {}
+    res = notify_drug_views.drug_search_view(view.db, cfg, 0, trimmed)
+    if res.get("head"):
+        return {
+            "query": trimmed,
+            "source": "dictionary",
+            "title": res.get("title"),
+            "head": res.get("head") or [],
+            "items": [{"text": item["text"]} for item in res.get("items") or []],
+            "more": res.get("more", 0),
+            "empty": res.get("empty"),
+        }
+    cat = drugs(trimmed)
+    return {
+        "query": trimmed,
+        "source": "catalog",
+        "status": cat["status"],
+        "head": [],
+        "items": cat["items"],
+        "more": 0,
+        "empty": "一致する候補はありません。一般名・製品名など別の表記でも試してください。",
+    }
