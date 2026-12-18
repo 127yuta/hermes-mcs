@@ -114,12 +114,13 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
 .post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
 .post-original[open] { margin: 2px 0; }
-.post-original > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
-.post-original > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.post-original > summary, .context-source > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
+.post-original > summary:hover, .context-source > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 .post-original .post-body { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
 .post-original .source-mark { scroll-margin-block: 18px; }
 @media (pointer: coarse) {
-  .post-original > summary { min-height: 44px; padding-block: 11px; }
+  .post-original > summary, .context-source > summary { min-height: 44px; padding-block: 11px; }
+  .context-preview .context-brief, .context-records > summary { min-height: 44px; }
   .zone .zone-source { min-height: 44px; min-width: min(44px, 100%); }
 }
 /* A quoted item reveals and highlights only the original text of its own post. */
@@ -167,6 +168,8 @@ button.chip-urgent:hover { background: #82241d; }
 .urgency-reasons .post-note { color: var(--ink); }
 .chip-link { color: var(--accent-ink); background: var(--accent-soft); text-decoration: none; }
 .chip-link:hover { text-decoration: underline; }
+/* An external MCS link leaves the board. Keep it apart from the chips beside it. */
+.page-sub a.chip-link { margin-inline-start: auto; }
 
 /* ---------- Search results and MCS registered data ---------- */
 .results-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }

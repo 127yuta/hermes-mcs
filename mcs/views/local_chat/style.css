@@ -158,6 +158,12 @@ details.inline-help[open] .help-bubble { display: block; }
 :is(button, a).chip { min-width: 24px; min-height: 30px; border: 1px solid currentColor; }
 button.chip { cursor: pointer; }
 button.chip:hover { filter: brightness(.96); }
+/* Touch: a 36px chip answers a 44px tap. Rows of chips leave room so two targets never overlap. */
+@media (any-pointer: coarse) {
+  :is(button, a).chip { position: relative; min-height: 36px; }
+  :is(button, a).chip::before { content: ""; position: absolute; inset: -5px 0; }
+  .page-sub:has(:is(button, a).chip), .chips:has(> :is(button, a).chip) { row-gap: 10px; }
+}
 .chip-planned { color: var(--planned-ink); background: var(--planned-bg); }
 .chip-done { color: var(--done-ink); background: var(--done-bg); }
 .chip-cancelled { color: var(--cancelled-ink); background: var(--cancelled-bg); text-decoration: line-through; }

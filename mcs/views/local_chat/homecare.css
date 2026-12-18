@@ -2078,6 +2078,10 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .notif-drawer-head, .notif-drawer-bar { padding: 5px 8px; }
 .notif-drawer-bar .chips { gap: 4px; }
 .notif-drawer-bar .chip { padding-inline: 6px; min-height: 36px; }
+@media (any-pointer: coarse) {
+  .notif-drawer :is(.chip, .button, .text-button) { min-height: 44px; }
+  .notif-drawer-bar .chip { min-width: 44px; padding-inline: 9px; }
+}
 .notif-drawer-foot { padding: 6px 8px; gap: 5px; }
 .notif-drawer-foot .button { font-size: var(--fs-sm); padding-inline: 6px; }
 
