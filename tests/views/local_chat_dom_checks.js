@@ -4362,9 +4362,9 @@ async function checkHomecareCreateOutcomeUnknown() {
                           reply({error: "invalid_fields", fields: ["request_key"]}, false, 400)]) {
       sandbox.fetch = capture(async () => answer);
       await form.onsubmit({preventDefault() {}});
-      assert.equal(save.textContent, "もう一度送信", answer.status);
-      assert.equal(field.inert, true, answer.status);
-      assert.match(content(form), /前に送った登録はまだ確かめられていません/, answer.status);
+      assert.equal(save.textContent, "もう一度送信", `${answer.status}`);
+      assert.equal(field.inert, true, `${answer.status}`);
+      assert.match(content(form), /前に送った登録はまだ確かめられていません/, `${answer.status}`);
     }
     assert.equal(sent.length, 7);
     assert.ok(sent.every(([, body]) => JSON.stringify(body) === JSON.stringify(sent[0][1])));

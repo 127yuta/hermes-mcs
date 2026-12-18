@@ -1128,19 +1128,23 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
     links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
-    # The linked room has left the current snapshot scope: no name is returned, but its id is. That holds for an
-    # unrestricted launch; a launch limited to other rooms names no id at all (care-board-channel-scope).
-    server.allowed = None
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
+    # A launch limited to other rooms names neither the linked room nor its id (care-board-channel-scope).
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None,
+                                                        "kind": "patient_room", "out_of_scope": True}
+    seen = len(list(access_log.read(tmp_path)))
+    # In an unrestricted launch the linked room has left the current snapshot scope: no name is returned, but its id is.
+    server.allowed = None
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
 
     status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
     assert status == 200
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
 
