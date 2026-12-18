@@ -27,7 +27,7 @@ from notify_attachment_identity import (
 from notify_attachment_reuse import AttachmentHistory
 from notify_part_order import (
     _order_chat_attachment_parts, _order_discord_file_groups, _provider_visibility,
-    _reusable_lineworks_card, face_posts as face_posts,
+    _reusable_lineworks_card, face_posts as face_posts, seal_discord_file_groups,
 )
 
 MAX_PARTS = 256
@@ -446,7 +446,8 @@ def _attachment_entries(db, card, cfg, attachments, *, update, first_index, hist
         owner = parent if parent is not None and parent.tracks(pid, aid) else history
         if card["transport"] == "slack" and (update or parent is not None):
             attachment = owner.reuse_pruned(db, attachment)
-        entry = {"part_id": pid, "kind": "attachment_part", "index": first_index, **attachment}
+        entry = {"part_id": pid, "kind": "attachment_part",
+                 "index": first_index + len(bindings), **attachment}
         bindings.append((owner, entry))
     entries = [entry for _, entry in bindings]
     captions = _attachment_captions(db, card, entries, cfg)
@@ -642,64 +643,23 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
     cleanup_keys = set(body.cleanup)
     parts["thread_body_parts"] = [text for _key, text in body.chunks]
     manifest.extend(body.entries(cleanup_keys))
-    idx = len(manifest)
     att_entries, attachment_hold = _attachment_entries(
-        db, card, cfg, attachments, update=body.update, first_index=idx, history=history,
-        parent=parent)
+        db, card, cfg, attachments, update=body.update, first_index=len(manifest),
+        history=history, parent=parent)
     budget_hold = budget_hold or attachment_hold
     if (card["transport"] == "discord" and att_entries
             and spec.get("kind") == "thread"
             and spec.get("op") in ("create", "update")
             and parts.get("chat_format_version") == 1):
-        # Discord chat-format file groups: each post's files ride the
-        # surface carrying that post's original as one atomic upload;
-        # unmapped or over-budget files hold the whole render.
-        from adapters.common import spec as _spec
-        manifest, unmapped = _order_discord_file_groups(
-            db, manifest, att_entries, body.groups, face_mids, cleanup_keys)
-        if unmapped:
-            budget_hold = budget_hold or "attachment_surface_unmapped"
         rules = [i for i, c in enumerate(parts["containers"])
                  if c.get("rule") and c.get("type") == "text"]
-        face_at = dict(zip(content["shown"], rules))
-        for member in manifest:
-            if member.get("kind") != "attachment_part" or member.get("unavailable"):
-                continue
-            source = db.execute("SELECT message_id FROM attachments WHERE attachment_id=?",
-                                (member["attachment_id"],)).fetchone()
-            if source and source[0] in face_mids:
-                member["face_at"] = face_at.get(source[0])
-            proofs = [row for row in db.execute(
-                "SELECT p.remote_id,p.remote_file_id,r.* FROM notification_render_parts p "
-                "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                "WHERE r.card_id=? AND r.state='delivered' AND p.state='delivered' "
-                "AND p.kind='attachment_part' AND p.attachment_id=? AND p.payload_sha256=? "
-                "AND p.bytes=? AND p.name=? AND p.remote_file_id IS NOT NULL",
-                (card["card_id"], member["attachment_id"], member["sha256"],
-                 member["bytes"], member["name"])) if scope_matches(row, stored_scope(card))]
-            proven = {(row["remote_id"], row["remote_file_id"]) for row in proofs}
-            if len(proven) == 1:
-                member["prior_remote_id"], member["prior_remote_file_id"] = proven.pop()
-            elif member.get("prior_remote_id"):
-                budget_hold = budget_hold or "attachment_upload_identity_unverified"
-
-        by_id = {e["part_id"]: e for e in manifest}
-        over = False
-        for e in manifest:
-            if e.get("kind") != "file_group":
-                continue
-            members = [by_id[m] for m in e["members"]]
-            if (len(members) > _spec.DISCORD_GROUP_MAX_MEMBERS
-                    or any(m.get("bytes", 0) > _spec.DISCORD_GROUP_MAX_FILE_BYTES
-                           for m in members)
-                    or sum(m.get("bytes", 0) for m in members)
-                    > _spec.DISCORD_GROUP_MAX_REQUEST_BYTES
-                    - _spec.DISCORD_GROUP_REQUEST_OVERHEAD):
-                over = True
-            e["sha256"] = _spec.discord_file_group_sha256(
-                {**spec, "parts": parts}, e["surface"], members)
-        if over or len(manifest) > _spec.MAX_PARTS:
-            budget_hold = budget_hold or "discord_file_group_budget"
+        manifest, unmapped = _order_discord_file_groups(
+            db, manifest, att_entries, body.groups, face_mids, cleanup_keys,
+            face_at=dict(zip(content["shown"], rules)))
+        if unmapped:
+            budget_hold = budget_hold or "attachment_surface_unmapped"
+        group_hold = seal_discord_file_groups(db, card, {**spec, "parts": parts}, manifest)
+        budget_hold = budget_hold or group_hold
     elif (card["transport"] == "lineworks" and att_entries
             and parts.get("chat_format_version") == 1):
         # Chat-format order is sealed here: each post's files are the
@@ -707,18 +667,14 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
         # a post carried whole on the card face leads with its files.
         manifest = _order_chat_attachment_parts(
             db, manifest, att_entries, body.groups, face_mids, cleanup_keys)
-        idx = len(manifest)
     else:
-        for entry in att_entries:
-            entry["index"] = idx
-            manifest.append(entry)
-            idx += 1
+        manifest.extend(att_entries)
     if (card["transport"] == "slack" and card["kind"] == "thread"
             and any(e["kind"] == "attachment_part" and not e.get("unavailable")
                     for e in att_entries)):
         from adapters.common.spec import file_group_sha256
         parts["manifest"] = manifest
-        manifest.append({"part_id": "file_group", "kind": "file_group", "index": idx,
+        manifest.append({"part_id": "file_group", "kind": "file_group", "index": len(manifest),
                          "sha256": file_group_sha256({**spec, "parts": parts})})
         parts["slack"] = {**parts.get("slack", {}), "file_group": True}
     parts["manifest"] = manifest

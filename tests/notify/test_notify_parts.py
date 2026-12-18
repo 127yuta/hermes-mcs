@@ -511,6 +511,25 @@ def test_update_plan_reuses_the_post_of_an_unchanged_attachment(led, tmp_path):
     assert next(p for p in _spec(r2)["parts"]["manifest"] if p["part_id"] == att)["prior_remote_file_id"]
 
 
+def test_update_keeps_identical_files_bound_to_their_own_posts(led, tmp_path):
+    _seed_thread(led, mids=(100, 101))
+    path, sha = _attachment_render(led, tmp_path, 0)
+    for mid in (100, 101):
+        _attach(led, mid, local_path=str(path), sha256=sha, nbytes=path.stat().st_size)
+    _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
+    first = _latest_render(led)
+    _deliver_bodies(led, first, "original", n=140)
+    targets = {p["attachment_id"]: (p["remote_id"], p["remote_file_id"])
+               for p in _parts(led, first["delivery_id"]) if p["kind"] == "attachment_part"}
+    assert len(set(targets.values())) == 2
+
+    _msg(led, 300, parent=100, body="合成の返信")
+    _dispatch(led, _intent(led, payload={"message_ids": [300]}))
+    entries = _spec(_latest_render(led))["parts"]["manifest"]
+    assert {p["attachment_id"]: (p["prior_remote_id"], p["prior_remote_file_id"])
+            for p in entries if p["kind"] == "attachment_part"} == targets
+
+
 def test_changed_attachment_bytes_are_uploaded_again(led, tmp_path):
     _seed_thread(led)
     f, sha = _attachment_render(led, tmp_path, 0)

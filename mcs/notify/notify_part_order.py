@@ -69,112 +69,138 @@ def _post_group_of(name, groups):
 
 
 def _chat_attachment_buckets(db, manifest, att_entries, groups, face_mids,
-                             cleanup_keys):
-    """Shared chat-format bucket plan: each post's files lead (face posts)
-    or follow (body posts) their own surface; unmapped files keep the
-    tail. Returns (lead, after, tail, last_real) keyed by post group."""
+                             cleanup_keys, *, face_at=None):
+    """Bucket each file once, keyed by the last live body index of its source post."""
     ids = [e["attachment_id"] for e in att_entries]
     ph = ",".join("?" * len(ids))
     mid_of = {r["attachment_id"]: r["message_id"] for r in db.execute(
         f"SELECT attachment_id,message_id FROM attachments "
         f"WHERE attachment_id IN ({ph})", ids)}
     mid_group = {mid: key for key, mids in groups for mid in mids}
-    group_face = {key: bool(mids) and set(mids) <= face_mids
-                  for key, mids in groups}
+    group_face = {key for key, mids in groups if mids and set(mids) <= face_mids}
     last_real = {}
-    for i, e in enumerate(manifest):
-        if e.get("kind") != "body_part" or e.get("name") in cleanup_keys:
+    for i, entry in enumerate(manifest):
+        if entry.get("kind") != "body_part" or entry.get("name") in cleanup_keys:
             continue
-        g = _post_group_of(e.get("name"), groups)
-        if g is not None:
-            last_real[g] = i
-    lead, after, tail = {}, {}, []
-    for e in att_entries:
-        g = mid_group.get(mid_of.get(e.get("attachment_id")))
-        if g is None or (g not in last_real and not group_face.get(g)):
-            tail.append(e)
-        elif g in last_real:
-            after.setdefault(g, []).append(e)
+        group = _post_group_of(entry["name"], groups)
+        if group is not None:
+            last_real[group] = i
+
+    leading, after, tail = {}, {}, []
+    for entry in att_entries:
+        mid = mid_of.get(entry["attachment_id"])
+        group = mid_group.get(mid)
+        if group in last_real:
+            after.setdefault(last_real[group], []).append(entry)
+        elif group in group_face:
+            leading.setdefault(group, []).append(entry)
         else:
-            lead.setdefault(g, []).append(e)
-    return lead, after, tail, last_real
+            tail.append(entry)
+            continue
+        if face_at is not None and mid in face_mids and not entry.get("unavailable"):
+            entry["face_at"] = face_at.get(mid)
+    lead = [e for key, _mids in groups for e in leading.get(key, ())]
+    return lead, after, tail
+
+
+def _insert_attachments(manifest, lead, after, tail):
+    """Place card files after the thread anchor and post files after their body."""
+    out = []
+    for i, entry in enumerate(manifest):
+        out.append(entry)
+        if entry.get("kind") == "thread":
+            out.extend(lead)
+            lead = ()
+        out.extend(after.get(i, ()))
+    out.extend(lead)
+    out.extend(tail)
+    for i, entry in enumerate(out):
+        entry["index"] = i
+    return out
 
 
 def _order_chat_attachment_parts(db, manifest, att_entries, groups, face_mids,
                                  cleanup_keys):
-    """LINE WORKS chat-format order, sealed by the planner: each post's
-    files are the journaled messages right after that post's own thread
-    content; a post carried whole on the card face leads with its files
-    in post order. Files whose source maps to no group keep the tail."""
-    lead, after, tail, last_real = _chat_attachment_buckets(
-        db, manifest, att_entries, groups, face_mids, cleanup_keys)
-    out, led = [], False
-    for i, e in enumerate(manifest):
-        out.append(e)
-        if not led and e.get("kind") == "thread":
-            led = True
-            for key, _mids in groups:
-                out.extend(lead.get(key, ()))
-        g = (_post_group_of(e.get("name"), groups)
-             if e.get("kind") == "body_part" else None)
-        if g is not None and last_real.get(g) == i:
-            out.extend(after.get(g, ()))
-    if not led:
-        for key, _mids in groups:
-            out.extend(lead.get(key, ()))
-    out.extend(tail)
-    for i, e in enumerate(out):
-        e["index"] = i
-    return out
+    """LINE WORKS sends files as individual messages, including unmapped files at the end."""
+    buckets = _chat_attachment_buckets(db, manifest, att_entries, groups, face_mids, cleanup_keys)
+    return _insert_attachments(manifest, *buckets)
+
+
+def _discord_group(surface, entries):
+    """Available files share a single atomic upload. Unavailable captions follow it."""
+    members = [e for e in entries if e.get("unavailable") is not True]
+    if not members:
+        return entries
+    anchor = {"part_id": f"file_group:{surface}", "kind": "file_group",
+              "surface": surface, "members": [e["part_id"] for e in members]}
+    captions = [e for e in entries if e.get("unavailable") is True]
+    return [*members, anchor, *captions]
 
 
 def _order_discord_file_groups(db, manifest, att_entries, groups, face_mids,
-                               cleanup_keys):
-    """Discord chat-format file groups, sealed by the planner: each
-    post's available files ride the surface carrying that post's
-    original — face posts on the card message, body posts on their last
-    body_part — as one ``file_group:<surface>`` anchor right after the
-    members. Unavailable captions stay individual lines after their
-    group; files whose post maps to no surface are returned unmapped
-    so the caller holds the render instead of silently splitting."""
-    lead, after, tail, last_real = _chat_attachment_buckets(
-        db, manifest, att_entries, groups, face_mids, cleanup_keys)
-    def available(e):
-        return e.get("unavailable") is not True
-    unmapped = [e for e in tail if available(e)]
-    tail = [e for e in tail if not available(e)]
-    card_members = [e for key, _m in groups for e in lead.get(key, ())
-                    if available(e)]
-    card_lines = [e for key, _m in groups for e in lead.get(key, ())
-                  if not available(e)]
-    out, led = [], False
+                               cleanup_keys, *, face_at=None):
+    """Return ordered Discord groups and any files without a safe upload surface."""
+    lead, after, tail = _chat_attachment_buckets(
+        db, manifest, att_entries, groups, face_mids, cleanup_keys, face_at=face_at)
+    unmapped = [e for e in tail if e.get("unavailable") is not True]
+    tail = [e for e in tail if e.get("unavailable") is True]
+    lead = _discord_group("card", lead)
+    after = {i: _discord_group(manifest[i]["part_id"], entries) for i, entries in after.items()}
+    return _insert_attachments(manifest, lead, after, tail), unmapped
 
-    def emit_group(surface, members, lines):
-        out.extend(members)
-        if members:
-            out.append({"part_id": f"file_group:{surface}",
-                        "kind": "file_group", "index": 0,
-                        "surface": surface,
-                        "members": [m["part_id"] for m in members]})
-        out.extend(lines)
 
-    for i, e in enumerate(manifest):
-        out.append(e)
-        if not led and e.get("kind") == "thread":
-            led = True
-            emit_group("card", card_members, card_lines)
-        g = (_post_group_of(e.get("name"), groups)
-             if e.get("kind") == "body_part" else None)
-        if g is not None and last_real.get(g) == i:
-            emit_group(e["part_id"],
-                       [x for x in after.get(g, ()) if available(x)],
-                       [x for x in after.get(g, ()) if not available(x)])
-    if not led:
-        emit_group("card", card_members, card_lines)
-    out.extend(tail)
-    for i, e in enumerate(out):
-        e["index"] = i
-    return out, unmapped
+def _discord_upload_targets(db, card, manifest):
+    """Only a single delivered message/file pair can prove an existing Discord upload."""
+    files = [part for part in manifest
+             if part["kind"] == "attachment_part" and not part.get("unavailable")]
+    if not files:
+        return None
+    targets = {(part["attachment_id"], part["sha256"], part["bytes"], part["name"]): set()
+               for part in files}
+    ids = [part["attachment_id"] for part in files]
+    marks = ",".join("?" * len(ids))
+    scope = stored_scope(card)
+    for row in db.execute(
+            f"""SELECT p.attachment_id, p.payload_sha256, p.bytes, p.name,
+                       p.remote_id, p.remote_file_id, r.transport, r.profile,
+                       r.application_id, r.guild_id, r.channel_id, r.team_id
+                FROM notification_render_parts p
+                JOIN notification_renders r ON r.delivery_id=p.delivery_id
+                WHERE r.card_id=? AND r.state='delivered' AND p.state='delivered'
+                  AND p.kind='attachment_part' AND p.attachment_id IN ({marks})
+                  AND p.remote_file_id IS NOT NULL""", (card["card_id"], *ids)):
+        identity = (row["attachment_id"], row["payload_sha256"], row["bytes"], row["name"])
+        if identity in targets and None not in identity and scope_matches(row, scope):
+            targets[identity].add((row["remote_id"], row["remote_file_id"]))
+    hold = None
+    for member in files:
+        identity = (member["attachment_id"], member["sha256"], member["bytes"], member["name"])
+        proven = targets[identity]
+        if len(proven) == 1:
+            member["prior_remote_id"], member["prior_remote_file_id"] = next(iter(proven))
+        elif member.get("prior_remote_id"):
+            hold = "attachment_upload_identity_unverified"
+    return hold
+
+
+def seal_discord_file_groups(db, card, spec, manifest):
+    """Seal every group, including held plans, so the journal records the complete intent."""
+    from adapters.common import spec as contract
+
+    hold = _discord_upload_targets(db, card, manifest)
+    by_id = {entry["part_id"]: entry for entry in manifest}
+    over = len(manifest) > contract.MAX_PARTS
+    for entry in manifest:
+        if entry["kind"] != "file_group":
+            continue
+        members = [by_id[pid] for pid in entry["members"]]
+        if (len(members) > contract.DISCORD_GROUP_MAX_MEMBERS
+                or any(m.get("bytes", 0) > contract.DISCORD_GROUP_MAX_FILE_BYTES for m in members)
+                or sum(m.get("bytes", 0) for m in members) > contract.DISCORD_GROUP_MAX_REQUEST_BYTES
+                - contract.DISCORD_GROUP_REQUEST_OVERHEAD):
+            over = True
+        entry["sha256"] = contract.discord_file_group_sha256(spec, entry["surface"], members)
+    return hold or ("discord_file_group_budget" if over else None)
 
 
 def _provider_visibility(parts):
