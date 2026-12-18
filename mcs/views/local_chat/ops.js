@@ -592,7 +592,9 @@ async function runOpsCommand(kind, body, approve = null, lookup = readOpsReceipt
   if (approve && !(await approve(preview))) return null;
   let answer;
   try {
-    answer = await opsPost(`api/ops/${kind}.confirm`, {payload, payload_hash});
+    // A notification's dismissal or error report is confirmed against the notification it was built from.
+    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} : {};
+    answer = await opsPost(`api/ops/${kind}.confirm`, {...bound, payload, payload_hash});
   } catch (error) {
     if (!error.unknown) throw error;
   }

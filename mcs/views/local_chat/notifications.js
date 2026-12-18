@@ -1148,7 +1148,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
 }
 
 // Reasoned dismissal and error report: the same human commands as the chat cards' 却下 and 誤りを報告.
-// The server picks the target from the stored notification; the browser only chooses among its options.
+// The server picks the target from the stored notification and confirms only what it builds again from it;
+// the browser only chooses among its options.
 // They share the notification operation routes (api/ops/notification-retire.*), told apart by the body.
 const FEEDBACK_FIELD_LABELS = {summary: "要約", urgency: "緊急度", meds: "薬", symptoms: "症状", requests: "依頼",
   vitals: "バイタル", patient_context: "患者情報", labs: "検査値", events: "出来事", other: "その他"};

@@ -161,11 +161,10 @@ def _request_error(body):
 def confirm(handler, body):
     """Apply the pinned retirement through notification_cancel's audited, backup-taking operation.
 
-    A hashed command payload (a notification's dismissal or error report) goes to the shared human-command
-    confirm, which enqueues it for the runner instead."""
+    A hashed command payload (a notification's dismissal or error report) is enqueued for the runner instead,
+    once feedback_confirm has bound it to the notification it was built from."""
     if isinstance(body, dict) and "payload_hash" in body:
-        import local_chat_requests
-        local_chat_requests.confirm(handler, body)
+        feedback_confirm(handler, body)
         return
     denied = _gate(handler, write=True)
     if denied:
@@ -209,8 +208,9 @@ def confirm(handler, body):
 
 # Reasoned dismissal and error report on an MCS-post notification. They are the same human commands as the chat
 # card buttons (ops.signal_dismiss / ops.extract_feedback): built here from the stored notification and the
-# published snapshot, confirmed through local_chat_requests.confirm (payload hash, access log, command inbox),
-# and settled only by the runner's receipt.
+# published snapshot, confirmed only by feedback_confirm, which rebuilds them from the same notification, then
+# enqueued like a task (local_chat_requests.enqueue_confirmed: access log, command inbox) and settled only by
+# the runner's receipt.
 FEEDBACK_KEYS = frozenset({"notification_id", "operation", "reason", "reason_code", "field", "signal_key",
                            "command_id"})
 FEEDBACK_CMDS = frozenset({"ops.signal_dismiss", "ops.extract_feedback"})
@@ -341,6 +341,64 @@ def feedback_preview(handler, body):
         answer = {"operation": "notification_feedback", "phase": "preview", "payload": payload,
                   "payload_hash": payload_hash(payload)}
     handler._json(200, answer)
+
+
+def _feedback_body(notification_id, payload):
+    """The preview request a feedback payload answers, to build it again from the notification."""
+    if payload.get("cmd") == "ops.extract_feedback":
+        return {"notification_id": notification_id, "operation": "report", "reason": payload.get("reason"),
+                "field": payload.get("field"), "command_id": payload.get("command_id")}
+    return {"notification_id": notification_id, "operation": "dismiss", "reason": payload.get("reason"),
+            "reason_code": payload.get("reason_code"), "signal_key": payload.get("signal_key"),
+            "command_id": payload.get("command_id")}
+
+
+def feedback_confirm(handler, body):
+    """Enqueue a dismissal or error report only as its preview built it from the caller's own notification.
+
+    The payload hash is unkeyed, so a hashed payload alone proves nothing: the server builds the command again
+    from ``notification_id`` (the signed-in staff member's notification, a signal citing that post or its
+    extraction) and accepts nothing else. The generic task confirms never accept these commands."""
+    denied = _gate(handler, write=True)
+    if denied:
+        handler._send(denied)
+        return
+    if (not isinstance(body, dict) or set(body) != {"notification_id", "payload", "payload_hash"}
+            or not positive(body.get("notification_id"))):
+        handler._error(400, "bad_confirmation")
+        return
+    import local_chat_requests
+    command = {"payload": body["payload"], "payload_hash": body["payload_hash"]}
+    error = local_chat_requests.confirmation_error(handler, command, FEEDBACK_CMDS)
+    if error is None:
+        from notify_cmds import _human_cmd_check
+        # the chat cards' stricter gate: a reason, and a dismissal pins the signal generation it acted on
+        error = "invalid_command" if _human_cmd_check(command["payload"]) else None
+    if error is not None:
+        handler._error(400, error)
+        return
+    payload = command["payload"]
+    try:
+        project_id, message_id = _notified_post(handler, body["notification_id"])
+    except ValueError as exc:
+        handler._error(404 if str(exc) == "not_found" else 400, fixed_code(exc))
+        return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return
+
+    def state_error(payload, view):
+        error = verify_feedback_state(payload, view)
+        if error:
+            return error
+        # The pinned signal or extraction is current, so a payload this notification cannot build is not its own.
+        try:
+            expected = _feedback_payload(handler, view.db, _feedback_body(body["notification_id"], payload),
+                                         project_id, message_id)
+        except ValueError:
+            return "notification_mismatch"
+        return None if expected == payload else "notification_mismatch"
+    local_chat_requests.enqueue_confirmed(handler, payload, state_error, "notification_feedback")
 
 
 def verify_feedback_state(payload, view) -> str | None:

@@ -261,40 +261,30 @@ def preview(handler, body):
     handler._json(200, answer)
 
 
-# Commands a resident confirm enqueues: tasks, off-MCS handling, and a notification's reasoned
-# dismissal or error report (local_chat_notifications builds and re-checks those two).
-CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside", "ops.signal_dismiss",
-                "ops.extract_feedback")
-OPERATION_NAMES = {"ops.handled_outside": "handled_outside", "ops.signal_dismiss": "notification_feedback",
-                   "ops.extract_feedback": "notification_feedback"}
+# Commands the task and off-MCS confirms enqueue. A notification's reasoned dismissal or error report has its
+# own confirm (local_chat_notifications.feedback_confirm), bound to the notification its preview was built from.
+CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside")
 
 
 def _state_error(payload, view):
     if payload["cmd"] == "ops.handled_outside":
         return verify_external_state(payload, view)
-    if payload["cmd"] in ("ops.signal_dismiss", "ops.extract_feedback"):
-        import local_chat_notifications
-        return local_chat_notifications.verify_feedback_state(payload, view)
     return request_build.verify_request_state(payload, view, payload["project_id"])
 
 
-def _confirmation_error(handler, body):
+def confirmation_error(handler, body, commands=CONFIRM_CMDS):
+    """The fixed error of a confirm body, or None: its hash, one of ``commands``, the signed-in actor, the scope."""
     if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
         return "bad_confirmation"
     payload, supplied = body["payload"], body["payload_hash"]
     if not valid_hash(supplied) or payload_hash(payload) != supplied:
         return "payload_hash_mismatch"
-    if payload.get("cmd") not in CONFIRM_CMDS:
+    if payload.get("cmd") not in commands:
         return "invalid_command"
     if payload.get("actor") != _actor(handler):
         return "actor_mismatch"
     if mcs_requests.validate(payload):
         return "invalid_command"
-    if payload["cmd"] in ("ops.signal_dismiss", "ops.extract_feedback"):
-        # the chat cards' stricter gate: a reason, and a dismissal pins the signal generation it acted on
-        from notify_cmds import _human_cmd_check
-        if _human_cmd_check(payload):
-            return "invalid_command"
     return project_error(handler.server, payload.get("project_id"))
 
 
@@ -303,19 +293,25 @@ def confirm(handler, body):
     if denied:
         handler._send(denied)
         return
-    error = _confirmation_error(handler, body)
+    error = confirmation_error(handler, body)
     if error is not None:
         handler._error(400, error)
         return
     payload = body["payload"]
+    enqueue_confirmed(handler, payload, _state_error,
+                      "handled_outside" if payload["cmd"] == "ops.handled_outside" else "request")
+
+
+def enqueue_confirmed(handler, payload, state_error, operation):
+    """Re-check a confirmed payload on the snapshot, record it in the access log, then enqueue it."""
     try:
         with handler._view() as view:
-            state_error = _state_error(payload, view)
+            error = state_error(payload, view)
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    if state_error:
-        handler._error(409, state_error)
+    if error:
+        handler._error(409, error)
         return
     # The operation is first a fact in the access log; an operation that cannot be
     # recorded is never enqueued.  No title, reason or body — kind and project only.
@@ -329,8 +325,7 @@ def confirm(handler, body):
         handler._audit("command", payload["cmd"], project_id=project, outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
         return
-    handler._json(200, {"operation": OPERATION_NAMES.get(payload["cmd"], "request"),
-                          "phase": "confirm", "receipt": receipt})
+    handler._json(200, {"operation": operation, "phase": "confirm", "receipt": receipt})
 
 
 def receipt(handler, query):
