@@ -368,6 +368,38 @@ def _eligible(
             "notice_kind": "request" if request_notice and row["urgency"] != "high" else "urgent"}, None
 
 
+def still_unhandled(db, cfg, mid, now) -> str | None:
+    """None when post ``mid`` still calls for a re-alert under the card rules, else the stable reason.
+
+    Read-only on any copy of the ledger (the care board reads its published snapshot): the current verdict
+    must be the patient-level LLM "high" without a QC veto, and nobody may have engaged (card claim,
+    confirmation, registered request, own office's later post). Chat delivery proof is not consulted."""
+    row = _current(db, mid)
+    if row is None or row["kind"] == "extract_v1" or row["urgency"] != "high":
+        return "current_llm_high_absent"
+    if clinical_urgency.message_urgency(db, mid) != "llm":
+        return "patient_urgency_unverified"
+    qc = clinical_urgency.urgency_qc_disagreement(db, mid)
+    if qc and qc.get("jev") in ("routine", "unclear"):
+        return "qc_overridden"
+    return _engagement(db, row, cfg, now)
+
+
+def next_repeat(history: list[dict], opts: _Settings, *, project_id, message_id, first_delivered_at,
+                now) -> tuple[str | None, str | None]:
+    """``(stage, None)`` of the next repeat of a post first delivered at ``first_delivered_at``, or ``(None, reason)``.
+
+    The same wait, repeat interval, repeat count, daily cap and room cooldown as the chat cards, for a
+    surface that keeps its own ``history`` (rows shaped like ``_history``'s)."""
+    row = {"message_id": message_id, "project_id": project_id, "content_hash": ""}
+    base = {"updated_at": first_delivered_at, "delivery_route": "interactive"}
+    stage, reason = _stage(row, base, history, opts, now, None)
+    if reason:
+        return None, reason
+    reason = _quota(row, history, opts, now)
+    return (None, reason) if reason else (stage, None)
+
+
 def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
     """既存outboxにE1/E2を同一transactionで記録する。callerはtransaction外から呼ぶ。"""
     opts = settings(cfg)

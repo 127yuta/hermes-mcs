@@ -1046,11 +1046,9 @@ def test_cooperation_statistics_missing_tables_are_empty():
 
 
 
-def _notification_feedback_env(env, monkeypatch, tmp_path):
+def _notification_feedback_env(env, tmp_path):
     """A synthetic extraction and open signal on post 100, and one MCS notification for the signed-in staff."""
     import homecare_store
-    import local_chat_notifications
-    import local_chat_requests
     from inference_version import CURRENT_VERSION, VERSION_KEY
     import extract_llm
     store = ledger.Ledger(str(env.live))
@@ -1075,18 +1073,15 @@ def _notification_feedback_env(env, monkeypatch, tmp_path):
             (env.staff["staff_id"], "mcs_urgent", "urgent", "【緊急MCS】合成", "合成", project, key)).lastrowid
             for project, key in ((1, "mcs:1:100"), (2, "mcs:2:100"))]
     db.close()
-    monkeypatch.setitem(chat.REQUEST_OPS, "api/ops/notification-feedback.preview",
-                        local_chat_notifications.feedback_preview)
-    monkeypatch.setitem(chat.REQUEST_OPS, "api/ops/notification-feedback.confirm", local_chat_requests.confirm)
     return artifact, signal, ids
 
 
 def feedback(env, body):
-    return call(env.server, "POST", "/api/ops/notification-feedback.preview", body, cookie=env.cookie)
+    return call(env.server, "POST", "/api/ops/notification-retire.preview", body, cookie=env.cookie)
 
 
-def test_notification_feedback_builds_card_commands_from_the_stored_notification(env, monkeypatch, tmp_path):
-    artifact, signal, (nid, _other) = _notification_feedback_env(env, monkeypatch, tmp_path)
+def test_notification_feedback_builds_card_commands_from_the_stored_notification(env, tmp_path):
+    artifact, signal, (nid, _other) = _notification_feedback_env(env, tmp_path)
     status, raw = feedback(env, {"notification_id": nid})
     options = json.loads(raw)
     assert status == 200 and options["phase"] == "options" and options["report"] is True
@@ -1104,7 +1099,7 @@ def test_notification_feedback_builds_card_commands_from_the_stored_notification
     assert status == 200 and payload["cmd"] == "ops.signal_dismiss" and payload["human_confirmed"] is True
     assert payload["expected_signal_artifact_id"] == signal and payload["project_id"] == 1
     assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
-    status, raw = call(env.server, "POST", "/api/ops/notification-feedback.confirm",
+    status, raw = call(env.server, "POST", "/api/ops/notification-retire.confirm",
                        {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
     assert status == 200 and json.loads(raw)["receipt"]["outcome"] == "queued"
     assert json.loads(raw)["operation"] == "notification_feedback"
@@ -1121,8 +1116,8 @@ def test_notification_feedback_builds_card_commands_from_the_stored_notification
     assert logged and "合成の却下理由" not in json.dumps(logged, ensure_ascii=False)
 
 
-def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals(env, monkeypatch, tmp_path):
-    _artifact, _signal, (nid, outside) = _notification_feedback_env(env, monkeypatch, tmp_path)
+def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals(env, tmp_path):
+    _artifact, _signal, (nid, outside) = _notification_feedback_env(env, tmp_path)
     assert json.loads(feedback(env, {"notification_id": nid, "actor": "homecare:999"})[1])["error"] == "bad_request"
     env.server.allowed = {1}
     status, raw = feedback(env, {"notification_id": outside})
@@ -1138,7 +1133,7 @@ def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals
                                        "reason_code": "duplicate", "reason": "合成"})[1])
 
     def confirm(payload):
-        return call(env.server, "POST", "/api/ops/notification-feedback.confirm",
+        return call(env.server, "POST", "/api/ops/notification-retire.confirm",
                     {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}, cookie=env.cookie)
     unpinned = {k: v for k, v in answer["payload"].items() if k != "expected_signal_artifact_id"}
     assert json.loads(confirm(unpinned)[1])["error"] == "invalid_command"
@@ -1156,19 +1151,31 @@ def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals
 
 
 ESCALATION = {"urgency_escalation": {"mode": "on", "after_min": 30, "repeat_min": 60, "max_repeats": 2,
-                                     "max_per_day": 10, "room_cooldown_min": 1}}
+                                     "max_per_day": 10, "room_cooldown_min": 1},
+              "signals": {"self_organizations": ["合成薬局"]}}
+T0 = 1_800_000_000
+
+
+def _publish(env, tmp_path, *statements):
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        for sql, args in statements:
+            store.db.execute(sql, args)
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
 
 
 def _urgent_alert_env(env, tmp_path):
-    """An urgent follow-up on post 100 in the snapshot and its first alert, delivered at T0, for the staff member."""
+    """Post 100's current LLM verdict is high, and its first alert reached the staff member at T0."""
     import homecare_store
-    store = ledger.Ledger(str(env.live))
-    with store.db:
-        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
-                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                         ("b" * 32, "urgent:100", "urgent", 1, 100, 1, 1000, 1000, 1000))
-    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
-    store.close()
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    import extract_llm
+    # the fixture's request on post 100 is itself engagement (request_registered): start without it
+    _publish(env, tmp_path, ("DELETE FROM requests", ()),
+             ("UPDATE messages SET body_text=? WHERE message_id=100", ("本人が急変し至急確認が必要です。",)), (
+        "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) VALUES('extract_llm',1,100,?,'test',?,1000)",
+        (json.dumps({"urgency": "high", "urgency_evidence": ["本人が急変し至急確認が必要です"]}, ensure_ascii=False),
+         json.dumps({"hash": HASH1, VERSION_KEY: CURRENT_VERSION, "extract_version": extract_llm.EXTRACT_VERSION}))))
     db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
     sid = env.staff["staff_id"]
     with db:
@@ -1182,9 +1189,6 @@ def _urgent_alert_env(env, tmp_path):
     return db
 
 
-T0 = 1_800_000_000
-
-
 def _inbox(db):
     return [dict(r) for r in db.execute(
         "SELECT title,summary,dedupe_key,read_at,dismissed_at FROM staff_notifications ORDER BY notification_id")]
@@ -1196,9 +1200,10 @@ def test_unconfirmed_urgent_alert_is_repeated_under_the_card_escalation_limits(e
     snap = env.server.snapshot
     # default off, and shadow shows staff nothing
     assert lcn.renotify_urgent(db, snap, {}, now=T0 + 3600) == 0
-    assert lcn.renotify_urgent(db, snap, {"urgency_escalation": {**ESCALATION["urgency_escalation"],
-                                                                  "mode": "shadow"}}, now=T0 + 3600) == 0
+    assert lcn.renotify_urgent(db, snap, {**ESCALATION, "urgency_escalation": {
+        **ESCALATION["urgency_escalation"], "mode": "shadow"}}, now=T0 + 3600) == 0
     assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 29 * 60) == 0
+    assert lcn.renotify_urgent(db, snap, ESCALATION, allowed={2}, now=T0 + 31 * 60) == 0
     assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 31 * 60) == 1
     first, repeat = _inbox(db)
     assert first["dismissed_at"] == T0 + 31 * 60 and first["read_at"] is None
@@ -1212,7 +1217,7 @@ def test_unconfirmed_urgent_alert_is_repeated_under_the_card_escalation_limits(e
     db.close()
 
 
-def test_urgent_alert_is_not_repeated_once_read_or_when_the_follow_up_closed(env, tmp_path):
+def test_urgent_alert_is_not_repeated_once_read_or_handled_by_a_colleague(env, tmp_path):
     import local_chat_notifications as lcn
     db = _urgent_alert_env(env, tmp_path)
     with db:
@@ -1220,10 +1225,15 @@ def test_urgent_alert_is_not_repeated_once_read_or_when_the_follow_up_closed(env
     assert lcn.renotify_urgent(db, env.server.snapshot, ESCALATION, now=T0 + 31 * 60) == 0
     with db:
         db.execute("UPDATE staff_notifications SET read_at=NULL")
-    store = ledger.Ledger(str(env.live))
-    with store.db:
-        store.db.execute("UPDATE followup_items SET closed_at=2000 WHERE kind='urgent'")
-    snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
-    store.close()
-    assert lcn.renotify_urgent(db, snapshot, ESCALATION, now=T0 + 31 * 60) == 0
+    # the same rules as the chat cards: a later post from our own office, or a registered request, is engagement
+    import notify_urgent
+    view = sqlite3.connect(env.server.snapshot)
+    view.row_factory = sqlite3.Row
+    assert notify_urgent.still_unhandled(view, ESCALATION, 100, T0 + 31 * 60) is None
+    view.close()
+    _publish(env, tmp_path, (
+        "INSERT INTO messages(message_id,project_id,sender_id,sender_name,organization,posted_at_ts,body_text,"
+        "body_state,content_hash,first_seen) VALUES(101,1,8,'合成 薬剤師','合成薬局',2000,'合成の返信','full',?,2000)",
+        (HASH2,)))
+    assert lcn.renotify_urgent(db, env.server.snapshot, ESCALATION, now=T0 + 31 * 60) == 0
     db.close()

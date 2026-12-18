@@ -1149,6 +1149,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
 
 // Reasoned dismissal and error report: the same human commands as the chat cards' 却下 and 誤りを報告.
 // The server picks the target from the stored notification; the browser only chooses among its options.
+// They share the notification operation routes (api/ops/notification-retire.*), told apart by the body.
 const FEEDBACK_FIELD_LABELS = {summary: "要約", urgency: "緊急度", meds: "薬", symptoms: "症状", requests: "依頼",
   vitals: "バイタル", patient_context: "患者情報", labs: "検査値", events: "出来事", other: "その他"};
 const DISMISS_REASON_LABELS = {false_positive: "誤検知", already_handled: "対応済み", duplicate: "重複",
@@ -1166,7 +1167,7 @@ async function notificationFeedback(item, button, status) {
   status.textContent = "対象を確認しています…";
   let options;
   try {
-    options = await opsPost("api/ops/notification-feedback.preview", {notification_id: item.notification_id});
+    options = await opsPost("api/ops/notification-retire.preview", {notification_id: item.notification_id});
   } catch (error) {
     status.textContent = `操作の対象を確認できませんでした。${recordError(error.message)}`;
     button.disabled = false;
@@ -1221,7 +1222,7 @@ async function notificationFeedback(item, button, status) {
       revise = !ok;
       return ok;
     };
-    const result = await recordToday({kind: "notification-feedback", body, button, status, approve,
+    const result = await recordToday({kind: "notification-retire", body, button, status, approve,
       applied: report ? "誤りを報告済み" : "却下済み", failure: report ? "誤りを報告できませんでした" : "却下できませんでした"});
     if (!revise) return result;
     draft = reason;

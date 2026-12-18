@@ -565,7 +565,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                 import local_chat_notifications
                 from mcs_util import config_read_state
                 try:
-                    local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0])
+                    local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0], allowed=allowed)
                 except (OSError, sqlite3.Error, ValueError):
                     pass
             if memo_key is not None:
