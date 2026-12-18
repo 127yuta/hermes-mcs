@@ -19,9 +19,10 @@ RETENTION_S = 24 * 3600
 # Creates whose handler only writes this database through homecare_store.transaction, which joins the
 # caller's transaction. Each op is opted in after that check; file and network work must stay outside.
 OPS = frozenset({
-    "allergy.create", "condition.create", "external-visit.create", "facility.create", "facility-contact.create",
-    "keyperson.create", "meeting.create", "organization.create", "organization-contact.create", "patient.create",
-    "staff-event.create", "visit.create",
+    "allergy.create", "condition.create", "duty.create", "external-visit.create", "facility.create",
+    "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
+    "notice.ack", "organization.create", "organization-contact.create", "patient.create",
+    "round.create", "series.create", "staff-event.create", "task.comment", "task.create", "visit.create",
 })
 
 

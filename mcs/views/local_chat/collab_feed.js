@@ -24,7 +24,7 @@ function feedSearch(label, key, run, canChange) {
 function feedControls(isTask, composer, change, canChange = () => true) {
   const state = collabState;
   const query = isTask ? "taskQuery" : "msgQuery";
-  const search = feedSearch(isTask ? "タスク名・詳細・患者名" : "件名・本文・患者名", query, change, canChange);
+  const search = feedSearch(isTask ? "タスク名・詳細・手順・患者名・担当者" : "件名・本文・患者名", query, change, canChange);
   const filters = el("div", null, "feed-filters", {role: "group", "aria-label": "絞り込み"});
   const actions = el("div", null, "feed-options");
   const switches = [], counters = new Map();
@@ -50,24 +50,67 @@ function feedControls(isTask, composer, change, canChange = () => true) {
       change();
     };
     parent.append(button);
+    return button;
   }
   const status = el("select", null, "feed-status", {"aria-label": "タスクの状態"},
-    new Option("未完了", "active"), new Option("完了済み", "done"),
-    new Option("取消済み", "cancelled"), new Option("すべての状態", "all"));
+    new Option("未完了", "active"), new Option("未着手", "open"), new Option("進行中", "in_progress"),
+    new Option("完了済み", "done"), new Option("取消済み", "cancelled"), new Option("すべての状態", "all"));
+  const assignee = el("select", null, "feed-status", {"aria-label": "担当者で絞り込む"},
+    new Option("すべての担当", ""), new Option("未割当", "unassigned"),
+    ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
+  const priority = el("select", null, "feed-status", {"aria-label": "優先度で絞り込む"},
+    new Option("すべての優先度", ""),
+    ...Object.entries(TASK_PRIORITIES).map(([k, v]) => new Option("優先度: " + v, k)));
+  const dueBucket = el("select", null, "feed-status", {"aria-label": "期限で絞り込む"},
+    new Option("すべての期限", ""), new Option("期限超過", "overdue"), new Option("今日", "today"),
+    new Option("今週", "this_week"), new Option("期限なし", "none"));
+  const sort = el("select", null, "feed-status", {"aria-label": "並び順"},
+    new Option("おすすめ順", "default"), new Option("期限順", "due"),
+    new Option("優先度順", "priority"), new Option("更新順", "updated"));
+  let scopeBtn = null;
   if (isTask) {
     for (const [value, label, count] of [
       ["mine", "自分の担当", "mine_open"], ["created", "自分が依頼"], ["unassigned", "未割当", "unassigned_open"],
       ["overdue", "期限超過", "overdue"], ["due_today", "本日締切", "due_today"], ["all", "すべて", "total_open"],
     ]) addChoice(filters, "taskView", label, value, count);
     addChoice(actions, "taskBookmarkedOnly", "しおり");
+    scopeBtn = addChoice(actions, "taskScopeOnly", "現在の患者の範囲で絞る");
     status.onchange = () => {
       if (!canChange()) {status.value = state.taskStatus; return;}
       state.taskStatus = status.value;
-      if (status.value !== "active" && ["overdue", "due_today"].includes(state.taskView)) state.taskView = "all";
+      if (!["active", "open", "in_progress"].includes(status.value) && ["overdue", "due_today"].includes(state.taskView)) state.taskView = "all";
       sync();
       change();
     };
-    actions.append(status);
+    assignee.onchange = () => {
+      if (!canChange()) {assignee.value = state.taskAssignee; return;}
+      state.taskAssignee = assignee.value;
+      if (assignee.value && ["mine", "unassigned"].includes(state.taskView)) state.taskView = "all";
+      sync();
+      change();
+    };
+    priority.onchange = () => {
+      if (!canChange()) {priority.value = state.taskPriority; return;}
+      state.taskPriority = priority.value;
+      sync();
+      change();
+    };
+    dueBucket.onchange = () => {
+      if (!canChange()) {dueBucket.value = state.taskDueBucket; return;}
+      state.taskDueBucket = dueBucket.value;
+      if (["overdue", "today", "this_week"].includes(dueBucket.value) && !["active", "open", "in_progress"].includes(state.taskStatus)) {
+        state.taskStatus = "active";
+      }
+      sync();
+      change();
+    };
+    sort.onchange = () => {
+      if (!canChange()) {sort.value = state.taskSort; return;}
+      state.taskSort = sort.value;
+      sync();
+      change();
+    };
+    actions.append(status, assignee, priority, dueBucket, sort);
   } else {
     for (const [value, label] of [["", "すべて"], ...Object.entries(MSG_CHANNELS)]) {
       addChoice(filters, "msgChannel", label, value);
@@ -91,7 +134,14 @@ function feedControls(isTask, composer, change, canChange = () => true) {
   const sync = () => {
     for (const update of switches) update();
     status.value = state.taskStatus;
+    assignee.value = state.taskAssignee;
+    priority.value = state.taskPriority;
+    dueBucket.value = state.taskDueBucket;
+    sort.value = state.taskSort;
+    if (scopeBtn) scopeBtn.hidden = !hc.scope || hc.scope === "all";
     reset.hidden = isTask ? state.taskView === "mine" && state.taskStatus === "active"
+      && !state.taskAssignee && !state.taskPriority && !state.taskDueBucket
+      && state.taskSort === "default" && !state.taskScopeOnly
       && !state.taskBookmarkedOnly && !state.taskQuery
       : !state.msgChannel && !state.msgMentionsOnly && !state.msgUnackedOnly
       && !state.msgUnresolvedOnly && !state.msgBookmarkedOnly && !state.msgQuery;
@@ -107,7 +157,7 @@ function feedControls(isTask, composer, change, canChange = () => true) {
     }
   }
   const help = isTask
-    ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。期限超過と本日締切を選ぶと未完了に切り替わります。")
+    ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。担当・優先度・期限・並び順を組み合わせて絞り込めます。")
     : actionHelp("メッセージの絞り込み", "連絡の種類と自分宛て、未確認、未解決、しおりを組み合わせて絞れます。開くだけでは確認済みになりません。");
   sync();
   const groups = el("div", null, "feed-groups", filters, actions, reset, help);
@@ -117,7 +167,13 @@ function feedControls(isTask, composer, change, canChange = () => true) {
 function feedQuery(isTask) {
   const s = collabState;
   if (isTask) {
-    return {view: s.taskView, status: s.taskStatus, bookmarked: s.taskBookmarkedOnly ? "1" : null, q: s.taskQuery};
+    const params = {
+      view: s.taskView, status: s.taskStatus,
+      assignee: s.taskAssignee || null, priority: s.taskPriority || null,
+      due_bucket: s.taskDueBucket || null, sort: s.taskSort !== "default" ? s.taskSort : null,
+      bookmarked: s.taskBookmarkedOnly ? "1" : null, q: s.taskQuery,
+    };
+    return s.taskScopeOnly && hc.scope && hc.scope !== "all" ? scopeParams(params) : params;
   }
   return {channel: s.msgChannel, limit: 30, q: s.msgQuery, mentions: s.msgMentionsOnly ? "1" : null,
     unacked: s.msgUnackedOnly ? "1" : null, unresolved: s.msgUnresolvedOnly ? "1" : null,
@@ -298,7 +354,7 @@ function mountCollabFeed(container, section, patient = null) {
     const editor = cardHost.querySelector(".collab-edit-form");
     if (!editor) return true;
     notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
-    editor.querySelector("textarea")?.focus();
+    (editor.querySelector("input:not([type=\"hidden\"]), textarea") || editor.querySelector("textarea"))?.focus();
     return false;
   }
 
@@ -327,6 +383,94 @@ function mountCollabFeed(container, section, patient = null) {
     button?.scrollIntoView?.({block: "nearest"});
   };
 
+  const selectedIds = new Set();
+  const bulkCount = el("span", "", "feed-bulk-count");
+  const bulkStatus = el("span", "", "hc-quiet", {role: "status"});
+  const bulkAssignee = el("select", null, "feed-status", {"aria-label": "選択したタスクの担当を一括変更"},
+    new Option("担当を一括変更…", ""), new Option("未割当にする", "none"),
+    ...collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
+  const bulkAssignBtn = el("button", "担当を適用", "button", {type: "button", disabled: true});
+  const bulkDue = el("input", null, "", {type: "date", "aria-label": "選択したタスクの期限日を一括変更"});
+  const bulkDueBtn = el("button", "期限を変更", "button", {type: "button", disabled: true});
+  const bulkDoneBtn = el("button", "まとめて完了", "button button-primary", {type: "button"});
+  const bulkSelectAll = el("button", "すべて選択", "text-button", {type: "button"});
+  const bulkClear = el("button", "選択解除", "text-button", {type: "button"});
+  const bulkBar = el("div", null, "card collab-bulk-bar", {
+    role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
+  }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkStatus);
+
+  function syncBulkBar() {
+    if (!isTask) return;
+    for (const id of [...selectedIds]) if (!rows.has(id)) selectedIds.delete(id);
+    const n = selectedIds.size;
+    bulkBar.hidden = n === 0;
+    bulkCount.textContent = n ? `${n}件選択中` : "";
+    bulkAssignBtn.disabled = !n || !bulkAssignee.value;
+    bulkDueBtn.disabled = !n || !bulkDue.value;
+    bulkDoneBtn.disabled = !n;
+  }
+  bulkAssignee.onchange = syncBulkBar;
+  bulkDue.oninput = syncBulkBar;
+  bulkDue.onchange = syncBulkBar;
+  bulkSelectAll.onclick = () => {
+    for (const [id, row] of rows) {
+      selectedIds.add(id);
+      if (row.checkbox) row.checkbox.checked = true;
+    }
+    syncBulkBar();
+  };
+  bulkClear.onclick = () => {
+    selectedIds.clear();
+    for (const row of rows.values()) if (row.checkbox) row.checkbox.checked = false;
+    bulkStatus.textContent = "";
+    syncBulkBar();
+  };
+
+  async function runBulk(values, actionLabel, btn) {
+    if (!isTask || !selectedIds.size || !canChange()) return;
+    const targets = [...selectedIds]
+      .map(id => rows.get(id)?.item)
+      .filter(Boolean)
+      .map(item => ({task_id: item.task_id, version: item.version}));
+    if (!targets.length) return;
+    setButtonBusy(btn, true, "更新中…");
+    bulkStatus.textContent = "";
+    try {
+      await hcPost("task.bulk-update", {items: targets, values}, {quiet: true});
+      selectedIds.clear();
+      bulkAssignee.value = "";
+      bulkDue.value = "";
+      syncBulkBar();
+      collabChanged();
+      showNotice(`${targets.length}件のタスクを${actionLabel}しました。`, "info");
+      await load({reset: true});
+    } catch (err) {
+      bulkStatus.textContent = err.message || `一括${actionLabel}できませんでした。最新の状態を確認してください。`;
+    } finally {
+      setButtonBusy(btn, false);
+      syncBulkBar();
+    }
+  }
+  bulkAssignBtn.onclick = () => {
+    if (!bulkAssignee.value) return;
+    const nextStaff = bulkAssignee.value === "none" ? null : Number(bulkAssignee.value);
+    runBulk({assignee_staff_id: nextStaff}, "担当変更", bulkAssignBtn);
+  };
+  bulkDueBtn.onclick = () => {
+    if (!bulkDue.value) return;
+    runBulk({due_date: bulkDue.value}, "期限変更", bulkDueBtn);
+  };
+  bulkDoneBtn.onclick = async () => {
+    if (!selectedIds.size) return;
+    const ok = await reviewAction({
+      title: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`,
+      fields: [],
+      accept: "まとめて完了にする",
+    });
+    if (!ok) return;
+    await runBulk({status: "done"}, "完了", bulkDoneBtn);
+  };
+
   function appendRow(item) {
     const id = itemId(item);
     if (rows.has(id)) return;
@@ -341,8 +485,23 @@ function mountCollabFeed(container, section, patient = null) {
       event.preventDefault();
       rows.get(ids[next])?.button.focus();
     };
-    rows.set(id, {item, button, revision: 0});
-    index.append(button);
+    if (isTask) {
+      const checkbox = el("input", null, "feed-row-check", {
+        type: "checkbox", checked: selectedIds.has(id),
+        "aria-label": `一括操作で選択: ${item.title || "タスク"}`,
+      });
+      checkbox.onchange = () => {
+        if (checkbox.checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+        syncBulkBar();
+      };
+      const wrap = el("div", null, "feed-row-wrap", checkbox, button);
+      rows.set(id, {item, button, wrap, checkbox, revision: 0});
+      index.append(wrap);
+    } else {
+      rows.set(id, {item, button, wrap: button, checkbox: null, revision: 0});
+      index.append(button);
+    }
   }
 
   function showEmpty() {
@@ -355,8 +514,10 @@ function mountCollabFeed(container, section, patient = null) {
     const row = rows.get(id);
     if (!row) return;
     const at = [...rows.keys()].indexOf(id);
-    row.button.remove();
+    (row.wrap || row.button).remove();
     rows.delete(id);
+    selectedIds.delete(id);
+    syncBulkBar();
     openThreads.delete(id);
     if (id === collabState.focusId) setTarget(null);
     if (selection === id) {
@@ -465,6 +626,8 @@ function mountCollabFeed(container, section, patient = null) {
       if (!append) {
         rememberEntry();
         rows.clear();
+        selectedIds.clear();
+        syncBulkBar();
         index.replaceChildren();
         list.replaceChildren(index, detail);
         if (linked) {
@@ -523,7 +686,7 @@ function mountCollabFeed(container, section, patient = null) {
       if (button) setButtonBusy(button, false);
     }
   }
-  container.replaceChildren(controls.bar, notice, list);
+  container.replaceChildren(...[controls.bar, isTask ? bulkBar : null, notice, list].filter(Boolean));
   collabState.reloadList = load;
   return load();
 }

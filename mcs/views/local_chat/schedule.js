@@ -59,16 +59,19 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
 }
 function dayNav(date, navigate = next => showDay(next)) {
   const bar = el("div", null, "day-nav", {role: "group", "aria-label": "訪問日を選択"});
+  const move = (target, cls) => leaveEditors(hc.page, () => navigate(target, cls));
   const step = (label, target, cls) => {
     const button = el("button", label, `button ${cls}`, {type: "button", disabled: !target});
-    button.onclick = () => navigate(target, cls);
+    button.onclick = () => move(target, cls);
     return button;
   };
   const input = el("input", null, "day-date", {type: "date", value: date, min: "0001-01-01", max: "9999-12-31", "aria-label": "表示する日"});
   let typing = false;
   const change = () => {
-    if (input.value && input.validity?.valid !== false && input.value !== date) navigate(input.value, "day-date");
-    else input.value = date;
+    if (input.value && input.validity?.valid !== false && input.value !== date) {
+      const next = input.value;
+      Promise.resolve(move(next, "day-date")).then(moved => {if (moved === false) input.value = date;});
+    } else input.value = date;
   };
   // Some browsers send a change after each digit of the year.
   input.onkeydown = event => {
@@ -332,10 +335,13 @@ function roundCard(round) {
   form.querySelector("textarea").maxLength = 500;
   const save = el("button", "巡回を保存", "button", {type: "submit", "aria-haspopup": "dialog"});
   form.append(save);
-  form.onsubmit = event => {
+  const resetEdit = guardForm(form, "巡回の編集");
+  form.onsubmit = async event => {
     event.preventDefault();
     const values = formValues(form, spec);
-    return send("round.update", {...values, start_time: values.start_time || null});
+    const result = await send("round.update", {...values, start_time: values.start_time || null});
+    if (result) resetEdit();
+    return result;
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
   actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), edit, roundAdder(round, send));
@@ -349,6 +355,7 @@ function roundAdder(round, send) {
   const status = el("div", null, "hc-quiet", {role: "status"});
   const add = el("button", "巡回に追加", "button", {type: "submit", disabled: true, "aria-haspopup": "dialog"});
   form.append(el("label", "追加する入居者", "hc-field", who), add);
+  const resetAdd = guardForm(form, "巡回への入居者追加");
   area.append(el("summary", "入居者を巡回に追加"), status, form);
   let turn = 0, digest = "";
   const load = async () => {
@@ -358,6 +365,7 @@ function roundAdder(round, send) {
     status.textContent = "入居者を読み込んでいます…";
     who.disabled = add.disabled = true;
     who.replaceChildren(new Option("入居者を選択", ""));
+    resetAdd();
     const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
     if (turn !== request || !area.isConnected || scope !== hc.scope) return;
     if (!data?.digest || data.facility_id !== round.facility_id || data.unit_id !== (round.unit_id ?? null) ||
@@ -373,13 +381,16 @@ function roundAdder(round, send) {
     }
     status.textContent = left.length ? "" : "この範囲で追加できる入居者はいません。";
     who.disabled = !left.length;
+    resetAdd();
   };
   area.addEventListener("toggle", load);
   who.onchange = () => {add.disabled = !who.value;};
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault();
     if (add.disabled || !digest || !who.value || !scopeAllowsPatient(Number(who.value))) return;
-    return send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
+    const result = await send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
+    if (result) resetAdd();
+    return result;
   };
   return area;
 }
@@ -706,12 +717,19 @@ function dayBoard(date, data, roundsData) {
   const filters = new Map(), options = [["all", "全員"], ...staff];
   const selectStaff = key => {
     if (who === key) return;
-    who = key; route.pick(key); draw();
+    return leaveEditors(entriesBox, () => {
+      who = key; route.pick(key); draw();
+    });
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});
     for (const [key, name] of options) select.append(new Option(name, String(key)));
-    select.onchange = () => selectStaff(options[select.selectedIndex][0]);
+    select.onchange = () => {
+      const prev = String(who);
+      Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
+        if (moved === false) select.value = prev;
+      });
+    };
     people.append(el("label", "担当", null, select));
   } else if (staff.size > 1) {
     for (const [key, name] of options) {

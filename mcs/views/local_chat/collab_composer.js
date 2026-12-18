@@ -273,7 +273,7 @@ function taskEditor(draft, patient, changed) {
   const date = el("input", null, "", {name: "due_date", type: "date"});
   const time = el("input", null, "", {name: "due_time", type: "time"});
   const steps = el("textarea", null, "", {name: "checklist", rows: 2, maxLength: 1500, placeholder: "1行に1項目"});
-  const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・引き継ぎメモ"});
+  const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・申し送りメモ"});
   const menu = composerMenu(TASK_TEMPLATES, tpl => {
     if (!title.value.trim()) title.value = tpl.title;
     steps.value = (steps.value.trim() ? steps.value.trimEnd() + "\n" : "") + tpl.checklist;
@@ -353,9 +353,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const submit = el("button", null, "button button-primary", {type: "submit"},
     icon(task ? "task" : "chat"), el("span", task ? "タスクを作成" : "送信"));
   const status = el("p", "", "state-note", {role: "alert", tabIndex: -1});
+  const resend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   const badge = chip("下書きあり", "info");
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
-  const patient = related ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
+  const patient = preset?.patientId ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -382,7 +383,9 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!quick) discard.hidden = !modified;
     editor.hints?.();
     if (status.textContent !== (draft.error || "")) status.textContent = draft.error || "";
-    submit.disabled = Boolean(draft.pending || draft.uncertain && same(draft.uncertain, payload(raw())));
+    const sameUncertain = Boolean(draft.uncertain && same(draft.uncertain, payload(raw())));
+    submit.disabled = Boolean(draft.pending || sameUncertain);
+    resend.hidden = !(sameUncertain && draft.uncertainKey && !draft.pending);
   }
   function changed() {
     if (!active()) return;
@@ -399,14 +402,17 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!active() || draft.pending) return;
     if (quick) {owner.close(); return;}
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
-    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null});
+    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null});
     editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
 
-  async function send(current, values) {
+  async function send(current, values, reuseKey = null) {
+    const op = kind + ".create";
+    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
+    const body = key ? {values, request_key: key} : {values};
     try {
-      const data = await hcPost(kind + ".create", {values}, {quiet: true,
+      const data = await hcPost(op, body, {quiet: true,
         verify: result => Number.isSafeInteger(result?.record?.[kind + "_id"]) && result.record[kind + "_id"] > 0});
       if (active()) Object.assign(draft, raw());
       const edited = Object.keys(current).some(key => !same(draft[key], current[key]));
@@ -417,16 +423,24 @@ function buildComposer(kind, {onCreated, preset = null}) {
         Object.assign(draft, initial);
       }
       if (!quick) trackPageDraft(draft, edited, caption);
-      draft.uncertain = null; draft.error = "";
+      draft.uncertain = null; draft.uncertainKey = null; draft.error = "";
       return {saved: true, record: data?.record, edited};
     } catch (err) {
-      if (err.code === "outcome_unknown") {
+      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
         draft.uncertain = values;
-        draft.error = task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
-          : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。";
+        draft.uncertainKey = key && !err.requestKeyUnused ? key : null;
+        draft.error = draft.uncertainKey
+          ? (task ? "作成結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
+            : "送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。")
+          : (task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
+            : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。");
       } else if (err.fields?.includes("mentions")) {
+        draft.uncertain = null; draft.uncertainKey = null;
         draft.error = "宛先を確認してください。個別連絡にはほかの在籍職員を指定します。";
-      } else draft.error = err.message || "保存できませんでした。";
+      } else {
+        if (err.requestKeyUnused) {draft.uncertain = null; draft.uncertainKey = null;}
+        draft.error = err.message || "保存できませんでした。";
+      }
       return {saved: false};
     } finally {
       draft.pending = null;
@@ -437,11 +451,13 @@ function buildComposer(kind, {onCreated, preset = null}) {
     const controls = quick ? setFormControlsLocked(form, true) : null;
     setButtonBusy(submit, true, sending);
     discard.disabled = true;
+    resend.disabled = true;
     const result = await pending;
     if (!active()) return;
     if (quick) setFormControlsLocked(form, false, controls);
     setButtonBusy(submit, false);
     discard.disabled = false;
+    resend.disabled = false;
     if (!result.saved) {refresh(); status.focus(); return;}
     editor.fill(draft);
     if (!draft.patientId) patient?.reset();
@@ -457,6 +473,16 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (quick && hc.mode === "collab" && !preset.onCreated) refreshActiveCollabTab({background: true});
     onCreated?.(result.record || null);
   }
+
+  resend.onclick = () => {
+    if (!active() || draft.pending || !draft.uncertain || !draft.uncertainKey || !notifEnabled()) return;
+    const current = raw();
+    const values = payload(current);
+    if (!same(draft.uncertain, values)) return;
+    draft.error = ""; status.textContent = "";
+    draft.pending = send(current, values, draft.uncertainKey);
+    return observe(draft.pending);
+  };
 
   form.onsubmit = event => {
     event.preventDefault();
@@ -481,14 +507,14 @@ function buildComposer(kind, {onCreated, preset = null}) {
       context ? el("p", context, "review-subject") : null,
       preset.fromDirect ? el("p", "このタスクは事業所内で共有されます。", "compose-audience") : null);
     form.append(el("div", null, "review-details", head, el("div", null, "review-content", editor.fields)),
-      el("div", null, "review-actions", status, help, discard, submit));
+      el("div", null, "review-actions", status, resend, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
     owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
     owner.showModal(); editor.first.focus();
   } else {
     const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);
-    form.append(editor.fields, el("div", null, "collab-form-actions", submit, help, discard, status));
+    form.append(editor.fields, el("div", null, "collab-form-actions", submit, resend, help, discard, status));
     owner.append(summary, form);
     let open = owner.open;
     owner.addEventListener("toggle", () => {
