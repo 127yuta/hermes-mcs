@@ -276,7 +276,10 @@ async function showOfficeSettings() {
         accept: `${changes.length}件の設定を保存`,
       },
       saved: `${changes.length}件の事業所設定を保存しました。`,
-      clearDraft: () => resetGuard(),
+      clearDraft: () => {
+        resetGuard();
+        globalThis.resetTaskDueDaysCache?.();
+      },
     });
   };
 

@@ -117,10 +117,9 @@ function missingStartsCard(current) {
       const rows = rowTable(["患者", "処方日", "処方"], {label: "服用開始の未入力"});
       for (const row of data.items || []) {
         const line = el("tr");
-        const open = el("button", `処方ID ${row.prescription_id}`, "text-button", {type: "button"});
-        open.onclick = pharmacyPatientOpen(row.patient_id, "prescriptions");
         line.append(pharmacyPatientCell(row), el("td", row.issued_on ? dayLabel(row.issued_on) : "—"));
-        const third = el("td"); third.append(open);
+        const third = el("td");
+        third.append(...coopScopedOpen(`処方ID ${row.prescription_id}`, scopeAllowsPatient(row.patient_id), pharmacyPatientOpen(row.patient_id, "prescriptions")));
         line.append(third);
         rows.body.append(line);
       }
@@ -136,9 +135,8 @@ function usageReviewCard(current) {
       const rows = rowTable(["患者", "処方・行", "用法の記載", "規則の読み取り"], {label: "用法の確認"});
       for (const row of data.items || []) {
         const line = el("tr");
-        const open = el("button", `処方ID ${row.prescription_id}・${row.position}行目`, "text-button", {type: "button"});
-        open.onclick = pharmacyPatientOpen(row.patient_id, "prescriptions");
-        const place = el("td"); place.append(open);
+        const place = el("td");
+        place.append(...coopScopedOpen(`処方ID ${row.prescription_id}・${row.position}行目`, scopeAllowsPatient(row.patient_id), pharmacyPatientOpen(row.patient_id, "prescriptions")));
         const read = row.read || {};
         const bits = [];
         if (read.line_kind) bits.push(RX_LINE_KINDS[read.line_kind] || read.line_kind);

@@ -187,7 +187,7 @@ function opsRequestsAllCard(current) {
     try {data = await operationsGet(`api/ops/requests-all?${params}`);}
     catch (error) {
       if (turn !== now || !current() || !box.isConnected) return;
-      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", null, load));
+      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", error, load));
       return;
     }
     if (turn !== now || !current() || !box.isConnected) return;
@@ -226,17 +226,17 @@ async function showOperations() {
     if (data.more) nodes.push(el("p", "古い保留がさらにあります。先に表示されている20件から確認してください。", "state-note"));
   }
   const requests = opsRequestsAllCard(current);
-  const panels = tabbedPanels([
-    ["holds", "システム通知の保留", [card("システム通知の保留", nodes, {wide: true})]],
-    ["requests", "MCS依頼", [requests.node]],
-  ], "holds", {label: "運用の対象"});
   // The cross-patient list reads only when its tab is first opened: opening the screen itself stays one read.
   let requestsStarted = false;
-  panels.node.firstChild.children[1].addEventListener("click", () => {
+  const startRequests = () => {
     if (requestsStarted || !current()) return;
     requestsStarted = true;
     requests.load();
-  });
+  };
+  const panels = tabbedPanels([
+    ["holds", "システム通知の保留", [card("システム通知の保留", nodes, {wide: true})]],
+    ["requests", "MCS依頼", [requests.node]],
+  ], "holds", {label: "運用の対象", onSelect: key => {if (key === "requests") startRequests();}});
   box.replaceChildren(panels.node);
 }
 hcScreens.register("operations", {label: "運用", order: 60, show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});

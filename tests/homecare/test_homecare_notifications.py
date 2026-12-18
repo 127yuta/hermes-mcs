@@ -1616,20 +1616,20 @@ def test_mark_unread_undismiss_and_listing_filters(db):
         )[0]
 
     # Mark read -> mark unread via API
-    homecare_api.write(db, "notification.read", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY)
+    homecare_api.write(db, "notification.read", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY, allowed=frozenset({101}))
     assert homecare_notifications.unread_counts(db, actor=s2)["total"] == 1
     res_unread = homecare_api.write(
-        db, "notification.mark-unread", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY)
+        db, "notification.mark-unread", {"actor": s2, "notification_ids": [id_a]}, registry=REGISTRY, allowed=frozenset({101}))
     assert res_unread["updated"] == 1
     assert homecare_notifications.unread_counts(db, actor=s2)["total"] == 2
 
     # Dismiss -> dismissed=1 list -> undismiss via API
-    homecare_api.write(db, "notification.dismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY)
+    homecare_api.write(db, "notification.dismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY, allowed=frozenset({101}))
     dismissed_list = homecare_api.read(
         db, "notifications", {"actor": str(s2), "dismissed": "1"}, registry=REGISTRY)
     assert [i["notification_id"] for i in dismissed_list["items"]] == [id_a]
     res_undismiss = homecare_api.write(
-        db, "notification.undismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY)
+        db, "notification.undismiss", {"actor": s2, "notification_id": id_a}, registry=REGISTRY, allowed=frozenset({101}))
     assert res_undismiss["dismissed_at"] is None
 
     # Search q, severity filter, and sort order
@@ -1642,6 +1642,47 @@ def test_mark_unread_undismiss_and_listing_filters(db):
     assert [i["notification_id"] for i in oldest["items"]] == [id_a, id_b]
     by_sev = homecare_api.read(db, "notifications", {"actor": str(s2), "sort": "severity"}, registry=REGISTRY)
     assert [i["notification_id"] for i in by_sev["items"]] == [id_b, id_a]
+
+
+def test_severity_sort_pages_without_gaps_or_repeats(db):
+    _s1, s2, _s3, p1 = _setup_tenant(db)
+    rows = []
+    with homecare_store.transaction(db):
+        for index, (severity, title) in enumerate([
+            ("normal", "通常1"), ("urgent", "緊急1"), ("normal", "通常2"), ("important", "重要1"),
+            ("urgent", "緊急2"), ("info", "情報1"), ("important", "重要2"),
+        ]):
+            nid = homecare_notifications.emit_tx(
+                db, recipients=[s2], category="message", severity=severity,
+                title=title, entity_type="tenant_message", entity_id=100 + index,
+                patient_id=p1, dedupe_key=f"sev-page:{index}", created_at=1_800_000_000 + index,
+            )[0]
+            rows.append((severity, nid))
+    expected = [nid for severity, nid in sorted(
+        rows, key=lambda row: (homecare_notifications.SEVERITY_RANKS[row[0]], -row[1]))]
+
+    seen = []
+    before = None
+    for _page in range(4):
+        page = homecare_notifications.listing(
+            db, actor=s2, sort="severity", limit=2, before=before, now=1_800_000_100)
+        batch = [item["notification_id"] for item in page["items"]]
+        assert len(batch) <= 2
+        assert not set(batch) & set(seen)
+        seen.extend(batch)
+        before = page["next_before"]
+        if before is None:
+            break
+    assert seen == expected
+    assert before is None
+
+    first = homecare_notifications.listing(
+        db, actor=s2, sort="severity", limit=2, now=1_800_000_100)
+    assert isinstance(first["next_before"], str)
+    assert first["next_before"].startswith("s")
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_notifications.listing(
+            db, actor=s2, sort="severity", limit=2, before="s0x9999999999999999999", now=1_800_000_100)
 
 
 def test_archive_message_dismisses_unread_notifications(db):

@@ -395,7 +395,7 @@ function renderPeriod(output, data, filter, detail = "") {
   const summary = el("p", detail ? selection + " ・ " + detail : selection, "period-subject");
   const guide = el("details", null, "period-guide", el("summary", "集計の範囲と差の読み方"),
     el("p", "差は対象から比較を引いた値です。割合の差はポイントで示します。訪問は現在の台帳の状態、返信は期間内の後続投稿、スタンプは公開時点の記録で集計します。", "hc-quiet"),
-    el("p", "お気に入りは個人ごとではなく事業所で共有され、登録した集計が先頭に並びます。登録した職員の名前はお気に入りボタンにポインタを合わせると確認できます。印刷とCSVには集計対象の個人名を含めません。", "hc-quiet"));
+    el("p", "お気に入りは個人ごとではなく事業所で共有され、登録した集計が先頭に並びます。登録した職員の名前は登録済みのお気に入りの横に表示します。印刷とCSVには集計対象の個人名を含めません。", "hc-quiet"));
   output.replaceChildren(el("h3", "業務月報　" + dates(selected), "period-heading", {role: "status"}), summary,
     el("p", "比較　" + dates(previous) + " ／ MCS集計　" + postTime(data.snapshot.generated_at), "hc-quiet"), tools, guide);
   if (filter) tables.append(el("p", "絞り込みに対応する集計のみ表示しています。CSVに対象者名は含みません。"));
@@ -425,12 +425,18 @@ function renderPeriod(output, data, filter, detail = "") {
         body.append(tr);
       }
       const star = el("button", "", "text-button", {type: "button", "aria-label": title + "を事業所のお気に入りに登録"});
+      const actorNote = el("span", "", "hc-quiet");
       const actors = favoriteActors;
       const mark = () => {
-        star.textContent = saved.has(title) ? "★ 登録済み" : "☆ お気に入り";
-        star.setAttribute("aria-pressed", String(saved.has(title)));
+        const isSaved = saved.has(title);
+        star.textContent = isSaved ? "★ 登録済み" : "☆ お気に入り";
+        star.setAttribute("aria-pressed", String(isSaved));
         const who = actors[title];
-        star.title = saved.has(title) ? "事業所のお気に入り" + (who ? `（登録: ${who}）` : "") : "事業所のお気に入りに登録";
+        star.title = isSaved ? "事業所のお気に入り" + (who ? `（登録: ${who}）` : "") : "事業所のお気に入りに登録";
+        star.setAttribute("aria-label", title + (isSaved ?
+          "を事業所のお気に入りから外す" + (who ? `（登録: ${who}）` : "") : "を事業所のお気に入りに登録"));
+        actorNote.textContent = isSaved && who ? `登録: ${who}` : "";
+        actorNote.hidden = !(isSaved && who);
       };
       star.onclick = async () => {
         if (!hc.actor) {feedback.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
@@ -454,7 +460,7 @@ function renderPeriod(output, data, filter, detail = "") {
         }
       };
       mark();
-      const box = card(title, [table], {wide: true, actions: [star]});
+      const box = card(title, [table], {wide: true, actions: [star, actorNote]});
       group.cards.push([title, box]); group.box.append(box);
     }
   }
@@ -519,7 +525,11 @@ function periodTrends(selectedSeries, currentSeries, period) {
   // 補わないと「記録なし」と「0件」が区別できず、複数月の推移で欠けた月が読めない。
   const entries = {};
   for (const [title, counts] of Object.entries(selectedSeries)) entries[title] = {counts, fill: [period.start, period.end]};
-  for (const [title, counts] of Object.entries(currentSeries)) entries[title] = {counts, fill: null};
+  for (const [title, counts] of Object.entries(currentSeries)) {
+    let key = entries[title] ? `${title}（現在）` : title;
+    while (entries[key]) key += "（現在）";
+    entries[key] = {counts, fill: null};
+  }
   if (!Object.keys(entries).length) return el("p", "この条件では推移を表示できる項目がありません。", "hc-quiet");
   const box = el("details", null, "stats-trends"), controls = el("div", null, "hc-period-controls");
   const metric = el("select", null, null, {"aria-label": "推移の項目"}), unit = el("select", null, null, {"aria-label": "集計単位"});

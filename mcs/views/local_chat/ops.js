@@ -201,7 +201,8 @@ function notifyLevelLabel(level) {
 }
 async function checkNotifyLevelReceipt(run, outcome, live) {
   const check = el("button", "処理結果を確認", "button", {type: "button"});
-  outcome.append(" ", check);
+  const status = el("span", outcome.textContent);
+  outcome.replaceChildren(status, " ", check);
   return new Promise(resolve => {
     check.onclick = async () => {
       if (check.disabled || !live()) return;
@@ -209,7 +210,7 @@ async function checkNotifyLevelReceipt(run, outcome, live) {
       const result = await run.read();
       if (!live()) {resolve(null); return;}
       if (result.outcome === "applied" || result.outcome === "rejected") {check.remove(); resolve(result); return;}
-      outcome.firstChild.textContent = `${requestOutcomes[result.outcome] || requestOutcomes.unknown}。時間をおいてもう一度確認してください。`;
+      status.textContent = `${requestOutcomes[result.outcome] || requestOutcomes.unknown}。時間をおいてもう一度確認してください。`;
       check.disabled = false;
     };
     check.focus();

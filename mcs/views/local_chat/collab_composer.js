@@ -282,6 +282,9 @@ function taskDueDays() {
   }
   return taskDueDaysRead;
 }
+function resetTaskDueDaysCache() {
+  taskDueDaysRead = null;
+}
 
 function taskEditor(draft, patient, changed) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});

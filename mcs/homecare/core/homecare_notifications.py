@@ -770,6 +770,8 @@ def listing(
             if not match:
                 raise ValueError("bad_request")
             rank, cursor_id = int(match.group(1)), int(match.group(2))
+            if cursor_id >= 2**63:
+                raise ValueError("bad_request")
             clauses.append(
                 f"({SEVERITY_ORDER_SQL} > ? OR ({SEVERITY_ORDER_SQL} = ? AND notification_id < ?))"
             )

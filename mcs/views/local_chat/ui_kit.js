@@ -394,10 +394,10 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
 }
 // Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
 let panelSequence = 0;
-function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
+function tabbedPanels(items, initial, {label = "表示の切替", onSelect = null} = {}) {
   const wrap = el("div", null, "tabbed-panels"), panels = new Map();
   let current = initial;
-  const select = key => {
+  const select = (key, notify = true) => {
     current = key;
     [...strip.children].forEach((button, index) => {
       const chosen = items[index][0] === key;
@@ -405,6 +405,7 @@ function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
       button.tabIndex = chosen ? 0 : -1;
     });
     for (const [name, panel] of panels) panel.hidden = name !== key;
+    if (notify) onSelect?.(key);
   };
   const strip = tabs(items.map(([key, title]) => [key, title]), initial, select, {label});
   wrap.append(strip);
@@ -421,7 +422,7 @@ function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
     panels.set(key, panel);
     wrap.append(panel);
   }
-  select(initial);
+  select(initial, false);
   return {node: wrap, select, current: () => current};
 }
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
