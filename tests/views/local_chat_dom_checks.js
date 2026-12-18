@@ -93,11 +93,11 @@ assert.match(content(section), /対象: 家族/);
 assert.match(content(section), /母に糖尿病の既往あり/);
 assert.equal(section.children.find(node => node.tagName === "blockquote").textContent, "母に糖尿病の既往あり");
 const unknown = vm.runInContext('contextSection({patient_context:[{text:"合成記録",subject:"unspecified",evidence:"合成記録"}]})', sandbox);
-assert.match(content(unknown), /対象未確認/);
+assert.match(content(unknown), /本人か家族か未判定/);
 const mixed = vm.runInContext('contextSection({patient_context:[{text:"アレルギー：なし",subject:"unspecified",evidence:"アレルギー：なし",source_evidence:"アレルギー：なし\\n訪問しました。体温36.5℃。",scope_note:"続きあり・分類範囲は未確認"}]})', sandbox);
 assert.equal(mixed.children.find(node => node.tagName === "blockquote").textContent, "アレルギー：なし");
 assert.doesNotMatch(mixed.children.filter(node => node.tagName === "p").map(content).join("\n"), /訪問しました/);
-assert.match(content(mixed.children.find(node => node.className === "context-source")), /原文全体（分類範囲は未確認）[\s\S]*訪問しました/);
+assert.match(content(mixed.children.find(node => node.className === "context-source")), /原文全体（どこまでがこの項目かは未判定）[\s\S]*訪問しました/);
 async function checkReplyRecords() {
   sandbox.reply = {project_id: 101, message_id: 3, parent_id: 1};
   vm.runInContext("state.project = reply.project_id", sandbox);
@@ -1005,19 +1005,53 @@ async function checkMcsData() {
   assert.equal(fetch({fetch_state: "complete", initial_import: "unknown"}), "初回取込 状態不明");
   assert.equal(fetch({fetch_state: "complete", history_floor: 5}), "履歴全体の取得は未確認");
   assert.match(run("fetchChips")({fetch_state: "failed", history_floor: -1, last_complete_fetch: null})[0].title, /完了した取得の記録なし/);
+  // The same note is shown in the patient background for touch readers.
+  assert.equal(run("fetchStateNote")({fetch_state: "failed", history_floor: 5, last_complete_fetch: null}), "取得状態: 取得失敗・履歴全体の取得は未確認 · 完了した取得の記録なし");
+  assert.equal(run("fetchStateNote")({fetch_state: "complete", history_floor: -1}), "");
+  {
+    const savedProject = run("state.project"), savedPatient = run("state.openPatient");
+    run("state.project = 77; state.openPatient = {project_id: 77, fetch_state: 'partial', history_floor: -1, last_complete_fetch: null}");
+    const background = run("contextDisclosure")(() => true);
+    background.show({sections: [], karte_summary: null, as_of: null});
+    const line = find(background.details, node => node.className === "context-fetch-state");
+    assert.equal(line?.textContent, "取得状態: 一部取得 · 完了した取得の記録なし");
+    run("state").project = savedProject;
+    run("state").openPatient = savedPatient;
+  }
   assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].rel, "noreferrer noopener");
   assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].target, "_blank");
   assert.equal(run("mcsRoomLink")("file:///synthetic").length, 0); assert.equal(run("mcsRoomLink")("http://example.invalid").length, 0);
   // 5. Counts: partial is never 0件, failed is 取得できません; list badges likewise.
   const counts = data => texts(run("countChips")(data));
   assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信記録なし 1・確認できない 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|依頼 取得失敗");
-  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|依頼 0");
+  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定途中の投稿あり|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定途中の投稿あり）|依頼 0");
   assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
-  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信記録なし 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 判定中");
-  assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部状態不明/);
+  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定途中の投稿あり（返信記録なし 1）");
+  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定途中の投稿あり）|依頼 判定途中の投稿あり");
+  // What a partial count covers is said on screen, at the top of the panel the chip opens, not in a hover-only title.
+  const partial = run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2}});
+  assert.equal(partial[0].title, undefined);
+  assert.equal(partial[0].className, "chip chip-muted count-chip");
+  assert.equal(run("state.countNotes.signals"), "一部の投稿は状態を読み取れません。件数（0件）は読み取れた範囲の数です。");
+  assert.equal(run("state.countNotes.replies"), "判定途中の投稿があります。件数（2件）は判定を終えた範囲の数です。");
+  assert.equal(run("mcsRoomLink")("https://example.invalid/projects/1")[0].className, "chip chip-link mcs-open-link");
+  {
+    const savedPanel = run("state.panel"), savedApi = sandbox.api, savedNotes = run("state.countNotes");
+    run("state.project = 101; state.countNotes = {project: 101, signals: '判定途中の投稿があります。件数（1件）は判定を終えた範囲の数です。'}");
+    sandbox.api = async () => ({project_id: 101, panel: {title: "未解消のシグナル", head: ["合成の範囲"], items: []}});
+    run("state.panel = 'signals'");
+    await run("loadPanel()");
+    const intro = find(byId("panel-view"), node => node.className === "panel-intro");
+    assert.equal(texts(intro.children), "判定途中の投稿があります。件数（1件）は判定を終えた範囲の数です。|合成の範囲");
+    run("state.panel = 'replies'");
+    await run("loadPanel()");
+    assert.equal(texts(find(byId("panel-view"), node => node.className === "panel-intro").children), "合成の範囲");
+    sandbox.api = savedApi;
+    run("state").panel = savedPanel;
+    run("state").countNotes = savedNotes;
+  }
   assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   const badge = signals => run("signalBadge")(signals)?.textContent ?? null;

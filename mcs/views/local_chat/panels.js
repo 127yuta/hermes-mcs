@@ -295,7 +295,10 @@ async function loadPanel(follow = false) {
       : await patientApi("panel", {project, section, page: state.panelPage || null});
     if (!current()) return;
     if (!registered) checkPatientRead(project, data);
-    show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
+    // What a partial count in the heading covers, for readers who cannot hover over the chip.
+    const covers = state.countNotes?.project === project ? state.countNotes[section] : null;
+    const view = covers ? {...data.panel, head: [covers, ...(data.panel.head || [])]} : data.panel;
+    show(registered ? renderRegistered(data) : renderPanel(view, page => {
       state.panelPage = page;
       return loadPanel(true);
     }));
