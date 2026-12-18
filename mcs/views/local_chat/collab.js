@@ -352,7 +352,7 @@ function mountNotificationsTab(container) {
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
-    all: "通知はまだありません。MCSの新着やテナント内連絡・タスク割り当てがあるとここに届きます。",
+    all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
   async function loadList({append = false, moreBtn = null} = {}) {

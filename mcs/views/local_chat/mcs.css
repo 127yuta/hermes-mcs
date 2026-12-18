@@ -168,6 +168,7 @@ button.chip-urgent:hover { background: #82241d; }
 .urgency-reasons .post-note { color: var(--ink); }
 .chip-link { color: var(--accent-ink); background: var(--accent-soft); text-decoration: none; }
 .chip-link:hover { text-decoration: underline; }
+.context-fetch-state { color: var(--muted); font-size: var(--fs-sm); }
 /* An external MCS link leaves the board. Keep it apart from the chips beside it. */
 .page-sub a.chip-link { margin-inline-start: auto; }
 

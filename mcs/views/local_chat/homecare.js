@@ -1975,7 +1975,7 @@ function showOutsideUrgent(data) {
     return scopeNote("範囲外の緊急は数えられませんでした");
   }
   // The two source rooms of one channel may both be incomplete.
-  const note = incomplete ? `（取得未完了の部屋 ${incomplete}件）` : "";
+  const note = incomplete ? `（MCSの投稿に未取得がある部屋 ${incomplete}件）` : "";
   if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
   scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
 }

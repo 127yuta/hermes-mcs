@@ -981,7 +981,7 @@ def session_header(session, *, remember=False):
 
 
 def browser_csrf(launch_secret, session, user):
-    """A page belongs to one server launch, authenticated browser and staff role."""
+    """A page belongs to one key (resident: kept across launches), authenticated browser and staff role."""
     if not session or not user:
         return None
     scope = f"hermes-mcs/reader/v1/{user['staff_id']}/{int(bool(user.get('admin')))}/"

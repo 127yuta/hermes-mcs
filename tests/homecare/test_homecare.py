@@ -1013,7 +1013,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]

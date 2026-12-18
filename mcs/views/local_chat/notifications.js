@@ -1546,6 +1546,7 @@ function openNotifDrawer(opener = null) {
   notifState.nextBefore = null;
   notifState.opener = opener || document.activeElement;
   drawer.hidden = false;
+  setModal(drawer, true);
   $("notif-bell")?.setAttribute("aria-expanded", "true");
   renderNotifDrawer();
   drawer.querySelector("#notif-drawer-title")?.focus({preventScroll: true});
@@ -1558,6 +1559,7 @@ function closeNotifDrawer(restoreFocus = false) {
   notifState.drawerRequest++;
   notifState.items = [];
   notifState.nextBefore = null;
+  setModal(drawer, false);
   drawer.hidden = true;
   drawer.replaceChildren();
   $("notif-bell")?.setAttribute("aria-expanded", "false");

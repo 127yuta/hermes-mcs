@@ -4743,7 +4743,7 @@ async function checkPatientScope() {
   run('hc.mode = "patients"');
   await run("refreshNavBadges()");
   assert.deepEqual(badgeReads, [["mine", "counts", 8]], "outside totals share the scoped navigation read");
-  assert.match(outside.textContent, /未確定（取得未完了の部屋 1件）/);
+  assert.match(outside.textContent, /未確定（MCSの投稿に未取得がある部屋 1件）/);
   let staleCount;
   sandbox.api = async kind => kind === "followups"
     ? new Promise(resolve => {staleCount = resolve;}) : {days: []};
@@ -4759,7 +4759,7 @@ async function checkPatientScope() {
   await superseded;
   assert.match(outside.textContent, /切り替えられません/);
   run("showOutsideUrgent({computed:true, outside:{urgent:2110, incomplete:3}})");
-  assert.match(outside.textContent, /緊急 2110件（取得未完了の部屋 3件）/);
+  assert.match(outside.textContent, /緊急 2110件（MCSの投稿に未取得がある部屋 3件）/);
   run("showOutsideUrgent({computed:true, outside:{urgent:0, incomplete:0}})");
   assert.equal(outside.dataset.quiet, "1");
   run("showOutsideUrgent({computed:true, outside:{urgent:0}})");
