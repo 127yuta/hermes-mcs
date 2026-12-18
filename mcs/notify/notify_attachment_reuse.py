@@ -1,6 +1,7 @@
 """Check prior attachment deliveries before reusing a file or editing a caption."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -108,24 +109,6 @@ class AttachmentHistory:
     def tracks(self, pid, aid):
         return pid in self.latest or aid in self.attachment_ids or self._uncertain(pid, aid)
 
-    def reuse_pruned(self, db, attachment):
-        """Reuse a proven Slack file id without opening the pruned local blob."""
-        if not attachment.get("unavailable"):
-            return attachment
-        aid = attachment["attachment_id"]
-        rid, sha = self.latest.get(f"attach:{aid:04d}", (None, None))
-        if not rid:
-            return attachment
-        row = db.execute(
-            "SELECT sha256,bytes,state FROM attachments WHERE attachment_id=?", (aid,)).fetchone()
-        if (row is None or row["state"] != "pruned" or sha != row["sha256"]
-                or not valid_hash(row["sha256"]) or type(row["bytes"]) is not int
-                or row["bytes"] < 0):
-            return attachment
-        # The seal requires a path field. This marker is never opened.
-        return {"attachment_id": aid, "name": attachment["name"], "path": f"<pruned:{aid}>",
-                "sha256": row["sha256"], "bytes": row["bytes"]}
-
     def _proofs(self, rid):
         return [_Proof(*p) if p is not None else None for p in self.identities.get(rid, ())]
 
@@ -227,3 +210,26 @@ class AttachmentHistory:
                     and entry.get("caption") and entry["caption"] != proven[2]):
                 entry["edit_only"] = True
         return allowed
+
+
+def reuse_pruned_files(db, bindings):
+    """Restore Slack file metadata only for the exact upload in the owner's receipts."""
+    candidates = {}
+    for owner, entry in bindings:
+        if entry.get("unavailable"):
+            rid, sha = owner.latest.get(entry["part_id"], (None, None))
+            if rid and valid_hash(sha):
+                candidates[entry["attachment_id"]] = (entry, sha)
+    if not candidates:
+        return
+    for row in db.execute(
+            "SELECT attachment_id,sha256,bytes FROM attachments WHERE state='pruned' "
+            "AND attachment_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(candidates)),)):
+        aid = row["attachment_id"]
+        entry, sha = candidates[aid]
+        if row["sha256"] != sha or type(row["bytes"]) is not int or row["bytes"] < 0:
+            continue
+        # Only the planned copy is changed. This required marker is never opened.
+        del entry["unavailable"]
+        entry.update(path=f"<pruned:{aid}>", sha256=sha, bytes=row["bytes"])

@@ -24,7 +24,7 @@ from notify_attachment_identity import (
     _sealed_attachment_identity as _sealed_attachment_identity,
     attachment_identity_witness as attachment_identity_witness,
 )
-from notify_attachment_reuse import AttachmentHistory
+from notify_attachment_reuse import AttachmentHistory, reuse_pruned_files
 from notify_part_order import (
     _order_chat_attachment_parts, _order_discord_file_groups, _provider_visibility,
     _reusable_lineworks_card, face_posts as face_posts, seal_discord_file_groups,
@@ -437,26 +437,30 @@ def _delivery_history(db, card, op):
     return body if op == "update" else {}, own, parent, hold
 
 
-def _attachment_entries(db, card, cfg, attachments, *, update, first_index, history, parent):
-    """Choose the owner once for both pruned-file recovery and delivery binding."""
+def _attachment_bindings(db, card, planned, *, history, parent, update):
+    """Resolve reused uploads before reserving room for the Slack group itself."""
     bindings = []
-    for attachment in attachments:
+    for attachment in _plan_attachments(db, planned):
         aid = attachment["attachment_id"]
         pid = f"attach:{aid:04d}"
         owner = parent if parent is not None and parent.tracks(pid, aid) else history
-        if card["transport"] == "slack" and (update or parent is not None):
-            attachment = owner.reuse_pruned(db, attachment)
-        entry = {"part_id": pid, "kind": "attachment_part",
-                 "index": first_index + len(bindings), **attachment}
-        bindings.append((owner, entry))
+        bindings.append((owner, {"part_id": pid, "kind": "attachment_part", **attachment}))
+    if card["transport"] == "slack" and (update or parent is not None):
+        reuse_pruned_files(db, bindings)
+    return bindings
+
+
+def _attachment_entries(db, card, cfg, bindings, *, update, first_index, history):
+    """Bind only attachments that fit the complete plan to their proven targets."""
     entries = [entry for _, entry in bindings]
     captions = _attachment_captions(db, card, entries, cfg)
     hold = None
-    for owner, entry in bindings:
+    for index, (owner, entry) in enumerate(bindings, first_index):
+        entry["index"] = index
         if caption := captions.get(entry["attachment_id"]):
             entry["caption"] = caption
         if not owner.bind(entry, transport=card["transport"], update=update,
-                          child=history if owner is parent else None):
+                          child=history if owner is not history else None):
             hold = "attachment_upload_identity_unverified"
     return entries, hold
 
@@ -564,13 +568,11 @@ class _ThreadBody:
         elif self.update:
             self.chunks = _lineworks_update_budget(db, card, self.chunks)
 
-    def fit(self, card, attachments, hold):
+    def fit(self, attachments, *, slack_group, hold):
         """Reserve the card, thread and Slack file group before fitting a complete plan."""
         if any(not chunk.strip() for _key, chunk in self.chunks):
             hold = "blank_part_unrepresentable"
-        group = (card["transport"] == "slack" and card["kind"] == "thread"
-                 and any(not a.get("unavailable") for a in attachments))
-        available = MAX_PARTS - 2 - int(group)
+        available = MAX_PARTS - 2 - int(slack_group)
         if len(self.chunks) + len(attachments) > available:
             # Hold the whole render. Keep only the LINE WORKS card continuation
             # needed for validation, never an arbitrary subset of the source posts.
@@ -639,13 +641,15 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
     verified, history, parent, budget_hold = _delivery_history(db, card, spec["op"])
     body = _ThreadBody(db, card, spec, planned, verified)
     body.render(db, card, parts, cfg=cfg, face_mids=face_mids, visible_providers=visible_providers)
-    attachments, budget_hold = body.fit(card, _plan_attachments(db, planned), budget_hold)
+    bindings = _attachment_bindings(db, card, planned, history=history, parent=parent, update=body.update)
+    slack_group = (card["transport"] == "slack" and card["kind"] == "thread"
+                   and any(not entry.get("unavailable") for _owner, entry in bindings))
+    bindings, budget_hold = body.fit(bindings, slack_group=slack_group, hold=budget_hold)
     cleanup_keys = set(body.cleanup)
     parts["thread_body_parts"] = [text for _key, text in body.chunks]
     manifest.extend(body.entries(cleanup_keys))
     att_entries, attachment_hold = _attachment_entries(
-        db, card, cfg, attachments, update=body.update, first_index=len(manifest),
-        history=history, parent=parent)
+        db, card, cfg, bindings, update=body.update, first_index=len(manifest), history=history)
     budget_hold = budget_hold or attachment_hold
     if (card["transport"] == "discord" and att_entries
             and spec.get("kind") == "thread"
@@ -669,9 +673,7 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
             db, manifest, att_entries, body.groups, face_mids, cleanup_keys)
     else:
         manifest.extend(att_entries)
-    if (card["transport"] == "slack" and card["kind"] == "thread"
-            and any(e["kind"] == "attachment_part" and not e.get("unavailable")
-                    for e in att_entries)):
+    if slack_group and att_entries:
         from adapters.common.spec import file_group_sha256
         parts["manifest"] = manifest
         manifest.append({"part_id": "file_group", "kind": "file_group", "index": len(manifest),
