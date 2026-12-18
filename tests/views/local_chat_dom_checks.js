@@ -11,8 +11,16 @@ class Element {
   get firstChild() {return this.children[0];}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
-  after(node) {const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
-  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
+  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode;} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  insertBefore(node, ref) {
+    if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node);
+    node.parentNode = this;
+    const at = ref ? this.children.indexOf(ref) : -1;
+    if (at < 0) this.children.push(node);
+    else this.children.splice(at, 0, node);
+    return node;
+  }
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   get id() {return this._id ?? "";}
   set id(value) {this._id = value; nodes.set(value, this);}
@@ -2176,6 +2184,44 @@ async function checkChatScreen() {
   assert.ok(timeline.querySelector('.chat-col[data-project="101"]'), "a single-project link opens the column");
   sandbox.location.hash = "";
   await run('setScreen("patients", {view: "mcs"})');
+}
+
+async function checkChatCardTiers() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.mode = "chats"; state.project = null');
+  // A card with an explicit request zone: the request line leaves the summary and sits
+  // right under the heading; warnings never fold in compact density.
+  sandbox.row = {project_id: 101, message_id: 50, sender_name: "合成 職員", posted_at_ts: 1793491200,
+    body_state: "full", body_complete: true, body_text: "合成の長めの本文".repeat(20),
+    summary_lines: ["記録"], summary_zones: [
+      {key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]},
+      {key: "condition", label: "🩺", total: 1, items: [{text: "合成の状態"}]}],
+    summary_state: "done", stamp_line: "", confirmations: [], attachments: [], metadata_flags: [],
+    stamps: null, flags: null, urgency: null, patient_context: []};
+  run('chatWorkspace.density = "standard"');
+  const standard = run('chatPost(row, chatColumn("feed"), {feed: false})');
+  const heading = standard.querySelector(".post-heading");
+  const requestLine = heading.nextElementSibling;
+  assert.ok(requestLine && content(requestLine).includes("合成の依頼"), "the request zone is hoisted directly under the heading");
+  assert.equal(content(standard).split("合成の依頼").length - 1, 1, "no duplicated request line in the summary");
+  const summaryText = content(standard.querySelector(".post-summary"));
+  assert.ok(!summaryText.includes("合成の依頼"), "the summary no longer carries the request line");
+  assert.match(summaryText, /合成の状態/, "other zones stay in the summary");
+
+  run('chatWorkspace.density = "compact"');
+  sandbox.rowWarn = {...sandbox.row, message_id: 51, body_text: "x", reply_count: 3, stored_replies: 1,
+    stamp_line: "既読 2/5", summary_state_label: "要約の対象外"};
+  const compact = run('chatPost(rowWarn, chatColumn("feed"), {feed: false})');
+  const fold = compact.querySelector(".chat-tiers");
+  assert.ok(fold, "compact folds tier-2/3");
+  assert.match(content(fold), /状態・確認・操作/);
+  assert.match(content(fold), /既読 2\/5/, "the stamp state folds into tier-2/3");
+  assert.match(content(fold), /要約の対象外/, "the summary state folds into tier-2/3");
+  // the missing-reply warning stays outside the fold
+  assert.ok(!content(fold).includes("未取得の返信があります"), "warnings never fold");
+  assert.match(content(compact), /未取得の返信があります/);
+  assert.ok(compact.querySelector(".reply-link"), "the detail link stays visible");
+  run('chatWorkspace.density = "standard"');
 }
 
 async function checkScreenRegistryAndHash() {
@@ -9140,7 +9186,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

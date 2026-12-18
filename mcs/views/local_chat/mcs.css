@@ -669,3 +669,20 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   padding-inline-start: 8px;
   color: var(--muted);
 }
+
+/* Card tiers: hoisted request lines, compact folding, same-sender grouping. */
+.chat-request-line {
+  border-inline-start: 3px solid var(--accent, #17635a);
+  background: var(--accent-bg, #eef6f4);
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-block: 4px;
+}
+.chat-tiers { margin-block-start: 4px; font-size: var(--fs-s, 0.9em); }
+.chat-tiers > summary { cursor: pointer; color: var(--muted); }
+.chat-tiers .post-footer { padding-block-start: 4px; }
+.chat-footer-keep { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-post-cont { margin-block-start: -6px; border-block-start-style: dotted; }
+.chat-post-cont .avatar { visibility: hidden; block-size: 0; }
+.chat-post-cont .post-heading { font-size: var(--fs-s, 0.92em); }
+.post[data-density="compact"] .post-summary { font-size: var(--fs-s, 0.95em); }

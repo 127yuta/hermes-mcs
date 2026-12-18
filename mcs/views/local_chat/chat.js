@@ -35,7 +35,7 @@ function chatColumn(key) {
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
-      scrollTop: 0, expandedPosts: new Set(), newestKey: null, pendingNew: 0,
+      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, pendingNew: 0,
       feedView: "time", expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false,
       el: null, postsEl: null, headEls: null,
@@ -124,9 +124,50 @@ function chatPatientChip(row) {
   return jump;
 }
 
-function chatPost(row, cs, {feed = false} = {}) {
+// An explicit request is tier-1 reading, not one line inside the summary: the action
+// zone's line moves out of the summary box to just under the heading, so it stays visible
+// in every density. Moving (never copying) keeps the original-passage links working.
+function chatHoistRequests(card, content) {
+  const summaryBox = content.querySelector(".post-summary");
+  if (!summaryBox) return;
+  for (const line of summaryBox.querySelectorAll(".zone-act")) {
+    const label = line.querySelector(".zone-label");
+    if (!label || !label.textContent.startsWith("📌")) continue;
+    line.classList.add("chat-request-line");
+    content.querySelector(".post-heading").after(line);
+    return;
+  }
+}
+// Compact density folds tier-2/3 (stamps, confirmations, fetch states, commands) into one
+// disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
+// is a warning and never folds.
+function chatFoldTiers(card, content) {
+  const footer = content.querySelector(".post-footer");
+  const commands = content.querySelector(".post-commands");
+  if (!footer && !commands) return;
+  const details = el("details", null, "chat-tiers",
+    el("summary", "状態・確認・操作"));
+  const keep = el("div", null, "post-footer chat-footer-keep");
+  if (footer) {
+    for (const node of [...footer.children]) {
+      const classes = node.className || "";
+      const warning = /chip-warn|chip-urgent/.test(classes);
+      const primary = /reply-link|post-original/.test(classes);
+      if (warning || primary) keep.append(node);
+      else details.append(node);
+    }
+    if (footer.children.length === 0) footer.remove();
+  }
+  if (commands) details.append(commands);
+  if (details.children.length > 1) content.append(details);
+  if (keep.children.length) content.append(keep);
+}
+const CHAT_SHORT_BODY = 120;
+function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const card = post(row, false);
   card.dataset.message = `${row.project_id}:${row.message_id}`;
+  if (cont) card.classList.add("chat-post-cont");
+  if (chatWorkspace.density !== "standard") card.dataset.density = chatWorkspace.density;
   const content = card.querySelector(".post-content");
   if (!content) return card;
   // A feed reply card leads with its root's opening lines, so a late answer to an old
@@ -152,9 +193,14 @@ function chatPost(row, cs, {feed = false} = {}) {
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
   if (original) {
     if (original.parentNode === footer) content.insertBefore(original, footer);
+    // Short posts lead with their text: a two-line original is faster to read than its
+    // summary, and the folded copy adds nothing. 原文重視 opens every original.
+    const shortBody = row.body_text && Array.from(row.body_text).length <= CHAT_SHORT_BODY;
+    if ((shortBody || chatWorkspace.density === "original") && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
     // The open/closed original is part of the column state: it survives navigation.
     if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
     original.addEventListener("toggle", () => {
+      cs.expandedPostsTouched.add(card.dataset.message);
       if (original.open) cs.expandedPosts.add(card.dataset.message);
       else cs.expandedPosts.delete(card.dataset.message);
     });
@@ -163,6 +209,9 @@ function chatPost(row, cs, {feed = false} = {}) {
     const patient = chatPatientChip(row);
     if (patient) content.prepend(patient);
   }
+  // Hoisting and folding run after the original has found its final place.
+  chatHoistRequests(card, content);
+  if (chatWorkspace.density === "compact") chatFoldTiers(card, content);
   return card;
 }
 
@@ -336,11 +385,16 @@ function renderChatPosts(cs) {
   if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
   else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment, items);
   else {
-    let lastDay = null;
+    let lastDay = null, previous = null;
     for (const row of items) {
       const day = chatDayLabel(row.posted_at_ts);
-      if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
-      fragment.append(chatPost(row, cs, {feed: cs.feed}));
+      if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day; previous = null;}
+      // Consecutive posts by the same sender in the same room read as one train of thought:
+      // tighter spacing, never merged identity. Patients and days always break the run.
+      const cont = Boolean(previous && !row.parent_id && !previous.parent_id &&
+        row.sender_name === previous.sender_name && row.project_id === previous.project_id);
+      fragment.append(chatPost(row, cs, {feed: cs.feed, cont}));
+      previous = row;
     }
   }
   const status = el("p", null, "empty", {role: "status"});
@@ -648,6 +702,22 @@ function mountChatColumn(deck, cs) {
       views.append(button);
     }
     head.append(views);
+    // One reading density for the whole deck: the cards re-render from their cached items.
+    const densities = [["standard", "標準"], ["compact", "簡潔"], ["original", "原文"]];
+    const cycle = el("button", null, "chat-feed-view chat-density", {type: "button"});
+    const syncCycle = () => {
+      const label = densities.find(([key]) => key === chatWorkspace.density)?.[1] || "標準";
+      cycle.textContent = `表示:${label}`;
+      cycle.title = "カードの密度を切り替える（標準・簡潔・原文重視）";
+    };
+    syncCycle();
+    cycle.onclick = () => {
+      const at = densities.findIndex(([key]) => key === chatWorkspace.density);
+      chatWorkspace.density = densities[(at + 1) % densities.length][0];
+      syncCycle();
+      for (const key of chatWorkspace.columns) renderChatPosts(chatColumn(key));
+    };
+    head.append(cycle);
   }
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link", {type: "button"});
