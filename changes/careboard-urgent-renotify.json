@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "開いていない緊急のMCS投稿の通知を、ケアボードでも時間をおいて再通知できます",
+  "summary": "Slackのカードの再通知と同じ設定（urgency_escalation）を有効にすると、ケアボードの通知受信箱でも、緊急の投稿の通知を開いた記録がまだない職員に、同じ間隔と上限で再通知します。既定は off で、設定しなければ何も変わりません。",
+  "upgrade": "既定では動きません。使うときは config.json の urgency_escalation を mode \"on\" にし、room_cooldown_min を明示します（Slackの再通知と共通の設定です）。mode \"shadow\" ではケアボードの職員には何も表示しません。設定の読み直しにはケアボードのサーバーの再起動は不要で、通知の確認の間に読み直します。",
+  "details": [
+    "再通知の条件: 最初の通知がケアボードに届いてから after_min 分（既定30分）たっても、その職員がこの投稿の緊急の通知を開いた記録も一覧から隠した記録もなく、公開済みの記録で緊急の確認項目がまだ開いているときです。後で通知する（スヌーズ）を設定した職員には出しません。",
+    "以後は repeat_min 分（既定60分）ごとに最大 max_repeats 回（既定2回）。1日（日本時間）の再通知は max_per_day 回（既定10回）まで、同じ部屋では room_cooldown_min 分あけます。判定の関数はSlackの再通知と共通です。",
+    "再通知は件名「【緊急MCS・再通知】」で届き、本文の先頭に「この緊急投稿を開いた記録がまだありません。」と付けます。同じ投稿の古い未読の通知は一覧から外し、記録は未読のまま残します。",
+    "Slackのカードでの確認や担当の記録は、ケアボードの再通知の判定に使いません。ケアボードの判定は、緊急の確認項目が閉じたかどうかと、ケアボードの通知を開いたかどうかで行います。",
+    "個人設定で緊急のMCS投稿の通知を切っている職員には再通知しません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_notifications.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/homecare/core/homecare_notifications.py",
+    "tests/views/test_local_chat_ops.py"
+  ]
+}

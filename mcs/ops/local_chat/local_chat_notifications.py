@@ -349,3 +349,55 @@ def verify_feedback_state(payload, view) -> str | None:
         return None if content["state"] == "open" else "signal_not_open"
     ref = _extract_ref(view.db, payload["project_id"], payload["message_id"])
     return None if ref is not None and ref["artifact_id"] == payload["artifact_id"] else "extraction_changed"
+
+
+def renotify_urgent(db, snapshot, cfg, *, now=None):
+    """Re-alert unconfirmed urgent MCS notifications under the chat cards' escalation settings and limits.
+
+    ``urgency_escalation`` decides everything (default off; ``shadow`` shows staff nothing): the wait after the
+    first alert, the repeat interval and count, the daily cap and the per-room cooldown come from
+    notify_urgent, never from a copy. A post is re-alerted only while its urgent follow-up item is still open
+    in the published snapshot, and only to recipients who have not opened or hidden any alert of it."""
+    import time
+    import notify_urgent
+    from homecare_store import transaction
+    from mcs_view import View
+    opts = notify_urgent.settings(cfg or {})
+    if opts is None or opts["mode"] != "on":
+        return 0
+    now = time.time() if now is None else now
+    state = homecare_notifications.urgent_repeat_state(db, now=now)
+    if not state["posts"]:
+        return 0
+    view = View(snapshot)
+    try:
+        mids = sorted({mid for _pid, mid in state["posts"]})
+        open_posts = {(row[0], row[1]) for row in view.db.execute(
+            "SELECT project_id, message_id FROM followup_items WHERE kind='urgent' AND closed_at IS NULL "
+            f"AND message_id IN ({','.join('?' for _ in mids)})", mids)}
+    finally:
+        view.close()
+
+    def entry(post, round_no, at):
+        return {"event_id": (post, round_no), "project_id": post[0], "state": "accepted",
+                "created_at": at, "updated_at": at,
+                "p": {"message_id": post[1], "hash": "", "stage": f"E2:{round_no}"}}
+    history = [entry(r["post"], r["round"], r["at"]) for r in state["rounds"]]
+    emitted = 0
+    # Newest posts first, as on the chat cards, so older ones never use up the daily cap first.
+    for post_key in sorted(state["posts"], key=lambda key: key[1], reverse=True):
+        if post_key not in open_posts:
+            continue
+        post = state["posts"][post_key]
+        row = {"message_id": post_key[1], "project_id": post_key[0], "content_hash": ""}
+        base = {"updated_at": post["first_at"], "delivery_route": "interactive"}
+        stage, reason = notify_urgent._stage(row, base, history, opts, now, None)
+        if reason or notify_urgent._quota(row, history, opts, now):
+            continue
+        round_no = int(stage.split(":", 1)[1])
+        with transaction(db):
+            created = homecare_notifications.emit_urgent_repeat_tx(db, post, round_no, now=now)
+        if created:
+            emitted += len(created)
+            history.append(entry(post_key, round_no, now))
+    return emitted

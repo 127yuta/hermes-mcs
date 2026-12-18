@@ -1119,6 +1119,93 @@ def _late_urgent_key(project_id, message_id):
     return f"mcs_urgent_late:{project_id}:{message_id}"
 
 
+def _repeat_urgent_key(project_id, message_id, round_no):
+    return f"mcs_urgent_repeat:{project_id}:{message_id}:{round_no}"
+
+
+URGENT_REPEAT_LOOKBACK_S = 2 * 86400
+URGENT_REPEAT_NOTE = "この緊急投稿を開いた記録がまだありません。"
+
+
+def urgent_repeat_state(db, *, now):
+    """Posts whose urgent MCS notification a recipient has neither read nor hidden, and every past repeat round.
+
+    A recipient counts as confirmed once any urgent notification of the post was read or hidden by them.
+    ``first_at`` is when the first alert of the post was delivered here (not when it was posted in MCS)."""
+    since = now - URGENT_REPEAT_LOOKBACK_S
+    posts, confirmed, rounds = {}, set(), {}
+    for row in db.execute(
+            "SELECT recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
+            "created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
+            "WHERE category='mcs_urgent' AND entity_type='mcs_message' AND project_id IS NOT NULL "
+            "AND mcs_message_id IS NOT NULL AND created_at>=? ORDER BY notification_id", (since,)):
+        post = (row["project_id"], row["mcs_message_id"])
+        sid = row["recipient_staff_id"]
+        key = row["dedupe_key"]
+        if key.startswith("mcs_urgent_repeat:"):
+            try:
+                round_no = int(key.rsplit(":", 1)[1])
+            except ValueError:
+                continue
+            at = rounds.get((post, round_no))
+            rounds[(post, round_no)] = row["created_at"] if at is None else min(at, row["created_at"])
+        if row["read_at"] is not None:
+            confirmed.add((post, sid))
+            continue
+        if row["dismissed_at"] is not None or (row["snoozed_until"] or 0) > now:
+            continue
+        entry = posts.setdefault(post, {"project_id": post[0], "message_id": post[1], "recipients": set(),
+                                        "patient_id": row["patient_id"], "title": row["title"],
+                                        "summary": row["summary"], "first_at": row["created_at"]})
+        entry["recipients"].add(sid)
+        if not key.startswith("mcs_urgent_repeat:"):
+            entry["title"], entry["summary"] = row["title"], row["summary"]
+    for post, entry in list(posts.items()):
+        entry["recipients"] -= {sid for p, sid in confirmed if p == post}
+        if not entry["recipients"]:
+            del posts[post]
+            continue
+        sent = db.execute(
+            "SELECT MIN(updated_at) FROM notification_sync_state WHERE key LIKE ? ESCAPE '\\'",
+            (f"mcs\\_urgent\\_sent:{post[0]}:{post[1]}:%",)).fetchone()[0]
+        if sent is not None:
+            entry["first_at"] = float(sent)
+    history = [{"post": post, "round": round_no, "at": at} for (post, round_no), at in rounds.items()]
+    return {"posts": posts, "rounds": history}
+
+
+def emit_urgent_repeat_tx(db, post, round_no, *, now):
+    """Re-alert the still-unconfirmed recipients of one urgent post; their older unread alert of it is superseded."""
+    if not db.in_transaction:
+        raise RuntimeError("notification emit outside transaction")
+    heading = re.sub(r"^【[^】]*】", "", post["title"] or "") or f"MCS ID {post['project_id']}"
+    created = emit_tx(
+        db,
+        recipients=sorted(post["recipients"]),
+        category="mcs_urgent",
+        severity="urgent",
+        title=f"【緊急MCS・再通知】{heading}",
+        summary=URGENT_REPEAT_NOTE + (post["summary"] or "").removeprefix(URGENT_REPEAT_NOTE),
+        entity_type="mcs_message",
+        entity_id=post["message_id"],
+        patient_id=post["patient_id"],
+        project_id=post["project_id"],
+        mcs_message_id=post["message_id"],
+        dedupe_key=_repeat_urgent_key(post["project_id"], post["message_id"], round_no),
+        created_at=now,
+    )
+    reached = sorted(delivered_recipients(db, created))
+    if reached:
+        # The inbox keeps one row per post: the older unread alerts stay stored but leave the list, still unread.
+        db.execute(
+            "UPDATE staff_notifications SET dismissed_at=? WHERE category='mcs_urgent' AND project_id=? "
+            "AND mcs_message_id=? AND read_at IS NULL AND dismissed_at IS NULL "
+            f"AND notification_id NOT IN ({','.join('?' for _ in created)}) "
+            f"AND recipient_staff_id IN ({','.join('?' for _ in reached)})",
+            (now, post["project_id"], post["message_id"], *created, *reached))
+    return created
+
+
 def _early_alerts(db, staff_ids, fresh):
     """A follow-up can reach staff before the post's page, even in an earlier snapshot."""
     keys = [_late_urgent_key(int(ev["project_id"]), int(ev["message_id"])) for ev in fresh]

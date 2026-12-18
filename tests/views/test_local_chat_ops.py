@@ -1153,3 +1153,77 @@ def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals
     status, raw = confirm(answer["payload"])
     assert status == 409 and json.loads(raw)["error"] == "signal_changed"
     assert not list(env.inbox.glob("*.json"))
+
+
+ESCALATION = {"urgency_escalation": {"mode": "on", "after_min": 30, "repeat_min": 60, "max_repeats": 2,
+                                     "max_per_day": 10, "room_cooldown_min": 1}}
+
+
+def _urgent_alert_env(env, tmp_path):
+    """An urgent follow-up on post 100 in the snapshot and its first alert, delivered at T0, for the staff member."""
+    import homecare_store
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("b" * 32, "urgent:100", "urgent", 1, 100, 1, 1000, 1000, 1000))
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
+    sid = env.staff["staff_id"]
+    with db:
+        # created_at is the MCS posting time; the delivery time is the sync marker's
+        db.execute("INSERT INTO staff_notifications(recipient_staff_id,category,severity,title,summary,os_title,"
+                   "entity_type,entity_id,project_id,mcs_message_id,dedupe_key,created_at) "
+                   "VALUES(?,'mcs_urgent','urgent','【緊急MCS】合成 花子（合成 看護師）','合成記録','合成',"
+                   "'mcs_message',100,1,100,'mcs:1:100',?)", (sid, T0 - 86400))
+        db.execute("INSERT INTO notification_sync_state(key,value,updated_at) VALUES(?,?,?)",
+                   (f"mcs_urgent_sent:1:100:{sid}", "1", T0))
+    return db
+
+
+T0 = 1_800_000_000
+
+
+def _inbox(db):
+    return [dict(r) for r in db.execute(
+        "SELECT title,summary,dedupe_key,read_at,dismissed_at FROM staff_notifications ORDER BY notification_id")]
+
+
+def test_unconfirmed_urgent_alert_is_repeated_under_the_card_escalation_limits(env, tmp_path):
+    import local_chat_notifications as lcn
+    db = _urgent_alert_env(env, tmp_path)
+    snap = env.server.snapshot
+    # default off, and shadow shows staff nothing
+    assert lcn.renotify_urgent(db, snap, {}, now=T0 + 3600) == 0
+    assert lcn.renotify_urgent(db, snap, {"urgency_escalation": {**ESCALATION["urgency_escalation"],
+                                                                  "mode": "shadow"}}, now=T0 + 3600) == 0
+    assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 29 * 60) == 0
+    assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 31 * 60) == 1
+    first, repeat = _inbox(db)
+    assert first["dismissed_at"] == T0 + 31 * 60 and first["read_at"] is None
+    assert repeat["title"] == "【緊急MCS・再通知】合成 花子（合成 看護師）" and repeat["dismissed_at"] is None
+    assert repeat["summary"] == "この緊急投稿を開いた記録がまだありません。合成記録"
+    assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 60 * 60) == 0          # repeat interval
+    assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 92 * 60) == 1
+    assert _inbox(db)[-1]["summary"] == "この緊急投稿を開いた記録がまだありません。合成記録"
+    assert lcn.renotify_urgent(db, snap, ESCALATION, now=T0 + 300 * 60) == 0         # max_repeats
+    assert len(_inbox(db)) == 3
+    db.close()
+
+
+def test_urgent_alert_is_not_repeated_once_read_or_when_the_follow_up_closed(env, tmp_path):
+    import local_chat_notifications as lcn
+    db = _urgent_alert_env(env, tmp_path)
+    with db:
+        db.execute("UPDATE staff_notifications SET read_at=?", (T0 + 60,))
+    assert lcn.renotify_urgent(db, env.server.snapshot, ESCALATION, now=T0 + 31 * 60) == 0
+    with db:
+        db.execute("UPDATE staff_notifications SET read_at=NULL")
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE followup_items SET closed_at=2000 WHERE kind='urgent'")
+    snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    assert lcn.renotify_urgent(db, snapshot, ESCALATION, now=T0 + 31 * 60) == 0
+    db.close()

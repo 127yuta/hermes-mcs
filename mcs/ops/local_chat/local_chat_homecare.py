@@ -561,6 +561,13 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                 homecare_notifications.sync_overdue_tasks(db)
             except (OSError, sqlite3.Error, ValueError):
                 pass
+            if snapshot is not None:
+                import local_chat_notifications
+                from mcs_util import config_read_state
+                try:
+                    local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0])
+                except (OSError, sqlite3.Error, ValueError):
+                    pass
             if memo_key is not None:
                 if len(_SYNC_MEMO) >= 32 and memo is None:
                     _SYNC_MEMO.clear()
