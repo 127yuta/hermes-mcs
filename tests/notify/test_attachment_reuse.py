@@ -1,6 +1,9 @@
 """Prove Slack file reuse across collected receipts, edits and reply histories."""
+from copy import deepcopy
+
 import pytest
 
+import notify_parts
 from notify_attachment_reuse import AttachmentHistory
 
 
@@ -45,3 +48,17 @@ def test_parent_does_not_hide_an_uncertain_reply_upload():
     assert entry["prior_owner_message_id"] == "parent"
     child.uncertain.add(("attachment", 1))
     assert not parent.bind(_entry(), transport="slack", update=False, child=child)
+
+
+def test_planning_a_slack_group_leaves_the_input_spec_unchanged(monkeypatch):
+    card = {"transport": "slack", "card_id": 1, "card_key": "synthetic", "kind": "thread"}
+    spec = {"op": "create", "kind": "thread", "delivery": {"intent_event_ids": []},
+            "parts": {"containers": [], "footer": [], "action_rows": [], "slack": {}}}
+    original = deepcopy(spec)
+    monkeypatch.setattr(notify_parts, "_thread_plan_ids", lambda *_: [1])
+    monkeypatch.setattr(notify_parts, "_body_groups", lambda *_: [])
+    monkeypatch.setattr(notify_parts, "_plan_attachments", lambda *_: [_entry()])
+    monkeypatch.setattr(notify_parts, "_attachment_captions", lambda *_: {})
+    parts, hold = notify_parts.build_manifest(None, card, spec, {"shown": [1]}, True)
+    assert hold is None and parts["slack"]["file_group"] is True
+    assert spec == original

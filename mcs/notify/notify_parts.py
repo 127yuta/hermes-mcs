@@ -701,7 +701,7 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
         parts["manifest"] = manifest
         manifest.append({"part_id": "file_group", "kind": "file_group", "index": idx,
                          "sha256": file_group_sha256({**spec, "parts": parts})})
-        parts.setdefault("slack", {})["file_group"] = True
+        parts["slack"] = {**parts.get("slack", {}), "file_group": True}
     parts["manifest"] = manifest
     return parts, budget_hold
 
