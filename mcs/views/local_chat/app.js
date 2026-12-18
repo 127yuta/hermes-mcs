@@ -742,17 +742,22 @@ async function patientApi(kind, values, signal = patientReads?.controller.signal
 // A room lookup is independent of the shared directory's filter and selection.
 // A patient link must also validate both the room and the first page before showing either.
 async function openRoomTarget(project, {current, focused, linked, info} = {}) {
-  const opening = linked && pendingPage(readPatientRoom(linked));
+  // A room confirmed on its information screen starts its first page while the directory
+  // lookup runs again. The page is shown only after the room matches and passes the timeline check.
+  const opening = linked ? pendingPage(readPatientRoom(linked))
+    : info && visibleChannel(info) ? pendingPage(api("timeline", {project: info.project_id, cursor: null})) : null;
   try {
     const patient = focused === undefined ? await rememberedPatient(project, current) : focused;
     if (!current()) return;
     const initial = opening ? await opening : null;
     if (!current() || closingSession) return;
-    if (initial?.error) throw initial.error;
+    // A failed early read of an information room is retried by the regular timeline.
+    if (linked && initial?.error) throw initial.error;
     if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient)) ||
         info && !sameChannel(patient, info)) return patientRoomUnavailable();
     if (!patient) return patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
-    return selectPatient(patient, {fresh: true, firstPage: initial?.page, linked, info});
+    const firstPage = linked ? initial?.page : initial?.page?.project_id === patient.project_id ? initial.page : null;
+    return selectPatient(patient, {fresh: true, firstPage, linked, info});
   } catch (error) {
     if (!current() || state.project) return;
     patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);

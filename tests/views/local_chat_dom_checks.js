@@ -1422,9 +1422,64 @@ async function checkPatientRoomShortcut() {
   } finally {Object.assign(sandbox, previous);}
 }
 
+// An MCS room confirmed on its information screen reads its first page together with the room lookup.
+async function checkInfoRoomFirstPage() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, loadPatientContext: sandbox.loadPatientContext, loadSideStatus: sandbox.loadSideStatus,
+    loadCounts: sandbox.loadCounts, refreshNavBadges: sandbox.refreshNavBadges};
+  const room = {project_id: 44, heading: "合成 情報の部屋", message_count: 3};
+  try {
+    run('hc.enabled = true; hc.mode = "patients"; hc.patientView = "unified"; hc.scope = "all"; hc.patient = null; state.project = null; state.patients = []');
+    for (const name of ["loadPatientContext", "loadSideStatus", "loadCounts", "refreshNavBadges"]) sandbox[name] = async () => {};
+    for (const [label, page, expectTimeline] of [
+      ["first page reused", {project_id: 44, items: [], next_cursor: null}, 1],
+      ["failed early read retried", new Error("合成の取得失敗"), 2],
+      ["other room ignored", {project_id: 55, items: [], next_cursor: null}, 2]]) {
+      const calls = [];
+      let nextList;
+      sandbox.api = async (kind, params) => {
+        calls.push(kind);
+        if (kind === "patients") return new Promise(resolve => {nextList = resolve;});
+        if (kind === "timeline") {
+          if (calls.filter(k => k === "timeline").length === 1) {
+            if (page instanceof Error) throw page;
+            return page;
+          }
+          return {project_id: 44, items: [], next_cursor: null};
+        }
+        throw new Error("unexpected request " + kind);
+      };
+      run("state.project = null; state.patients = []");
+      const request = run("state.patientRequest");
+      const pending = run("openRoomTarget")(44, {info: room, current: () => request === run("state.patientRequest") && !run("state.project")});
+      assert.deepEqual(calls.slice().sort(), ["patients", "timeline"], label + ": both reads start together");
+      nextList({items: [room], next_cursor: null});
+      await pending;
+      await new Promise(setImmediate);
+      assert.equal(run("state.project"), 44, label);
+      assert.equal(calls.filter(k => k === "timeline").length, expectTimeline, label);
+    }
+    // A room that changed while the information screen was open is not shown.
+    const calls = [];
+    let nextList;
+    sandbox.api = async kind => {
+      calls.push(kind);
+      if (kind === "patients") return new Promise(resolve => {nextList = resolve;});
+      return {project_id: 44, items: [], next_cursor: null};
+    };
+    run("state.project = null; state.patients = []");
+    const pending = run("openRoomTarget")(44, {info: room, current: () => !run("state.project")});
+    nextList({items: [{...room, project_ids: [44, 66]}], next_cursor: null});
+    await pending;
+    assert.equal(run("state.project"), null);
+    assert.match(content(byId("timeline-status")), /患者一覧で選び直す/);
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkOpenMcsPatientSelection() {
   await checkIncrementalSearch();
   await checkPatientRoomShortcut();
+  await checkInfoRoomFirstPage();
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const p11 = {project_id: 11, heading: "合成 十一", message_count: 1}, p22 = {project_id: 22, heading: "合成 二十二", message_count: 1}, p33 = {project_id: 33, heading: "合成 三十三", message_count: 1};
   const shortcut = ({patient, project, shortcut}) => {

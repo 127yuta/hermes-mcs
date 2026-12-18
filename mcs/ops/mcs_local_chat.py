@@ -506,6 +506,14 @@ def etag_matches(header, etag):
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
+    # A page load reuses a few connections instead of a new TLS handshake and peer lookup per file.
+    # Each request is still authorized from its own cookie, and the approval and session are read
+    # again from the ledger. Only the connection's verified Tailscale peer is reused, for a bounded time.
+    protocol_version = "HTTP/1.1"
+    KEEPALIVE_IDLE = 5
+    KEEPALIVE_AGE = 30
+    KEEPALIVE_REQUESTS = 100
+
     verified_peer = None
     device_policy = None
 
@@ -519,17 +527,36 @@ class ChatHandler(BaseHTTPRequestHandler):
                            and _peer_uid(self.request) == 0)
         super().setup()
 
+    def handle(self):
+        started, served = time.monotonic(), 0
+        self.close_connection = True
+        self.handle_one_request()
+        while not self.close_connection:
+            served += 1
+            if served >= self.KEEPALIVE_REQUESTS or time.monotonic() - started >= self.KEEPALIVE_AGE:
+                return
+            # An idle browser connection releases its worker and the shared connection slot quickly.
+            self.request.settimeout(self.KEEPALIVE_IDLE)
+            self.handle_one_request()
+
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
     def log_message(self, *_args):
         pass
 
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
+        # Keep only successful reads open. A write may leave an unread body, and a refusal
+        # makes the browser start over on a fresh connection.
+        if getattr(self, "command", None) not in ("GET", "HEAD") or status >= 400:
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
+        if getattr(self, "close_connection", True):
+            self.send_header("Connection", "close")
         for name, value in headers:
             self.send_header(name, value)
-        self.send_header("Cache-Control", "no-store")
+        if not any(name.lower() == "cache-control" for name, _ in headers):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -762,8 +789,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # static assets are part of the authenticated surface in resident mode
                 self._send(403)
                 return
-            self._send(200, *local_chat_assets.content(
-                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", [])))
+            data, mime, headers = local_chat_assets.content(
+                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []))
+            etag = dict(headers).get("ETag")
+            if etag and etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send(304, b"", mime, tuple(h for h in headers if h[0] != "Content-Encoding"))
+            else:
+                self._send(200, data, mime, headers)
         elif route == "enroll" and self.server.tailnet_host:
             self._enrollment(200)
         elif route == "api/session":

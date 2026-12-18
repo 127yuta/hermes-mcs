@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import socket
 import re
 import subprocess
 
@@ -645,6 +646,56 @@ def test_resident_compression_is_confined_to_static_files_and_preserves_bytes(ro
     for path in ("../config.json", "enroll.html", "api/session", "api/patients"):
         with pytest.raises(KeyError):
             content(path, True, ["gzip"])
+
+
+def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
+    class Probe(chat.ChatHandler):
+        KEEPALIVE_REQUESTS = 3
+
+        def do_GET(self):
+            self._send(403 if self.path == "/refused" else 200, b"ok")
+
+        def do_POST(self):
+            self._send(200, b"ok")
+
+    def exchange(*requests):
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            theirs.sendall(b"".join(requests))
+            theirs.shutdown(socket.SHUT_WR)
+            Probe(ours, ("", 0), SimpleNamespace(tailnet_host=None, https_identity=None))
+            ours.close()
+            answer = b""
+            while chunk := theirs.recv(65536):
+                answer += chunk
+        return answer.split(b"HTTP/1.1 ")[1:]
+
+    def get(path="/"):
+        return f"GET {path} HTTP/1.1\r\nHost: synthetic\r\n\r\n".encode()
+
+    post = b"POST / HTTP/1.1\r\nHost: synthetic\r\nContent-Length: 2\r\n\r\n{}"
+    first, second = exchange(get(), get())
+    assert first.startswith(b"200") and b"Connection: close" not in first and second.startswith(b"200")
+    refused, = exchange(get("/refused"), get())
+    assert refused.startswith(b"403") and b"Connection: close" in refused
+    written, = exchange(post, get())
+    assert b"Connection: close" in written
+    assert len(exchange(get(), get(), get(), get())) == 3
+    closing = b"GET / HTTP/1.1\r\nHost: synthetic\r\nConnection: close\r\n\r\n"
+    assert len(exchange(closing, get())) == 1
+
+
+def test_resident_bundles_carry_one_tag_per_representation():
+    content = chat.local_chat_assets.content
+    for route in ("workspace.js", "workspace.css"):
+        plain, _, plain_headers = content(route, True, [])
+        packed, _, packed_headers = content(route, True, ["gzip"])
+        tags = dict(plain_headers)["ETag"], dict(packed_headers)["ETag"]
+        assert tags[0] != tags[1] and all(re.fullmatch(r'"[0-9a-f]{32}"', tag) for tag in tags)
+        assert tags[0] == '"' + hashlib.sha256(plain).hexdigest()[:32] + '"'
+        assert dict(plain_headers)["Cache-Control"] == "private, no-cache"
+    assert "ETag" not in dict(content("", True, ["gzip"])[2])
+    assert content("app.js", False, [])[2] == ()
 
 
 def test_page_loads_scripts_in_dependency_order():

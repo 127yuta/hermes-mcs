@@ -1,6 +1,7 @@
 """ケアボードの静的ファイルを認証後に少ない接続で配信する。"""
 from functools import cache
 import gzip
+import hashlib
 from pathlib import Path
 
 
@@ -49,6 +50,11 @@ def resident_page():
     return {name: (data, gzip.compress(data, compresslevel=5, mtime=0)) for name, data in files.items()}
 
 
+def _etag(data):
+    """A strong tag of the exact bytes sent. Each content coding has its own representation."""
+    return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+
+
 def content(route, resident, encodings):
     """Return the bytes, media type and headers for an already authorized static file."""
     if resident and (not route or route in BUNDLES):
@@ -56,8 +62,15 @@ def content(route, resident, encodings):
         mime = BUNDLES.get(route, _HTML)
         headers = (("Vary", "Accept-Encoding"),)
         # Use the explicit, unweighted browser token. Fall back to identity for unknown preferences.
-        if any(part.strip().lower() == "gzip" for value in encodings for part in value.split(",")):
-            return compressed, mime, headers + (("Content-Encoding", "gzip"),)
-        return data, mime, headers
+        gzipped = any(part.strip().lower() == "gzip" for value in encodings for part in value.split(","))
+        body = compressed if gzipped else data
+        if gzipped:
+            headers += (("Content-Encoding", "gzip"),)
+        if route in BUNDLES:
+            # The bundles hold no session or patient data. The browser may keep them, but must ask
+            # again on every load, so an unchanged file costs a 304 and each request still passes
+            # the sign-in check. The page itself stays no-store so a signed-out screen is never restored.
+            headers += (("ETag", _etag(body)), ("Cache-Control", "private, no-cache"))
+        return body, mime, headers
     name, mime = FILES[route]
     return (ASSETS / name).read_bytes(), mime, ()

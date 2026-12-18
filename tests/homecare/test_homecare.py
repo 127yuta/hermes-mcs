@@ -844,6 +844,30 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
 
 
+def test_resident_bundles_revalidate_with_an_etag_only_after_the_sign_in_check(server):
+    """An unchanged bundle costs a 304, but each load still passes the session check."""
+    server.tailnet_host = TAILNET
+    cookie, _ = enroll_session(server)
+    for asset, encoding in (("/workspace.js", "gzip"), ("/workspace.css", "identity")):
+        sent = {}
+        rows = [("Host", TAILNET), ("Accept-Encoding", encoding)]
+        status, body = resident_request(server, "GET", asset, headers=rows, cookie=cookie, response_headers=sent)
+        etag = sent["ETag"]
+        assert status == 200 and body and sent["Cache-Control"] == "private, no-cache"
+        repeat = {}
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", etag)], cookie=cookie,
+                                response_headers=repeat) == (304, b"")
+        assert repeat["ETag"] == etag and "Content-Encoding" not in repeat
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", '"other"')],
+                                cookie=cookie)[0] == 200
+        # Without a session the tag reveals nothing: the refusal comes first.
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", etag)])[0] == 403
+    page = {}
+    assert resident_request(server, "GET", "/", headers=[("Host", TAILNET)], cookie=cookie, response_headers=page)[0] == 200
+    # A signed-out screen must never come back from the browser cache.
+    assert "ETag" not in page and "Cache-Control" not in page
+
+
 def test_resident_browser_can_reenroll_and_only_session_loss_signals_a_screen_lock(server):
     server.tailnet_host = TAILNET
     browser = [("Host", TAILNET), ("Accept", "text/html,application/xhtml+xml")]
