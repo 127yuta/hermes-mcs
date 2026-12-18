@@ -4278,6 +4278,52 @@ async function checkHomecareCreateOutcomeUnknown() {
       assert.equal(save.disabled, false, `${kind} ${mode}`);
     }
   }
+  // With a request key the server stores a create once per key, so the same request can be resent as is.
+  {
+    const keys = ["synthetic-request-key-0001", "synthetic-request-key-0002"], sent = [], previousCrypto = sandbox.crypto;
+    sandbox.crypto = {randomUUID: () => keys.shift()};
+    run('hc.meta.request_key_ops = ["patient.create"]');
+    const form = run('recordForm("patient", PATIENT_FORM, null, () => {})');
+    form.querySelector('[name="name"]').value = "合成 花子";
+    const save = form.querySelectorAll("button").find(node => node.textContent === "登録");
+    const nameInput = form.querySelector('[name="name"]'), field = form.children.find(node => node.contains(nameInput));
+    const capture = answer => async (url, init) => {sent.push([url, JSON.parse(init.body)]); return answer();};
+    sandbox.fetch = capture(async () => {throw new TypeError("Failed to fetch");});
+    await form.onsubmit({preventDefault() {}});
+    assert.match(content(form), /登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。/);
+    assert.equal(save.disabled, false);
+    assert.equal(save.textContent, "もう一度送信");
+    assert.equal(field.inert, true, "the sent values stay as they were sent");
+    // Another lost answer and a stale screen keep the same key and body.
+    sandbox.fetch = capture(async () => {throw new TypeError("Failed to fetch");});
+    await form.onsubmit({preventDefault() {}});
+    sandbox.fetch = capture(async () => ({...reply({error: "screen_changed"}, false, 403), headers: {get: () => null}}));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(save.textContent, "もう一度送信");
+    assert.equal(sent.length, 3);
+    assert.ok(sent.every(([url]) => url.endsWith("patient.create")));
+    assert.equal(sent[0][1].request_key, "synthetic-request-key-0001");
+    assert.deepEqual(sent[1][1], sent[0][1]);
+    assert.deepEqual(sent[2][1], sent[0][1]);
+    // An operator change does not resend under someone else's name.
+    run("hc.actor = 2");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent.length, 3);
+    assert.match(content(form), /操作者が変わったため、送り直していません/);
+    run("hc.actor = 1");
+    // A refusal from the create itself stored nothing: the form opens again and the next try gets a new key.
+    sandbox.fetch = capture(async () => reply({error: "invalid_fields", fields: ["name"]}, false, 400));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(save.textContent, "登録");
+    assert.equal(field.inert, false);
+    const record = {patient_id: 5, version: 1, ...run("formValues")(form, run("PATIENT_FORM")), status: "active", preferred_contact: "patient"};
+    sandbox.fetch = capture(async () => reply({record}));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0002");
+    assert.equal(save.textContent, "保存");
+    run("delete hc.meta.request_key_ops");
+    sandbox.crypto = previousCrypto;
+  }
   sandbox.reviewAction = previousReview;
   if (run("typeof rxForm") === "function") {
     assert.ok(reviewed.includes("処方の登録を確認") && reviewed.includes("処方の変更を確認"));

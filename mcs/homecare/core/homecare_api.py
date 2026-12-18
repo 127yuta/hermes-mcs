@@ -15,6 +15,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_store
 import homecare_visit_batches
+import homecare_write_requests
 import homecare_route as route
 import homecare_team as team
 import homecare_followups
@@ -527,7 +528,9 @@ def _read_meta(db, params, ctx):
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
-            "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS)}
+            "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS),
+            # Creates a form may resend with the same request_key after a lost answer.
+            "request_key_ops": sorted(homecare_write_requests.OPS)}
 
 
 def _read_staff(db, params, ctx):
@@ -1032,6 +1035,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts,
                                         professional_posts=professional_posts)
+        if body.get("request_key") is not None and op in homecare_write_requests.OPS:
+            return homecare_write_requests.once(db, op, body, lambda clean: spec["handler"](db, clean, op, ctx),
+                                                staff_id=(actor_context or {}).get("staff_id"))
         return spec["handler"](db, body, op, ctx)
     module, _, sub_op = op.partition("/")
     if sub_op:
