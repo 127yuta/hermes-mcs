@@ -1,4 +1,10 @@
 "use strict";
+let photoDialogSeq = 0;
+const PHOTO_EXIF_TRANSFORM = {
+  1: "", 2: "scaleX(-1)", 3: "rotate(180deg)", 4: "scaleY(-1)",
+  5: "rotate(90deg) scaleY(-1)", 6: "rotate(90deg)",
+  7: "rotate(90deg) scaleX(-1)", 8: "rotate(-90deg)",
+};
 // Only a signed-in writable site can serve the contents. Never fetch a photo until the user requests it.
 function fileViewer(patient, row) {
   const url = workspaceRequest(`api/hc/file?id=${row.file_id}`);
@@ -6,19 +12,49 @@ function fileViewer(patient, row) {
     href: url, target: "_blank", rel: "noopener noreferrer", "aria-label": `「${row.title}」のPDFを別タブで開く`});
   const open = el("button", "写真を見る", "button", {type: "button", "aria-label": `「${row.title}」の写真を見る`});
   open.onclick = () => {
-    const dialog = el("dialog", null, "patient-photo", {"aria-labelledby": "photo-title", "aria-describedby": "photo-patient"});
-    const close = el("button", "閉じる", "button", {type: "button", autofocus: true, onclick: () => dialog.close()});
-    const stage = el("div", null, "photo-stage"), status = el("p", "写真を読み込んでいます…", "", {role: "status"});
-    dialog.append(el("div", null, "card-head", el("h2", row.title, "", {id: "photo-title"}), close),
-      el("p", patientRef(patient)[1], "hc-quiet", {id: "photo-patient"}), stage);
+    const opener = document.activeElement || open;
+    const seq = ++photoDialogSeq;
+    const titleId = `photo-title-${seq}`, patientId = `photo-patient-${seq}`;
+    const dialog = el("dialog", null, "patient-photo", {"aria-labelledby": titleId, "aria-describedby": patientId});
+    let zoomed = false, rotation = 0;
     const orientation = row.orientation >= 1 && row.orientation <= 8 ? row.orientation : 1;
+    const stage = el("div", null, "photo-stage"), status = el("p", "写真を読み込んでいます…", "", {role: "status"});
     const image = el("img", null, `photo-turn-${orientation}`, {alt: row.title, referrerPolicy: "no-referrer", hidden: true});
-    image.onload = () => {status.hidden = true; image.hidden = false;};
+    const zoomBtn = el("button", "拡大", "button", {type: "button", disabled: true, "aria-pressed": "false", "aria-label": "写真の拡大・等倍を切り替え"});
+    const rotateBtn = el("button", "90°回転", "button", {type: "button", disabled: true, "aria-label": "写真を時計回りに90度回転（現在0度）"});
+    const close = el("button", "閉じる", "button", {type: "button", autofocus: true, onclick: () => dialog.close()});
+    function applyTransform() {
+      const parts = [];
+      if (rotation) parts.push(`rotate(${rotation}deg)`);
+      if (zoomed) parts.push("scale(2)");
+      if (PHOTO_EXIF_TRANSFORM[orientation]) parts.push(PHOTO_EXIF_TRANSFORM[orientation]);
+      if (image.style) image.style.transform = parts.join(" ");
+      stage.classList.toggle("photo-zoomed", zoomed);
+      if (stage.style) stage.style.overflow = zoomed ? "auto" : "";
+      zoomBtn.textContent = zoomed ? "等倍に戻す" : "拡大";
+      zoomBtn.setAttribute("aria-pressed", String(zoomed));
+      rotateBtn.setAttribute("aria-label", `写真を時計回りに90度回転（現在${rotation}度）`);
+    }
+    zoomBtn.onclick = () => {zoomed = !zoomed; applyTransform();};
+    rotateBtn.onclick = () => {rotation = (rotation + 90) % 360; applyTransform();};
+    const controls = el("div", null, "photo-actions", rotateBtn, zoomBtn, close);
+    dialog.append(el("div", null, "card-head", el("h2", row.title, "", {id: titleId}), controls),
+      el("p", patientRef(patient)[1], "hc-quiet", {id: patientId}), stage);
+    image.onload = () => {
+      status.hidden = true; image.hidden = false;
+      zoomBtn.disabled = false; rotateBtn.disabled = false;
+      applyTransform();
+    };
     image.onerror = () => {
       status.textContent = "写真を表示できませんでした。一度閉じて、最新の一覧と職員のログイン状態を確認してください。";
     };
     stage.append(status, image);
-    dialog.onclose = () => {image.removeAttribute("src"); dialog.remove();};
+    dialog.onclose = () => {
+      image.removeAttribute("src");
+      dialog.remove();
+      if (opener?.isConnected) opener.focus();
+      else if (open.isConnected) open.focus();
+    };
     dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
     document.body.append(dialog);
     dialog.showModal();

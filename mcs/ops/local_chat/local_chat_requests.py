@@ -261,14 +261,63 @@ def preview(handler, body):
     handler._json(200, answer)
 
 
-# Commands the task and off-MCS confirms enqueue. A notification's reasoned dismissal or error report has its
-# own confirm (local_chat_notifications.feedback_confirm), bound to the notification its preview was built from.
-CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside")
+# Commands the task, notify-level and off-MCS confirms enqueue. A notification's reasoned dismissal or error
+# report has its own confirm (local_chat_notifications.feedback_confirm), bound to its preview notification.
+CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside", "ops.patient_notify_level_set")
+NOTIFY_LEVEL_KEYS = frozenset({"project_id", "level", "reason", "review_after_days", "command_id"})
+
+
+def _notify_level_payload(handler, view, body):
+    """Build the validated ops.patient_notify_level_set command from one preview body."""
+    if not isinstance(body, dict) or not set(body) <= NOTIFY_LEVEL_KEYS or "actor" in body:
+        raise ValueError("bad_request")
+    error = project_error(handler.server, body.get("project_id")) or request_build.reason_error(body)
+    if error is not None:
+        raise ValueError(error)
+    row = view.db.execute("SELECT project_id FROM patients WHERE project_id=?",
+                          (body["project_id"],)).fetchone()
+    if row is None:
+        raise ValueError("project_not_found")
+    payload = request_build.command_base(_actor(handler), body, body["project_id"], "ops.patient_notify_level_set")
+    payload["level"] = body.get("level")
+    payload["reason"] = body["reason"]
+    if "review_after_days" in body and body["review_after_days"] is not None:
+        payload["review_after_days"] = body["review_after_days"]
+    error = mcs_requests.validate(payload)
+    if error:
+        raise ValueError(error)
+    return payload
+
+
+def notify_level_preview(handler, body):
+    """Build and audit a preview for changing one authorized patient's notification level."""
+    denied = _gate(handler, write=True)
+    if denied:
+        handler._send(denied)
+        return
+    try:
+        with handler._view() as view:
+            payload = _notify_level_payload(handler, view, body)
+    except ValueError as exc:
+        handler._error(400, fixed_code(exc))
+        return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return
+    if not handler._audit("view", "notify_level_preview", project_id=payload["project_id"],
+                          patients=[payload["project_id"]], outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    handler._json(200, {"operation": "patient_notify_level_set", "phase": "preview",
+                        "payload": payload, "payload_hash": payload_hash(payload)})
 
 
 def _state_error(payload, view):
     if payload["cmd"] == "ops.handled_outside":
         return verify_external_state(payload, view)
+    if payload["cmd"] == "ops.patient_notify_level_set":
+        row = view.db.execute("SELECT 1 FROM patients WHERE project_id=?", (payload["project_id"],)).fetchone()
+        return None if row else "project_not_found"
     return request_build.verify_request_state(payload, view, payload["project_id"])
 
 
@@ -298,8 +347,10 @@ def confirm(handler, body):
         handler._error(400, error)
         return
     payload = body["payload"]
-    enqueue_confirmed(handler, payload, _state_error,
-                      "handled_outside" if payload["cmd"] == "ops.handled_outside" else "request")
+    operation = ("handled_outside" if payload["cmd"] == "ops.handled_outside"
+                 else "patient_notify_level_set" if payload["cmd"] == "ops.patient_notify_level_set"
+                 else "request")
+    enqueue_confirmed(handler, payload, _state_error, operation)
 
 
 def enqueue_confirmed(handler, payload, state_error, operation):
@@ -391,3 +442,93 @@ def read(handler, query):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, result)
+
+
+_READ_ALL_KEYS = frozenset({"status", "assignee", "mine", "limit"})
+_READ_ALL_LIMIT = 200
+
+
+def read_all(handler, query):
+    """Cross-patient MCS requests list (mytasks equivalent) within server.allowed, with assignee filter."""
+    if not handler.server.tailnet_host:
+        handler._send(404)
+        return
+    if handler.user is None:
+        handler._send(403)
+        return
+    parts = parse_qs(query, keep_blank_values=True, max_num_fields=10)
+    if set(parts) - _READ_ALL_KEYS:
+        handler._error(400, "bad_request")
+        return
+    status = (parts.get("status") or [""])[0].strip() or None
+    if status is not None and status not in (*mcs_requests.STATUSES, "active"):
+        handler._error(400, "bad_status")
+        return
+    assignee = (parts.get("assignee") or [""])[0].strip()
+    if len(assignee) > 120:
+        handler._error(400, "bad_request")
+        return
+    mine = (parts.get("mine") or [""])[0].strip()
+    if mine not in ("", "0", "1"):
+        handler._error(400, "bad_request")
+        return
+    if mine == "1":
+        assignee = (handler.user.get("name") or "").strip()
+    limit_raw = (parts.get("limit") or ["100"])[0].strip()
+    if not (limit_raw.isascii() and limit_raw.isdigit()) or not 1 <= int(limit_raw) <= _READ_ALL_LIMIT:
+        handler._error(400, "bad_request")
+        return
+    limit = int(limit_raw)
+    if handler.server.allowed is not None and not handler.server.allowed:
+        if not handler._audit("view", "requests_all", project_id=None, patients=[], outcome="ok"):
+            handler._error(503, "access_log_unavailable")
+            return
+        handler._json(200, {"items": [], "truncated": False})
+        return
+    try:
+        from notify_task_views import assignee_matches
+        local_chat_homecare.refresh_import(handler.server)
+        with handler._view() as view:
+            sql = (
+                "SELECT r.request_id, r.project_id, p.patient_name, r.source_message_id, r.title, "
+                "r.assignee, r.due_date, r.status, r.revision, r.created_at, r.updated_at, "
+                "CASE WHEN m.message_id IS NULL THEN 'source_missing' "
+                "WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state "
+                "FROM requests r "
+                "JOIN patients p ON p.project_id = r.project_id "
+                "LEFT JOIN messages m ON m.message_id = r.source_message_id AND m.project_id = r.project_id "
+                "WHERE 1=1"
+            )
+            params = []
+            if handler.server.allowed is not None:
+                import scope_temp
+                sql += (" AND r.project_id IN (SELECT project_id FROM "
+                        + scope_temp.project_table(view.db, sorted(handler.server.allowed)) + ")")
+            if status == "active":
+                sql += " AND r.status IN ('open', 'in_progress')"
+            elif status is not None:
+                sql += " AND r.status = ?"
+                params.append(status)
+            sql += " ORDER BY r.due_date IS NULL, r.due_date ASC, r.request_id DESC"
+            if not assignee:
+                sql += " LIMIT ?"
+                params.append(limit + 1)
+            rows = view.db.execute(sql, params).fetchall()
+            items = []
+            truncated = False
+            for row in rows:
+                if assignee and not assignee_matches(row["assignee"], assignee):
+                    continue
+                if len(items) >= limit:
+                    truncated = True
+                    break
+                items.append(dict(row))
+            snapshot = view.meta
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return
+    patients = list(dict.fromkeys(row["project_id"] for row in items))
+    if not handler._audit("view", "requests_all", project_id=None, patients=patients, outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    handler._json(200, {"snapshot": snapshot, "items": items, "truncated": truncated})

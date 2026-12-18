@@ -91,7 +91,9 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/external.preview": local_chat_requests.external_preview,
                "api/ops/external.confirm": local_chat_requests.confirm,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
-               "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
+               "api/ops/notification-retire.confirm": local_chat_notifications.confirm,
+               "api/ops/notify-level.preview": local_chat_requests.notify_level_preview,
+               "api/ops/notify-level.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 # How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
 # generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
@@ -104,7 +106,7 @@ ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "c
 # The read-only workspace exposes the snapshot, plus the two staff session operations.
 # New features must opt in explicitly. Never infer write permission from a staff role.
 SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
-                                 "sections", "drugs", "generation"}
+                                 "sections", "drugs", "drug-search", "search-all", "digest", "generation"}
 
 
 def reader_route(route, *, write):
@@ -253,7 +255,7 @@ def resident_csrf_key(socket_path, scope):
     return _load_resident_csrf_key(socket_path, scope)[0]
 
 
-SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people", "search-all", "digest"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
 
@@ -359,6 +361,21 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     side = hc.one_param(params, "side")
     if side is not None and (route != "context" or side != "1"):
         raise ValueError("bad_arguments")
+    days_raw = hc.one_param(params, "days")
+    if days_raw is not None:
+        if route != "digest" or not (days_raw.isascii() and days_raw.isdigit()) or not 1 <= int(days_raw) <= 7:
+            raise ValueError("bad_arguments")
+        days = int(days_raw)
+    else:
+        days = 1
+    limit_raw = hc.one_param(params, "limit")
+    if limit_raw is not None:
+        if (route != "search-all" or not (limit_raw.isascii() and limit_raw.isdigit())
+                or not 1 <= int(limit_raw) <= local_chat_view.SEARCH_ALL_LIMIT):
+            raise ValueError("bad_arguments")
+        search_limit = int(limit_raw)
+    else:
+        search_limit = 50
     focus = hc.one_param(params, "focus")
     if focus is not None:
         if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
@@ -390,8 +407,11 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         return _generation_meta(snapshot)
-    if route in ("summaries", "followups", "board"):
-        if project is not None or message is not None or text:
+    if route in ("summaries", "followups", "board", "digest"):
+        if project is not None or message is not None or text or (route == "digest" and cursor):
+            raise ValueError("bad_arguments")
+    elif route in ("search-all", "drug-search"):
+        if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
     elif route == "item":
         if project is not None or message is not None or text or cursor:
@@ -453,6 +473,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return result
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
+        if route == "digest":
+            return local_chat_view.digest(view, allowed, days=days)
+        if route == "search-all":
+            return local_chat_view.search_all(view, allowed, text, limit=search_limit)
+        if route == "drug-search":
+            return local_chat_view.drug_search(view, text)
         if route == "item" and item_id is not None:
             if cursor:
                 raise ValueError("bad_arguments")
@@ -499,6 +525,11 @@ def read_subject(route, query, result=None):
     searched = bool(params.get("q"))
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
+    if route == "digest":
+        return None, list((result or {}).get("project_ids") or ()), False
+    if route == "search-all":
+        projects = [row["project_id"] for row in (result or {}).get("items", ()) if row.get("project_id") is not None]
+        return None, list(dict.fromkeys(projects)), searched
     if route in ("patients", "followups", "board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
@@ -835,10 +866,11 @@ class ChatHandler(BaseHTTPRequestHandler):
         enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
         scripts = ENROLL_SCRIPT_HASH if enrollment else ""
         styles = ENROLL_STYLE_HASH if enrollment else ""
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
-                         "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
-                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-                         + ("; sandbox" if mime == "application/pdf" else ""))
+        if not any(name.lower() == "content-security-policy" for name, _ in headers):
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
+                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
+                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                             + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
         try:
             self.wfile.write(data)
@@ -1117,8 +1149,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
+        elif route == "api/ops/requests-all":
+            local_chat_requests.read_all(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
+        elif route == "api/mcs-attachment":
+            local_chat_files.mcs_attachment(self, query)
         elif route == "api/hc/file":
             # files have no existence outside the resident mode: a normal launch cannot even probe them
             if not self.server.tailnet_host:
@@ -1242,7 +1278,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._error(503, "snapshot_unavailable")
         else:
             # The catalogue routes and the generation probe carry no patient record.
-            if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
+            if route in ("sections", "drugs", "drug-search", "generation") or self._recorded(route, query, result):
                 if route == "generation":
                     etag = '"' + result["generation_id"] + '"'
                     if etag_matches(self.headers.get("If-None-Match"), etag):
