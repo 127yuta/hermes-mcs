@@ -5,8 +5,11 @@ import secrets
 import time
 
 import homecare_devices as devices
+import homecare_records as records
 import homecare_sessions as sessions
 from homecare_store import audit, transaction
+
+MAX_PASSKEYS = 10
 
 
 def administrator_state(db, rp, *, login=None):
@@ -75,7 +78,7 @@ def register(db, peer, policy, cookie, invitation, staff_id, rp, handle, key):
             raise ValueError("passkey_invalid")
         prior = db.execute("SELECT user_handle,revoked_at FROM staff_passkeys WHERE staff_id=? AND rp_id=?",
                            (staff_id, rp)).fetchall()
-        if any(r[0] != handle for r in prior) or sum(r[1] is None for r in prior) >= 10:
+        if any(r[0] != handle for r in prior) or sum(r[1] is None for r in prior) >= MAX_PASSKEYS:
             raise ValueError("passkey_limit")
         db.execute("INSERT INTO staff_passkeys(credential_hash,staff_id,rp_id,user_handle,public_key,sign_count,"
                    "backup_eligible,created_at,credential_id) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -104,3 +107,68 @@ def authenticate(db, peer, policy, verified, count, credential_id):
                                           peer=peer, passkey_hash=key["credential_hash"])
         audit(db, member["staff_id"], "passkey.login", member["staff_id"], None, {"shared": policy.shared})
         return session, member["staff_id"]
+
+
+def list_passkeys(db, *, staff_id=None):
+    """Active registered passkeys without exposing public key material or user handles."""
+    where = "p.revoked_at IS NULL"
+    params = ()
+    if staff_id is not None:
+        where += " AND p.staff_id=?"
+        params = (staff_id,)
+    rows = db.execute(
+        "SELECT p.rowid AS passkey_id, p.staff_id, s.name AS staff_name, p.rp_id, "
+        "p.backup_eligible, p.created_at, p.last_used_at "
+        "FROM staff_passkeys p JOIN staff s ON s.staff_id=p.staff_id "
+        f"WHERE {where} ORDER BY p.created_at ASC, p.rowid ASC",
+        params,
+    ).fetchall()
+    counts = {}
+    items = []
+    for row in rows:
+        sid = row["staff_id"]
+        counts[sid] = counts.get(sid, 0) + 1
+        kind = "同期パスキー" if row["backup_eligible"] else "端末キー"
+        items.append({
+            "passkey_id": row["passkey_id"],
+            "staff_id": sid,
+            "staff_name": row["staff_name"],
+            "rp_id": row["rp_id"],
+            "label": f"{kind} #{counts[sid]}",
+            "backup_eligible": bool(row["backup_eligible"]),
+            "created_at": row["created_at"],
+            "last_used_at": row["last_used_at"],
+        })
+    return items
+
+
+def revoke_passkey_tx(db, passkey_id, *, actor, reason, now=None):
+    """Revoke a single passkey and any live sessions derived from it; self or administrator only."""
+    if not db.in_transaction:
+        raise RuntimeError("passkey revoke outside transaction")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("reason_required")
+    clean_reason = reason.strip()
+    if len(clean_reason) > 200:
+        raise records.InvalidFields(["reason"])
+    row = db.execute(
+        "SELECT rowid AS passkey_id, credential_hash, staff_id, rp_id FROM staff_passkeys "
+        "WHERE rowid=? AND revoked_at IS NULL",
+        (passkey_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    records.require_actor(db, actor, admin=(row["staff_id"] != actor))
+    now = time.time() if now is None else now
+    db.execute("UPDATE staff_passkeys SET revoked_at=? WHERE rowid=? AND revoked_at IS NULL", (now, passkey_id))
+    cur = db.execute(
+        "UPDATE staff_sessions SET revoked_at=? WHERE passkey_hash=? AND revoked_at IS NULL",
+        (now, row["credential_hash"]),
+    )
+    audit(db, actor, "passkey.revoke", row["staff_id"], None, {
+        "passkey_id": passkey_id,
+        "rp_id": row["rp_id"],
+        "sessions_revoked": cur.rowcount,
+        "reason": clean_reason,
+    })
+    return {"revoked": True, "sessions_revoked": cur.rowcount}

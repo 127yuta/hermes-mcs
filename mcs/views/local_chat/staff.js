@@ -36,6 +36,7 @@ function staffForm(person, refresh, first = false) {
   const review = async (values, before) => {
     const fields = before ? [staffRef(before)] : [];
     const changes = [];
+    const controls = [];
     const login = values.tailscale_login.trim().toLowerCase();
     const previous = before?.tailscale_login || "";
     fields.push([before ? "保存後の氏名" : "氏名", values.name], ["フリガナ", values.kana || "未登録"],
@@ -45,11 +46,39 @@ function staffForm(person, refresh, first = false) {
     if (!first && Boolean(before?.admin) !== values.admin) changes.push(values.admin ?
       "職員の登録・変更と外部ID・当番の管理ができるようになります。" : "管理権限を外します。");
     if (before && previous !== login) fields.push(["変更前のログイン名", previous || "未登録"]);
-    if (before && before.active && !values.active) changes.push("退職扱いになり、操作者の一覧から外れます。");
+    let endDutiesBox = null, endIdentitiesBox = null;
+    if (before && before.active && !values.active) {
+      changes.push("退職扱いになり、操作者の一覧から外れます。");
+      const summary = await api("hc/staff-offboarding", {staff_id: before.staff_id}).catch(() => null);
+      if (summary) {
+        const warns = [];
+        if (summary.upcoming_visits > 0) warns.push(`今後の予定訪問 ${summary.upcoming_visits}件`);
+        if (summary.open_tasks > 0) warns.push(`未完了タスク ${summary.open_tasks}件`);
+        if (summary.active_care_team > 0) warns.push(`担当中の患者 ${summary.active_care_team}件（先に引き継ぎが必要）`);
+        if (summary.active_duties > 0) warns.push(`有効な当番 ${summary.active_duties}件`);
+        if (summary.active_identities > 0) warns.push(`有効な外部ID ${summary.active_identities}件`);
+        fields.push(["退職前の残存状況", warns.length ? warns.join(" ／ ") : "残存する予定・タスク・当番・外部IDはありません"]);
+        if (warns.length) changes.push("残存する予定やタスクを確認してから退職処理を行ってください。");
+        if (summary.active_duties > 0) {
+          endDutiesBox = el("input", null, "", {type: "checkbox", checked: true});
+          controls.push(el("label", null, "hc-check", endDutiesBox, el("span", `有効な当番（${summary.active_duties}件）を同時に終了する`)));
+        }
+        if (summary.active_identities > 0) {
+          endIdentitiesBox = el("input", null, "", {type: "checkbox", checked: true});
+          controls.push(el("label", null, "hc-check", endIdentitiesBox, el("span", `有効な外部ID（${summary.active_identities}件）を同時に終了する`)));
+        }
+      } else {
+        fields.push(["退職前の残存状況", "確認できませんでした"]);
+      }
+    }
     if (before && !before.active && values.active) changes.push("在籍に戻り、この職員に結び付いた外部IDと当番が再び有効になります。");
     if (before && (!values.active || previous !== login)) changes.push("この職員の全端末がサインアウトされ、パスキーと未使用の登録コードも無効になります。");
-    return reviewAction({title: first ? "最初の管理者を確認" : before ? "職員情報の変更を確認" : "登録する職員を確認",
-      fields, description: changes.join(""), accept: first ? "管理者として登録" : before ? "職員情報を保存" : "職員を登録"});
+    const ok = await reviewAction({title: first ? "最初の管理者を確認" : before ? "職員情報の変更を確認" : "登録する職員を確認",
+      fields, controls, description: changes.join(""), accept: first ? "管理者として登録" : before ? "職員情報を保存" : "職員を登録"});
+    if (!ok) return false;
+    if (endDutiesBox) values.end_duties = Boolean(endDutiesBox.checked);
+    if (endIdentitiesBox) values.end_identities = Boolean(endIdentitiesBox.checked);
+    return true;
   };
   const form = recordForm("staff", spec, person, async saved => {
     if (first && hc.resident && !hc.user) {location.reload(); return;}
@@ -71,10 +100,10 @@ function staffForm(person, refresh, first = false) {
   return box;
 }
 
-function showStaff() {
+function showStaff(initialView = "staff") {
   const current = hcScreen(); closeDetail(); markPatient(null);
   const first = !hc.staff.length;
-  shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番");
+  shell.heading(first ? "職員の初回登録" : "職員", first ? "事業所の管理者を登録します" : "職員の資格・権限・当番・関係機関");
   const root = el("section", null, "staff-directory");
   const refresh = async (id, task = "profile") => {
     const reload = () => refresh(id, task);
@@ -92,11 +121,31 @@ function showStaff() {
     installStaff(rows);
     hc.openStaffId = id;
     if (first) return showStaff();
-    renderStaffDirectory(root, task, refresh);
+    renderStaffWorkspace(root, "staff", task, refresh, current);
   };
   if (first) root.append(staffForm(null, saved => refresh(saved.staff_id), true));
-  else renderStaffDirectory(root, "profile", refresh);
+  else renderStaffWorkspace(root, initialView, "profile", refresh, current);
   hcMain(officePage("staff", root));
+}
+
+function renderStaffWorkspace(root, view, task, refresh, current) {
+  const manage = staffCanManage();
+  const choices = [["staff", "職員一覧"], ["organizations", "関係機関"]];
+  if (manage) choices.push(["audit", "監査ログ"]);
+  const activeView = choices.some(([k]) => k === view) ? view : "staff";
+  const content = el("div", null, "staff-workspace-body", {id: "staff-workspace-body", role: "tabpanel"});
+  const strip = tabs(choices, activeView, next => {
+    if (next === activeView) return;
+    leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current));
+  }, {label: "テナント管理の切替", controls: content.id});
+  root.replaceChildren(strip, content);
+  if (activeView === "organizations") {
+    renderOrganizationDirectory(content, current);
+  } else if (activeView === "audit") {
+    renderAuditLog(content, current);
+  } else {
+    renderStaffDirectory(content, task, refresh);
+  }
 }
 
 function renderStaffDirectory(root, task, refresh) {
@@ -166,9 +215,10 @@ function staffEntry(person, manage, refresh, initial) {
       ["profile", ["職員情報", reload => staffProfile(person, manage, reload)]],
       ["accounts", ["外部ID", reload => staffAssignments(person, manage, "identity", reload)]],
       ["duties", ["当番", reload => staffAssignments(person, manage, "duty", reload)]],
+      ["availability", ["稼働予定", reload => staffAvailability(person, manage, reload)]],
     ]);
-    if (hc.resident && hc.user && manage && person.active && (person.tailscale_login || hc.device)) {
-      panels.set("sessions", ["端末", reload => staffSessions(person, reload)]);
+    if (manage || (hc.actor && person.staff_id === hc.actor)) {
+      panels.set("sessions", ["ログイン・端末", reload => staffSessions(person, reload)]);
     }
     recordTasks(inner, staffRef(person)[1], "staff", panels, initial, key => refresh(person.staff_id, key));
   };
@@ -302,26 +352,131 @@ function showDeviceGuide(person, options) {
 }
 
 function staffSessions(person, reload) {
+  const manage = staffCanManage() || (Boolean(hc.user) && !hc.staff.length);
+  const wrap = el("div", null, "staff-sessions-panel");
   const end = recordActions("端末の管理", reload);
-  const self = person.staff_id === hc.user.staff_id;
-  const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
-  if (self || !hc.personalViewer || hc.device) end.controls.append(deviceGuideButton(person, true));
-  end.controls.append(
-    el("p", "この職員の全端末をサインアウトし、パスキーと未使用の登録コードを無効にします。端末を紛失したときなどに使います。"), revoke);
-  revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
-    progress: "この職員のログインを終了しています…",
-    verify: data => Number.isSafeInteger(data.revoked) && data.revoked >= 0,
-    failure: error => error.code === "outcome_unknown" ? "全端末のサインアウトを確認できませんでした。最新の状態を確認してください。" : error.message,
-    review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login || "個人のログイン名なし"],
-      ["対象", self ? "このブラウザを含む全端末" : "この職員の全端末"]],
-      description: "パスキーと未使用の登録コードも無効になります。再登録には新しいコードが必要です。", accept: "全端末をサインアウト"},
-    onResult: data => {
-      end.controls.disabled = true;
-      if (self) {closeResidentScreen("signed-out"); return;}
-      end.message.textContent = `${person.name}のセッションを${data.revoked}件終了しました。`;
-      end.message.focus();
-    }});
-  return end.box;
+  const self = hc.user && person.staff_id === hc.user.staff_id;
+  if (hc.user && manage && person.active !== false && (person.tailscale_login || hc.device || !hc.staff.length)) {
+    const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
+    if (self || !hc.personalViewer || hc.device) end.controls.append(deviceGuideButton(person, true));
+    end.controls.append(
+      el("p", "この職員の全端末をサインアウトし、パスキーと未使用の登録コードを無効にします。端末を紛失したときなどに使います。"), revoke);
+    revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
+      progress: "この職員のログインを終了しています…",
+      verify: data => Number.isSafeInteger(data.revoked) && data.revoked >= 0,
+      failure: error => error.code === "outcome_unknown" ? "全端末のサインアウトを確認できませんでした。最新の状態を確認してください。" : error.message,
+      review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login || "個人のログイン名なし"],
+        ["対象", self ? "このブラウザを含む全端末" : "この職員の全端末"]],
+        description: "パスキーと未使用の登録コードも無効になります。再登録には新しいコードが必要です。", accept: "全端末をサインアウト"},
+      onResult: data => {
+        end.controls.disabled = true;
+        if (self) {closeResidentScreen("signed-out"); return;}
+        end.message.textContent = `${person.name}のセッションを${data.revoked}件終了しました。`;
+        end.message.focus();
+      }});
+    wrap.append(end.box);
+  }
+  const details = el("div", null, "staff-security-details", el("p", "端末・パスキー・セッションを読み込んでいます…", "hc-quiet", {role: "status"}));
+  wrap.append(details);
+  async function loadSecurity() {
+    const actorId = hc.actor || hc.user?.staff_id;
+    if (!actorId) {
+      details.replaceChildren(el("p", "操作者を選ぶと端末・パスキー・セッションを確認できます。", "hc-quiet"));
+      return;
+    }
+    const data = await api("hc/staff-security", {actor: actorId, staff_id: person.staff_id}).catch(() => null);
+    if (!details.isConnected) return;
+    if (!data || !Array.isArray(data.devices) || !Array.isArray(data.passkeys) || !Array.isArray(data.sessions)) {
+      details.replaceChildren(readProblem("端末・パスキー・セッション情報を読み込めませんでした。", null, loadSecurity));
+      return;
+    }
+    const deviceBlock = el("section", null, "staff-security-section", el("h4", `承認済み端末（${data.devices.length}台）`));
+    if (!data.devices.length) {
+      deviceBlock.append(el("p", "承認済みの端末はありません。", "hc-quiet"));
+    } else {
+      const list = el("ul", null, "staff-assignments-list");
+      for (const dev of data.devices) {
+        const modeLabel = dev.mode === "shared" ? "共用PC" : "個人端末";
+        const lastUsed = dev.last_used_at ? fmt(dev.last_used_at) : "利用記録なし";
+        list.append(el("li", null, "",
+          el("strong", dev.label || dev.device_key.slice(0, 12)),
+          chip(modeLabel, dev.mode === "shared" ? "warn" : "done"),
+          el("span", `最終利用: ${lastUsed}`, "hc-quiet")));
+      }
+      deviceBlock.append(list);
+    }
+
+    const passkeyLimit = data.passkey_limit || 10;
+    const passkeyBlock = el("section", null, "staff-security-section",
+      el("h4", `登録済みパスキー（${data.passkeys.length} / ${passkeyLimit}件）`));
+    if (!data.passkeys.length) {
+      passkeyBlock.append(el("p", "登録済みのパスキーはありません。", "hc-quiet"));
+    } else {
+      const list = el("ul", null, "staff-assignments-list");
+      for (const pk of data.passkeys) {
+        const item = el("li", null, "",
+          el("strong", pk.label || `パスキー #${pk.passkey_id}`),
+          el("span", `登録: ${fmt(pk.created_at)} ／ 最終利用: ${pk.last_used_at ? fmt(pk.last_used_at) : "未使用"}`, "hc-quiet"));
+        const act = recordActions("パスキーの失効", loadSecurity);
+        const btn = el("button", "失効", "text-button", {type: "button", "aria-label": `${pk.label}を失効`});
+        btn.onclick = () => act.submit({
+          op: "passkey.revoke",
+          body: reason => ({id: pk.passkey_id, reason}),
+          verify: res => res.revoked === true,
+          review: {
+            title: "このパスキーを失効しますか",
+            fields: [staffRef(person), ["パスキー", pk.label], ["登録日時", fmt(pk.created_at)]],
+            reason: {label: "失効の理由（必須）", limit: 200},
+            description: "このパスキーと、このパスキーでログイン中のセッションが無効になります。",
+            accept: "パスキーを失効",
+          },
+          saved: `${pk.label}を失効しました。`,
+        });
+        act.controls.append(btn);
+        item.append(act.box);
+        list.append(item);
+      }
+      passkeyBlock.append(list);
+    }
+
+    const sessionBlock = el("section", null, "staff-security-section",
+      el("h4", `有効なセッション（${data.sessions.length}件）`));
+    if (!data.sessions.length) {
+      sessionBlock.append(el("p", "有効なセッションはありません。", "hc-quiet"));
+    } else {
+      const list = el("ul", null, "staff-assignments-list");
+      for (const s of data.sessions) {
+        const kindLabel = s.shared ? "共用PC" : "個人";
+        const devName = s.device_label || s.tailscale_login || "端末名なし";
+        const item = el("li", null, "",
+          el("strong", `${devName}（${kindLabel}）`),
+          el("span", `開始: ${fmt(s.created_at)} ／ 最終利用: ${s.last_used_at ? fmt(s.last_used_at) : "記録なし"}`, "hc-quiet"));
+        const act = recordActions("セッションの失効", loadSecurity);
+        const btn = el("button", "失効", "text-button", {type: "button", "aria-label": `${devName}のセッションを失効`});
+        btn.onclick = () => act.submit({
+          op: "session.revoke",
+          body: reason => ({id: s.session_id, reason}),
+          verify: res => res.revoked === true,
+          review: {
+            title: "このセッションを失効しますか",
+            fields: [staffRef(person), ["端末", devName], ["種別", kindLabel], ["ログイン日時", fmt(s.created_at)]],
+            reason: {label: "失効の理由（必須）", limit: 200},
+            description: "このブラウザセッションだけを終了します。パスキーは残ります。",
+            accept: "セッションを失効",
+          },
+          saved: "セッションを失効しました。",
+        });
+        act.controls.append(btn);
+        item.append(act.box);
+        list.append(item);
+      }
+      sessionBlock.append(list);
+    }
+
+    details.replaceChildren(deviceBlock, passkeyBlock, sessionBlock);
+  }
+  loadSecurity();
+  return wrap;
 }
 
 function dutyTime(minutes) {
@@ -476,4 +631,240 @@ function dutyFields(controls) {
   };
   preview.textContent = "終了が開始より早いときは、翌日までの当番になります。";
   return collect;
+}
+
+const AVAILABILITY_WEEKDAYS = [
+  ["0", "月"], ["1", "火"], ["2", "水"], ["3", "木"], ["4", "金"], ["5", "土"], ["6", "日"],
+];
+
+function staffAvailability(person, manage, reload) {
+  const panel = el("section", null, "staff-availability",
+    el("p", "予定の確かめに使う稼働曜日・時間帯・1日の目安件数です（勤怠管理ではありません）。", "hc-quiet"));
+  const body = el("div", null, "staff-availability-body", el("p", "稼働予定を読み込んでいます…", "hc-quiet", {role: "status"}));
+  panel.append(body);
+  const canEdit = Boolean(hc.actor && (manage || person.staff_id === hc.actor));
+
+  async function load() {
+    const data = await api("hc/availability").catch(() => null);
+    if (!body.isConnected) return;
+    if (!data || !data.items || typeof data.items !== "object") {
+      body.replaceChildren(readProblem("稼働予定を読み込めませんでした。", null, load));
+      return;
+    }
+    const stored = data.items[person.staff_id] || data.items[String(person.staff_id)] || {
+      weekdays: "0,1,2,3,4", start_time: "09:00", end_time: "18:00", daily_target: 8, version: 0,
+    };
+    const activeDays = new Set(String(stored.weekdays || "").split(",").filter(Boolean));
+    const form = el("form", null, "hc-form staff-availability-form");
+    const clearDraft = guardForm(form, "稼働予定");
+    const problems = formProblems(form);
+    const save = recordActions("稼働予定の保存", () => leaveEditors(form, reload));
+
+    const daysBox = el("fieldset", null, "hc-group", el("legend", "稼働曜日（1日以上選択）"));
+    const dayChecks = AVAILABILITY_WEEKDAYS.map(([code, label]) => {
+      const box = el("input", null, "", {type: "checkbox", value: code, checked: activeDays.has(code), disabled: !canEdit});
+      daysBox.append(el("label", null, "hc-check", box, el("span", label)));
+      return {code, label, box};
+    });
+    const startInput = el("input", null, "", {type: "time", required: true, value: stored.start_time || "09:00", disabled: !canEdit});
+    const endInput = el("input", null, "", {type: "time", required: true, value: stored.end_time || "18:00", disabled: !canEdit});
+    const targetInput = el("input", null, "", {type: "number", required: true, min: 1, max: 40, step: 1,
+      value: String(stored.daily_target ?? 8), disabled: !canEdit});
+
+    save.controls.append(
+      daysBox,
+      el("div", null, "staff-duty",
+        el("label", "開始時刻（必須）", "hc-field", startInput),
+        el("label", "終了時刻（必須）", "hc-field", endInput)),
+      el("label", "1日の目安件数（1〜40）", "hc-field", targetInput),
+    );
+    if (canEdit) {
+      save.controls.append(el("button", "稼働予定の保存を確認", "button button-primary", {type: "submit"}));
+    } else {
+      save.controls.append(el("p", "稼働予定の変更は本人または管理者が行えます。", "hc-quiet"));
+    }
+    form.append(problems.summary, save.box);
+    form.addEventListener("change", problems.clear);
+    body.replaceChildren(form);
+    clearDraft();
+
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!canEdit) return;
+      problems.clear();
+      const chosen = dayChecks.filter(d => d.box.checked);
+      if (!chosen.length) {
+        problems.show([{input: dayChecks[0].box, text: "稼働曜日を1日以上選んでください。"}]);
+        return;
+      }
+      const startTime = startInput.value, endTime = endInput.value;
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime) || endTime <= startTime) {
+        problems.show([{input: endInput, text: "終了時刻は開始時刻より後にしてください。"}]);
+        return;
+      }
+      const dailyTarget = Number(targetInput.value);
+      if (!Number.isInteger(dailyTarget) || dailyTarget < 1 || dailyTarget > 40) {
+        problems.show([{input: targetInput, text: "1日の目安件数は1〜40の整数で入力してください。"}]);
+        return;
+      }
+      const weekdays = chosen.map(d => d.code).join(",");
+      const dayLabels = chosen.map(d => d.label).join("・");
+      save.submit({
+        op: "availability.update",
+        body: {
+          staff_id: person.staff_id,
+          expected_version: stored.version ?? 0,
+          values: {weekdays, start_time: startTime, end_time: endTime, daily_target: dailyTarget},
+        },
+        review: {
+          title: "稼働予定の変更を確認",
+          fields: [
+            staffRef(person),
+            ["稼働曜日", dayLabels],
+            ["時間帯", `${startTime} 〜 ${endTime}`],
+            ["1日の目安件数", `${dailyTarget}件`],
+          ],
+          description: "予定チェックの警告基準に反映されます。",
+          accept: "稼働予定を保存",
+        },
+        clearDraft,
+        saved: "稼働予定を保存しました。",
+      });
+    };
+  }
+  load();
+  return panel;
+}
+
+function csvSafeCell(value) {
+  const raw = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw) ? "'" + raw : raw;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+function renderAuditLog(root, current) {
+  if (!staffCanManage()) {
+    root.replaceChildren(el("p", "監査ログは管理者のみ閲覧できます。", "state-note"));
+    return;
+  }
+  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [];
+  const limit = 50;
+  const tabBar = el("div", null, "audit-tab-bar");
+  const kindSelect = pickList([["", "すべての種別"]]);
+  kindSelect.setAttribute("aria-label", "イベント種別");
+  const staffSelect = pickList([["", "すべての操作者"], ...hc.staff.map(s => [String(s.staff_id), `${s.name}（ID ${s.staff_id}）`])]);
+  staffSelect.setAttribute("aria-label", "操作者で絞り込み");
+  const fromInput = el("input", null, "", {type: "date", "aria-label": "開始日"});
+  const toInput = el("input", null, "", {type: "date", "aria-label": "終了日"});
+  const applyBtn = el("button", "絞り込み", "button button-primary", {type: "submit"});
+  const csvBtn = el("button", "CSV出力", "button", {type: "button", disabled: true});
+  const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect, fromInput, toInput, applyBtn, csvBtn);
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const tableWrap = el("div", null, "audit-log-list");
+  const prevBtn = el("button", "前へ", "button", {type: "button", disabled: true});
+  const nextBtn = el("button", "次へ", "button", {type: "button", disabled: true});
+  const pager = el("div", null, "staff-tools", prevBtn, nextBtn);
+  root.replaceChildren(tabBar, filterForm, status, tableWrap, pager);
+
+  function renderTabs() {
+    tabBar.replaceChildren(tabs(
+      [["audit", "監査イベント"], ["output", "出力履歴"], ["device", "端末イベント"]],
+      activeTab,
+      next => {
+        if (next === activeTab) return;
+        activeTab = next;
+        offset = 0;
+        kindSelect.hidden = activeTab !== "audit";
+        renderTabs();
+        load();
+      },
+      {label: "監査ログの種類"},
+    ));
+  }
+
+  function exportCsv() {
+    if (!lastItems.length) return;
+    let headers, rows;
+    if (activeTab === "audit") {
+      headers = ["日時", "種別", "種別コード", "操作者", "対象ID", "内容"];
+      rows = lastItems.map(r => [fmt(r.at), r.kind_label, r.kind, r.actor, r.entity_id ?? "", r.summary || ""]);
+    } else if (activeTab === "output") {
+      headers = ["日時", "操作者", "帳票", "形式", "項目セット", "件数", "範囲"];
+      rows = lastItems.map(r => [fmt(r.at), r.actor, r.report, r.format, r.fieldset, r.row_count, r.scope_json]);
+    } else {
+      headers = ["日時", "端末名", "端末キー", "モード", "職員", "経路"];
+      rows = lastItems.map(r => [fmt(r.at), r.device_label || "", r.device_key, r.mode, r.staff_name || "", r.source]);
+    }
+    const csv = "\uFEFF" + [headers, ...rows].map(row => row.map(csvSafeCell).join(",")).join("\r\n");
+    downloadBlob(new Blob([csv], {type: "text/csv;charset=utf-8"}), `audit-${activeTab}-${siteToday()}.csv`);
+  }
+  csvBtn.onclick = exportCsv;
+
+  async function load() {
+    status.textContent = "監査ログを読み込んでいます…";
+    csvBtn.disabled = true;
+    prevBtn.disabled = nextBtn.disabled = true;
+    const params = {};
+    if (hc.actor) params.actor = hc.actor;
+    if (activeTab !== "audit") params.tab = activeTab;
+    if (activeTab === "audit" && kindSelect.value) params.kind = kindSelect.value;
+    if (staffSelect.value) params.staff = staffSelect.value;
+    if (fromInput.value || toInput.value) params.range = `${fromInput.value || ""}..${toInput.value || ""}`;
+    if (offset > 0) params.offset = offset;
+
+    const data = await api("hc/audit-log", params).catch(() => null);
+    if (!current() || !root.isConnected) return;
+    if (!data || !Array.isArray(data.items)) {
+      status.textContent = "";
+      tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, load));
+      return;
+    }
+    if (activeTab === "audit" && Array.isArray(data.kinds) && data.kinds.length !== lastKindOptions.length) {
+      const prev = kindSelect.value;
+      lastKindOptions = data.kinds;
+      kindSelect.replaceChildren(new Option("すべての種別", ""),
+        ...data.kinds.map(k => new Option(`${k.label}（${k.kind}）`, k.kind)));
+      kindSelect.value = prev;
+    }
+    lastItems = data.items;
+    csvBtn.disabled = !lastItems.length;
+    prevBtn.disabled = offset <= 0;
+    nextBtn.disabled = !data.more;
+    status.textContent = lastItems.length
+      ? `${offset + 1}〜${offset + lastItems.length}件を表示` + (data.more ? "（続きあり）" : "")
+      : "該当する記録はありません。";
+    if (!lastItems.length) {
+      tableWrap.replaceChildren(el("p", "条件に一致するログはありません。", "hc-quiet"));
+      return;
+    }
+    const list = el("ul", null, "staff-assignments-list audit-log-rows");
+    for (const row of lastItems) {
+      if (activeTab === "audit") {
+        list.append(el("li", null, "audit-log-row",
+          el("strong", `${fmt(row.at)}　${row.kind_label}`),
+          el("span", `操作者: ${row.actor}` + (row.entity_id != null ? ` ／ 対象ID: ${row.entity_id}` : ""), "hc-quiet"),
+          row.summary ? el("p", row.summary, "hc-quiet") : null));
+      } else if (activeTab === "output") {
+        list.append(el("li", null, "audit-log-row",
+          el("strong", `${fmt(row.at)}　${row.report}（${row.format}）`),
+          el("span", `操作者: ${row.actor} ／ 件数: ${row.row_count}件 ／ 項目: ${row.fieldset}`, "hc-quiet")));
+      } else {
+        const modeLabel = row.mode === "shared" ? "共用PC" : row.mode === "personal" ? "個人端末" : row.mode === "revoked" ? "承認解除" : row.mode;
+        list.append(el("li", null, "audit-log-row",
+          el("strong", `${fmt(row.at)}　${row.device_label || row.device_key.slice(0, 12)}（${modeLabel}）`),
+          el("span", `職員: ${row.staff_name || "なし"} ／ 経路: ${row.source}`, "hc-quiet")));
+      }
+    }
+    tableWrap.replaceChildren(list);
+  }
+
+  filterForm.onsubmit = event => {
+    event.preventDefault();
+    offset = 0;
+    load();
+  };
+  prevBtn.onclick = () => {offset = Math.max(0, offset - limit); load();};
+  nextBtn.onclick = () => {offset += limit; load();};
+  renderTabs();
+  load();
 }

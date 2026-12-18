@@ -1,5 +1,10 @@
-"""予定の変更の履歴の読取り: 監査の記録を、訪問・患者・日・職員ごとに読む。書込みは一切しない。"""
+"""予定の変更の履歴と管理者向け監査ログの読取り: 書込みは一切しない。"""
+import datetime
 import json
+
+import homecare_records as records
+
+_JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
@@ -9,6 +14,19 @@ FIELD_LABELS = {
 KIND_LABELS = {
     "visit.create": "予定の登録", "visit.update": "予定の変更",
     "visit_batch.apply": "まとめての操作", "visit_batch.revert": "まとめての操作の取り消し",
+    "staff.create": "職員の登録", "staff.update": "職員の変更",
+    "patient.create": "患者の登録", "patient.update": "患者の変更",
+    "availability.update": "稼働予定の変更",
+    "duty.create": "当番の登録", "duty.end": "当番の終了",
+    "identity.create": "外部IDの登録", "identity.end": "外部IDの終了",
+    "session.enroll": "端末の初回登録", "session.signout": "サインアウト",
+    "session.revoke": "セッションの個別失効", "session.revoke_staff": "全端末サインアウト",
+    "passkey.register": "パスキーの登録", "passkey.login": "パスキーでログイン",
+    "passkey.revoke": "パスキーの失効",
+    "organization.create": "関係機関の登録", "organization.update": "関係機関の変更",
+    "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
+    "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
+    "settings.update": "設定の変更",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
@@ -115,3 +133,158 @@ def of_batch(db, batch_id):
             "kind": batch["kind"] if batch else None,
             "kind_label": BATCH_KIND_LABELS.get(batch["kind"], batch["kind"]) if batch else None,
             "visits": [row[0] for row in visits]}
+
+
+def _day_bounds(start_day, end_day):
+    """Convert optional JST YYYY-MM-DD bounds to (start_ts, end_exclusive_ts)."""
+    start_ts = end_ts = None
+    if start_day:
+        if not records.calendar_date(start_day):
+            raise records.InvalidFields(["start_day"])
+        d = datetime.date.fromisoformat(start_day)
+        start_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp()
+    if end_day:
+        if not records.calendar_date(end_day):
+            raise records.InvalidFields(["end_day"])
+        d = datetime.date.fromisoformat(end_day) + datetime.timedelta(days=1)
+        end_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp()
+    if start_ts is not None and end_ts is not None and end_ts <= start_ts:
+        raise records.InvalidFields(["start_day", "end_day"])
+    return start_ts, end_ts
+
+
+def _audit_summary(entry):
+    before = json.loads(entry["before_json"]) if entry["before_json"] else None
+    after = json.loads(entry["after_json"]) if entry["after_json"] else None
+    parts = []
+    if isinstance(after, dict):
+        reason = after.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            parts.append(f"理由: {reason.strip()}")
+        if "revoked" in after and isinstance(after["revoked"], int):
+            parts.append(f"失効件数: {after['revoked']}")
+        if "sessions_revoked" in after and isinstance(after["sessions_revoked"], int) and after["sessions_revoked"]:
+            parts.append(f"連動セッション失効: {after['sessions_revoked']}")
+    if isinstance(before, dict) and isinstance(after, dict):
+        changed = [k for k in sorted(set(before) | set(after))
+                   if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
+        if changed:
+            labels = [FIELD_LABELS.get(k, k) for k in changed[:8]]
+            suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""
+            parts.append("変更: " + "・".join(labels) + suffix)
+    return " ／ ".join(parts)
+
+
+def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0):
+    """Administrator read view across audit_events, output_events and staff_device_events."""
+    if tab not in ("audit", "output", "device"):
+        raise ValueError("bad_request")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("bad_request")
+    if type(offset) is not int or not 0 <= offset <= 10**9:
+        raise ValueError("bad_request")
+    start_ts, end_ts = _day_bounds(start_day, end_day)
+
+    if tab == "audit":
+        clauses, params = [], []
+        if kind:
+            if not isinstance(kind, str) or len(kind) > 80:
+                raise records.InvalidFields(["kind"])
+            if kind.endswith("."):
+                clauses.append("a.kind LIKE ?")
+                params.append(kind + "%")
+            else:
+                clauses.append("a.kind=?")
+                params.append(kind)
+        if staff_id is not None:
+            clauses.append("a.actor_staff_id=?")
+            params.append(staff_id)
+        if start_ts is not None:
+            clauses.append("a.at>=?")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("a.at<?")
+            params.append(end_ts)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        rows = db.execute(
+            "SELECT a.event_id, a.at, a.actor_staff_id, a.kind, a.entity_id, a.before_json, a.after_json, "
+            "s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
+            f"WHERE {where} ORDER BY a.at DESC, a.event_id DESC LIMIT ? OFFSET ?",
+            (*params, limit + 1, offset),
+        ).fetchall()
+        items = [{
+            "event_id": r["event_id"],
+            "at": r["at"],
+            "kind": r["kind"],
+            "kind_label": KIND_LABELS.get(r["kind"], r["kind"]),
+            "actor_staff_id": r["actor_staff_id"],
+            "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
+            "entity_id": r["entity_id"],
+            "summary": _audit_summary(r),
+        } for r in rows[:limit]]
+        kinds = [{"kind": r[0], "label": KIND_LABELS.get(r[0], r[0])} for r in db.execute(
+            "SELECT DISTINCT kind FROM audit_events ORDER BY kind").fetchall()]
+        return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit, "kinds": kinds}
+
+    if tab == "output":
+        clauses, params = [], []
+        if staff_id is not None:
+            clauses.append("o.actor_staff_id=?")
+            params.append(staff_id)
+        if start_ts is not None:
+            clauses.append("o.at>=?")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("o.at<?")
+            params.append(end_ts)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        rows = db.execute(
+            "SELECT o.output_id, o.at, o.actor_staff_id, s.name AS actor_name, o.report, o.scope_json, "
+            "o.format, o.fieldset, o.row_count FROM output_events o "
+            "LEFT JOIN staff s ON s.staff_id=o.actor_staff_id "
+            f"WHERE {where} ORDER BY o.at DESC, o.output_id DESC LIMIT ? OFFSET ?",
+            (*params, limit + 1, offset),
+        ).fetchall()
+        items = [{
+            "output_id": r["output_id"],
+            "at": r["at"],
+            "actor_staff_id": r["actor_staff_id"],
+            "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
+            "report": r["report"],
+            "scope_json": r["scope_json"],
+            "format": r["format"],
+            "fieldset": r["fieldset"],
+            "row_count": r["row_count"],
+        } for r in rows[:limit]]
+        return {"tab": "output", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit}
+
+    clauses, params = [], []
+    if staff_id is not None:
+        clauses.append("e.staff_id=?")
+        params.append(staff_id)
+    if start_ts is not None:
+        clauses.append("e.at>=?")
+        params.append(start_ts)
+    if end_ts is not None:
+        clauses.append("e.at<?")
+        params.append(end_ts)
+    where = " AND ".join(clauses) if clauses else "1=1"
+    rows = db.execute(
+        "SELECT e.event_id, e.device_key, d.label AS device_label, e.mode, e.staff_id, s.name AS staff_name, "
+        "e.source, e.at FROM staff_device_events e "
+        "LEFT JOIN staff_devices d ON d.device_key=e.device_key "
+        "LEFT JOIN staff s ON s.staff_id=e.staff_id "
+        f"WHERE {where} ORDER BY e.at DESC, e.event_id DESC LIMIT ? OFFSET ?",
+        (*params, limit + 1, offset),
+    ).fetchall()
+    items = [{
+        "event_id": r["event_id"],
+        "at": r["at"],
+        "device_key": r["device_key"],
+        "device_label": r["device_label"] or "",
+        "mode": r["mode"],
+        "staff_id": r["staff_id"],
+        "staff_name": r["staff_name"] or "",
+        "source": r["source"],
+    } for r in rows[:limit]]
+    return {"tab": "device", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit}

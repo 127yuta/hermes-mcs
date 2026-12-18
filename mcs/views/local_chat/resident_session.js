@@ -160,10 +160,50 @@ function installDeviceButton() {
   });
 }
 
-let idleTimer, renewTimer, switchingStaff = false, idleUntil = 0, waitingTitle = "";
+const SHARED_WARN_MS = 30000;
+let idleTimer, renewTimer, warnTimer, warnBanner = null, switchingStaff = false, idleUntil = 0, waitingTitle = "";
+function clearSharedWarn() {
+  clearTimeout(warnTimer);
+  warnTimer = null;
+  if (warnBanner) {
+    warnBanner.hidden = true;
+    warnBanner.textContent = "";
+  }
+}
+function ensureSharedWarnBanner() {
+  if (!warnBanner || !warnBanner.isConnected) {
+    warnBanner = el("div", "", "state-note shared-idle-warning", {role: "alert", "aria-live": "assertive", hidden: true});
+    document.body.prepend(warnBanner);
+  }
+  return warnBanner;
+}
+function updateSharedWarn() {
+  clearTimeout(warnTimer);
+  warnTimer = null;
+  if (closingSession || switchingStaff || !isSharedPC() || document.hidden || document.documentElement.hidden) {
+    clearSharedWarn();
+    return;
+  }
+  const remain = idleUntil - Date.now();
+  if (remain <= 0) {
+    clearSharedWarn();
+    return;
+  }
+  if (remain > SHARED_WARN_MS) {
+    clearSharedWarn();
+    warnTimer = setTimeout(updateSharedWarn, remain - SHARED_WARN_MS);
+    return;
+  }
+  const seconds = Math.max(1, Math.ceil(remain / 1000));
+  const banner = ensureSharedWarnBanner();
+  banner.hidden = false;
+  banner.textContent = `操作がないため、あと${seconds}秒で画面がロックされます。続けるには画面を操作してください。`;
+  warnTimer = setTimeout(updateSharedWarn, Math.min(1000, remain));
+}
 function stopSharedClock() {
   clearTimeout(idleTimer);
   clearTimeout(renewTimer);
+  clearSharedWarn();
 }
 
 function releaseSharedBrowser() {
@@ -207,7 +247,12 @@ function armSharedClock(seconds, sent) {
   const now = Date.now();
   idleUntil = Math.min(sent, now) + Math.floor(seconds * 1000);
   const wait = idleUntil - now;
-  if (wait <= 0) document.documentElement.hidden = true;
+  if (wait <= 0) {
+    clearSharedWarn();
+    document.documentElement.hidden = true;
+  } else {
+    updateSharedWarn();
+  }
   idleTimer = setTimeout(verifySharedScreen, wait <= 0 ? 100 : wait);
   return wait > 0;
 }
@@ -270,6 +315,7 @@ function watchSharedPC(sent) {
     document.addEventListener(name, activity, {capture: true, passive: true});
   }
   const hide = () => {
+    clearSharedWarn();
     document.documentElement.hidden = true;
     lastInput = 0;
     clearTimeout(renewTimer);

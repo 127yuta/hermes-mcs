@@ -48,8 +48,8 @@ class _Reader:
         _require(depth <= 4)
         major, n = divmod(self.take(1)[0], 32)
         if major == 7:
-            _require(n in (20, 21))
-            return n == 21
+            _require(n in (20, 21, 22))
+            return None if n == 22 else n == 21
         if n >= 24:
             _require(n <= 26)
             size = 1 << (n - 24)
@@ -60,6 +60,9 @@ class _Reader:
         if major in (2, 3):
             chunk = self.take(n)
             return chunk if major == 2 else chunk.decode("utf-8")
+        if major == 4:
+            _require(n <= 16)
+            return [self.item(depth + 1) for _ in range(n)]
         _require(major == 5 and n <= 16)
         result = {}
         for _ in range(n):
