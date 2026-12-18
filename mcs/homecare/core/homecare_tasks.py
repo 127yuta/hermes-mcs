@@ -37,16 +37,6 @@ PRIORITY_LABELS = {
 }
 
 
-def _positive_or_none(values, bad, field):
-    val = values.get(field)
-    if val in (None, ""):
-        return None
-    if type(val) is not int or val <= 0:
-        bad.append(field)
-        return None
-    return val
-
-
 def _check_due(values, bad):
     due_date = values.get("due_date")
     if due_date in (None, ""):
@@ -79,34 +69,28 @@ def _clean_checklist(raw, bad):
             text = entry.strip()
             if not text:
                 continue
-            if len(text) > 160:
-                bad.append("checklist")
-                return []
-            while next_id in seen_ids:
-                next_id += 1
-            seen_ids.add(next_id)
-            cleaned.append({"id": next_id, "text": text, "done": False})
-            next_id += 1
+            done = False
+            cid = None
         elif isinstance(entry, dict):
             text = str(entry.get("text") or "").strip()
             done = entry.get("done", False)
             cid = entry.get("id")
-            if not text or len(text) > 160 or type(done) is not bool:
-                bad.append("checklist")
-                return []
-            if cid is None:
-                while next_id in seen_ids:
-                    next_id += 1
-                cid = next_id
-                next_id += 1
-            elif type(cid) is not int or cid <= 0 or cid in seen_ids:
-                bad.append("checklist")
-                return []
-            seen_ids.add(cid)
-            cleaned.append({"id": cid, "text": text, "done": done})
         else:
             bad.append("checklist")
             return []
+        if not text or len(text) > 160 or type(done) is not bool:
+            bad.append("checklist")
+            return []
+        if cid is None:
+            while next_id in seen_ids:
+                next_id += 1
+            cid = next_id
+            next_id += 1
+        elif type(cid) is not int or cid <= 0 or cid in seen_ids:
+            bad.append("checklist")
+            return []
+        seen_ids.add(cid)
+        cleaned.append({"id": cid, "text": text, "done": done})
     return cleaned
 
 
@@ -214,12 +198,12 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     priority = values.get("priority", "normal")
     if priority not in PRIORITIES:
         bad.append("priority")
-    assignee = _positive_or_none(values, bad, "assignee_staff_id")
-    patient_id = _positive_or_none(values, bad, "patient_id")
-    project_id = _positive_or_none(values, bad, "project_id")
-    mcs_message_id = _positive_or_none(values, bad, "mcs_message_id")
-    visit_id = _positive_or_none(values, bad, "visit_id")
-    source_message_id = _positive_or_none(values, bad, "source_message_id")
+    assignee = records.optional_positive_id(values, bad, "assignee_staff_id")
+    patient_id = records.optional_positive_id(values, bad, "patient_id")
+    project_id = records.optional_positive_id(values, bad, "project_id")
+    mcs_message_id = records.optional_positive_id(values, bad, "mcs_message_id")
+    visit_id = records.optional_positive_id(values, bad, "visit_id")
+    source_message_id = records.optional_positive_id(values, bad, "source_message_id")
     checklist = _clean_checklist(values.get("checklist"), bad)
     due_date, due_time = _check_due(values, bad)
 
@@ -407,7 +391,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
     if priority not in PRIORITIES:
         bad.append("priority")
     if "assignee_staff_id" in values:
-        assignee = _positive_or_none(values, bad, "assignee_staff_id")
+        assignee = records.optional_positive_id(values, bad, "assignee_staff_id")
         if assignee is not None and assignee != before["assignee_staff_id"] and db.execute(
                 "SELECT 1 FROM staff WHERE staff_id=? AND active=1", (assignee,)).fetchone() is None:
             bad.append("assignee_staff_id")

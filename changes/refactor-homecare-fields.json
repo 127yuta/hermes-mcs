@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "在宅記録の入力チェックを共通化",
+  "summary": "連絡、タスク、薬局連携で使うIDの検証を一か所にまとめました。受け付ける入力、エラー時に示す項目、チェックリストの番号は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "任意のIDは未入力と不正な値を区別し、数値の文字列や真偽値を引き続き拒否します。",
+    "チェックリストの番号付けと、薬局連携で登録する日付の検証について、重複していた処理をまとめました。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_records.py", "mcs/homecare/core/homecare_messages.py", "mcs/homecare/core/homecare_tasks.py", "mcs/homecare/pharmacy/pharmacy_cooperation.py"]
+}

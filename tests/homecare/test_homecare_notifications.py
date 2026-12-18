@@ -712,6 +712,24 @@ def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate
     assert react(version=top["version"] + 1)["added"] is True
 
 
+def test_task_mixed_checklist_preserves_ids_and_rejects_conflicts(db):
+    actor, _, _, _ = _setup_tenant(db)
+    checklist = [{"id": 2, "text": " 合成A ", "done": True}, " ", "合成B", {"text": "合成C"}]
+    task = homecare_tasks.create(db, {"title": "合成", "checklist": checklist, "assignee_staff_id": ""}, actor=actor)
+    assert task["assignee_staff_id"] is None
+    assert task["checklist"] == [{"id": 2, "text": "合成A", "done": True},
+                                 {"id": 1, "text": "合成B", "done": False},
+                                 {"id": 3, "text": "合成C", "done": False}]
+    for extra in ({"id": 1, "text": "重複"}, {"id": True, "text": "不正"}, {"text": " "}, {"text": "不正", "done": 1}):
+        with pytest.raises(homecare_records.InvalidFields) as exc:
+            homecare_tasks.create(db, {"title": "合成", "checklist": [*checklist, extra]}, actor=actor)
+        assert exc.value.fields == ["checklist"]
+    for value in (True, str(actor), 0, -1):
+        with pytest.raises(homecare_records.InvalidFields) as exc:
+            homecare_tasks.create(db, {"title": "合成", "assignee_staff_id": value}, actor=actor)
+        assert exc.value.fields == ["assignee_staff_id"]
+
+
 def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient_brief(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)

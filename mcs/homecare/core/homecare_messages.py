@@ -27,16 +27,6 @@ CREATE_FIELDS = (
 UPDATE_FIELDS = ("title", "body", "priority", "needs_resolution", "version")
 
 
-def _positive_or_none(values, bad, field):
-    val = values.get(field)
-    if val in (None, ""):
-        return None
-    if type(val) is not int or val <= 0:
-        bad.append(field)
-        return None
-    return val
-
-
 def _clean_mentions(db, raw, bad):
     if raw in (None, ""):
         return []
@@ -237,7 +227,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         raise records.InvalidFields(["values"])
 
     bad = []
-    parent_id = _positive_or_none(values, bad, "parent_id")
+    parent_id = records.optional_positive_id(values, bad, "parent_id")
     parent = None
     if parent_id is not None:
         parent = db.execute(
@@ -264,9 +254,9 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         channel = values.get("channel", "general")
         if channel not in CHANNELS:
             bad.append("channel")
-        patient_id = _positive_or_none(values, bad, "patient_id")
-        project_id = _positive_or_none(values, bad, "project_id")
-        mcs_message_id = _positive_or_none(values, bad, "mcs_message_id")
+        patient_id = records.optional_positive_id(values, bad, "patient_id")
+        project_id = records.optional_positive_id(values, bad, "project_id")
+        mcs_message_id = records.optional_positive_id(values, bad, "mcs_message_id")
         if mcs_message_id is not None and project_id is None:
             bad.append("project_id")
         if patient_id is not None and db.execute(

@@ -78,6 +78,17 @@ def unknown_fields(values, fields):
     return ["values"] if any(key not in fields for key in values) else []
 
 
+def optional_positive_id(values, bad, field):
+    """Accept a positive JSON integer. Missing, null and empty mean unset. Reject numeric strings and booleans."""
+    value = values.get(field)
+    if value in (None, ""):
+        return None
+    if type(value) is not int or value <= 0:
+        bad.append(field)
+        return None
+    return value
+
+
 def text_field(values, bad, field, limit, *, required=False):
     """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
     value = values.get(field, "")
