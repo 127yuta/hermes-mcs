@@ -129,9 +129,57 @@ function fileRows(info) {
     ["台帳に記載がないファイル", observedCount(info.orphan_content)]];
 }
 
+function configSummaryCard(summary, notes) {
+  const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
+  const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
+  const MODULE_NAME = {core: "共通", pharmacy: "薬局"};
+  const cli = el("details", null, "system-cli",
+    el("summary", "運用構成を確認・変更するコマンド"),
+    el("p", "収集や通知・クラウド費用上限などの運用構成は、配信元のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
+    el("pre", [
+      "python3 mcs/ops/mcs_setup.py settings show",
+      "python3 mcs/ops/mcs_setup.py check",
+      "python3 mcs/ops/mcs_setup.py cloud-llm budget",
+    ].join("\n")));
+  if (!summary || summary.available !== true) {
+    const fallbackRows = [];
+    if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
+    if (Array.isArray(summary?.homecare_modules) && summary.homecare_modules.length) {
+      fallbackRows.push(["有効なモジュール", summary.homecare_modules.map(m => MODULE_NAME[m] || m).join("、")]);
+    }
+    fallbackRows.push(["運用構成ファイル", "未取得（配信元のMacで確認してください）"]);
+    return card("運用構成のサマリ", [kv(fallbackRows), cli]);
+  }
+  const budget = summary.cloud_llm_budget || {};
+  let cloudText = "無効";
+  if (budget.mode && budget.mode !== "off") {
+    const parts = [];
+    if (budget.daily_cost_limit_usd != null) parts.push(`日次 $${budget.daily_cost_limit_usd}`);
+    if (budget.monthly_cost_limit_usd != null) parts.push(`月次 $${budget.monthly_cost_limit_usd}`);
+    cloudText = parts.length ? `${budget.mode}（${parts.join(" / ")}）` : `${budget.mode}（上限未設定）`;
+  }
+  const warnCount = Number.isInteger(summary.validation_warnings) ? summary.validation_warnings : null;
+  const errCount = Number.isInteger(summary.validation_errors) ? summary.validation_errors : null;
+  if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。配信元のMacで mcs_setup.py check を実行してください。`);
+  else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。配信元のMacで mcs_setup.py check を確認してください。`);
+  const mods = Array.isArray(summary.homecare_modules) && summary.homecare_modules.length ?
+    summary.homecare_modules.map(m => MODULE_NAME[m] || m).join("、") : "未確認";
+  const rows = [
+    ["収集間隔", Number.isInteger(summary.collection_interval_min) ? `${summary.collection_interval_min}分ごと` : "未確認"],
+    ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
+    ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
+    ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
+    ["クラウドLLMの費用上限", cloudText],
+    ["有効なモジュール", mods],
+    ["構成チェックの警告", warnCount == null ? "未確認" : `${warnCount}件${errCount > 0 ? `（エラー ${errCount}件）` : ""}`],
+  ];
+  return card("運用構成のサマリ", [kv(rows), cli]);
+}
+
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
   const notes = [];
+  const configCard = configSummaryCard(data.config_summary, notes);
   const snapshot = Number.isFinite(data.snapshot?.generated_at) ? postTime(data.snapshot.generated_at) :
     data.snapshot_error && hc.snapshotReady !== false ? "読み取れません" : acquisitionLabel("not_fetched");
   const incomplete = Number.isInteger(patients.not_complete) && Number.isInteger(patients.total) ?
@@ -176,7 +224,8 @@ function systemDetails(data) {
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
       ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"], ["まとめ配信", hc.summary ? "有効" : "無効"],
-      ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]));
+      ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]),
+    configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
   const details = el("details", null, "system-notes", el("summary", "運用記録の詳細"));
   if (lines.length) details.append(...lines.map(line => el("p", line)));

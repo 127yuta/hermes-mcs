@@ -135,6 +135,17 @@ def _read_settings(db, params, ctx):
     return homecare_settings.read(db, ctx.registry, module=params.get("module") or None)
 
 
+def _read_settings_history(db, params, ctx):
+    limit = _opt_int(params, "limit") or 50
+    try:
+        offset = int(params.get("offset") or 0)
+    except ValueError:
+        raise ValueError("bad_request") from None
+    if limit > 100 or offset < 0:
+        raise ValueError("bad_request")
+    return homecare_settings.history(db, limit=limit, offset=offset)
+
+
 def _read_recipient_schedule(db, params, ctx):
     recipient_type = params.get("recipient_type") or ""
     month = params.get("month") or ""
@@ -870,6 +881,7 @@ def _read_task(db, params, ctx):
 READS = {
     "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
+    "settings-history": homecare_registry.read(_read_settings_history),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule),
     "meetings": homecare_registry.read(_read_meetings),
     "meetings-on": homecare_registry.read(_read_meetings_on),

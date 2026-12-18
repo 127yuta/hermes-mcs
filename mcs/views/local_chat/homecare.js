@@ -369,7 +369,7 @@ function markPatient(patientId) {
 const OFFICE_SECTIONS = new Map([
   ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
   ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
-  ["closing", ["締めの履歴", showClosingHistory]], ["system", ["システムの状態", showOfficeSystem]],
+  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function officeSection(key) {
   const requested = key || hc.officeSection;
