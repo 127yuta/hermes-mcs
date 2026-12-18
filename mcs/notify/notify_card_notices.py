@@ -6,7 +6,6 @@ from notify_card_threads import SIGNAL_SOURCE_HOLD_MAX_S as SIGNAL_SOURCE_HOLD_M
 import notify_scope
 import notify_sender
 import notify_spool
-import hashlib
 import json
 import secrets
 import uuid
@@ -42,21 +41,14 @@ def _notice_spec(event_id, parts, cfg, scope, rev, transport) -> dict:
                      "route_epoch": notify_scope.route_epoch(cfg),
                      "correlation": correlation},
         "parts": body}
-    payload = canonical({k: body[k] for k in
-                         ("containers", "footer", "action_rows", "preview_text")})
-    manifest = [{"part_id": "card", "kind": "card", "index": 0,
-                 "sha256": hashlib.sha256(payload).hexdigest(),
-                 "bytes": len(payload)}]
+    manifest = [notify_parts.card_part(body)]
     keyed = (present.overflow(body, notify_part_chunks.split_body_chunks)
              if hasattr(present, "overflow") else [])
     if keyed:
-        manifest.append({"part_id": "thread", "kind": "thread", "index": 1,
-                         "name": key, "sha256": notify_parts.text_sha256(key)})
-        body["thread_body_parts"] = [c for _k, c in keyed]
-        manifest += [{"part_id": f"body:{i + 1:04d}", "kind": "body_part",
-                      "index": i + 2, "name": k, "sha256": notify_parts.text_sha256(c),
-                      "bytes": len(c.encode("utf-8"))}
-                     for i, (k, c) in enumerate(keyed)]
+        manifest.append(notify_parts.thread_part(key))
+        body["thread_body_parts"] = [text for _name, text in keyed]
+        manifest.extend(notify_parts.body_part(number, name, text)
+                        for number, (name, text) in enumerate(keyed, 1))
     body["manifest"] = manifest
     return spec
 

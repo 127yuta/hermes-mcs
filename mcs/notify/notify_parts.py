@@ -460,6 +460,27 @@ def _attachment_entries(db, card, cfg, attachments, *, update, first_index, hist
     return entries, hold
 
 
+def card_part(parts):
+    """Seal exactly the card fields checked by the shared transport validator."""
+    from adapters.common.spec import card_part_payload
+
+    payload = canonical(card_part_payload(parts))
+    return {"part_id": "card", "kind": "card", "index": 0,
+            "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
+
+
+def thread_part(name):
+    """The thread anchor always follows the card."""
+    return {"part_id": "thread", "kind": "thread", "index": 1,
+            "name": name, "sha256": text_sha256(name)}
+
+
+def body_part(number, key, text):
+    """Body numbering starts at one, after the card and thread in the manifest."""
+    return {"part_id": f"body:{number:04d}", "kind": "body_part", "index": number + 1,
+            "name": key, "sha256": text_sha256(text), "bytes": len(text.encode("utf-8"))}
+
+
 def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
                          face_mids=frozenset(), face_posts=(),
                          waiting=frozenset()) -> tuple[dict, str | None]:
@@ -477,33 +498,13 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
     visible_providers = _provider_visibility(parts)
     reused_card = _reusable_lineworks_card(db, card, spec, parts, content,
                                          face_posts, visible_providers)
-    visible = {"containers": parts["containers"], "footer": parts["footer"],
-               "action_rows": parts["action_rows"]}
-    if "preview_text" in parts:
-        visible["preview_text"] = parts["preview_text"]
-    if "processing_display_version" in parts:
-        visible["processing_display_version"] = parts["processing_display_version"]
-    if "processing_header_quiet" in parts:
-        visible["processing_header_quiet"] = parts["processing_header_quiet"]
-    if "section_divider_version" in parts:
-        visible["section_divider_version"] = parts["section_divider_version"]
-    if "slack_thread_policy" in parts:
-        visible["slack_thread_policy"] = parts["slack_thread_policy"]
-    card_payload = canonical(visible)
-    manifest = [{"part_id": "card", "kind": "card", "index": 0,
-                 "sha256": hashlib.sha256(card_payload).hexdigest(),
-                 "bytes": len(card_payload)}]
+    manifest = [card_part(parts)]
     if reused_card:
         manifest[0]["prior_remote_id"] = reused_card
     if not in_thread_body or spec["op"] == "revoke":
         parts["manifest"] = manifest
         return parts, None
-    idx = 1
-    tname = parts.get("thread_name") or card["card_key"]
-    manifest.append({"part_id": "thread", "kind": "thread",
-                     "index": idx, "name": tname,
-                     "sha256": text_sha256(tname)})
-    idx += 1
+    manifest.append(thread_part(parts.get("thread_name") or card["card_key"]))
     if content.get("frozen"):
         # frozen thread card: the face is the terminal display and no patient
         # content — new or edited — may flow to this route anymore
@@ -597,11 +598,8 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
     cleanup_keys = {key for key, _text in cleanup}
     parts["thread_body_parts"] = [c for _k, c in keyed]
     same = _prior_body_sha(db, card) if update and not editable else {}
-    for i, (key, chunk) in enumerate(keyed):
-        entry = {"part_id": f"body:{i + 1:04d}",
-                 "kind": "body_part", "index": idx, "name": key,
-                 "sha256": text_sha256(chunk),
-                 "bytes": len(chunk.encode("utf-8"))}
+    for number, (key, chunk) in enumerate(keyed, 1):
+        entry = body_part(number, key, chunk)
         if key in posts and (editable
                              or same.get(key) == entry["sha256"]):
             # Slack/Discord rewrite the post in place; LINE WORKS only
@@ -623,7 +621,7 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
             entry["broadcast"] = bool(post and int(post[1]) in announced
                                       and not entry.get("prior_remote_id"))
         manifest.append(entry)
-        idx += 1
+    idx = len(manifest)
     att_entries, attachment_hold = _attachment_entries(
         db, card, cfg, attachments, update=update, first_index=idx, history=history,
         parent=parent)
