@@ -354,7 +354,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if patient_id is not None:
         prow = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
         patient_name = prow["name"] if prow else None
-    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
+    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【事業所内の連絡】")
     if needs_resolution:
         prefix = f"【要返答】{prefix}"
     heading = title or (parent["title"] if parent is not None and parent["title"] else "")
