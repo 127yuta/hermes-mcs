@@ -27,6 +27,13 @@ class Conflict(ValueError):
     """The record changed since the client read it; the client keeps its input and reloads."""
 
 
+def in_values(values):
+    """SQL and bindings inside IN (...) for checked IDs or keys, keeping even a large set to one parameter."""
+    if len(values) == 1:
+        return "?", tuple(values)
+    return "SELECT value FROM json_each(?)", (json.dumps(tuple(values)),)
+
+
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
     """``(number, name, sql, sha256)`` tuples verified from live file bytes and cached by SHA-256 digest."""
     if folder is None or not folder.is_dir():
@@ -192,9 +199,7 @@ def audit(db, actor, kind, entity_id, before, after):
 
 
 def system_audit(db, registry, system, kind, entity_id, before, after, source=None):
-    """Audit a write by a declared non-human actor allowed to write ``kind``, never by a synthetic staff member.
-
-    No production code writes through it yet: it is the groundwork the imports and suggestion jobs will use."""
+    """Audit an authorized system write, such as a pharmacy import, without inventing a staff identity."""
     registry.system_actor(system, kind)
     db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json,system_code,source_json) "
                "VALUES(?,NULL,?,?,?,?,?,?)",

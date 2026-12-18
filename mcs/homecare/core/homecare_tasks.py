@@ -7,7 +7,7 @@ import time
 
 import homecare_notifications as notifications
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from homecare_visits import site_today
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
@@ -107,10 +107,10 @@ def _source_titles(db, rows, actor, allowed_projects):
     if not ids:
         return {}
     source, args = notifications.message_reference_sql(actor, allowed_projects)
-    marks = ",".join("?" for _ in ids)
+    marks, id_args = in_values(ids)
     titles = {}
     for row in db.execute(f"SELECT m.message_id, m.title, m.body {source} AND m.message_id IN ({marks})",
-                          (*args, *ids)):
+                          (*args, *id_args)):
         label = (row["title"] or row["body"] or "").strip()
         titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
     return titles
@@ -120,14 +120,14 @@ def _hydrate(db, rows, *, actor, today, allowed_projects=None):
     if not rows:
         return []
     task_ids = [r["task_id"] for r in rows]
-    marks = ",".join("?" for _ in task_ids)
+    marks, params = in_values(task_ids)
     saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
     comments_map = {}
     for row in db.execute(
         f"SELECT c.*, s.name AS author_name FROM tenant_task_comments c "
         f"JOIN staff s ON s.staff_id=c.author_staff_id "
         f"WHERE c.task_id IN ({marks}) ORDER BY c.comment_id ASC",
-        tuple(task_ids),
+        params,
     ):
         comments_map.setdefault(row["task_id"], []).append(dict(row))
 

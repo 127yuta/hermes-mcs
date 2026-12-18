@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -75,6 +76,34 @@ def test_write_checks_visibility_and_author_before_reporting_stale_versions(db):
                                     version=task["version"] + 1, allowed_projects=set())
     assert homecare_messages.detail(db, mid, actor=author)["version"] == message["version"]
     assert homecare_tasks.detail(db, task["task_id"], actor=author)["version"] == task["version"]
+
+
+def test_large_threads_and_notification_batches_do_not_expand_sql_parameters(db):
+    author, reader, _, _ = _setup_tenant(db)
+    scope = set(range(100, 180))
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+    with homecare_store.transaction(db):
+        root = homecare_messages.create_tx(
+            db, {"body": "合成親", "project_id": 101}, actor=author, allowed_projects=scope)
+        for index in range(80):
+            homecare_messages.create_tx(
+                db, {"parent_id": root["message_id"], "body": f"合成返信{index}", "mentions": [reader]},
+                actor=author, allowed_projects=scope)
+        outside = homecare_messages.create_tx(
+            db, {"body": "合成別件", "project_id": 200, "mentions": [reader]}, actor=author)
+    page = homecare_messages.listing(db, actor=reader, allowed_projects=scope, only_mentions=True)
+    assert len(page["items"]) == 1
+    thread = page["items"][0]
+    assert thread["message_id"] == root["message_id"] and thread["reply_count"] == 80
+    assert [item["body"] for item in thread["replies"]] == [f"合成返信{i}" for i in range(80)]
+    items = homecare_notifications.listing(db, actor=reader, limit=100)["items"]
+    assert len(items) > 64
+    ids = [item["notification_id"] for item in items]
+    assert homecare_notifications.delivered_recipients(db, ids) == {reader}
+    result = homecare_notifications.mark_read(db, ids, actor=reader, allowed_projects=scope)
+    assert result["updated"] == len(items) - 1
+    remaining = homecare_notifications.listing(db, actor=reader, unread_only=True)["items"]
+    assert [item["entity_id"] for item in remaining] == [outside["message_id"]]
 
 
 def test_reference_ids_are_checked_before_sql_binding(db):

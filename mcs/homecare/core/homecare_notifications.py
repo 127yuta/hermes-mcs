@@ -10,7 +10,7 @@ import time
 import homecare_duties
 import homecare_links
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 from homecare_visits import SITE_TIME, site_today
 
@@ -94,11 +94,11 @@ def project_scope_sql(column, allowed_projects):
     """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped."""
     if allowed_projects is None:
         return "1=1", ()
-    allowed = sorted(pid for pid in allowed_projects if type(pid) is int and pid > 0)
+    allowed = sorted(pid for pid in allowed_projects if positive(pid))
     if not allowed:
         return f"{column} IS NULL", ()
-    marks = ",".join("?" for _ in allowed)
-    return f"({column} IS NULL OR {column} IN ({marks}))", tuple(allowed)
+    marks, params = in_values(allowed)
+    return f"({column} IS NULL OR {column} IN ({marks}))", params
 
 
 def visible_threads_sql(actor, allowed_projects, *, alias="m"):
@@ -328,9 +328,9 @@ def prefs(db, staff_id, *, now=None):
 def _prefs_map(db, staff_ids):
     if not staff_ids:
         return {}
-    marks = ",".join("?" for _ in staff_ids)
+    marks, params = in_values(staff_ids)
     rows = {row["staff_id"]: row for row in db.execute(
-        f"SELECT * FROM staff_notification_prefs WHERE staff_id IN ({marks})", tuple(staff_ids))}
+        f"SELECT * FROM staff_notification_prefs WHERE staff_id IN ({marks})", params)}
     out = {}
     for sid in staff_ids:
         row = rows.get(sid)
@@ -448,15 +448,14 @@ def emit_tx(
     if not clean_key:
         raise ValueError("bad_request")
     unique_recipients = list(dict.fromkeys(
-        sid for sid in recipients if type(sid) is int and sid > 0))
+        sid for sid in recipients if positive(sid)))
     if not unique_recipients:
         return []
     pref_key = CATEGORY_PREF_MAP[category]
     prefs_by_staff = _prefs_map(db, unique_recipients) if respect_prefs else {}
+    marks, params = in_values(unique_recipients)
     active = {row["staff_id"] for row in db.execute(
-        "SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ("
-        + ",".join("?" for _ in unique_recipients) + ")",
-        tuple(unique_recipients),
+        f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
     )}
     now = time.time() if created_at is None else float(created_at)
     inserted = []
@@ -484,12 +483,12 @@ def delivered_recipients(db, notification_ids):
     """Return recipient staff IDs for actually inserted ``notification_ids``."""
     if not notification_ids:
         return set()
-    marks = ",".join("?" for _ in notification_ids)
+    marks, params = in_values(notification_ids)
     return {
         row[0]
         for row in db.execute(
             f"SELECT recipient_staff_id FROM staff_notifications WHERE notification_id IN ({marks})",
-            tuple(notification_ids),
+            params,
         )
     }
 
@@ -498,10 +497,10 @@ def bookmarked_ids(db, staff_id, item_type, ids):
     """Return the subset of ``ids`` bookmarked by ``staff_id`` under ``item_type``."""
     if not ids:
         return set()
-    marks = ",".join("?" for _ in ids)
+    marks, params = in_values(ids)
     return {row[0] for row in db.execute(
         f"SELECT item_id FROM staff_bookmarks WHERE staff_id=? AND item_type=? AND item_id IN ({marks})",
-        (staff_id, item_type, *ids),
+        (staff_id, item_type, *params),
     )}
 
 
@@ -626,14 +625,14 @@ def _hydrate_notifications(db, rows, *, actor=None, now=None):
     patient_ids = {r["patient_id"] for r in rows if r["patient_id"] is not None}
     staff_names = {}
     if staff_ids:
-        marks = ",".join("?" for _ in staff_ids)
+        marks, params = in_values(staff_ids)
         staff_names = dict(db.execute(
-            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks})", tuple(staff_ids)))
+            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks})", params))
     patient_names = {}
     if patient_ids:
-        marks = ",".join("?" for _ in patient_ids)
+        marks, params = in_values(patient_ids)
         patient_names = dict(db.execute(
-            f"SELECT patient_id, name FROM patients WHERE patient_id IN ({marks})", tuple(patient_ids)))
+            f"SELECT patient_id, name FROM patients WHERE patient_id IN ({marks})", params))
     saved = bookmarked_ids(db, actor, "notification", nids) if actor is not None else set()
     out = []
     for r in rows:
@@ -934,12 +933,12 @@ def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
             or not all(positive(nid) for nid in notification_ids)):
         raise records.InvalidFields(["notification_ids"])
     now = time.time()
-    marks = ",".join("?" for _ in notification_ids)
+    marks, params = in_values(notification_ids)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks}) AND {scope_sql}",
-        (now, actor, *notification_ids, *scope_args),
+        (now, actor, *params, *scope_args),
     )
     return {"updated": cursor.rowcount, "read_at": now}
 
@@ -1143,11 +1142,12 @@ def _early_alerts(db, staff_ids, fresh):
     if not keys or not staff_ids:
         return set()
     # Look up the existing recipient/key index once per page. Read/dismissed alerts still count.
+    staff_marks, staff_args = in_values(staff_ids)
+    key_marks, key_args = in_values(keys)
     return {(sid, key) for sid, key in db.execute(
         "SELECT recipient_staff_id, dedupe_key FROM staff_notifications "
-        f"WHERE recipient_staff_id IN ({','.join('?' for _ in staff_ids)}) "
-        f"AND dedupe_key IN ({','.join('?' for _ in keys)})",
-        (*staff_ids, *keys),
+        f"WHERE recipient_staff_id IN ({staff_marks}) AND dedupe_key IN ({key_marks})",
+        (*staff_args, *key_args),
     )}
 
 
@@ -1569,9 +1569,9 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     duty_ids = current_duty_staff_ids(db, now=now)
     duty_staff = []
     if duty_ids:
-        marks = ",".join("?" for _ in duty_ids)
+        marks, params = in_values(duty_ids)
         duty_staff = [dict(r) for r in db.execute(
-            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks}) ORDER BY staff_id", tuple(duty_ids))]
+            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks}) ORDER BY staff_id", params)]
 
     return {
         "today": today,

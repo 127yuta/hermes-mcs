@@ -6,7 +6,7 @@ import time
 
 import homecare_notifications as notifications
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 
 CHANNELS = ("general", "patient", "direct")
@@ -42,9 +42,9 @@ def _clean_mentions(db, raw, bad):
         if item not in ids:
             ids.append(item)
     if ids:
-        marks = ",".join("?" for _ in ids)
+        marks, params = in_values(ids)
         found = {row["staff_id"] for row in db.execute(
-            f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", tuple(ids))}
+            f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params)}
         if len(found) != len(ids):
             bad.append("mentions")
             return []
@@ -60,12 +60,12 @@ _MESSAGE_WITH_NAMES = (
 
 def _reaction_summaries(db, msg_ids, actor):
     """Read only reactions for already visibility-checked messages, in catalog order."""
-    marks = ",".join("?" for _ in msg_ids)
+    marks, params = in_values(msg_ids)
     grouped = {}
     for row in db.execute(
         "SELECT mr.message_id, mr.reaction, mr.staff_id, s.name FROM tenant_message_reactions mr "
         f"JOIN staff s ON s.staff_id=mr.staff_id WHERE mr.message_id IN ({marks}) ORDER BY mr.created_at ASC",
-        tuple(msg_ids),
+        params,
     ):
         grouped.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
             (row["staff_id"], row["name"]))
@@ -92,13 +92,13 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
     if not include_replies:
         return _message_items(db, rows, actor, allowed_projects)
     root_ids = [row["message_id"] for row in rows]
-    marks = ",".join("?" for _ in root_ids)
+    marks, params = in_values(root_ids)
     replies = db.execute(
         f"{_MESSAGE_WITH_NAMES} JOIN tenant_messages root ON root.message_id=m.parent_id "
         f"WHERE m.archived_at IS NULL AND m.parent_id IN ({marks}) "
         f"AND {notifications.same_thread_scope_sql('m', 'root')} "
         "ORDER BY m.created_at ASC, m.message_id ASC",
-        tuple(root_ids),
+        params,
     ).fetchall()
     items = _message_items(db, [*rows, *replies], actor, allowed_projects)
     threads = {item["message_id"]: item for item in items[:len(rows)]}
@@ -114,13 +114,13 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
 
 def _message_items(db, rows, actor, allowed_projects):
     msg_ids = [r["message_id"] for r in rows]
-    marks = ",".join("?" for _ in msg_ids)
+    marks, params = in_values(msg_ids)
 
     mentions_map = {}
     for row in db.execute(
         f"SELECT mm.message_id, mm.staff_id, s.name FROM tenant_message_mentions mm "
         f"JOIN staff s ON s.staff_id=mm.staff_id WHERE mm.message_id IN ({marks}) ORDER BY mm.staff_id",
-        tuple(msg_ids),
+        params,
     ):
         mentions_map.setdefault(row["message_id"], []).append(
             {"staff_id": row["staff_id"], "name": row["name"]})
@@ -129,7 +129,7 @@ def _message_items(db, rows, actor, allowed_projects):
     for row in db.execute(
         f"SELECT a.message_id, a.staff_id, a.acked_at, a.note, s.name FROM tenant_message_acks a "
         f"JOIN staff s ON s.staff_id=a.staff_id WHERE a.message_id IN ({marks}) ORDER BY a.acked_at DESC",
-        tuple(msg_ids),
+        params,
     ):
         acks_map.setdefault(row["message_id"], []).append(
             {"staff_id": row["staff_id"], "name": row["name"],
@@ -144,7 +144,7 @@ def _message_items(db, rows, actor, allowed_projects):
         f"SELECT t.task_id, t.source_message_id, t.title, t.status, a.name AS assignee_name "
         f"FROM tenant_tasks t LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
         f"WHERE t.source_message_id IN ({marks}) AND {t_scope_sql} ORDER BY t.task_id ASC",
-        (*msg_ids, *t_scope_args),
+        (*params, *t_scope_args),
     ):
         linked_tasks_map.setdefault(row["source_message_id"], []).append({
             "task_id": row["task_id"],
@@ -158,9 +158,9 @@ def _message_items(db, rows, actor, allowed_projects):
     resolver_ids = {r["resolved_by"] for r in rows if r["resolved_by"] is not None}
     resolver_names = {}
     if resolver_ids:
-        rmarks = ",".join("?" for _ in resolver_ids)
+        rmarks, resolver_args = in_values(resolver_ids)
         resolver_names = dict(db.execute(
-            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({rmarks})", tuple(resolver_ids)))
+            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({rmarks})", resolver_args))
 
     out = []
     for r in rows:
