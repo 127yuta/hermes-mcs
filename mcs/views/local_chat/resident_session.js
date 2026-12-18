@@ -33,8 +33,9 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled &&
     session.device?.session === hc.device?.session && session.device?.mode === hc.device?.mode;
 }
-// The latest check got no answer from the board (a restart, a dropped network, a stalled reply, or the 502/504
-// a proxy gives while the board is stopped — what reachServer counts as a lost connection). That proves nothing
+// The latest check got no answer from the board (a restart, a dropped network, a stalled reply, a body cut off
+// mid-read, the 502/504 a proxy gives while the board is stopped, or the board's 503 while its ledger is briefly
+// unavailable — what reachServer counts as a lost connection). That proves nothing
 // about the login. Any other answer, including a refusal without X-MCS-Session or a reply that is not JSON, is the
 // server's: a shared PC locks as before.
 let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;

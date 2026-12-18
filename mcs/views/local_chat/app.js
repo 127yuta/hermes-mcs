@@ -172,7 +172,14 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   // ``status`` marks an error the server (or a proxy in front of it) answered, unlike a failed connection.
   try {data = await reply.json();}
-  catch {throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});}
+  catch (err) {
+    // A cancelled or dropped body is a lost connection, not an answer. Only a body that is not JSON is one.
+    if (err?.name === "AbortError" || signal?.aborted) throw signal?.reason || err;
+    if (err?.name !== "SyntaxError") {
+      throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
+    }
+    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});
+  }
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (kind === "session" && reply.ok) noteServerBuild(data?.build);
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error, status: reply.status});

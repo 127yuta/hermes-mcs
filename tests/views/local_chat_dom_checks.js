@@ -3649,11 +3649,17 @@ async function checkSharedWorkstation() {
   try {
     for (const [answer, status, code] of [
       [{ok: false, status: 403, headers: {get: () => null}, json: async () => ({error: "login_not_allowed"})}, 403, "login_not_allowed"],
-      [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new SyntaxError("not JSON");}}, 200, undefined]]) {
+      [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new SyntaxError("not JSON");}}, 200, undefined],
+      // A body cut off mid-read is a lost connection: no status, so a shared PC keeps waiting instead of locking.
+      [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new TypeError("network error");}}, undefined, "connection_failed"]]) {
       sandbox.fetch = async () => answer;
       const error = await vm.runInContext('api("session")', sandbox).then(() => null, failure => failure);
       assert.deepEqual([error?.status, error?.code], [status, code]);
     }
+    sandbox.fetch = async () => ({ok: true, status: 200, headers: {get: () => null},
+                                  json: async () => {throw new DOMException("aborted", "AbortError");}});
+    const cut = await vm.runInContext('api("session")', sandbox).then(() => null, failure => failure);
+    assert.deepEqual([cut?.name, cut?.status], ["AbortError", undefined], "a cancelled body is not an answer");
   } finally {sandbox.fetch = savedFetch;}
 
   // Slow replies may span several input bursts. Send only the last real input, with its age.
