@@ -5,6 +5,7 @@ from pathlib import Path
 
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
+import pharmacy_tables
 
 MODULE = Module(
     "pharmacy", "薬局",
@@ -33,4 +34,5 @@ MODULE = Module(
                    ("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.emergency_joint", "pharmacy.physician_joint",
                     "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online", "pharmacy.leftover_check")},
     report_words=("薬剤師", "薬", "配薬", "服薬"),
+    tables=pharmacy_tables.TABLES,
     api=pharmacy_api)

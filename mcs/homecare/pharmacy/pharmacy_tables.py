@@ -1,0 +1,46 @@
+"""The pharmacy module's table classification for the schema contract (#935)."""
+from __future__ import annotations
+
+from homecare_schema_contract import APPEND_ONLY, CHILD, MUTABLE_ROOT, PROJECTION, Table
+
+_NO_AUDIT_KIND = "no dedicated audit kind in the write paths; audit coverage is a hardening candidate"
+_PREDATES_TIMESTAMPS = "predates the created_at/updated_at convention; recorded as a deviation, not rewritten"
+_COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor"
+_ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
+
+TABLES = {
+    "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as prescription.*"),
+    "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
+                                        allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                        note=_PREDATES_TIMESTAMPS),
+    "pharmacy_count_exceptions": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+                                       allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                       note=_PREDATES_TIMESTAMPS),
+    "pharmacy_care_plans": Table(MUTABLE_ROOT, audit="audited as care_plan.*"),
+    "pharmacy_care_plan_revisions": Table(APPEND_ONLY),
+    "pharmacy_visit_records": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "pharmacy_visit_record_revisions": Table(APPEND_ONLY),
+    "pharmacy_reports": Table(MUTABLE_ROOT, audit="audited as report.*"),
+    "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
+                                             allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                             note=_PREDATES_TIMESTAMPS),
+    "pharmacy_cooperation_enrollments": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
+                                             allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_cases": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
+                                        allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_direct_contacts": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
+                                                  allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_incidents": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
+                                            allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_patient_profiles": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
+                                                   allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_events": Table(APPEND_ONLY, allow=("naming.index",),
+                                         note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
+                                              "content columns are immutable while the import still updates "
+                                              "patient_id/case_id/match_state as matching proceeds"),
+    "pharmacy_cooperation_import_state": Table(PROJECTION),
+    # The pending-message queue is transient operational state: rows are imported, matched and cleared.
+    "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+}
