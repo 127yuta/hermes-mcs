@@ -358,6 +358,23 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     assert [item["notification_id"] for item in notices if not item["read"]] == [reminder, clipped["notification_id"]]
 
 
+def _sqlite_work(db, read):
+    """Count SQLite progress callbacks instead of measuring wall time on a shared runner."""
+    calls = 0
+
+    def tick():
+        nonlocal calls
+        calls += 1
+        return 0
+
+    db.set_progress_handler(tick, 100)
+    try:
+        read()
+    finally:
+        db.set_progress_handler(None, 0)
+    return calls
+
+
 def test_inbox_first_page_and_unread_work_do_not_grow_with_read_history(db):
     _author, me, _other, _pid = _setup_tenant(db)
 
@@ -368,23 +385,15 @@ def test_inbox_first_page_and_unread_work_do_not_grow_with_read_history(db):
                 "entity_type,entity_id,dedupe_key,created_at,read_at) "
                 "VALUES (?,'message','合成の連絡','通知','tenant_message',?,?,?,?)",
                 ((me, i, str(i), i, i + 1) for i in range(start, stop)))
-        calls = 0
 
-        def tick():
-            nonlocal calls
-            calls += 1
-            return 0
-
-        db.set_progress_handler(tick, 100)
-        try:
+        def read():
             page = homecare_notifications.listing(db, actor=me, limit=20)
             assert [item["notification_id"] for item in page["items"]] == list(range(stop - 1, stop - 21, -1))
             assert page["latest_id"] == stop - 1
             assert page["unread_total"] == page["snoozed_total"] == page["bookmarked_total"] == 0
             assert not homecare_notifications.listing(db, actor=me, unread_only=True)["items"]
-        finally:
-            db.set_progress_handler(None, 0)
-        return calls
+
+        return _sqlite_work(db, read)
 
     initial = steps(1, 201)
     assert 0 < steps(201, 2001) < 3 * initial
@@ -555,8 +564,6 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
 
 
 def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch):
-    import sqlite3
-
     import ledger
 
     sender, recipient, _s3, _p1 = _setup_tenant(db)
@@ -1047,6 +1054,28 @@ def test_feed_mentions_keep_thread_boundaries_scope_and_cursor_with_tied_times(d
     assert page_ids({101}) == visible + [scoped["message_id"]]
 
 
+def test_task_source_lookup_work_does_not_grow_with_unrelated_posts(db):
+    author, reader, _, _ = _setup_tenant(db)
+    labels = {f"合成投稿{i}" for i in range(5)}
+    for label in sorted(labels):
+        mid = homecare_messages.create(db, {"body": label}, actor=author)["message_id"]
+        homecare_tasks.create(db, {"title": "合成作業", "source_message_id": mid}, actor=author)
+
+    def read():
+        page = homecare_tasks.listing(db, actor=reader, view="all")
+        assert {row["source_message_label"] for row in page["items"]} == labels
+
+    def steps(count):
+        with homecare_store.transaction(db):
+            db.executemany(
+                "INSERT INTO tenant_messages(channel, body, author_staff_id, created_at, updated_at) "
+                "VALUES ('general', '合成別件', ?, ?, ?)", ((author, i, i) for i in range(count)))
+        return _sqlite_work(db, read)
+
+    initial = steps(200)
+    assert 0 < steps(1800) < 3 * initial
+
+
 def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
     author, me, _other, _pid = _setup_tenant(db)
 
@@ -1055,20 +1084,12 @@ def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
             db.executemany(
                 "INSERT INTO tenant_messages(channel, body, author_staff_id, created_at, updated_at) "
                 "VALUES ('general', '合成連絡', ?, ?, ?)", ((author, i, i) for i in range(start, stop)))
-        calls = 0
 
-        def tick():
-            nonlocal calls
-            calls += 1
-            return 0
-
-        db.set_progress_handler(tick, 100)
-        try:
+        def read():
             page = homecare_messages.listing(db, actor=me, limit=20)
             assert len(page["items"]) == 20 and page["items"][0]["updated_at"] == stop - 1
-        finally:
-            db.set_progress_handler(None, 0)
-        return calls
+
+        return _sqlite_work(db, read)
 
     initial = steps(0, 200)
     assert 0 < steps(200, 2000) < 3 * initial

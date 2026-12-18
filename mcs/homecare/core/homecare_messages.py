@@ -430,10 +430,8 @@ def _message_for_write(db, message_id, actor, allowed_projects, *, content=False
     columns = "m.*" if content else (
         "m.message_id, m.project_id, m.patient_id, m.channel, m.parent_id, m.author_staff_id, m.version, "
         "m.pinned, m.needs_resolution, m.resolved_at, m.updated_at")
-    source, args = notifications.message_reference_sql(actor, allowed_projects)
-    row = db.execute(
-        f"SELECT {columns} {source} AND m.message_id=?", (*args, message_id),
-    ).fetchone()
+    source, args = notifications.message_reference_sql(actor, allowed_projects, (message_id,))
+    row = db.execute(f"SELECT {columns} {source}", args).fetchone()
     if row is None:
         raise ValueError("not_found")
     return row
@@ -790,10 +788,9 @@ def archive(db, message_id, *, actor, version, allowed_projects=None):
 def detail(db, message_id, *, actor, allowed_projects=None):
     """Fetch a single top-level message and all its replies."""
     records.require_actor(db, actor)
-    source, args = notifications.message_reference_sql(actor, allowed_projects)
+    source, args = notifications.message_reference_sql(actor, allowed_projects, (message_id,))
     row = db.execute(
-        f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=(SELECT root.message_id {source} AND m.message_id=?)",
-        (*args, message_id),
+        f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=(SELECT root.message_id {source})", args,
     ).fetchone()
     if row is None:
         raise ValueError("not_found")

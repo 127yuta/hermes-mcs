@@ -106,11 +106,9 @@ def _source_titles(db, rows, actor, allowed_projects):
     ids = {row["source_message_id"] for row in rows if row["source_message_id"] is not None}
     if not ids:
         return {}
-    source, args = notifications.message_reference_sql(actor, allowed_projects)
-    marks, id_args = in_values(ids)
+    source, args = notifications.message_reference_sql(actor, allowed_projects, ids)
     titles = {}
-    for row in db.execute(f"SELECT m.message_id, m.title, m.body {source} AND m.message_id IN ({marks})",
-                          (*args, *id_args)):
+    for row in db.execute(f"SELECT m.message_id, m.title, m.body {source}", args):
         label = (row["title"] or row["body"] or "").strip()
         titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
     return titles
@@ -316,11 +314,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if visit_row is None:
             bad.append("visit_id")
     if source_message_id is not None:
-        source, args = notifications.message_reference_sql(actor, allowed_projects)
-        src = db.execute(
-            f"SELECT m.patient_id, m.project_id, m.mcs_message_id {source} AND m.message_id=?",
-            (*args, source_message_id),
-        ).fetchone()
+        source, args = notifications.message_reference_sql(actor, allowed_projects, (source_message_id,))
+        src = db.execute(f"SELECT m.patient_id, m.project_id, m.mcs_message_id {source}", args).fetchone()
         if src is None:
             bad.append("source_message_id")
         else:

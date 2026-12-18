@@ -117,14 +117,18 @@ def same_thread_scope_sql(message, root):
     return f"{message}.project_id IS {root}.project_id AND {message}.channel={root}.channel"
 
 
-def message_reference_sql(actor, allowed_projects):
-    """Resolve an active message m to its visible root. Reject orphaned, nested or inconsistent replies."""
+def message_reference_sql(actor, allowed_projects, message_ids):
+    """Resolve just the requested messages to their visible roots, rejecting broken reply links."""
     visible, args = visible_threads_sql(actor, allowed_projects, alias="root")
+    marks, id_args = in_values(message_ids)
+    # SQLite can prefer a scan of every active feed entry for a set of IDs.
+    # NOT INDEXED still allows direct INTEGER PRIMARY KEY lookups.
     query = (
-        "FROM tenant_messages m JOIN tenant_messages root ON root.message_id=COALESCE(m.parent_id, m.message_id) "
-        f"WHERE m.archived_at IS NULL AND {same_thread_scope_sql('m', 'root')} AND {visible}"
+        "FROM tenant_messages m NOT INDEXED JOIN tenant_messages root ON root.message_id=COALESCE(m.parent_id, m.message_id) "
+        f"WHERE m.message_id IN ({marks}) AND m.archived_at IS NULL AND {same_thread_scope_sql('m', 'root')} "
+        f"AND {visible}"
     )
-    return query, args
+    return query, (*id_args, *args)
 
 
 UNACKED_MESSAGE_SQL = (
@@ -526,8 +530,8 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
             (item_id, actor, *scope_args),
         ).fetchone()
     elif item_type == "message":
-        source, args = message_reference_sql(actor, allowed_projects)
-        exists = db.execute(f"SELECT 1 {source} AND m.message_id=?", (*args, item_id)).fetchone()
+        source, args = message_reference_sql(actor, allowed_projects, (item_id,))
+        exists = db.execute(f"SELECT 1 {source}", args).fetchone()
     else:
         t_scope_sql, t_scope_args = project_scope_sql("project_id", allowed_projects)
         exists = db.execute(
