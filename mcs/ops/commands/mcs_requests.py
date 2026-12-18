@@ -249,12 +249,10 @@ def apply_command(ledger, req, *, cfg=None, data_dir=None):
     if db.execute("PRAGMA user_version").fetchone()[0] < 5:
         raise RuntimeError("request_schema_not_ready")
     if req.get("cmd") == "ops.update_apply" and validate(req) is None:
-        old = db.execute("SELECT payload_hash,receipt_json FROM command_receipts WHERE command_id=?",
-                         (req["command_id"],)).fetchone()
-        if old:
-            if old["payload_hash"] != digest:
-                return {"outcome": "rejected", "error": "command_id_conflict"}
-            return json.loads(old["receipt_json"])
+        # A read-only early replay; the transaction below checks again before inserting.
+        found, old = replay_receipt(db, req["command_id"], digest)
+        if found:
+            return old
         # Network-bound sha resolution happens OUTSIDE the write
         # transaction — an ls-remote inside BEGIN IMMEDIATE would hold
         # the DB writer lock for the network round-trip (F-tx). The
