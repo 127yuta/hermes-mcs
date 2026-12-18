@@ -1,6 +1,7 @@
 """テナント内タスク割り当て: 担当・期限・優先度・チェックリスト・元連絡リンク・経過コメント・通知自動発火。"""
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import time
@@ -8,11 +9,14 @@ import time
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
-from homecare_visits import site_today
+from homecare_visits import SITE_TIME, site_today
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
 PRIORITIES = ("low", "normal", "high", "urgent")
+DUE_BUCKETS = ("overdue", "today", "this_week", "none")
+SORT_MODES = ("default", "due", "priority", "updated")
 MAX_CHECKLIST_ITEMS = 30
+MAX_BULK_ITEMS = 50
 CREATE_FIELDS = (
     "title", "detail", "priority", "assignee_staff_id",
     "patient_id", "project_id", "mcs_message_id", "visit_id",
@@ -22,6 +26,10 @@ UPDATE_FIELDS = (
     "title", "detail", "status", "priority", "assignee_staff_id",
     "checklist", "due_date", "due_time", "completion_note", "version",
 )
+BULK_UPDATE_FIELDS = (
+    "assignee_staff_id", "due_date", "due_time", "status", "completion_note",
+)
+_OVERDUE_SQL = "(t.due_date < ? OR (t.due_date = ? AND t.due_time != '' AND t.due_time < ?))"
 
 STATUS_LABELS = {
     "open": "未着手",
@@ -118,9 +126,105 @@ def _parse_checklist(raw_json):
         return []
 
 
-def _hydrate(db, rows, *, actor, today, allowed_projects=None):
+def _site_now_hhmm():
+    return datetime.datetime.now(SITE_TIME).strftime("%H:%M")
+
+
+def _is_overdue(status, due_date, due_time, today, now_hhmm):
+    if status not in ("open", "in_progress") or not due_date:
+        return False
+    if due_date < today:
+        return True
+    return bool(due_date == today and due_time and due_time < now_hhmm)
+
+
+def _escape_like(text):
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def overdue_fallback_recipients(db, *, now=None):
+    """Return current on-duty staff IDs, falling back to active admins when nobody is on duty."""
+    duty = notifications.current_duty_staff_ids(db, now=now)
+    if duty:
+        return duty
+    return [
+        row["staff_id"]
+        for row in db.execute("SELECT staff_id FROM staff WHERE active=1 AND admin=1 ORDER BY staff_id")
+    ]
+
+
+def _emit_unassigned_overdue_tx(db, row, *, actor, today, now):
+    targets = [sid for sid in overdue_fallback_recipients(db, now=now) if sid != actor]
+    if not targets:
+        return []
+    prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
+    due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
+    return notifications.emit_tx(
+        db,
+        recipients=targets,
+        category="task_overdue",
+        severity="urgent" if row["priority"] in ("urgent", "high") else "important",
+        title=f"期限超過（未割当）: {prefix}{row['title']}",
+        summary=f"期限 {due_text} を過ぎています。担当できる職員へ割り当ててください。",
+        entity_type="tenant_task",
+        entity_id=row["task_id"],
+        patient_id=row["patient_id"],
+        project_id=row["project_id"],
+        mcs_message_id=row["mcs_message_id"],
+        actor_staff_id=actor,
+        dedupe_key=f"task_overdue:{row['task_id']}:{today}",
+        created_at=now,
+    )
+
+
+def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
+    """Emit at-most-once-per-day overdue notifications for unassigned tasks to on-duty staff or admins."""
+    today = today or site_today()
+    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
+    now = time.time()
+    fallback = overdue_fallback_recipients(db, now=now)
+    if not fallback:
+        return 0
+    rows = db.execute(
+        f"SELECT t.*, p.name AS patient_name FROM tenant_tasks t "
+        f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
+        f"WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL "
+        f"AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}",
+        (today, today, now_hhmm),
+    ).fetchall()
+    if not rows:
+        return 0
+    total = 0
+    with transaction(db):
+        for row in rows:
+            targets = list(dict.fromkeys([*fallback, *(
+                [row["created_by"]] if row["created_by"] is not None else []
+            )]))
+            prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
+            due_text = f"{row['due_date']}{' ' + row['due_time'] if row['due_time'] else ''}"
+            created = notifications.emit_tx(
+                db,
+                recipients=targets,
+                category="task_overdue",
+                severity="urgent" if row["priority"] in ("urgent", "high") else "important",
+                title=f"期限超過（未割当）: {prefix}{row['title']}",
+                summary=f"期限 {due_text} を過ぎています。担当できる職員へ割り当ててください。",
+                entity_type="tenant_task",
+                entity_id=row["task_id"],
+                patient_id=row["patient_id"],
+                project_id=row["project_id"],
+                mcs_message_id=row["mcs_message_id"],
+                dedupe_key=f"task_overdue:{row['task_id']}:{today}",
+                created_at=now,
+            )
+            total += len(created)
+    return total
+
+
+def _hydrate(db, rows, *, actor, today, now_hhmm=None, allowed_projects=None):
     if not rows:
         return []
+    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
     task_ids = [r["task_id"] for r in rows]
     marks = ",".join("?" for _ in task_ids)
     saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
@@ -162,8 +266,8 @@ def _hydrate(db, rows, *, actor, today, allowed_projects=None):
     for r in rows:
         tid = r["task_id"]
         active = r["status"] in ("open", "in_progress")
-        overdue = bool(active and r["due_date"] and r["due_date"] < today)
-        due_today = bool(active and r["due_date"] and r["due_date"] == today)
+        overdue = _is_overdue(r["status"], r["due_date"], r["due_time"], today, now_hhmm)
+        due_today = bool(active and r["due_date"] and r["due_date"] == today and not overdue)
         checklist = _parse_checklist(r["checklist_json"])
         done_checks = sum(1 for item in checklist if item.get("done"))
         src_mid = r["source_message_id"] if r["source_message_id"] in visible_source_ids else None
@@ -357,8 +461,12 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 dedupe_key=f"task_detail:{task_id}:v1:mention",
                 created_at=now,
             )
+    today = site_today()
+    now_hhmm = _site_now_hhmm()
+    if assignee is None and _is_overdue("open", due_date, due_time, today, now_hhmm):
+        _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects)[0]
 
 
 def create(db, values, *, actor, allowed_projects=None):
@@ -451,11 +559,27 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
         (title, detail, status, priority, assignee, checklist_json, due_date, due_time,
          completed_at, completed_by, completion_note, next_version, now, task_id),
     )
-    audit(db, actor, "tenant_task.update", task_id,
-          {"status": before["status"], "priority": before["priority"],
-           "assignee_staff_id": before["assignee_staff_id"], "due_date": before["due_date"]},
-          {"status": status, "priority": priority,
-           "assignee_staff_id": assignee, "due_date": due_date})
+    before_audit = {
+        "status": before["status"], "priority": before["priority"],
+        "assignee_staff_id": before["assignee_staff_id"], "due_date": before["due_date"],
+    }
+    after_audit = {
+        "status": status, "priority": priority,
+        "assignee_staff_id": assignee, "due_date": due_date,
+    }
+    if due_time != before["due_time"]:
+        before_audit["due_time"] = before["due_time"]
+        after_audit["due_time"] = due_time
+    if title != before["title"]:
+        before_audit["title"] = before["title"]
+        after_audit["title"] = title
+    if detail != before["detail"]:
+        before_audit["detail"] = before["detail"]
+        after_audit["detail"] = detail
+    if checklist_json != before["checklist_json"]:
+        before_audit["checklist"] = _parse_checklist(before["checklist_json"])
+        after_audit["checklist"] = _parse_checklist(checklist_json)
+    audit(db, actor, "tenant_task.update", task_id, before_audit, after_audit)
 
     notifications.mark_entity_read_tx(
         db, actor=actor, entity_type="tenant_task", entity_id=task_id,
@@ -486,6 +610,28 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
         )
     delivered_reassign = notifications.delivered_recipients(db, reassign_nids)
 
+    prev_assignee = before["assignee_staff_id"]
+    unassigned_notified = set()
+    if prev_assignee is not None and assignee != prev_assignee and prev_assignee != actor:
+        next_label = row["assignee_name"] or "未割当"
+        unassign_nids = notifications.emit_tx(
+            db,
+            recipients=[prev_assignee],
+            category="task_updated",
+            severity="normal",
+            title=f"タスク担当変更: {prefix}{title}",
+            summary=f"{actor_name}が担当を{next_label}へ変更しました（状態: {STATUS_LABELS[status]}）",
+            entity_type="tenant_task",
+            entity_id=task_id,
+            patient_id=row["patient_id"],
+            project_id=row["project_id"],
+            mcs_message_id=row["mcs_message_id"],
+            actor_staff_id=actor,
+            dedupe_key=f"task_unassign:{task_id}:v{next_version}:{prev_assignee}",
+            created_at=now,
+        )
+        unassigned_notified = notifications.delivered_recipients(db, unassign_nids)
+
     added_mentions_set = set()
     if detail and detail != (before["detail"] or ""):
         old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now, previous=True))
@@ -512,29 +658,35 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
                 created_at=now,
             )
 
-    if status == "done" and before["status"] != "done" and row["created_by"] != actor:
-        note_part = f" / メモ: {completion_note}" if completion_note else ""
-        notifications.emit_tx(
-            db,
-            recipients=[row["created_by"]],
-            category="task_completed",
-            severity="info",
-            title=f"タスク完了: {prefix}{title}",
-            summary=f"{actor_name}が完了にしました{note_part}",
-            entity_type="tenant_task",
-            entity_id=task_id,
-            patient_id=row["patient_id"],
-            project_id=row["project_id"],
-            mcs_message_id=row["mcs_message_id"],
-            actor_staff_id=actor,
-            dedupe_key=f"task_done:{task_id}:v{next_version}",
-            created_at=now,
-        )
+    if status == "done" and before["status"] != "done":
+        done_recipients = list(dict.fromkeys(
+            sid for sid in (row["created_by"], assignee)
+            if sid is not None and sid != actor
+        ))
+        if done_recipients:
+            note_part = f" / メモ: {completion_note}" if completion_note else ""
+            notifications.emit_tx(
+                db,
+                recipients=done_recipients,
+                category="task_completed",
+                severity="info",
+                title=f"タスク完了: {prefix}{title}",
+                summary=f"{actor_name}が完了にしました{note_part}",
+                entity_type="tenant_task",
+                entity_id=task_id,
+                patient_id=row["patient_id"],
+                project_id=row["project_id"],
+                mcs_message_id=row["mcs_message_id"],
+                actor_staff_id=actor,
+                dedupe_key=f"task_done:{task_id}:v{next_version}",
+                created_at=now,
+            )
     elif (status != before["status"] or priority != before["priority"]
           or due_date != before["due_date"] or due_time != before["due_time"]):
         stakeholders = [
             sid for sid in (assignee, row["created_by"])
             if sid is not None and sid != actor and sid not in added_mentions_set
+            and sid not in unassigned_notified
             and not (sid == assignee and assignee != before["assignee_staff_id"])
         ]
         if stakeholders:
@@ -555,14 +707,59 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
                 created_at=now,
             )
 
+    today = site_today()
+    now_hhmm = _site_now_hhmm()
+    if assignee is None and _is_overdue(status, due_date, due_time, today, now_hhmm):
+        _emit_unassigned_overdue_tx(db, row, actor=actor, today=today, now=now)
+
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects)[0]
 
 
 def update(db, task_id, values, *, actor, allowed_projects=None):
     """Update a task."""
     with transaction(db):
         return update_tx(db, task_id, values, actor=actor, allowed_projects=allowed_projects)
+
+
+def bulk_update_tx(db, items, values, *, actor, allowed_projects=None):
+    """Update assignee, due date/time, or completion status for multiple tasks in one transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("task write outside transaction")
+    records.require_actor(db, actor)
+    if not isinstance(items, list) or not items or len(items) > MAX_BULK_ITEMS:
+        raise records.InvalidFields(["items"])
+    if not isinstance(values, dict) or not values or records.unknown_fields(values, BULK_UPDATE_FIELDS):
+        raise records.InvalidFields(["values"])
+    seen_ids = set()
+    parsed = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise records.InvalidFields(["items"])
+        tid = entry.get("task_id")
+        ver = entry.get("version")
+        if type(tid) is not int or tid <= 0 or type(ver) is not int or tid in seen_ids:
+            raise records.InvalidFields(["items"])
+        seen_ids.add(tid)
+        parsed.append((tid, ver))
+    updated = []
+    for tid, ver in parsed:
+        updated.append(update_tx(
+            db, tid, {**values, "version": ver},
+            actor=actor, allowed_projects=allowed_projects,
+        ))
+    audit(db, actor, "tenant_task.bulk_update", parsed[0][0], None, {
+        "task_ids": [tid for tid, _ in parsed],
+        "count": len(updated),
+        "fields": sorted(values.keys()),
+    })
+    return {"records": updated, "updated": len(updated)}
+
+
+def bulk_update(db, items, values, *, actor, allowed_projects=None):
+    """Bulk update multiple tasks atomically."""
+    with transaction(db):
+        return bulk_update_tx(db, items, values, actor=actor, allowed_projects=allowed_projects)
 
 
 def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
@@ -693,6 +890,15 @@ def detail(db, task_id, *, actor, allowed_projects=None):
         db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
+def _valid_cursor_due(ad, sort):
+    if sort == "due":
+        if len(ad) != 15 or ad[10] != "-" or not ad[11:].isdigit():
+            return False
+        day = ad[:10]
+        return day == "9999-12-31" or records.calendar_date(day)
+    return ad == "9999-12-31" or records.calendar_date(ad)
+
+
 def listing(
     db,
     *,
@@ -701,22 +907,52 @@ def listing(
     status="active",
     patient_id=None,
     project_id=None,
+    assignee_staff_id=None,
+    priority=None,
+    due_bucket=None,
+    sort="default",
+    scoped_patients=None,
+    scoped_projects=None,
     bookmarked_only=False,
     query="",
     limit=60,
     before=None,
     today=None,
+    now_hhmm=None,
     allowed_projects=None,
     overview=False,
 ):
     """List tenant tasks matching filters along with summary counts and keyset continuation cursor."""
     records.require_actor(db, actor)
     today = today or site_today()
+    now_hhmm = _site_now_hhmm() if now_hhmm is None else now_hhmm
     limit = max(1, min(int(limit or 60), 100))
     if view not in ("mine", "created", "unassigned", "overdue", "due_today", "all"):
         raise ValueError("bad_request")
     if status not in ("active", "open", "in_progress", "done", "cancelled", "all"):
         raise ValueError("bad_request")
+    if priority in (None, ""):
+        priority = None
+    elif priority not in PRIORITIES:
+        raise ValueError("bad_request")
+    if due_bucket in (None, ""):
+        due_bucket = None
+    elif due_bucket not in DUE_BUCKETS:
+        raise ValueError("bad_request")
+    sort = sort or "default"
+    if sort not in SORT_MODES:
+        raise ValueError("bad_request")
+    assignee_filter = None
+    if assignee_staff_id not in (None, ""):
+        if assignee_staff_id == "unassigned":
+            assignee_filter = "unassigned"
+        else:
+            try:
+                assignee_filter = int(assignee_staff_id)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("bad_request") from exc
+            if type(assignee_staff_id) is bool or assignee_filter <= 0:
+                raise ValueError("bad_request")
 
     scope_sql, scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
     if patient_id is not None:
@@ -727,16 +963,30 @@ def listing(
             raise ValueError("project_not_allowed")
         scope_sql += " AND t.project_id=?"
         scope_args += (int(project_id),)
+    if scoped_patients is not None or scoped_projects is not None:
+        parts = []
+        p_ids = sorted(int(pid) for pid in (scoped_patients or ()))
+        pr_ids = sorted(int(pid) for pid in (scoped_projects or ()))
+        if p_ids:
+            marks = ",".join("?" for _ in p_ids)
+            parts.append(f"t.patient_id IN ({marks})")
+            scope_args += tuple(p_ids)
+        if pr_ids:
+            marks = ",".join("?" for _ in pr_ids)
+            parts.append(f"(t.patient_id IS NULL AND t.project_id IN ({marks}))")
+            scope_args += tuple(pr_ids)
+        scope_sql += f" AND ({' OR '.join(parts)})" if parts else " AND 1=0"
 
     # The toolbar counts all open work in this scope, independently of view,
     # status, free text, bookmarks or the current page.
     counts = dict(db.execute(
         f"SELECT COUNT(*) FILTER (WHERE t.assignee_staff_id=?) AS mine_open, "
         f"COUNT(*) FILTER (WHERE t.assignee_staff_id IS NULL) AS unassigned_open, "
-        f"COUNT(*) FILTER (WHERE t.due_date<?) AS overdue, "
-        f"COUNT(*) FILTER (WHERE t.due_date=?) AS due_today, COUNT(*) AS total_open "
+        f"COUNT(*) FILTER (WHERE t.due_date IS NOT NULL AND {_OVERDUE_SQL}) AS overdue, "
+        f"COUNT(*) FILTER (WHERE t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)) AS due_today, "
+        f"COUNT(*) AS total_open "
         f"FROM tenant_tasks t WHERE t.status IN ('open','in_progress') AND {scope_sql}",
-        (actor, today, today, *scope_args),
+        (actor, today, today, now_hhmm, today, now_hhmm, *scope_args),
     ).fetchone())
     if overview:
         return {"counts": counts}
@@ -758,11 +1008,32 @@ def listing(
     elif view == "unassigned":
         clauses.append("t.assignee_staff_id IS NULL")
     elif view == "overdue":
-        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?")
-        args.append(today)
+        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}")
+        args.extend([today, today, now_hhmm])
     elif view == "due_today":
-        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=?")
-        args.append(today)
+        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)")
+        args.extend([today, now_hhmm])
+
+    if assignee_filter == "unassigned":
+        clauses.append("t.assignee_staff_id IS NULL")
+    elif assignee_filter is not None:
+        clauses.append("t.assignee_staff_id=?")
+        args.append(assignee_filter)
+    if priority is not None:
+        clauses.append("t.priority=?")
+        args.append(priority)
+    if due_bucket == "overdue":
+        clauses.append(f"t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL}")
+        args.extend([today, today, now_hhmm])
+    elif due_bucket == "today":
+        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=? AND NOT (t.due_time != '' AND t.due_time < ?)")
+        args.extend([today, now_hhmm])
+    elif due_bucket == "this_week":
+        week_end = (datetime.date.fromisoformat(today) + datetime.timedelta(days=6)).isoformat()
+        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date>=? AND t.due_date<=?")
+        args.extend([today, week_end])
+    elif due_bucket == "none":
+        clauses.append("t.due_date IS NULL")
 
     if bookmarked_only:
         clauses.append(
@@ -771,17 +1042,47 @@ def listing(
         args.append(actor)
     q = str(query or "").strip()
     if q:
-        like = f"%{q}%"
-        clauses.append("(t.title LIKE ? OR t.detail LIKE ? OR COALESCE(p.name, '') LIKE ?)")
-        args.extend([like, like, like])
+        like = f"%{_escape_like(q)}%"
+        clauses.append(
+            "(t.title LIKE ? ESCAPE '\\' OR t.detail LIKE ? ESCAPE '\\' "
+            "OR COALESCE(p.name, '') LIKE ? ESCAPE '\\' "
+            "OR COALESCE(a.name, '') LIKE ? ESCAPE '\\' "
+            "OR EXISTS(SELECT 1 FROM json_each(COALESCE(t.checklist_json, '[]')) je "
+            "          WHERE json_extract(je.value, '$.text') LIKE ? ESCAPE '\\'))"
+        )
+        args.extend([like, like, like, like, like])
 
-    rank_expr = (
-        "CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        "     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
-        "     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
-        "     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
-        "     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
-    )
+    if sort == "due":
+        rank_expr = "CASE WHEN t.status IN ('open','in_progress') THEN 0 ELSE 1 END"
+        rank_args = ()
+        sort_due_expr = (
+            "COALESCE(t.due_date, '9999-12-31') || '-' || "
+            "CASE WHEN t.due_time != '' THEN REPLACE(t.due_time, ':', '') ELSE '9999' END"
+        )
+    elif sort == "priority":
+        rank_expr = (
+            "CASE WHEN t.status NOT IN ('open','in_progress') THEN 4 "
+            "     WHEN t.priority='urgent' THEN 0 "
+            "     WHEN t.priority='high' THEN 1 "
+            "     WHEN t.priority='normal' THEN 2 ELSE 3 END"
+        )
+        rank_args = ()
+        sort_due_expr = "COALESCE(t.due_date, '9999-12-31')"
+    elif sort == "updated":
+        rank_expr = "0"
+        rank_args = ()
+        sort_due_expr = "'9999-12-31'"
+    else:
+        rank_expr = (
+            f"CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {_OVERDUE_SQL} THEN 0 "
+            f"     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
+            f"     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
+            f"     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
+            f"     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
+        )
+        rank_args = (today, today, now_hhmm, today)
+        sort_due_expr = "COALESCE(t.due_date, '9999-12-31')"
+
     cursor_where = ""
     cursor_args = []
     if before is not None:
@@ -794,7 +1095,7 @@ def listing(
                 ar, ad, au, atid = int(parts[0]), parts[1], float(parts[2]), int(parts[3])
             except ValueError as exc:
                 raise ValueError("bad_request") from exc
-            if ar not in range(6) or not math.isfinite(au) or (ad != "9999-12-31" and not records.calendar_date(ad)) or atid <= 0:
+            if ar not in range(6) or not math.isfinite(au) or not _valid_cursor_due(ad, sort) or atid <= 0:
                 raise ValueError("bad_request")
             cursor_tuple = (ar, ad, au, atid)
         else:
@@ -806,9 +1107,9 @@ def listing(
                 raise ValueError("bad_request")
             anchor = db.execute(
                 f"SELECT t.task_id, ({rank_expr}) AS sort_rank, "
-                f"COALESCE(t.due_date, '9999-12-31') AS sort_due, t.updated_at "
+                f"{sort_due_expr} AS sort_due, t.updated_at "
                 f"FROM tenant_tasks t WHERE t.task_id=? AND {scope_sql}",
-                (today, today, btid, *scope_args),
+                (*rank_args, btid, *scope_args),
             ).fetchone()
             if anchor is not None:
                 cursor_tuple = (
@@ -835,7 +1136,7 @@ def listing(
         f"WITH ranked AS ("
         f"  SELECT t.*, a.name AS assignee_name, c.name AS creator_name, "
         f"  d.name AS completed_by_name, p.name AS patient_name, "
-        f"  ({rank_expr}) AS sort_rank, COALESCE(t.due_date, '9999-12-31') AS sort_due "
+        f"  ({rank_expr}) AS sort_rank, {sort_due_expr} AS sort_due "
         f"  FROM tenant_tasks t "
         f"  LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
         f"  JOIN staff c ON c.staff_id=t.created_by "
@@ -844,7 +1145,7 @@ def listing(
         f"  {where}"
         f") SELECT * FROM ranked{cursor_where} "
         f"ORDER BY sort_rank ASC, sort_due ASC, updated_at DESC, task_id DESC LIMIT ?",
-        (today, today, *args, *cursor_args, limit + 1),
+        (*rank_args, *args, *cursor_args, limit + 1),
     ).fetchall()
     has_more = len(raw_rows) > limit
     page_raw = raw_rows[:limit]
@@ -865,5 +1166,5 @@ def listing(
         "counts": counts,
         "next_before": next_cursor,
         "items": _hydrate(
-            db, clean_rows, actor=actor, today=today, allowed_projects=allowed_projects),
+            db, clean_rows, actor=actor, today=today, now_hhmm=now_hhmm, allowed_projects=allowed_projects),
     }

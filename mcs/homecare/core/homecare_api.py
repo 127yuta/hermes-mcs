@@ -869,9 +869,24 @@ def _read_message(db, params, ctx):
 
 def _read_tasks(db, params, ctx):
     actor = _id(params.get("actor"))
+    scoped_patients = None
+    scoped_projects = None
+    if params.get("scope") and params.get("scope") != "all":
+        scope, scope_actor = _ledger_scope(params)
+        rooms = ctx.mcs_patients()
+        projects = {row["project_id"] for row in rooms if row.get("project_id") is not None}
+        resolved = homecare_scope.scope_projects(
+            db, scope, mcs_projects=projects, actor=scope_actor, rooms=rooms, allowed=ctx.allowed)
+        scoped_patients = resolved["patients"]
+        scoped_projects = resolved["projects"]
     return homecare_tasks.listing(
         db, actor=actor, view=params.get("view") or "mine", status=params.get("status") or "active",
         patient_id=_opt_int(params, "patient"), project_id=_opt_int(params, "project"),
+        assignee_staff_id=params.get("assignee") or None,
+        priority=params.get("priority") or None,
+        due_bucket=params.get("due_bucket") or None,
+        sort=params.get("sort") or "default",
+        scoped_patients=scoped_patients, scoped_projects=scoped_projects,
         bookmarked_only=params.get("bookmarked") == "1",
         query=params.get("q", ""), limit=_opt_int(params, "limit") or 60,
         before=params.get("before") or None, overview=params.get("overview") == "1",
@@ -2050,6 +2065,14 @@ def _write_task_comment(db, body, op, ctx):
     return {"record": record}
 
 
+def _write_task_bulk_update(db, body, op, ctx):
+    with transaction(db):
+        result = homecare_tasks.bulk_update_tx(
+            db, body.get("items"), body.get("values"),
+            actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return result
+
+
 WRITES = {
     "meeting.create": homecare_registry.write(_write_meeting_create),
     "meeting.update": homecare_registry.write(_write_meeting_update),
@@ -2166,6 +2189,7 @@ WRITES = {
     "task.update": homecare_registry.write(_write_task_update),
     "task.toggle-check": homecare_registry.write(_write_task_toggle_check),
     "task.comment": homecare_registry.write(_write_task_comment),
+    "task.bulk-update": homecare_registry.write(_write_task_bulk_update),
 }
 
 

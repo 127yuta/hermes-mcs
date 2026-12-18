@@ -393,8 +393,9 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   const check = el("button", "処理結果を確認", "button");
   check.hidden = true; check.type = "button";
   form.append(submit, outcome, check);
+  const resetDraft = guardForm(form, mode === "create" ? "依頼の作成" : "依頼の編集");
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
-  const request = {mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null};
+  const request = {mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
   form.onsubmit = event => {
     event.preventDefault();
     return submitRequest(request);
@@ -402,7 +403,7 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   const back = el("button", "依頼一覧へ戻る", "text-button");
   back.type = "button";
   const owner = state.project;
-  back.onclick = () => openRequestsPanel(owner, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open");
+  back.onclick = () => leaveEditors(form, () => openRequestsPanel(owner, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open"), {closing: true});
   requestPage(mode === "create" ? "依頼の作成" : "依頼の編集", target, form, back);
   const turn = state.mainRequest, user = hc.user;
   request.current = () => turn === state.mainRequest && owner === state.project && inCurrentChannel(project) &&
@@ -555,6 +556,7 @@ function showRequestReceipt(request, receipt, result, accepted) {
   const {submit, check, outcome} = request;
   if (result.outcome === "applied" || result.outcome === "rejected") {
     const applied = result.outcome === "applied";
+    if (applied) request.resetDraft?.();
     outcome.textContent = applied ? "適用されました。一覧に反映されます。" :
       `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
     outcome.dataset.state = result.outcome;
