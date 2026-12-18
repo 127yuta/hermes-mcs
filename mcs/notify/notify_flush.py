@@ -39,8 +39,8 @@ import semantic_render
 from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
-from notify_outbox_contract import new_messages_key
-from notify_flush_progress import _has_sent_progress, _send_never_began, _owned_progress, _progress
+from notify_outbox_contract import delivery_route as _route, new_messages_key, same_delivery_attempt, text_progress_json
+from notify_flush_progress import _has_sent_progress, _send_never_began, _progress
 from notify_flush_errors import _TRANSIENT_SEND_CODES as _TRANSIENT_SEND_CODES, TRANSIENT_HOLD_AFTER_S as TRANSIENT_HOLD_AFTER_S, PRE_SEND_MAX_ATTEMPTS as PRE_SEND_MAX_ATTEMPTS, _retry_backoff as _retry_backoff, _transient_failing_for as _transient_failing_for, _transient_pre_send as _transient_pre_send
 TEXT_CHUNK_WIDTH = 1900
 SUMMARY_FLEX_WIDTH = 900
@@ -145,7 +145,7 @@ def _hold_write(db):
     db.execute("RELEASE hold_event")
 
 
-def _hold_current_tx(ledger, current, cfg, reason, *, rescue, proven_undelivered=False, detail_code=None):
+def _hold_current_tx(ledger, current, cfg, reason, *, rescue=True, proven_undelivered=False, detail_code=None):
     """Write the rescue and hold under the lock used to read the receipt."""
     if rescue and (proven_undelivered or _send_never_began(current)) and not _has_sent_progress(current):
         _rescue_unsent(ledger, current, cfg)
@@ -174,20 +174,38 @@ class _IntakeSnapshotChanged(Exception):
 
 
 class _SemanticSnapshotChanged(Exception):
-    """An outbox row changed while its semantic notice was being prepared."""
+    """The outbox row is no longer owned by this delivery attempt."""
+
+
+@contextmanager
+def _delivery_write(db, ev):
+    """Compare the receipt and update it under the same write lock."""
+    with _outbox_write(db):
+        current = _outbox_event(db, ev["event_id"])
+        if not same_delivery_attempt(current, ev):
+            raise _SemanticSnapshotChanged()
+        yield current
 
 
 def _hold_if_snapshot(ledger, ev, cfg, reason, *, rescue=True):
     with _outbox_write(ledger.db):
         current = _outbox_event(ledger.db, ev["event_id"])
-        if (current is None or current["state"] not in ("pending", "failed")
-                or current["next_try"] is None or current["state"] != ev["state"]
-                or current["next_try"] != ev["next_try"]
-                or current["payload"] != ev["payload"] or current["progress"] != ev["progress"]
-                or _route(current) != _route(ev)):
+        if not same_delivery_attempt(current, ev):
             return False
         _hold_current_tx(ledger, current, cfg, reason, rescue=rescue)
     return True
+
+
+def _write_progress(ledger, ev, next_chunk, sent_ids, fingerprint, *, sending=None, mark_guard=None):
+    """Advance only this attempt's receipt. Keep its private copy current after commit."""
+    with _delivery_write(ledger.db, ev) as current:
+        if mark_guard is not None:
+            mark_guard(current)
+        if sending is None:
+            ledger.outbox_progress(ev["event_id"], next_chunk, sent_ids, fingerprint)
+        else:
+            ledger.outbox_progress(ev["event_id"], next_chunk, sent_ids, fingerprint, sending)
+        ev["progress"] = text_progress_json(next_chunk, sent_ids, fingerprint, sending)
 
 
 def _send_marked(ledger, ev, i: int, sent_ids: list[str],
@@ -203,58 +221,22 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
         import writer_lock
         if writer_lock.gateway_restart_pause(notify_spool.data_root(ledger)) is not None:
             raise notify_sender.SendBudget("gateway_restart_pending")
-    try:
-        ev["state"], ev["next_try"], ev["payload"]
-        baseline = ev
-    except (KeyError, IndexError):
-        baseline = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                     (ev["event_id"],)).fetchone()
-        if baseline is None:
+    if "state" not in ev.keys():
+        ev = _outbox_event(ledger.db, ev["event_id"])
+        if ev is None:
             raise _SemanticSnapshotChanged()
-    if mark_guard is None:
-        ledger.outbox_progress(ev["event_id"], i, list(sent_ids), fingerprint, i + 1)
-    else:
-        if ledger.db.in_transaction:
-            raise ValueError('send_marker_transaction_active')
-        with ledger.db:
-            ledger.db.execute('BEGIN IMMEDIATE')
-            mark_guard()
-            ledger.outbox_progress(ev["event_id"], i, list(sent_ids), fingerprint, i + 1)
-    _owned_progress(ev, i, sent_ids, fingerprint, i + 1)
+    if not isinstance(ev, dict):
+        ev = dict(ev)
+    _write_progress(ledger, ev, i, list(sent_ids), fingerprint, sending=i + 1, mark_guard=mark_guard)
     try:
         kwargs = {"attachment_pins": attachment_pins} if attachment_pins is not None else {}
-        if baseline["kind"] == "periodic_summary":
+        if ev["kind"] == "periodic_summary":
             kwargs["layout"] = "summary"       # the direct senders draw summary_markup's lines
         notify_sender.send(argv, chunk, files, deadline=deadline, **kwargs)
-    except (notify_sender.SendFailed, notify_sender.SendUsage) as error:
-        # Refund only our own still-current in-flight marker. Another
-        # writer may have accepted, held, or replaced this event meanwhile.
-        with ledger.db:
-            if not ledger.db.in_transaction:
-                ledger.db.execute('BEGIN IMMEDIATE')
-            current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                        (ev["event_id"],)).fetchone()
-            try:
-                progress = mcs_util.strict_json(current["progress"]) if current is not None else None
-            except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
-                progress = None
-            expected = {"next": i, "sent": list(sent_ids), "fingerprint": fingerprint, "sending": i + 1}
-            if (current is None or current["state"] != baseline["state"]
-                    or current["next_try"] != baseline["next_try"] or current["payload"] != baseline["payload"]
-                    or _route(current) != _route(baseline) or progress != expected):
-                raise _SemanticSnapshotChanged() from error
-            ledger.outbox_progress(ev["event_id"], len(sent_ids), list(sent_ids), fingerprint)
-            _owned_progress(ev, len(sent_ids), sent_ids, fingerprint)
+    except (notify_sender.SendFailed, notify_sender.SendUsage):
+        # A confirmed refusal refunds only our own still-current in-flight marker.
+        _write_progress(ledger, ev, len(sent_ids), list(sent_ids), fingerprint)
         raise
-
-
-def _route(ev) -> str:
-    """Row/dict-safe route read — a fake outbox in tests (or an
-    un-migrated caller) that lacks the column is a text event."""
-    try:
-        return ev["route"] or "text"
-    except (KeyError, IndexError):
-        return "text"
 
 
 def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
@@ -413,6 +395,13 @@ def _dispatch_failed(ledger, ev, res):
 RERENDER_RETRY_S = 60
 
 
+def _defer_rerender(ledger, ev, res):
+    """A re-render is not a failed delivery. Keep attempts intact."""
+    with _delivery_write(ledger.db, ev):
+        ledger.outbox_defer(ev["event_id"], RERENDER_RETRY_S)
+    res["rerender"] = res.get("rerender", 0) + 1
+
+
 def _base_render_gate_ok(ledger, ev, render_state, in_progress,
                          res) -> bool:
     """Render gate for a raw new_messages notice. The gate only guards
@@ -425,10 +414,7 @@ def _base_render_gate_ok(ledger, ev, render_state, in_progress,
     except (semantic_send_gate.StaleSend, semantic_send_gate.DeferredSend):
         if in_progress:
             raise
-        # a re-render is not a failed delivery — keep attempts intact so
-        # repeated summary churn can never age the notice into a hold
-        ledger.outbox_defer(ev["event_id"], RERENDER_RETRY_S)
-        res["rerender"] = res.get("rerender", 0) + 1
+        _defer_rerender(ledger, ev, res)
         return False
     return True
 
@@ -484,8 +470,7 @@ def _send_text(ledger, ev, cfg, argv, target, res, deadline) -> None:
     try:
         return _send_text_owned(ledger, owned, cfg, argv, target, res, deadline)
     except Exception as exc:
-        if owned['kind'] == 'semantic_notice':
-            exc._mcs_failure_snapshot = owned
+        exc._mcs_failure_snapshot = owned
         raise
 
 
@@ -564,22 +549,7 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             res["skipped"] = res.get("skipped", 0) + 1
         return
     if not start:
-        if ev["kind"] == "semantic_notice":
-            if ledger.db.in_transaction:
-                raise ValueError('send_marker_transaction_active')
-            with ledger.db:
-                ledger.db.execute('BEGIN IMMEDIATE')
-                current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                            (ev["event_id"],)).fetchone()
-                if (current is None or current["state"] != ev["state"]
-                        or current["state"] not in ("pending", "failed")
-                        or current["payload"] != ev["payload"] or _route(current) != _route(ev)
-                        or current["next_try"] != ev["next_try"] or current["progress"] != ev["progress"]):
-                    raise _SemanticSnapshotChanged()
-                ledger.outbox_progress(ev["event_id"], 0, [], fingerprint)
-                _owned_progress(ev, 0, [], fingerprint)
-        else:
-            ledger.outbox_progress(ev["event_id"], 0, [], fingerprint)
+        _write_progress(ledger, ev, 0, [], fingerprint)
     post_files = files
 
     def gate(i, payload) -> bool:
@@ -606,20 +576,13 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
         # failure where acceptance is unknown) drops the files
         # and retries text-only so a bad attachment can never
         # sink the notification itself
-        def mark_guard():
+        def mark_guard(current):
             if ev['kind'] == 'semantic_notice':
-                current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                            (ev['event_id'],)).fetchone()
-                if (current is None or current['state'] != ev['state']
-                        or current['state'] not in ('pending', 'failed')
-                        or current['next_try'] != ev['next_try']):
-                    raise _SemanticSnapshotChanged()
                 try:
                     saved_next, saved_ids, saved_fp, sending = _progress(current['progress'], len(chunks))
                 except ValueError:
                     raise _SemanticSnapshotChanged() from None
-                if (current['payload'] != ev['payload'] or _route(current) != _route(ev)
-                        or saved_next != i or saved_ids != sent_ids or saved_fp != fingerprint or sending is not None):
+                if saved_next != i or saved_ids != sent_ids or saved_fp != fingerprint or sending is not None:
                     raise _SemanticSnapshotChanged()
                 if semantic_send_gate.intake_root_held(ledger.db, ev['project_id'], payload['root_id']):
                     raise semantic_send_gate.FreezeSend('semantic_intake_held') if start or i else \
@@ -641,8 +604,7 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             except _IntakeSnapshotChanged:
                 if start or i:
                     raise semantic_send_gate.FreezeSend('semantic_intake_changed') from None
-                ledger.outbox_defer(ev['event_id'], RERENDER_RETRY_S)
-                res['rerender'] = res.get('rerender', 0) + 1
+                _defer_rerender(ledger, ev, res)
                 return False
             return True
 
@@ -659,43 +621,30 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             if not send_once(None):
                 return
         sent_ids.append(str(i + 1))
-        ledger.outbox_progress(ev["event_id"], i + 1, sent_ids,
-                               fingerprint)
-        _owned_progress(ev, i + 1, sent_ids, fingerprint)
-    ledger.outbox_mark(ev["event_id"], "accepted",
-                       sent_ids[-1] if sent_ids else "")
+        _write_progress(ledger, ev, i + 1, sent_ids, fingerprint)
+    with _delivery_write(ledger.db, ev):
+        ledger.outbox_mark(ev["event_id"], "accepted", sent_ids[-1] if sent_ids else "")
     res["sent"] += 1
 
 
 def _fail_event(ledger, ev, cfg, res, exc):
-    """Per-event failure accounting — quarantine, park, suppress or
-    backoff according to the exception class (notify_sender.SendUncertain must be
-    checked before OSError, which it subclasses)."""
-    if (ev["kind"] == "semantic_notice" and not isinstance(exc, _SemanticSnapshotChanged)
-            and not ledger.db.in_transaction):
-        # Failure handling must not overwrite a concurrently accepted,
-        # suppressed, replaced, or already-held notice.
-        with ledger.db:
-            ledger.db.execute('BEGIN IMMEDIATE')
-            current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                        (ev["event_id"],)).fetchone()
-            expected = getattr(exc, '_mcs_failure_snapshot', ev)
-            expected_progress = (expected.get('_failure_progress', expected['progress'])
-                                 if isinstance(expected, dict) else expected['progress'])
-            if (current is None or current["state"] not in ("pending", "failed")
-                    or current["next_try"] is None or current["state"] != expected['state']
-                    or current["next_try"] != expected['next_try']
-                    or current["attempts"] != expected['attempts']
-                    or current["payload"] != expected['payload']
-                    or _route(current) != _route(expected) or current['progress'] != expected_progress):
-                res["skipped"] += 1
-                return
-            return _fail_event(ledger, current, cfg, res, exc)
+    """A stale failure must never change a replacement, an acceptance or a hold."""
     if isinstance(exc, _SemanticSnapshotChanged):
-        # The other writer owns the new state and receipt; do not overwrite it.
-        res["skipped"] += 1
-    elif isinstance(exc, notify_sender.SendBudget):
-        res["skipped"] += 1
+        res["skipped"] = res.get("skipped", 0) + 1
+        return
+    expected = getattr(exc, "_mcs_failure_snapshot", ev)
+    with _outbox_write(ledger.db):
+        current = _outbox_event(ledger.db, ev["event_id"])
+        if not same_delivery_attempt(current, expected):
+            res["skipped"] = res.get("skipped", 0) + 1
+            return
+        _record_text_failure(ledger, current, cfg, res, exc)
+
+
+def _record_text_failure(ledger, ev, cfg, res, exc):
+    """Classify an owned failure. SendUncertain must precede its parent OSError."""
+    if isinstance(exc, notify_sender.SendBudget):
+        res["skipped"] = res.get("skipped", 0) + 1
         res["send_budget_insufficient"] = res.get("send_budget_insufficient", 0) + 1
     elif isinstance(exc, semantic_send_gate.DeferredSend):
         # stays pending but re-checks hourly, not every flush. A
@@ -703,7 +652,7 @@ def _fail_event(ledger, ev, cfg, res, exc):
         # count it separately so run_check's notify_incomplete signal
         # doesn't flag every other tick while the mode gate is down
         if _has_sent_progress(ev):
-            hold_event(ledger, ev, cfg, reason="deferred_after_partial")
+            _hold_current_tx(ledger, ev, cfg, reason="deferred_after_partial")
             res["failed"] += 1
         else:
             ledger.outbox_defer(ev["event_id"], 3600)
@@ -711,11 +660,11 @@ def _fail_event(ledger, ev, cfg, res, exc):
     elif isinstance(exc, semantic_send_gate.FreezeSend):
         # An accepted chunk is immutable. Keep its receipt/progress and
         # freeze the remaining chunks until an explicit retry decision.
-        hold_event(ledger, ev, cfg, reason="policy_changed")
+        _hold_current_tx(ledger, ev, cfg, reason="policy_changed")
         res["failed"] += 1
     elif isinstance(exc, semantic_send_gate.StaleSend):
         if _has_sent_progress(ev):
-            hold_event(ledger, ev, cfg, reason="stale_after_partial")
+            _hold_current_tx(ledger, ev, cfg, reason="stale_after_partial")
             res["failed"] += 1
         else:
             ledger.outbox_suppress(ev["event_id"])
@@ -725,15 +674,15 @@ def _fail_event(ledger, ev, cfg, res, exc):
         # problem; retrying cannot fix it, quarantine the event.
         # The refusal is provably pre-delivery, so held digest
         # members may be salvaged.
-        hold_event(ledger, ev, cfg, proven_undelivered=True, reason="send_usage")
+        _hold_current_tx(ledger, ev, cfg, proven_undelivered=True, reason="send_usage")
         res["failed"] += 1
     elif isinstance(exc, notify_sender.SendUncertain):
-        hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False,
+        _hold_current_tx(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False,
                    detail_code=getattr(exc, "code", ""))
         res["uncertain"] = res.get("uncertain", 0) + 1
         res["failed"] += 1
     elif isinstance(exc, ValueError):
-        hold_event(ledger, ev, cfg, reason="payload_or_progress_invalid")
+        _hold_current_tx(ledger, ev, cfg, reason="payload_or_progress_invalid")
         res["failed"] += 1
     elif isinstance(exc, OSError | TimeoutError | KeyError):
         # A permanent pre-send failure (revoked token, deleted channel,
@@ -747,7 +696,7 @@ def _fail_event(ledger, ev, cfg, res, exc):
         else:
             exhausted = ev["attempts"] >= PRE_SEND_MAX_ATTEMPTS
         if exhausted:
-            hold_event(ledger, ev, cfg, reason="pre_send_failure",
+            _hold_current_tx(ledger, ev, cfg, reason="pre_send_failure",
                        detail_code=getattr(exc, "code", ""))
         else:
             ledger.outbox_mark(ev["event_id"], "failed",
@@ -761,7 +710,7 @@ def _fail_event(ledger, ev, cfg, res, exc):
         # deterministic bug quarantines after 5 attempts instead of
         # looping forever.
         if ev["attempts"] >= 4:
-            hold_event(ledger, ev, cfg, reason="internal_failure")
+            _hold_current_tx(ledger, ev, cfg, reason="internal_failure")
         else:
             ledger.outbox_mark(ev["event_id"], "failed",
                                retry_in=3600)
@@ -969,11 +918,8 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                 continue
             # The interactive kill switch just changed this event's route.
             # Re-read its snapshot, but never adopt unrelated concurrent edits.
-            current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                        (ev["event_id"],)).fetchone()
-            if (current is None or _route(current) != "text"
-                    or any(current[key] != ev[key] for key in
-                           ("kind", "project_id", "payload", "state", "next_try", "attempts", "progress"))):
+            current = _outbox_event(ledger.db, ev["event_id"])
+            if not same_delivery_attempt(current, ev, route="text"):
                 res["skipped"] += 1
                 continue
             ev = current

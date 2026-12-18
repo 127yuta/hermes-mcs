@@ -9,6 +9,29 @@ INTERACTIVE_KINDS = frozenset({"new_messages", "signal", "daily_digest", "urgent
 _KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
+def delivery_route(ev):
+    """Legacy events without a route use text delivery."""
+    try:
+        return ev["route"] or "text"
+    except (KeyError, IndexError):
+        return "text"
+
+
+def same_delivery_attempt(current, expected, *, route=None):
+    """Match the live intent and its exact receipt, including the JSON value types."""
+    return (current is not None and current["state"] in ("pending", "failed")
+            and current["next_try"] is not None
+            and delivery_route(current) == (delivery_route(expected) if route is None else route)
+            and all(current[key] == expected[key] for key in
+                    ("event_id", "kind", "project_id", "payload", "state", "next_try", "attempts", "progress")))
+
+
+def text_progress_json(next_chunk, sent_ids, fingerprint, sending=None):
+    """The durable receipt and the sender's expected copy must use the same encoding."""
+    return json.dumps({"next": next_chunk, "sent": sent_ids,
+                       "fingerprint": fingerprint, "sending": sending})
+
+
 def intent_key(kind, identity):
     """Stable key for one logical notification intent, never for its changing payload."""
     return payload_hash(["notify-outbox-intent/v1", kind, identity])

@@ -1,9 +1,8 @@
 """通知 outbox の登録・取り出し・送信結果の記録を借りた台帳接続で扱う。"""
-import json
 import time
 
 from mcs_util import loads_dict
-from notify_outbox_contract import insert_intent_once_tx, insert_intent_tx
+from notify_outbox_contract import insert_intent_once_tx, insert_intent_tx, text_progress_json
 
 
 class LedgerOutboxMixin:
@@ -109,9 +108,7 @@ class LedgerOutboxMixin:
         delivery the next flush must hold, not resend (F19)."""
         self.db.execute("""
           UPDATE notify_outbox SET progress=?,updated_at=? WHERE event_id=?
-        """, (json.dumps({"next": next_chunk, "sent": sent_ids,
-                           "fingerprint": fingerprint,
-                           "sending": sending}),
+        """, (text_progress_json(next_chunk, sent_ids, fingerprint, sending),
               time.time(), event_id))
         self.db.commit()
 
