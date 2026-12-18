@@ -14,7 +14,7 @@ import cloud_client
 import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
-    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, model_provider, _accounting_snapshot,
+    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, model_provider, _accounting_snapshot,
     _bound_rows_by_kind, _confirmed_account_rejection, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
@@ -386,6 +386,12 @@ def _verified_request_history(ledger, *, route, project_id, message_id, unit_key
     every receipt parses, every reservation validates, and each result settles
     against exactly one reservation. Unverifiable rows raise — they never
     pass silently. Returns the reservation rows for the caller's own scan."""
+    return [row for row, _, _ in _verified_reservations(
+        ledger, route=route, project_id=project_id, message_id=message_id, unit_key=unit_key)]
+
+
+def _verified_reservations(ledger, *, route, project_id, message_id, unit_key):
+    """Return each row with its parsed receipt and verified cost bound in ledger order."""
     # Each kind is processed separately. Ordering within kind lets SQLite seek by kind and patient.
     records = ledger.db.execute("SELECT artifact_id,kind,project_id,message_id,model,meta,created_at "
         "FROM artifacts WHERE kind IN (?,?) AND project_id=? AND (message_id IS ? OR ?='semantic_backlog') AND "
@@ -397,15 +403,18 @@ def _verified_request_history(ledger, *, route, project_id, message_id, unit_key
         "WHERE key IS NOT NULL GROUP BY parent,key HAVING COUNT(*)>1) END ORDER BY kind,artifact_id",
         (KINDS[0], KINDS[1], project_id, message_id, route,
          route, unit_key, route)).fetchall()
-    rows = [row for row in records if row['kind'] == KINDS[0]]
+    verified = []
     # Fiscal totals have a month window; same-input evidence does not. A
     # retained result without its exact reservation cannot prove a fresh input.
     reservations = {}
     try:
-        for row in rows:
+        for row in records:
+            if row['kind'] != KINDS[0]:
+                continue
             previous = _receipt_meta(row['meta'])
-            maximum = _reserve_valid(previous, row)
-            reservations.setdefault(previous['reservation_id'], []).append((previous, maximum))
+            entry = row, previous, _reserve_valid(previous, row)
+            verified.append(entry)
+            reservations.setdefault(previous['reservation_id'], []).append(entry)
     except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
         raise _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'),
                           'receipt_inconsistent') from None
@@ -426,7 +435,7 @@ def _verified_request_history(ledger, *, route, project_id, message_id, unit_key
         matches = reservations.get(rid, [])
         if len(matches) != 1:
             raise _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'), 'receipt_inconsistent')
-        previous, maximum = matches[0]
+        _, previous, maximum = matches[0]
         try:
             # Validate the complete result set: two individually valid rows
             # are still ambiguous accounting, including on a same-prompt retry.
@@ -434,7 +443,7 @@ def _verified_request_history(ledger, *, route, project_id, message_id, unit_key
         except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
             raise _classified(AnthropicError('pricing_unverified', 'cloud_unit_unresolved'),
                               'receipt_inconsistent') from None
-    return rows
+    return verified
 
 
 def unbound_member_history(ledger, *, route, project_id, message_id, unit_key, target_id,
@@ -450,8 +459,8 @@ def unbound_member_history(ledger, *, route, project_id, message_id, unit_key, t
         with _accounting_snapshot(ledger.db):
             if cloud_usage_tally._tally(ledger).invalid:
                 return False
-            _verified_request_history(ledger, route=route, project_id=project_id,
-                                      message_id=message_id, unit_key=unit_key)
+            _verified_reservations(ledger, route=route, project_id=project_id,
+                                   message_id=message_id, unit_key=unit_key)
             return not owns_member_request(ledger.db, route=route,
                                            project_id=project_id, target_id=target_id,
                                            identity=identity)
@@ -582,7 +591,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             not strict or type(already_ended) is not list):
         raise ValueError('cloud_supersede_scope_invalid')
     ended_rows, retryable_rows, free_rows = [], [], []
-    rows = _verified_request_history(ledger, route=candidate['route'],
+    rows = _verified_reservations(ledger, route=candidate['route'],
         project_id=candidate['project_id'], message_id=candidate['message_id'],
         unit_key=candidate['unit_key'])
     result_map = None
@@ -590,13 +599,11 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     candidate_occurrence, occurrence_checked = None, False
     failed_sends = 0
     retry_cap_reached = False
-    for row in rows:
+    for row, previous, maximum in rows:
         refusal = None
         guard_match = None
         superseded = stale = None
         try:
-            previous = _receipt_meta(row['meta'])
-            maximum = _reserve_valid(previous, row)
             if candidate['route'] == 'semantic_backlog':
                 old_target = _semantic_financial_target(previous)
                 new_target = _semantic_financial_target(candidate)
@@ -701,9 +708,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 if supersede is not None and own_unit and stale and (
                         prompt_verified or cloud_loss_unit_input and same_provider):
                     if strict:
-                        ended_rows.append((_accounting_meta(row['meta']), 'result_missing_stale'))
+                        ended_rows.append((previous, 'result_missing_stale'))
                     else:
-                        supersede.append(_accounting_meta(row['meta']))
+                        supersede.append(previous)
                     continue
             _, settled = _settled(previous, maximum, matches)
             result = matches[0][0]
@@ -722,7 +729,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # for this provider's terminal replacement.
                 terminal_stop = (account_stopped or cloud_lost) and same_provider
                 if terminal_stop and (settled or _answerless_rejection(result)):
-                    ended_rows.append((_accounting_meta(row['meta']),
+                    ended_rows.append((previous,
                                        'account_stopped' if account_stopped else 'cloud_lost'))
                     continue
                 # Collected here and decided after the scan: whether the request can ever
@@ -730,7 +737,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 if (_never_sent(result, settled) or _confirmed_account_rejection(result, previous['model'])
                         or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
                             and result.get('usage') is None)):
-                    free_rows.append((_accounting_meta(row['meta']), 'not_billed'))
+                    free_rows.append((previous, 'not_billed'))
                     continue
                 successful = (not validation_failed and result.get('usage') is not None
                               and http_class == 'http_200' and result.get('error_kind') is None)
@@ -744,9 +751,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                     if not _result_stale(row, previous, now):
                         raise ValueError('already_sent_or_unknown')
                 if _resendable_failure(previous, candidate, result, settled, validation_rows):
-                    retryable_rows.append((_accounting_meta(row['meta']), 'retry_cap_reached'))
+                    retryable_rows.append((previous, 'retry_cap_reached'))
                 else:
-                    ended_rows.append((_accounting_meta(row['meta']), 'resend_refused'))
+                    ended_rows.append((previous, 'resend_refused'))
                 refusal = None
                 continue
             if (local_fallback and isinstance(http_class, str)
@@ -785,7 +792,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             refusal = ('repeat_unsettled' if not settled else
                        'repeat_success' if successful else 'repeat_failed')
             if supersede is not None and prompt_verified and own_unit:
-                supersede.append(_accounting_meta(row['meta']))
+                supersede.append(previous)
                 continue
             failed_send = (not successful
                            and _resendable_failure(previous, candidate, result, settled, validation_rows))
@@ -866,11 +873,10 @@ def guard_context_origins(ledger, project_id, origins):
                 # Without a stored pointer, this source's retained sends must all
                 # verify; a missing history cannot establish an adopted answer.
                 if binding not in legacy:
-                    history = _verified_request_history(ledger, route='patient_context',
+                    history = _verified_reservations(ledger, route='patient_context',
                         project_id=project_id, message_id=mid, unit_key=unit)
-                    legacy[binding] = [row['artifact_id'] for row in history
-                        if _receipt_meta(row['meta']).get('route') == 'patient_context'
-                        and _receipt_meta(row['meta']).get('unit_key') == unit]
+                    legacy[binding] = [row['artifact_id'] for row, meta, _ in history
+                                       if meta.get('route') == 'patient_context' and meta.get('unit_key') == unit]
                 refs = [{'artifact_id': aid, 'witness': None} for aid in legacy[binding]]
             if (type(refs) is not list or not 1 <= len(refs) <= 128
                     or any(type(ref) is not dict or set(ref) != {'artifact_id', 'witness'}
@@ -893,6 +899,16 @@ def guard_context_origins(ledger, project_id, origins):
                     or reservation['model'] != model or witness is not None and proof['witness'] != witness):
                 raise ValueError('patient_context_cloud_source_unverified')
 
+
+def _has_verified_history(ledger, *, route, project_id, message_id, unit_key):
+    """Check both the receipts and the tally before building a local replacement."""
+    present = bool(_verified_reservations(ledger, route=route, project_id=project_id,
+                                          message_id=message_id, unit_key=unit_key))
+    if cloud_usage_tally._tally(ledger).invalid:
+        raise AnthropicError('budget_exceeded', 'cloud_unit_unresolved')
+    return present
+
+
 def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, request_factory,
                          allow_supersede=False):
     """Prove local substitution safe without sending, reserving, or changing accounting.
@@ -906,11 +922,8 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
         raise ValueError('cloud_supersede_scope_invalid')
     targets, reasons = [], {}
     with _accounting_snapshot(ledger.db):
-        rows = _verified_request_history(ledger, route=route, project_id=project_id,
-                                        message_id=message_id, unit_key=unit_key)
-        if cloud_usage_tally._tally(ledger).invalid:
-            raise AnthropicError('budget_exceeded', 'cloud_unit_unresolved')
-        if rows:
+        if _has_verified_history(ledger, route=route, project_id=project_id,
+                                 message_id=message_id, unit_key=unit_key):
             candidate, body = request_factory()
             _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
                                     **({'supersede': targets, 'supersede_reasons': reasons}
@@ -960,11 +973,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
             or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_route_invalid')
     with _accounting_snapshot(ledger.db):
-        rows = _verified_request_history(ledger, route=route, project_id=project_id,
-                                        message_id=message_id, unit_key=unit_key)
-        if cloud_usage_tally._tally(ledger).invalid:
-            raise AnthropicError('budget_exceeded', 'cloud_unit_unresolved')
-        if not rows:
+        if not _has_verified_history(ledger, route=route, project_id=project_id,
+                                     message_id=message_id, unit_key=unit_key):
             return []
         candidate, body = request_factory()
         stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger, candidate)
