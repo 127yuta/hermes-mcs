@@ -28,8 +28,11 @@ DAY = 86400
 
 
 def dedicated(cli):
-    """A browser's cookies are scoped to a host, not to a port. Require a dedicated name."""
-    return client.response(client.run(cli, "serve", "status", "--json", timeout=5)) == {}
+    """A browser's cookies are scoped to a host, not to a port. Require a dedicated name.
+
+    None means the check itself failed (time limit, temporary error): neither confirmed nor changed."""
+    config = client.response(client.run(cli, "serve", "status", "--json", timeout=5))
+    return None if config is None else config == {}
 
 
 def certificate(cli, host):
@@ -95,29 +98,38 @@ class Gateway:
         # Pin the server. The request gate separately checks device approvals and staff sessions.
         if (not local or not workspace.https_identity
                 or workspace.https_identity != local.identity or workspace.tailnet_host != local.host
-                or workspace.viewer_login != local.login or not dedicated(cli)):
+                or workspace.viewer_login != local.login or dedicated(cli) is not True):
             raise ValueError("unavailable_personal_https")
         self.cli, self.workspace, self.local, self.handler = cli, workspace, local, handler
         self.context = certificate(cli, local.host)
         self.lock = threading.Lock()
         self.recheck_at = 0
+        self.confirmed = True
         self.stopped = threading.Event()
         self.capacity = threading.BoundedSemaphore(16)
         self.listeners = ()
 
     def current(self):
+        """Whether this connection may be served. Only a confirmed change stops the listeners.
+
+        A check that could not complete (a time limit or temporary Tailscale error) refuses the
+        connections of this short window and is repeated afterwards. It never counts as a pass."""
         # A single page loads many assets together. Share only the local interface check for this burst.
         with self.lock:
             if self.stopped.is_set():
                 return False
             if time.monotonic() >= self.recheck_at:
                 updated = client.device(self.cli, self.local.host)
-                if updated != self.local or not dedicated(self.cli):
+                serving = dedicated(self.cli) if updated is not None else None
+                if updated is not None and updated != self.local or serving is False:
+                    # Another node, account, address or interface, or another app on this name.
                     self.stopped.set()
                     return False
-                self.local = updated
+                self.confirmed = serving is True
+                if self.confirmed:
+                    self.local = updated
                 self.recheck_at = time.monotonic() + 2
-        return True
+            return self.confirmed
 
     def probe(self, raw, peer):
         """Use the real certificate on the private setup socket. Never impersonate a TCP peer."""
@@ -145,7 +157,8 @@ class Gateway:
         # A changed network or account closes the listeners. launchd re-resolves the pinned identity.
         refresh = time.monotonic() + DAY
         while not self.stopped.wait(300):
-            if not self.current():
+            # An unconfirmed check keeps the listeners. The next connection or round checks again.
+            if not self.current() and self.stopped.is_set():
                 return
             if time.monotonic() >= refresh:
                 try:

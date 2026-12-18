@@ -374,3 +374,48 @@ def test_macos_listener_state_before_and_after_listen(monkeypatch, family, ip):
         assert not server.listening(ip)
         server.gateway.local = replace(LOCAL, interface=index)
     assert not server.listening(ip)
+
+
+def test_an_unconfirmed_tailscale_check_refuses_only_until_the_next_check(monkeypatch):
+    """A time limit or temporary error refuses connections briefly. Only a confirmed change stops serving."""
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=False, viewer_login=LOGIN)
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    serve_status, devices = [_answer({})], []
+    monkeypatch.setattr(client, "run", lambda *a, **kw: serve_status[0])
+    monkeypatch.setattr(client, "device", lambda *a: devices.pop(0))
+    clock = [1000.0]
+    monkeypatch.setattr(tls.time, "monotonic", lambda: clock[0])
+    gateway = tls.Gateway("stub", server, LOCAL, None)
+
+    def check(device, status=...):
+        devices.append(device)
+        if status is not ...:
+            serve_status[0] = status
+        clock[0] += 3
+        return gateway.current()
+
+    assert check(LOCAL)
+    assert not check(None) and not gateway.stopped.is_set()        # `tailscale status` timed out
+    assert not gateway.current() and not devices                     # the same burst is not re-run nor passed
+    assert not check(LOCAL, None) and not gateway.stopped.is_set()  # `serve status` timed out
+    assert check(LOCAL, _answer({})) and gateway.local == LOCAL
+    # The maintenance round survives an unconfirmed check and keeps the listeners.
+    rounds = iter([False, False, True])
+
+    def wait(_seconds):
+        clock[0] += 300
+        return next(rounds)
+
+    gateway.stopped = SimpleNamespace(wait=wait, is_set=lambda: False, set=lambda: None)
+    devices.extend([None, None])
+    gateway.maintain()
+    assert not devices
+    gateway.stopped = tls.threading.Event()
+    for changed in (replace(LOCAL, node_id="another"), replace(LOCAL, interface=13), replace(LOCAL, ips=(V4,)),
+                    replace(LOCAL, login="other@example.invalid")):
+        gateway.stopped.clear()
+        assert not check(changed) and gateway.stopped.is_set()
+        assert not check(LOCAL) and devices == [LOCAL]   # stays stopped without asking again
+        devices.clear()
+    gateway.stopped.clear()
+    assert not check(LOCAL, _answer({"TCP": {"443": {}}})) and gateway.stopped.is_set()
