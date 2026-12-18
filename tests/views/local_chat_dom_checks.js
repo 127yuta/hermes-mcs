@@ -3871,6 +3871,25 @@ function requestForm() {
   return {form, title, reason, submit, outcome: form.querySelector(".request-outcome"),
     send: async () => {form.onsubmit({preventDefault() {}}); await settle();}};
 }
+async function checkFeedbackConfirmNamesItsNotification() {
+  // A notification's dismissal or error report is confirmed with the notification it was built from;
+  // the task and off-MCS confirms keep their exact body.
+  residentSession();
+  const payload = {cmd: "ops.signal_dismiss", command_id: "44444444-4444-4444-8444-444444444444"};
+  const calls = [];
+  sandbox.fetch = async (route, options) => {
+    calls.push([route, options?.body && JSON.parse(options.body)]);
+    if (route.endsWith(".preview")) return reply({payload, payload_hash: "d".repeat(64)});
+    return reply({receipt: {command_id: payload.command_id, payload_hash: "d".repeat(64), outcome: "queued"}});
+  };
+  sandbox.__body = {notification_id: 7, operation: "dismiss", signal_key: "synthetic-key"};
+  await vm.runInContext('runOpsCommand("notification-retire", __body, null, async () => ({outcome: "applied"}))', sandbox);
+  await vm.runInContext('runOpsCommand("external", __body, null, async () => ({outcome: "applied"}))', sandbox);
+  delete sandbox.__body;
+  assert.deepEqual(calls.filter(([route]) => route.endsWith(".confirm")), [
+    ["api/ops/notification-retire.confirm", {notification_id: 7, payload, payload_hash: "d".repeat(64)}],
+    ["api/ops/external.confirm", {payload, payload_hash: "d".repeat(64)}]]);
+}
 async function checkRequestCreate() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -8702,7 +8721,7 @@ function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
-  await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();

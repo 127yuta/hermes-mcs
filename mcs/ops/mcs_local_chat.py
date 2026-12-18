@@ -168,6 +168,37 @@ def _read_private_key(path):
         os.close(fd)
 
 
+def _drop_leftover_link(path):
+    """Remove the temporary name a crash between link and unlink left on the key file, and nothing else.
+
+    Only this module's own pattern in the same folder, a regular file of this user that is the very same
+    inode as the key, and only when that is the key's single extra link. Never follows a link."""
+    try:
+        key = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISREG(key.st_mode) or key.st_uid != os.getuid() or key.st_nlink != 2:
+        return
+    prefix, suffix = path.name + ".", ".tmp"
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return
+    for name in names:
+        token = name[len(prefix):-len(suffix)]
+        if (not name.startswith(prefix) or not name.endswith(suffix) or len(token) != 16
+                or token.strip("0123456789abcdef")):
+            continue
+        leftover = path.parent / name
+        try:
+            info = os.lstat(leftover)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and (info.st_dev, info.st_ino) == (key.st_dev, key.st_ino)):
+                os.unlink(leftover)
+        except OSError:
+            continue
+
+
 def resident_csrf_key(socket_path, scope):
     """The CSRF key of the resident workspace, the same for every launch.
 
@@ -175,9 +206,13 @@ def resident_csrf_key(socket_path, scope):
     The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role.
     An open page compares the session's build to notice an update. The file sits next to the private
     socket, in the directory _prepare_unix_socket already checked. Without a usable file each launch
-    has its own key."""
+    has its own key. A leftover temporary link (a crash, or another launch between its link and unlink)
+    is removed first, so the shared key is used again instead of a key per launch."""
     path = Path(socket_path).with_name(Path(socket_path).name + ".csrf")
     secret = _read_private_key(path)
+    if secret is None:
+        _drop_leftover_link(path)
+        secret = _read_private_key(path)
     if secret is None:
         tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
         try:
@@ -197,6 +232,7 @@ def resident_csrf_key(socket_path, scope):
                 os.unlink(tmp)
             except OSError:
                 pass
+        _drop_leftover_link(path)
         secret = _read_private_key(path)
     if secret is None:
         return secrets.token_urlsafe(32)

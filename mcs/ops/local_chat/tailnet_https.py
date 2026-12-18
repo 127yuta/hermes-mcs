@@ -112,15 +112,20 @@ class Gateway:
         """Whether this connection may be served. Only a confirmed change stops the listeners.
 
         A check that could not complete (a time limit or temporary Tailscale error) refuses only this
-        connection. The next connection checks again. It never counts as a pass."""
+        connection. The next connection checks again. It never counts as a pass. An answer that this Mac
+        is no longer the pinned device (signed out, key expired, tagged, certificate domain or address lost)
+        is a confirmed change."""
         # A single page loads many assets together. Share only the local interface check for this burst.
         with self.lock:
             if self.stopped.is_set():
                 return False
             if time.monotonic() >= self.recheck_at:
-                updated = client.device(self.cli, self.local.host)
-                serving = dedicated(self.cli) if updated is not None else None
-                if updated is not None and updated != self.local or serving is False:
+                try:
+                    updated = client.current_device(self.cli, self.local.host)
+                except client.Unconfirmed:
+                    return False
+                serving = dedicated(self.cli) if updated == self.local else None
+                if updated != self.local or serving is False:
                     # Another node, account, address or interface, or another app on this name.
                     self.stopped.set()
                     return False

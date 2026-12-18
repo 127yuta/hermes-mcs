@@ -1100,7 +1100,8 @@ def test_notification_feedback_builds_card_commands_from_the_stored_notification
     assert payload["expected_signal_artifact_id"] == signal and payload["project_id"] == 1
     assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
     status, raw = call(env.server, "POST", "/api/ops/notification-retire.confirm",
-                       {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+                       {"notification_id": nid, "payload": payload, "payload_hash": answer["payload_hash"]},
+                       cookie=env.cookie)
     assert status == 200 and json.loads(raw)["receipt"]["outcome"] == "queued"
     assert json.loads(raw)["operation"] == "notification_feedback"
     queued = [json.loads(path.read_text()) for path in env.inbox.glob("*.json")]
@@ -1134,7 +1135,8 @@ def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals
 
     def confirm(payload):
         return call(env.server, "POST", "/api/ops/notification-retire.confirm",
-                    {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}, cookie=env.cookie)
+                    {"notification_id": nid, "payload": payload, "payload_hash": mcs_util.payload_hash(payload)},
+                    cookie=env.cookie)
     unpinned = {k: v for k, v in answer["payload"].items() if k != "expected_signal_artifact_id"}
     assert json.loads(confirm(unpinned)[1])["error"] == "invalid_command"
     # the signal moves to a new generation before confirm: nothing is enqueued
@@ -1149,6 +1151,64 @@ def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals
     assert status == 409 and json.loads(raw)["error"] == "signal_changed"
     assert not list(env.inbox.glob("*.json"))
 
+
+
+def test_notification_feedback_confirm_accepts_only_what_its_own_notification_builds(env, tmp_path):
+    """The payload hash is unkeyed: a hand-made payload, another staff member's notification or the generic
+    task confirms must not dismiss a signal or report an extraction the caller was not notified about."""
+    import homecare_store
+    _artifact, _signal, (nid, _other) = _notification_feedback_env(env, tmp_path)
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        # an open signal of the same room that cites another post
+        foreign = store.artifact_add_tx(
+            "signal_v1", json.dumps({"project_id": 1, "state": "open", "type": "med_followup",
+                                     "evidence": {"message_ids": [101]}, "detected_at": 1000}),
+            project_id=1, meta={"key": "foreign-key", "type": "med_followup"})
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
+    with db:
+        colleague = db.execute("INSERT INTO staff(name,version,created_at,updated_at) "
+                               "VALUES('合成 職員',1,0,0)").lastrowid
+        theirs = db.execute(
+            "INSERT INTO staff_notifications(recipient_staff_id,category,severity,title,os_title,entity_type,"
+            "entity_id,project_id,mcs_message_id,dedupe_key,created_at) "
+            "VALUES(?,'mcs_urgent','urgent','【緊急MCS】合成','合成','mcs_message',100,1,100,'mcs:1:100',1000)",
+            (colleague,)).lastrowid
+    db.close()
+    answer = json.loads(feedback(env, {"notification_id": nid, "operation": "dismiss", "signal_key": "synthetic-key",
+                                       "reason_code": "duplicate", "reason": "合成"})[1])
+    payload = answer["payload"]
+    report = json.loads(feedback(env, {"notification_id": nid, "operation": "report", "field": "urgency",
+                                       "reason": "合成"})[1])["payload"]
+
+    def confirm(command, route="notification-retire.confirm", notification_id=nid):
+        body = {"payload": command, "payload_hash": mcs_util.payload_hash(command)}
+        if notification_id is not None:
+            body["notification_id"] = notification_id
+        status, raw = call(env.server, "POST", "/api/ops/" + route, body, cookie=env.cookie)
+        return status, json.loads(raw).get("error")
+    # a hand-made dismissal of a signal that does not cite the notified post
+    forged = payload | {"signal_key": "foreign-key", "expected_signal_artifact_id": foreign}
+    assert confirm(forged) == (409, "notification_mismatch")
+    # an error report on another post of the room, under the caller's own notification
+    assert confirm(report | {"message_id": 101})[0] == 409
+    assert confirm(payload | {"signal_key": ["synthetic-key"]})[0] == 400
+    assert confirm(payload | {"cmd": ["ops.signal_dismiss"]}) == (400, "invalid_command")
+    # the genuine command under another staff member's notification, or under none
+    assert confirm(payload, notification_id=theirs) == (404, "not_found")
+    assert confirm(payload, notification_id=None) == (400, "bad_confirmation")
+    # the task and off-MCS confirms never enqueue a dismissal or error report
+    for route in ("request.confirm", "external.confirm"):
+        assert confirm(forged, route, None) == (400, "invalid_command")
+        assert confirm(payload, route, None) == (400, "invalid_command")
+    assert not list(env.inbox.glob("*.json"))
+    assert confirm(payload) == (200, None)
+    assert confirm(report) == (200, None)
+    queued = sorted((json.loads(path.read_text()) for path in env.inbox.glob("*.json")), key=lambda q: q["cmd"])
+    assert [(q["cmd"], q.get("signal_key"), q.get("message_id")) for q in queued] == [
+        ("ops.extract_feedback", None, 100), ("ops.signal_dismiss", "synthetic-key", None)]
 
 ESCALATION = {"urgency_escalation": {"mode": "on", "after_min": 30, "repeat_min": 60, "max_repeats": 2,
                                      "max_per_day": 10, "room_cooldown_min": 1},
