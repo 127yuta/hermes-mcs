@@ -427,8 +427,8 @@ def renotify_urgent(db, snapshot, cfg, *, allowed=None, now=None):
     ``urgency_escalation`` decides everything (default off; ``shadow`` shows staff nothing). Whether a post
     still calls for a re-alert (current LLM verdict, QC veto, anyone's confirmation, request or reply) and the
     wait, interval, count, daily cap and room cooldown come from notify_urgent, read on the published
-    snapshot. Only recipients inside ``allowed`` who have neither opened nor hidden any alert of the post are
-    re-alerted; the care board counts its own repeats, apart from the chat cards'."""
+    snapshot. Only recipients inside ``allowed`` who have opened no alert of the post and still have one listed
+    (neither hidden nor snoozed) are re-alerted; the care board counts its own repeats, apart from the chat cards'."""
     import time
     import notify_urgent
     from homecare_store import transaction

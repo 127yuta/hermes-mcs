@@ -1128,9 +1128,11 @@ URGENT_REPEAT_NOTE = "この緊急投稿を開いた記録がまだありませ�
 
 
 def urgent_repeat_state(db, *, now):
-    """Posts whose urgent MCS notification a recipient has neither read nor hidden, and every past repeat round.
+    """Posts with a recipient who has read no urgent MCS notification of the post yet still has one listed
+    (neither hidden nor snoozed), and every past repeat round.
 
-    A recipient counts as confirmed once any urgent notification of the post was read or hidden by them.
+    A recipient counts as confirmed once any urgent notification of the post was read by them. Hiding is not
+    a confirmation: a repeat hides the older unread alerts itself, so a hidden alert is only skipped.
     ``first_at`` is when the first alert of the post was delivered here (not when it was posted in MCS)."""
     since = now - URGENT_REPEAT_LOOKBACK_S
     posts, confirmed, rounds = {}, set(), {}
