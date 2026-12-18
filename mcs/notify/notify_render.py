@@ -9,6 +9,7 @@ here is deterministic over the ledger so content fingerprints (source_fp
 """
 from __future__ import annotations
 
+from adapters.common import card_budget
 from notify_render_layout import (
     MENTION_TOKEN_PATTERN as MENTION_TOKEN_PATTERN,
     PAGE_TEXT_BUDGET as PAGE_TEXT_BUDGET,
@@ -64,7 +65,7 @@ PAGE_THREAD = 8           # messages per page on a thread card (count cap)
 # items including heading/footer/wrappers (cards.py MAX_TOTAL_TEXT).
 # Pages pack items until this budget — a signal item alone over budget
 # gets its own page and a hard cap marker.
-CARD_TEXT_BUDGET = 4000
+CARD_TEXT_BUDGET = PARTS_TEXT_BUDGET
 BODY_MAX_CHARS = 6000
 
 
@@ -846,7 +847,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     reserve_rules = (layout >= 3 and not legacy_scope and "transport" in card.keys()
                      and card["transport"] == "discord")
     def divider_cost(blocks):
-        return 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in blocks) if reserve_rules else 0
+        return card_budget.divider_cost(blocks) if reserve_rules else 0
     containers = _fit_item(containers, CARD_TEXT_BUDGET - PAGE_TEXT_BUDGET - divider_cost(containers))
     budget = PAGE_TEXT_BUDGET
     pages_idx = _pack_pages([_blocks_len(b) + divider_cost(b) for b in rendered], max_count)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import BinaryIO
 
+from adapters.common.card_budget import SECTION_RULE as _ZONE_RULE
 from adapters.common.spec import MAX_BUTTONS, MAX_COMPONENTS, MAX_TEXT, MAX_TOTAL_TEXT
 from adapters.common.spec import discord_file_name
 from adapters.common.card_controls import (MENU_LABEL, QUICK_ACTIONS, STAMP_PICKER_LABEL,
@@ -72,7 +73,6 @@ def _text_chunks(lines, limit=MAX_TEXT):
 
 _CONTAINER_MAX = 10               # children of one Container
 _EMBED_MAX = 4096                 # embed description
-_ZONE_RULE = "─" * 12
 
 
 def _zones(spec: dict, esc, *, face=False) -> tuple:

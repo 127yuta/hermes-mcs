@@ -16,6 +16,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from . import card_budget
+from .card_budget import MAX_TOTAL_TEXT as MAX_TOTAL_TEXT
 from .envelopes import canonical
 from .provider_spec import validate_provider_states
 
@@ -27,7 +29,6 @@ KINDS = ("thread", "signal", "digest", "patient_history")
 # enforced limits) — a spec over budget is rejected whole, never
 # truncated into a misleading card.
 MAX_COMPONENTS = 40           # LayoutView counts rows and their buttons
-MAX_TOTAL_TEXT = 4000         # summed across all TextDisplay items
 MAX_TEXT = 4000               # single TextDisplay content limit
 MAX_ROWS = 5                  # ActionRow per view
 MAX_BUTTONS = 5               # buttons per ActionRow
@@ -214,19 +215,12 @@ def _containers_cost(containers) -> tuple[int, int]:
         if c["type"] in ("heading", "text", "quote"):
             if not _text(c.get("text"), MAX_TEXT):
                 _err("container_too_long")
-            if c["type"] == "quote":
-                # The merged card prefixes EVERY quote line with "> ".
-                # Reserve its joining newline too, as for other containers.
-                text += sum(len(line) + 3
-                            for line in c["text"].splitlines())
-            else:
-                text += len(c["text"]) + 4
         elif c["type"] == "field":
             if not _text(c.get("name"), 256) \
                     or not _text(c.get("value"), MAX_TEXT):
                 _err("field_too_long")
-            text += len(c["name"]) + len(c["value"]) + 6
         if c["type"] != "meta":
+            text += card_budget.block_cost(c)
             slots += 1
     return slots, text
 
@@ -243,9 +237,7 @@ def _footer_cost(footer) -> tuple[int, int]:
         if c["type"] == "text":
             if not _text(c.get("text"), MAX_TEXT):
                 _err("footer_too_long")
-            # the renderer prefixes EVERY line with "-# " and joins
-            # lines with a newline — one item may hold several lines
-            text += sum(len(ln) + 4 for ln in c["text"].splitlines())
+            text += card_budget.footer_item_cost(c)
             slots += 1
     return slots, text
 
@@ -437,7 +429,7 @@ def _validate_budget(spec, parts):
     if (parts.get("section_divider_version") == 1
             and spec["delivery"].get("transport", "discord") == "discord"):
         # The compact Discord fallback retains each rule as text.
-        text_budget -= 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in containers)
+        text_budget -= card_budget.divider_cost(containers)
     slots, text = _footer_cost(parts.get("footer") or [])
     budget -= slots
     text_budget -= text
@@ -445,10 +437,10 @@ def _validate_budget(spec, parts):
     # originals as a marker plus "> "-quoted lines on the card
     own = parts.get("discord")
     if isinstance(own, dict) and isinstance(own.get("face_posts"), list):
-        text_budget -= sum(len(ln) + 4 for p in own["face_posts"] if isinstance(p, dict)
+        text_budget -= sum(card_budget.subtext_cost(ln) for p in own["face_posts"] if isinstance(p, dict)
                            and isinstance(p.get("stamps"), list)
                            for ln in p["stamps"] if isinstance(ln, str))
-        text_budget -= sum(9 + len(p["original"]) + 3 * p["original"].count("\n")
+        text_budget -= sum(card_budget.original_cost(p["original"])
                            for p in own["face_posts"] if isinstance(p, dict)
                            and isinstance(p.get("original"), str))
     if text_budget < 0:
