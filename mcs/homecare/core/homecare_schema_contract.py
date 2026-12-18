@@ -91,17 +91,24 @@ def _column_check(columns, name, type_name):
 
 
 def _guards(db, table):
-    """The update/delete abort-trigger coverage of one table, parsed from the applied schema."""
-    update = delete = False
+    """The update/delete abort-trigger coverage of one table, parsed from the applied schema.
+
+    A guard whose head carries a WHEN clause is partial: it protects the columns it names
+    and lets the rest change, so the table is not immutable in the strict sense.
+    """
+    update = delete = partial_update = partial_delete = False
     for row in db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)):
         sql = row["sql"] or ""
         event = _TRIGGER_EVENT.search(sql)
         if event is not None and "RAISE" in sql.upper():
+            head = re.split(r"\bbegin\b", sql, flags=re.IGNORECASE)[0]
             if event.group(1).lower() == "update":
                 update = True
+                partial_update = partial_update or "when" in head.lower()
             elif event.group(1).lower() == "delete":
                 delete = True
-    return update, delete
+                partial_delete = partial_delete or "when" in head.lower()
+    return update, delete, partial_update, partial_delete
 
 
 def _fix(rule_id, table_name):
@@ -167,7 +174,7 @@ def lint_tables(db, modules) -> list[str]:
                     violations.append(
                         f"{name} (mutable_root): {column} {defect}; {_fix(rule, name)}")
         if table.kind in (APPEND_ONLY, AUDIT):
-            update, delete = _guards(db, name)
+            update, delete, partial_update, partial_delete = _guards(db, name)
             if not update and "append_only.update_guard" not in allowed:
                 violations.append(
                     f"{name} ({table.kind}): no abort trigger guards updates; "
@@ -176,15 +183,20 @@ def lint_tables(db, modules) -> list[str]:
                 violations.append(
                     f"{name} ({table.kind}): no abort trigger guards deletes; "
                     f"{_fix('append_only.delete_guard', name)}")
+            if (partial_update or partial_delete) and not table.note.strip():
+                violations.append(
+                    f"{name} ({table.kind}): a guard is conditional (WHEN), so some columns may change; "
+                    "document which columns remain mutable in the table's note")
         foreign_keys = list(db.execute(f"PRAGMA foreign_key_list({name})"))
         if table.kind == CHILD and "child.foreign_key" not in allowed:
             if not foreign_keys:
                 violations.append(
                     f"{name} (child): references no other table; {_fix('child.foreign_key', name)}")
         if "foreign_key.target" not in allowed:
+            lowered = {table_name.lower() for table_name in present} | {meta.lower() for meta in META_TABLES}
             for reference in foreign_keys:
                 target = reference["table"]
-                if target not in present and target not in META_TABLES:
+                if target.lower() not in lowered:
                     violations.append(
                         f"{name}: foreign key references {target}, which is absent from the schema; "
                         "fix the reference or create the referenced table first")

@@ -182,6 +182,27 @@ def test_one_table_cannot_be_declared_by_two_modules():
     assert any("exactly one owning module" in v for v in violations)
 
 
+def test_a_conditional_guard_without_a_documenting_note_is_reported():
+    db = bare_db()
+    db.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY, content TEXT, state TEXT)")
+    db.execute("CREATE TRIGGER events_append_only_update BEFORE UPDATE ON events "
+               "WHEN NEW.content IS NOT OLD.content BEGIN SELECT RAISE(ABORT, 'x'); END")
+    db.execute("CREATE TRIGGER events_append_only_delete BEFORE DELETE ON events "
+               "BEGIN SELECT RAISE(ABORT, 'x'); END")
+    violations = contract.lint_tables(db, (module_with({"events": Table(APPEND_ONLY)}),))
+    assert len(violations) == 1 and "conditional" in violations[0] and "note" in violations[0]
+    documented = module_with({"events": Table(APPEND_ONLY, note="state may change as matching proceeds")})
+    assert contract.lint_tables(db, (documented,)) == []
+
+
+def test_a_reference_spelled_in_a_different_case_is_not_a_violation():
+    db = bare_db()
+    db.execute("CREATE TABLE Parents (id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TABLE rows_ (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parents(id))")
+    violations = contract.lint_tables(db, (module_with({"rows_": Table(APPEND_ONLY, note="x")}),))
+    assert not any("absent" in v for v in violations)
+
+
 def test_a_reference_to_an_absent_table_is_reported():
     db = bare_db()
     db.execute("CREATE TABLE rows_ (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES nonexistent(id))")

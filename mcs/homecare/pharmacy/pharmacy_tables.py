@@ -36,7 +36,10 @@ TABLES = {
                                             allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_cooperation_patient_profiles": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
                                                    allow=("naming.index",), note=_ABBREVIATED_INDEXES),
-    "pharmacy_cooperation_events": Table(APPEND_ONLY, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_cooperation_events": Table(APPEND_ONLY, allow=("naming.index",),
+                                         note=_ABBREVIATED_INDEXES + "; the update guard is conditional: "
+                                              "content columns are immutable while the import still updates "
+                                              "patient_id/case_id/match_state as matching proceeds"),
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
