@@ -552,6 +552,31 @@ def test_jev_legacy_read_rechecks_provider_state_before_allowing(tmp_path, monke
     assert raised.value.detail == 'semantic_config_unreadable' and len(calls) == 2
 
 
+@pytest.mark.parametrize("budget, backlog", [(0, 0), (1, 0), (9, 8), (10, 9), (11, 9), (101, 90)])
+def test_jev_lane_reserve_matches_preflight_and_commit(monkeypatch, budget, backlog):
+    import semantic_policy
+    import semantic_store
+
+    config = {"daily_request_budget": budget, "jev_held": False}
+    monkeypatch.setattr(semantic_jev_window, "circuit_open", lambda ledger: False)
+    monkeypatch.setattr(semantic_jev_window, "_jev_window_check", lambda **kw: None)
+    monkeypatch.setattr(semantic_store, "jev_usage_today", lambda ledger: used)
+    assert semantic_policy.patient_context_jev_cap(budget, "source") == backlog
+    assert semantic_policy.patient_context_jev_cap(budget, "summary") == budget
+    for lane, cap, reason in (("backlog", backlog, "backlog_reserved"),
+                              ("realtime", budget, "daily_budget"), (None, budget, "daily_budget")):
+        for used in {max(0, cap - 1), cap}:
+            skip = semantic_jev_window.jev_preflight_skip(
+                None, config, lane=lane, has_client=True, key_present=True)
+            if used < cap:
+                assert skip is None
+                with pytest.raises(ValueError, match="semantic_skip_reason_stale"):
+                    semantic_jev_window.verify_jev_skip(None, reason, config, lane=lane)
+            else:
+                assert skip == reason
+                semantic_jev_window.verify_jev_skip(None, reason, config, lane=lane)
+
+
 def test_jev_preflight_skip_order_and_lane_budget(tmp_path, monkeypatch):
     """The shared preflight keeps the drain's skip order and lane-specific budget remainder."""
     from semantic_testkit import _seeded

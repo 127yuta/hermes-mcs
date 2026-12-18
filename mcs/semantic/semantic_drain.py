@@ -190,7 +190,8 @@ import semantic_patient_gate
 import semantic_runtime as runtime
 
 import semantic_publication as v4
-from semantic_policy import (BACKLOG_BUDGET_RESERVE, JOB_KIND, KIND_POLICY, KIND_USAGE,
+from semantic_policy import BACKLOG_BUDGET_RESERVE as BACKLOG_BUDGET_RESERVE
+from semantic_policy import (JOB_KIND, KIND_POLICY, KIND_USAGE, jev_lane_cap,
                              QC_JOB_KIND, drain_kinds, primary_verdicts_consumed, policy_fingerprint, runtime_config,
                              waits_for_jev_quota, local_judge)
 import semantic_notice
@@ -582,9 +583,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             result["errors"].append("semantic: input_hold_sweep_failed")
     if not cloud_only and scfg["mode"] != "off" and scfg["extract_qc"] == "annotate":
         try:
-            qc_cap = scfg["daily_request_budget"]
-            if lane == "backlog":
-                qc_cap -= math.ceil(qc_cap * BACKLOG_BUDGET_RESERVE)
+            qc_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
             if local_judge(scfg):
                 qc_skip_mode = jev_client is None
             else:
@@ -936,9 +935,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 else:
                     _defer_note(out, "commit_rejected")
                 continue
-            lane_cap = scfg["daily_request_budget"]
-            if lane == "backlog":
-                lane_cap -= math.ceil(lane_cap * BACKLOG_BUDGET_RESERVE)
+            lane_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
             # scfg is re-read per job (cfg_path), so a withdrawn review stops Jev at the next job.
             if local_judge(scfg):
                 job_skip = job_skip or (None if jev_client is not None else "service_unavailable")
