@@ -24,6 +24,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 
 import mcs_util
 import chat_destination
@@ -35,7 +36,6 @@ import summary_markup
 import summary_schedule
 import semantic_send_gate
 import semantic_render
-from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
@@ -89,76 +89,84 @@ def _drop_turned_off_notice(ledger, ev, cfg, res) -> bool:
     return True
 
 
-def hold_event(ledger, ev, cfg, proven_undelivered=False,
-                reason="delivery_held", rescue=True, detail_code=None):
-    """Quarantine an event; for an unsent digest payload, first move
-    its still-open member keys into a fresh scheduled digest — a held
-    intent stops covering its keys but nothing else would ever
-    re-enqueue them (signals notify only at the open transition), so
-    without this the members would go permanently silent. Salvage runs
-    only when non-delivery is provable: an empty/no-send receipt, or a
-    send path that refused before posting (proven_undelivered).
-    Borrows ledger without closing it; existing hold/rescue commit boundaries apply."""
-    if detail_code is not None and not (0 < len(detail_code) <= 64 and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in detail_code)):
-        detail_code = None
-    # flush's row predates this attempt. Its current receipt may now
-    # contain accepted chunks or an unresolved in-flight send.
-    ev = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                           (ev["event_id"],)).fetchone()
-    if ev is None:
+def _outbox_event(db, event_id):
+    return db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()
+
+
+@contextmanager
+def _outbox_write(db):
+    """Own a short write transaction. No network calls while it is held."""
+    if db.in_transaction:
+        raise ValueError('send_marker_transaction_active')
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def _rescue_unsent(ledger, ev, cfg):
+    """Re-enqueue uncovered members once, within the transaction that holds their origin."""
+    payload = mcs_util.loads_dict(ev["payload"])
+    if payload is None or payload.get("rescue_of") is not None:
         return
-    # The hold stores only a stable code alongside the existing receipt
-    # (HOLD_PROGRESS_SET); never replace its in-flight evidence with a
-    # guessed negative acknowledgement.
-    if rescue and (proven_undelivered or _send_never_began(ev)) \
-            and not _has_sent_progress(ev):
-        payload = mcs_util.loads_dict(ev["payload"])
-        if payload is not None:
-            ids = payload.get("message_ids")
-            mids = [mid for mid in ids if positive(mid)] if isinstance(ids, list) else []
-            rescuable = (payload.get("rescue_of") is None and bool(mids)
-                         if ev["kind"] == "new_messages" else
-                         payload.get("digest") is True
-                         or payload.get("signal_keys") or payload.get("signal_key"))
-            if rescuable:
-                sc = cfg.get("signals")
-                ih = sc.get("digest_interval_h") \
-                    if isinstance(sc, dict) else None
-                interval_h = (ih if type(ih) in (int, float) and ih > 0
-                              else signal_store.DIGEST_INTERVAL_H)
-                # rescue + hold in ONE commit — a crash between them
-                # would leave both the old intent and the rescue live,
-                # sending the same members twice
-                with ledger.db:
-                    ledger.db.execute("BEGIN IMMEDIATE")
-                    if ev["kind"] == "new_messages":
-                        # a held new_messages intent strands its ids the
-                        # same way — notified_at was already consumed, so
-                        # nothing can ever re-announce them. Proven
-                        # undelivered, so re-enqueue the same id set —
-                        # single-shot: a rescued intent that also
-                        # quarantines does not respawn (rescue_of marks
-                        # the lineage)
-                        rescue_payload = {"message_ids": mids,
-                                          "source": payload.get("source"),
-                                          "rescue_of": ev["event_id"]}
-                        ledger.outbox_add_once_tx(
-                            "new_messages", ev["project_id"], rescue_payload,
-                            new_messages_key(ev["project_id"], mids, ev["event_id"]))
-                    else:
-                        signal_notices.rescue_digest_members(
-                            ledger, payload, time.time(), interval_h,
-                            origin_id=ev["event_id"])
-                    ledger.db.execute(
-                        "UPDATE notify_outbox SET state='failed',next_try=NULL,"
-                        f"{HOLD_PROGRESS_SET},updated_at=? WHERE event_id=?",
-                        (reason, time.time(), ev["event_id"]))
-                    if detail_code:
-                        ledger.db.execute(
-                            "UPDATE notify_outbox SET progress=json_set(progress,'$.hold_detail',?) "
-                            "WHERE event_id=?", (detail_code, ev["event_id"]))
-                return
-    ledger.outbox_hold(ev["event_id"], reason, detail_code=detail_code)
+    if ev["kind"] == "new_messages":
+        # notified_at was consumed by the original intent. Only a new intent
+        # can announce its messages once that intent is held.
+        ids = payload.get("message_ids")
+        mids = [mid for mid in ids if positive(mid)] if isinstance(ids, list) else []
+        if mids:
+            ledger.outbox_add_once_tx(
+                "new_messages", ev["project_id"],
+                {"message_ids": mids, "source": payload.get("source"), "rescue_of": ev["event_id"]},
+                new_messages_key(ev["project_id"], mids, ev["event_id"]))
+    elif payload.get("digest") is True or payload.get("signal_keys") or payload.get("signal_key"):
+        signals = cfg.get("signals")
+        interval = signals.get("digest_interval_h") if isinstance(signals, dict) else None
+        interval_h = (interval if type(interval) in (int, float) and interval > 0
+                      else signal_store.DIGEST_INTERVAL_H)
+        signal_notices.rescue_digest_members(
+            ledger, payload, time.time(), interval_h, origin_id=ev["event_id"])
+
+
+@contextmanager
+def _hold_write(db):
+    """Roll back a failed rescue and hold together, preserving a caller's earlier writes."""
+    if not db.in_transaction:
+        with _outbox_write(db):
+            yield
+        return
+    db.execute("SAVEPOINT hold_event")
+    try:
+        yield
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK TO hold_event")
+            db.execute("RELEASE hold_event")
+        raise
+    db.execute("RELEASE hold_event")
+
+
+def _hold_current_tx(ledger, current, cfg, reason, *, rescue, proven_undelivered=False, detail_code=None):
+    """Write the rescue and hold under the lock used to read the receipt."""
+    if rescue and (proven_undelivered or _send_never_began(current)) and not _has_sent_progress(current):
+        _rescue_unsent(ledger, current, cfg)
+    ledger.outbox_hold(current["event_id"], reason, detail_code=detail_code, commit=False)
+
+
+def hold_event(ledger, ev, cfg, proven_undelivered=False,
+               reason="delivery_held", rescue=True, detail_code=None):
+    """Read the latest receipt and atomically quarantine the event with any rescue.
+
+    A digest or new-message intent can be salvaged only with evidence of
+    non-delivery. An accepted or in-flight chunk rules that out even if
+    the current send failed before posting.
+    """
+    with _hold_write(ledger.db):
+        current = _outbox_event(ledger.db, ev["event_id"])
+        if (current is None or current["state"] not in ("pending", "failed")
+                or current["next_try"] is None):
+            return
+        _hold_current_tx(ledger, current, cfg, reason, rescue=rescue,
+                         proven_undelivered=proven_undelivered, detail_code=detail_code)
 
 
 class _IntakeSnapshotChanged(Exception):
@@ -170,18 +178,15 @@ class _SemanticSnapshotChanged(Exception):
 
 
 def _hold_if_snapshot(ledger, ev, cfg, reason, *, rescue=True):
-    if ledger.db.in_transaction:
-        raise ValueError('send_marker_transaction_active')
-    with ledger.db:
-        ledger.db.execute('BEGIN IMMEDIATE')
-        current = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
-                                    (ev["event_id"],)).fetchone()
+    with _outbox_write(ledger.db):
+        current = _outbox_event(ledger.db, ev["event_id"])
         if (current is None or current["state"] not in ("pending", "failed")
-                or current["state"] != ev["state"] or current["next_try"] != ev["next_try"]
+                or current["next_try"] is None or current["state"] != ev["state"]
+                or current["next_try"] != ev["next_try"]
                 or current["payload"] != ev["payload"] or current["progress"] != ev["progress"]
                 or _route(current) != _route(ev)):
             return False
-        hold_event(ledger, current, cfg, reason=reason, rescue=rescue)
+        _hold_current_tx(ledger, current, cfg, reason, rescue=rescue)
     return True
 
 
