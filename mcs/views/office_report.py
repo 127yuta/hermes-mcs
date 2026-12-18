@@ -60,9 +60,18 @@ def options(query):
     kind, value = args.get("filter", [""])[0], args.get("value", [""])[0]
     if kind not in ("", "staff", "patient", "facility", "profession", "organization") or bool(kind) != bool(value):
         raise ValueError("bad_filter")
-    if kind and (not value.isascii() or not value.isdigit() or not 0 < int(value) < 2**63):
-        raise ValueError("bad_value")
-    return (start, end), earlier, kind, int(value or 0)
+    if kind in ("staff", "patient", "facility"):
+        if not value.isascii() or not value.isdigit() or not 0 < int(value) < 2**63:
+            raise ValueError("bad_value")
+        return (start, end), earlier, kind, int(value)
+    if kind in ("profession", "organization"):
+        if len(value) > 200 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError("bad_value")
+        parts = [part.strip() for part in value.replace("、", ",").split(",") if part.strip()]
+        if not parts or len(parts) > 20:
+            raise ValueError("bad_value")
+        return (start, end), earlier, kind, ",".join(parts)
+    return (start, end), earlier, kind, 0
 
 
 class Report:
@@ -72,11 +81,15 @@ class Report:
         self.lo, self.hi = midnight(self.start), midnight(self.end + timedelta(days=1))
         self.kind, self.value = kind, value
         self.sections = {}
+        self.tables = {}
         self.missing = []
         self.series = {}
 
     def add(self, title, *rows):
         self.sections[title] = rows
+
+    def add_table(self, key, rows):
+        self.tables[key] = rows
 
     def trend(self, key, days):
         self.series[key] = dict(Counter(str(d) for d in days))
@@ -89,7 +102,7 @@ class Report:
 
     def export(self):
         return {"start": str(self.start), "end": str(self.end), "sections": self.sections,
-                "series": self.series, "missing": self.missing}
+                "tables": self.tables, "series": self.series, "missing": self.missing}
 
 
 def chat(r, db, stamp, links, choices):
@@ -116,9 +129,24 @@ def chat(r, db, stamp, links, choices):
             return
         where = " AND m.project_id IN ("+",".join("?" for _ in rooms)+")"
         params.extend(rooms)
-    elif r.kind:
-        where = " AND m."+r.kind+"=?"
-        params.append(choices[r.kind][r.value-1])
+    elif r.kind in ("profession", "organization"):
+        raw = str(r.value)
+        available = choices.get(r.kind, [])
+        targets = [part.strip() for part in raw.replace("、", ",").split(",") if part.strip()]
+        if (len(targets) == 1 and targets[0].isascii() and targets[0].isdigit()
+                and targets[0] not in available):
+            idx = int(targets[0])
+            if 1 <= idx <= len(available):
+                targets = [available[idx - 1]]
+        if r.kind == "profession":
+            clauses = []
+            for target in targets:
+                clauses.append("(m.profession=? OR (',' || replace(replace(replace(coalesce(m.profession,''), '、', ','), ' ', ''), '　', '') || ',') LIKE ?)")
+                params.extend([target, "%," + target.replace(" ", "").replace("　", "") + ",%"])
+            where = " AND (" + " OR ".join(clauses) + ")"
+        else:
+            where = " AND m.organization IN (" + ",".join("?" for _ in targets) + ")"
+            params.extend(targets)
     has_metadata = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_metadata'").fetchone()
     meta_cols = "d.content,d.checked_at,d.last_error" if has_metadata else "NULL,NULL,NULL"
     meta_join = " LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture'" if has_metadata else ""
@@ -298,16 +326,24 @@ def build(view,path,parsed):
                         if kind in ("","patient"):
                             r.collect("処方箋",hc.prescriptions,db)
                         try:
-                            done=hc.visits(r,db)
+                            done=hc.visits(r,db,today=today)
                             r.collect("記録・報告書",hc.documents,db,done)
                         except (sqlite3.Error,ValueError,TypeError,KeyError):
                             r.missing.append("訪問")
+                        if kind in ("","staff","facility"):
+                            r.collect("職員別負荷",hc.staff_period_load,db)
+                        if kind in ("","staff","patient"):
+                            r.collect("事業所内連絡・タスク",hc.collaboration,db,today)
                         if not kind:
                             r.collect("患者",hc.patients,db,today,linked)
                             r.collect("協力薬局",hc.cooperation,db)
                             for key in list(r.sections):
                                 if key.endswith("・現在"):
                                     now.sections[key]=r.sections.pop(key)
+                        else:
+                            for key in list(r.sections):
+                                if key.endswith("・現在"):
+                                    r.sections.pop(key)
                     now.collect("記録・報告書の残り", hc.current_documents, db)
                     if kind in ("","staff"):
                         now.collect("予定・処方",hc.forecast,db,today)
@@ -322,8 +358,15 @@ def build(view,path,parsed):
         old=db.row_factory
         try:
             db.row_factory=sqlite3.Row
-            for k in ("profession","organization"):
-                choices[k]=[x[0] for x in db.execute("SELECT DISTINCT "+k+" FROM messages WHERE "+k+" IS NOT NULL AND "+k+"!='' ORDER BY 1")]
+            prof_set = set()
+            for x in db.execute("SELECT DISTINCT profession FROM messages WHERE profession IS NOT NULL AND profession!=''"):
+                for part in str(x[0]).replace("、", ",").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        prof_set.add(cleaned)
+            choices["profession"] = sorted(prof_set)
+            choices["organization"] = [x[0] for x in db.execute(
+                "SELECT DISTINCT organization FROM messages WHERE organization IS NOT NULL AND organization!='' ORDER BY 1")]
             for r in reports:
                 r.collect("投稿・反応",chat,db,stamp,links,choices)
                 if not kind and r.lo<=stamp:

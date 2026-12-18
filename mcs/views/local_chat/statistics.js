@@ -38,6 +38,41 @@ function staffOverview(load) {
     el("p", "週の目安は勤務日数と1日の目安から計算しています。週40件超の表示は負荷の確認に使います。", "hc-quiet")]);
 }
 
+function collabOverview(collab) {
+  const tasks = collab?.tasks, messages = collab?.messages;
+  const rate = tasks && Number.isFinite(tasks.completion_rate)
+    ? Math.round(tasks.completion_rate * 1000) / 10 + "%"
+    : tasks && tasks.completion_rate === null ? "対象なし" : acquisitionLabel("not_fetched");
+  const taskRows = [
+    ["未着手", observedCount(tasks?.open)],
+    ["進行中", observedCount(tasks?.in_progress)],
+    ["完了", observedCount(tasks?.done)],
+    ["期限超過", observedCount(tasks?.overdue)],
+    ["完了率", rate],
+  ];
+  const msgRows = [
+    ["メンション未確認", observedCount(messages?.unconfirmed)],
+    ["未解決", observedCount(messages?.unresolved)],
+  ];
+  const body = [el("h4", "タスク"), kv(taskRows), el("h4", "事業所内の連絡"), kv(msgRows)];
+  if (tasks?.by_assignee?.length) {
+    const {table, body: tbody} = rowTable(["担当", "未着手", "進行中", "完了", "期限超過"],
+      {label: "担当別のタスク件数", className: "overview-table"});
+    for (const row of tasks.by_assignee) {
+      const who = row.staff_id != null
+        ? el("th", row.name, "", {scope: "row"}, el("small", `職員ID ${row.staff_id}`))
+        : el("th", row.name || "未割当", "", {scope: "row"});
+      tbody.append(el("tr", null, "", who,
+        el("td", observedCount(row.open, "")),
+        el("td", observedCount(row.in_progress, "")),
+        el("td", observedCount(row.done, "")),
+        el("td", observedCount(row.overdue, ""), row.overdue > 0 ? "hc-caution" : "")));
+    }
+    body.push(el("details", null, "stats-extra", el("summary", "担当別のタスク数"), table));
+  }
+  return card("事業所内の連絡・タスク", body);
+}
+
 function overviewCards(data) {
   const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
   const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
@@ -65,7 +100,8 @@ function overviewCards(data) {
   const count = [["未確認", observedCount(notices.open)], ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), details]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {})];
+      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}),
+    collabOverview(data.collaboration)];
 }
 
 function statsLookup(title, cards) {
@@ -154,11 +190,11 @@ function mcsStatsCards(data) {
       ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
       ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],
       ["時間を計測できた投稿", "observed"], ["確認までの中央値", "median", "分"], ["90%が確認された時間", "p90", "分"]]),
-    section("チャット処理時間", "直近30日間の投稿。90パーセンタイルは計測できた投稿の約9割が収まる時間です。通知処理は配送完了とは異なります。", [
+    section("チャット処理時間", "直近30日間の投稿。90%が確認された時間は計測できた投稿の約9割が収まる時間です。通知処理は配送完了とは異なります。", [
       ["対象投稿", "chat_posts"], ["初回取得まで計測できた投稿", "capture_measured"],
-      ["投稿から初回取得・中央値", "capture_median", "秒"], ["同・90パーセンタイル", "capture_p90", "秒"],
+      ["投稿から初回取得・中央値", "capture_median", "秒"], ["同・90%が確認された時間", "capture_p90", "秒"],
       ["初回取得まで計測不可", "capture_missing"], ["通知処理まで計測できた投稿", "notification_measured"],
-      ["初回取得から通知処理・中央値", "notification_median", "秒"], ["同・90パーセンタイル", "notification_p90", "秒"],
+      ["初回取得から通知処理・中央値", "notification_median", "秒"], ["同・90%が確認された時間", "notification_p90", "秒"],
       ["古い投稿のため通知対象外", "age_excluded"], ["その他・通知処理まで計測不可", "notification_missing"]]),
     section("スタンプの受信", "直近30日間の投稿を対象に、ログイン中のMCSアカウントの投稿に他の人が付けたスタンプを数えます。", [
       ["観測できた本人の投稿", "stamp_own_posts"], ["受信合計", "stamp_received"],
@@ -258,12 +294,12 @@ function periodReport(current) {
       if (!current() || token !== options) return;
       if (!Array.isArray(rows)) throw new Error();
       value.replaceChildren(el("option", rows.length ? "選んでください" : "候補なし", "", {value: ""}));
-      rows.forEach((row, i) => {
+      rows.forEach(row => {
         const name = kind === "staff" ? staffOptionLabel(row) : kind === "patient" ? patientRef(row)[1] :
           kind === "facility" ? `${row.name}（施設ID ${row.facility_id}）` : String(row);
-        const id = typeof row === "string" ? i + 1 : row[kind + "_id"];
-        if (!Number.isSafeInteger(id) || id <= 0) throw new Error();
-        value.append(el("option", name, "", {value: String(id)}));
+        const optVal = typeof row === "string" ? row : row[kind + "_id"];
+        if (typeof row !== "string" && (!Number.isSafeInteger(optVal) || optVal <= 0)) throw new Error();
+        value.append(el("option", name, "", {value: String(optVal)}));
       });
       value.disabled = !rows.length;
       if (!rows.length) output.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet"));
@@ -288,19 +324,11 @@ function periodReport(current) {
     }
     const token = ++seq;
     run.disabled = true; output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
-    const indexedKind = kind === "profession" || kind === "organization";
-    const option = indexedKind ? value.selectedOptions?.[0]?.textContent : "";
     try {
       const data = await api("ops/statistics.period", {start: from, end: until, compare: compare.value, filter: kind, value: id});
       if (!current()) return;
       if (data.choices && (seq === token || !Object.keys(choices).length)) choices = {...choices, ...data.choices};
       if (seq !== token) return;
-      // Profession and organization use row numbers so names do not enter URLs. The same index can change on refresh.
-      if (indexedKind && (option == null || data.choices?.[kind]?.[Number(id) - 1] !== option)) {
-        await changeFilter();
-        if (current() && kind === filter.value) output.prepend(el("p", "候補が変わりました。対象を選び直してください。", "state-note", {role: "status"}));
-        return;
-      }
       const detail = kind ? value.selectedOptions?.[0]?.textContent : "";
       renderPeriod(output, data, kind, detail);
     } catch (error) {
@@ -326,6 +354,7 @@ function renderPeriod(output, data, filter, detail = "") {
   const feedback = el("p", "", "hc-quiet", {role: "status"});
   const csv = [["集計期間", "比較期間", "分類", "項目", "単位", "対象", "比較", "差"]];
   const download = el("button", "集計CSV", "button", {type: "button"});
+  const copyCsv = el("button", "CSVをコピー", "button", {type: "button"});
   const print = el("button", "月報を印刷", "button", {type: "button"});
   // Favorites live in the office ledger, never on the terminal: any device shows the same pinned sections first.
   const saved = new Set(data.favorites || []);
@@ -339,18 +368,29 @@ function renderPeriod(output, data, filter, detail = "") {
   print.onclick = () => {
     const copy = el("div", null, "hc-period");
     for (const node of [...tables.children]) {
+      if (node.classList?.contains("no-print")) continue;
       const cloned = node.cloneNode(true);
+      for (const hidden of cloned.querySelectorAll(".no-print")) hidden.remove();
       for (const button of cloned.querySelectorAll("button")) button.remove();
       copy.append(cloned);
     }
     showPrintSheet("印刷用の月報", print, el("h1", "業務月報　" + dates(selected)),
       el("p", selection + " ／ 比較 " + dates(previous) + " ／ MCS集計 " + postTime(data.snapshot.generated_at) + " ／ 集計値だけを含み、個人の名前は出ません。", "hc-quiet"), copy);
   };
+  const csvContent = () => buildCsv(csv);
   download.onclick = () => {
-    downloadBlob(new Blob(["\uFEFF" + csv.map(row => row.map(x => '"' + String(x ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n")],
-      {type: "text/csv;charset=utf-8"}), "office-" + selected.start + "-" + selected.end + ".csv");
+    downloadBlob(new Blob([csvContent()], {type: "text/csv;charset=utf-8"}), "office-" + selected.start + "-" + selected.end + ".csv");
   };
-  tools.append(download, print, feedback);
+  copyCsv.onclick = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error();
+      await navigator.clipboard.writeText(csvContent());
+      feedback.textContent = "集計CSVをクリップボードにコピーしました。";
+    } catch {
+      feedback.textContent = "クリップボードにコピーできませんでした。集計CSVのダウンロードをご利用ください。";
+    }
+  };
+  tools.append(download, copyCsv, print, feedback);
   const summary = el("p", detail ? selection + " ・ " + detail : selection, "period-subject");
   const guide = el("details", null, "period-guide", el("summary", "集計の範囲と差の読み方"),
     el("p", "差は対象から比較を引いた値です。割合の差はポイントで示します。訪問は現在の台帳の状態、返信は期間内の後続投稿、スタンプは公開時点の記録で集計します。", "hc-quiet"),
@@ -405,6 +445,30 @@ function renderPeriod(output, data, filter, detail = "") {
     }
   }
   pin();
+  const staffRows = selected.tables?.staff_load || [];
+  if (staffRows.length) {
+    const staffNames = new Map((hc.staff || []).map(person => [person.staff_id, person.name]));
+    const {table, body} = rowTable(["職員", "訪問件数", "緊急対応", "記録確定", "タスク完了"],
+      {label: "期間内の職員別負荷", className: "period-table"});
+    for (const row of staffRows) {
+      const label = row.staff_id == null ? "担当未定"
+        : (staffNames.get(row.staff_id) || `職員ID ${row.staff_id}`);
+      const th = el("th", label, "", {scope: "row"});
+      if (row.staff_id != null && staffNames.has(row.staff_id)) th.append(el("small", `職員ID ${row.staff_id}`));
+      const fmt = v => Number.isFinite(v) ? String(v) : "—";
+      body.append(el("tr", null, "", th,
+        el("td", fmt(row.visits), "", {"data-label": "訪問件数"}),
+        el("td", fmt(row.emergency), "", {"data-label": "緊急対応"}),
+        el("td", fmt(row.records_confirmed), "", {"data-label": "記録確定"}),
+        el("td", fmt(row.tasks_done), "", {"data-label": "タスク完了"})));
+    }
+    const staffBox = card("職員別の負荷（期間内）", [
+      el("p", "同一の施設巡回は1件にまとめて数えています。印刷とCSVには含めません。", "hc-quiet"),
+      table,
+    ], {wide: true});
+    staffBox.classList.add("no-print");
+    tables.append(staffBox);
+  }
   const cards = groups.flatMap(group => group.cards);
   if (cards.length) output.append(statsLookup("月報の分類", cards));
   output.append(periodTrends({...selected.series, ...current.series}), tables,

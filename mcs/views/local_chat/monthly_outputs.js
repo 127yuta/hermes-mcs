@@ -3,7 +3,44 @@
 const OUTPUT_RECIPIENTS = {patient: "患者・家族", facility: "施設", organization: "関係する事業所"};
 const HAND_METHODS = {hand: "手渡し", mail: "郵送", fax: "FAX", phone: "電話", board: "掲示"};
 const MONTH_FLAGS = {still_planned: "日付を過ぎても予定のまま", unassigned: "担当なし", same_day_overlap: "同じ日に同じ種類の訪問が複数"};
+const MONTH_VISIT_STATUS = {done: "実施", planned: "予定", cancelled: "中止"};
 const monthLabel = month => `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月`;
+
+function csvCell(value) {
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function buildCsv(rows) {
+  return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n");
+}
+
+function monthlyReviewCsvRows(review) {
+  const flags = new Map();
+  for (const item of review.anomalies || []) {
+    if (!flags.has(item.visit_id)) flags.set(item.visit_id, []);
+    flags.get(item.visit_id).push(MONTH_FLAGS[item.code] || item.code);
+  }
+  const rows = [["対象月", "患者ID", "患者名", "訪問日", "開始時刻", "状態", "種類", "担当職員", "確認項目"]];
+  for (const patient of review.patients || []) {
+    for (const visit of patient.visits || []) {
+      const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
+      rows.push([
+        review.month,
+        patient.patient_id,
+        patient.name,
+        visit.date,
+        visit.start_time || "時刻未定",
+        MONTH_VISIT_STATUS[visit.status] || visit.status,
+        visit.kind,
+        who,
+        (flags.get(visit.visit_id) || []).join("／"),
+      ]);
+    }
+  }
+  return rows;
+}
 
 function outputPeriod(month, change) {
   const step = delta => monthDates(month + "-01", delta).start.slice(0, 7);
@@ -133,6 +170,14 @@ function monthReview(month, reload) {
       const status = review.reviewed ? "訪問の記録を確認済み" : review.changed_since_review ? "確認後に訪問の記録が変わりました" : "未確認";
       const split = review.ledger_split;
       const heading = el("div", null, "output-heading", el("h2", `${monthLabel(month)}の実績`), chip(status, review.reviewed ? "done" : "warn"));
+      if (review.patients.length) {
+        const csvBtn = el("button", "月次実績CSV", "button", {type: "button"});
+        csvBtn.onclick = () => {
+          const text = buildCsv(monthlyReviewCsvRows(review));
+          downloadBlob(new Blob([text], {type: "text/csv;charset=utf-8"}), `monthly-review-${month}.csv`);
+        };
+        heading.append(csvBtn);
+      }
       const facts = el("p", total, "output-totals");
       box.replaceChildren(heading, facts);
       if (review.last_review_at) box.append(el("p", `前回の確認　${postTime(review.last_review_at)}`, "hc-quiet"));
