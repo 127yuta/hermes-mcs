@@ -36,6 +36,7 @@ make lint  # ruff（CI と同じ範囲）
 python3 scripts/development/update_readme.py [--check]
 python3 ci/gates.py
 python3 ci/mine_gates.py --check
+bash scripts/check.sh  # 上記の速い検査と pytest スモークをまとめて実行（全体 suite は CI）。長時間セッションの Stop hook もこれを使う
 ```
 
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
