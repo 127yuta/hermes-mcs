@@ -579,14 +579,12 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
         details["signal_type"] = content.get("type")
         target_ref = {"signal_key": req["signal_key"], "signal_artifact_id": row["artifact_id"]}
     elif target == "loop":
-        row = db.execute("SELECT artifact_id,project_id,message_id,content FROM artifacts "
-                         "WHERE artifact_id=? AND kind='loop_candidate'",
-                         (req["loop_artifact_id"],)).fetchone()
+        from request_loops import current_eligible_loop, loop_candidate_row
+        row = loop_candidate_row(db, req["loop_artifact_id"])
         if row is None:
             return "loop_not_found", details
         if row["project_id"] != req["project_id"]:
             return "project_mismatch", details
-        from request_loops import current_eligible_loop
         if current_eligible_loop(db, req["project_id"], req["loop_artifact_id"]) is None:
             return "loop_not_current", details
         message_id = row["message_id"]
