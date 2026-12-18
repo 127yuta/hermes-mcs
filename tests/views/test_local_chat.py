@@ -858,10 +858,10 @@ def test_orphan_reply_remains_readable_without_exposing_foreign_parent(tmp_path)
         store.close()
 
 
-def test_sections_list_every_card_view_except_slack_only_measurements():
+def test_sections_list_every_card_view_including_measurements():
     keys = [item["key"] for item in chat.response("unused", {1}, "sections", "")["items"]]
     assert keys[0] == "summary" and "previsit" in keys and "timeline" in keys and "signals" in keys
-    assert "measurements" not in keys and "meds" not in keys
+    assert "measurements" in keys and "meds" not in keys
 
 
 @pytest.mark.parametrize("section", [item["key"] for item in local_chat_view.sections()["items"]])
