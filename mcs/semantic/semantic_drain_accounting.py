@@ -20,6 +20,28 @@ from semantic_scheduler_state import (
     _sched_update,
 )
 
+
+def _start_accounting(ledger, out, started_at):
+    """Snapshot pending counts and age together, before this pass seeds QC."""
+    drain_started = time.perf_counter()
+    out["preamble_s"] = round(drain_started - started_at, 3)
+    out["lock_skipped"] = {}
+    out["floor_skipped"] = {}
+    out["job_metrics"] = []
+    # The window spans at most two groups. SQLite ignores NULL timestamps
+    # both within each kind and when taking the earlier of the two.
+    rows = ledger.db.execute(
+        "SELECT kind, COUNT(*) AS n, MIN(MIN(created_at)) OVER () AS oldest "
+        "FROM fetch_jobs WHERE kind IN (?,?) AND state='pending' GROUP BY kind",
+        (JOB_KIND, QC_JOB_KIND)).fetchall()
+    oldest = rows[0]["oldest"] if rows else None
+    out["oldest_pending_job_age_s"] = (
+        max(0.0, time.time() - oldest) if oldest is not None else None)
+    out["pending_by_kind"] = {r["kind"]: r["n"] for r in rows}
+    out["done_by_kind"] = {}
+    return drain_started
+
+
 def _job_metric(job, token, cohort: str, status, job_age: float,
                 job_elapsed: float, llm_s: float, jev_s: float, used: int,
                 usage: dict, jev_client, *, diagnostics: dict) -> dict:

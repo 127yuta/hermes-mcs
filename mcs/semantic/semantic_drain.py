@@ -166,6 +166,7 @@ from semantic_due_selection import (
     _CLOUD_SELECTION_PAGE as _CLOUD_SELECTION_PAGE,
 )
 from semantic_drain_accounting import (
+    _start_accounting,
     _job_metric as _job_metric,
     _defer_note as _defer_note,
     _apply_job_status as _apply_job_status,
@@ -336,6 +337,97 @@ class _DrainLock:
                 raise _LateLockRetake(kind)
 
 
+def _drain_config(cfg, result):
+    """Read one configuration generation and report each diagnostic once."""
+    scfg, errors = runtime_config(cfg)
+    generation = runtime.config_generation(cfg)
+    for error in errors:
+        if error not in result["errors"]:
+            result["errors"].append(error)
+    return scfg, errors, generation
+
+
+def _drain_preamble(ledger, cfg, scfg, result, out, *, deadline, lane, cloud_only):
+    """Return the initial scheduler state when the job loop may run.
+
+    An enabled drain checks the scheduler before any maintenance. Invalidation
+    also runs when disabled. Reprojection needs disk space but no model, so
+    it precedes the endpoint breaker.
+    """
+    global _invalidated_at
+    if scfg["mode"] != "off":
+        try:
+            initial_sched, _ = _reservation_sched(ledger)
+        except Exception:
+            result['errors'].append('semantic: long_defer_reservation_failed')
+            out['long_defer_reservation_failed'] = True
+            return None
+    now_m = time.monotonic()
+    maintenance = not cloud_only and (lane != "backlog" or _invalidated_at is None
+                                      or now_m - _invalidated_at >= _BACKLOG_INVALIDATE_S)
+    if maintenance:
+        phase_started = time.perf_counter()
+        v4.invalidate_projections(ledger.db, scfg)
+        out["invalidate_s"] = round(time.perf_counter() - phase_started, 3)
+        _invalidated_at = time.monotonic()
+    if scfg["mode"] == "off":
+        return None
+    if maintenance:
+        phase_started = time.perf_counter()
+        try:
+            out['inference_reprocess'] = reprocess_step(
+                ledger, cfg, limit=REPROCESS_STEP_LIMIT,
+                deadline=min(deadline,
+                             time.monotonic() + REPROCESS_STEP_BUDGET_S))
+        except Exception as error:
+            out['inference_reprocess'] = {'status': 'error', 'complete': False}
+            result['errors'].append(f'semantic_reprocess: {type(error).__name__}')
+        out["reprocess_s"] = round(time.perf_counter() - phase_started, 3)
+    free_mb = llm_availability.disk_free_mb(ledger.db)
+    if free_mb is not None and free_mb < llm_availability.disk_floor_mb():
+        out["disk_free_mb"] = round(free_mb)
+        return None
+    if not cloud_only:
+        phase_started = time.perf_counter()
+        try:
+            out["reproject"] = v4.reproject_stale(ledger, scfg)
+        except Exception as e:
+            result["errors"].append(f"semantic_reproject: {type(e).__name__}")
+        out["reproject_s"] = round(time.perf_counter() - phase_started, 3)
+    # The endpoint breaker applies only to drains with semantic readers.
+    circuit_s = llm_availability.circuit_open_s(ledger.db)
+    if circuit_s and not cloud_only and primary_verdicts_consumed(scfg):
+        out["circuit_open_s"] = round(circuit_s)
+        return None
+    return initial_sched
+
+
+def _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out):
+    """Revisit waiting inputs and seed QC before selecting the first batch."""
+    if lane == "backlog":
+        try:
+            input_holds = _sweep_input_holds(ledger, scfg, policy)
+            if input_holds:
+                out["input_holds"] = input_holds
+        except Exception:
+            result["errors"].append("semantic: input_hold_sweep_failed")
+    if scfg["mode"] != "off" and scfg["extract_qc"] == "annotate":
+        try:
+            qc_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
+            if local_judge(scfg):
+                qc_skip_mode = jev_client is None
+            else:
+                qc_skip_mode = (jev_client is None or scfg["jev_held"] or
+                                not getattr(jev_client, "api_key", True) or
+                                runtime.circuit_open(ledger) or jev_usage_today(ledger) >= qc_cap)
+            if qc_skip_mode:
+                semantic_qc._qc_seed(ledger, time.time(), skip_mode=True)
+            else:
+                semantic_qc._qc_seed(ledger, time.time())
+        except Exception:
+            result["errors"].append("semantic: qc_seed_failed")
+
+
 @semantic_transport.with_local_model_scope
 def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
@@ -365,12 +457,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
         raise ValueError("semantic_cloud_lane_invalid")
     if type(max_jobs) is not int or not 1 <= max_jobs <= 32:
         raise ValueError("semantic_max_jobs_invalid")
-    scfg, errors = runtime_config(cfg)
-    cfg_generation = runtime.config_generation(cfg)
+    scfg, errors, cfg_generation = _drain_config(cfg, result)
     observation_config_changed = False
-    for e in errors:
-        if e not in result["errors"]:
-            result["errors"].append(e)
     out = {"mode": scfg["mode"], "done": 0, "deferred": 0,
            "failed": 0, "left": None, "budget_exhausted": False,
            # jobs whose pass persisted at least one new stage artifact
@@ -380,86 +468,11 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
            # fixed-shape phase timings for the preamble maintenance calls
            "invalidate_s": None, "reprocess_s": None, "reproject_s": None}
     run_lock = _DrainLock(ledger, run_lock_fd, lane, deadline, held_since, out)
-    if scfg['mode'] != 'off':
-        try:
-            initial_sched, _ = _reservation_sched(ledger)
-        except Exception:
-            result['errors'].append('semantic: long_defer_reservation_failed')
-            out['long_defer_reservation_failed'] = True
-            return run_lock.finish()
-    global _invalidated_at
-    # The scan is O(corpus) (thread_bundle per canonical thread) and the
-    # backlog resident calls run_due once per job under the run lock, so
-    # that lane runs the preamble maintenance (invalidation and the
-    # reprocess slice) at most every _BACKLOG_INVALIDATE_S; the tick
-    # (_semantic_enabled + realtime lane) still runs both every pass.
-    now_m = time.monotonic()
-    maintenance = not cloud_only and (lane != "backlog" or _invalidated_at is None
-                                      or now_m - _invalidated_at >= _BACKLOG_INVALIDATE_S)
-    if maintenance:
-        from semantic_publication import invalidate_projections
-        _phase_t = time.perf_counter()
-        invalidate_projections(ledger.db, scfg)
-        out["invalidate_s"] = round(time.perf_counter() - _phase_t, 3)
-        _invalidated_at = time.monotonic()
-    if scfg["mode"] == "off":
+    initial_sched = _drain_preamble(ledger, cfg, scfg, result, out,
+                                    deadline=deadline, lane=lane, cloud_only=cloud_only)
+    if initial_sched is None:
         return run_lock.finish()
-    if maintenance:
-        _phase_t = time.perf_counter()
-        try:
-            out['inference_reprocess'] = reprocess_step(
-                ledger, cfg, limit=REPROCESS_STEP_LIMIT,
-                deadline=min(deadline,
-                             time.monotonic() + REPROCESS_STEP_BUDGET_S))
-        except Exception as error:
-            out['inference_reprocess'] = {'status': 'error', 'complete': False}
-            result['errors'].append(f'semantic_reprocess: {type(error).__name__}')
-        out["reprocess_s"] = round(time.perf_counter() - _phase_t, 3)
-    # Stability guards shared with the extract lane: a nearly-full
-    # volume turns per-job artifact writes into an I/O error storm, and
-    # an open endpoint breaker means every llm_fn call pays a dead
-    # timeout — defer the whole window instead of churning jobs.
-    free_mb = llm_availability.disk_free_mb(ledger.db)
-    if free_mb is not None \
-            and free_mb < llm_availability.disk_floor_mb():
-        out["disk_free_mb"] = round(free_mb)
-        return run_lock.finish()
-    # Deterministic maintenance (no model, no Jev — not gated by the
-    # endpoint breaker or LLM admission): bring current projection/v4
-    # rows minted by an older projection version up to date, a bounded
-    # slice per tick, right after this tick's invalidation pass.
-    if not cloud_only:
-        _phase_t = time.perf_counter()
-        try:
-            out["reproject"] = v4.reproject_stale(ledger, scfg)
-        except Exception as e:
-            result["errors"].append(f"semantic_reproject: {type(e).__name__}")
-        out["reproject_s"] = round(time.perf_counter() - _phase_t, 3)
-    # Without a reader of semantic results only QC runs, which never calls
-    # the endpoint this breaker guards.
-    circuit_s = llm_availability.circuit_open_s(ledger.db)
-    if circuit_s and not cloud_only and primary_verdicts_consumed(scfg):
-        out["circuit_open_s"] = round(circuit_s)
-        return run_lock.finish()
-    drain_started = time.perf_counter()
-    # maintenance ahead of the job loop, and jobs skipped without a
-    # transition — both invisible from the run record until 2026-10-09
-    out["preamble_s"] = round(drain_started - started_at, 3)
-    out["lock_skipped"] = {}
-    out["floor_skipped"] = {}
-    out["job_metrics"] = []
-    oldest = ledger.db.execute(
-        "SELECT MIN(created_at) FROM fetch_jobs "
-        "WHERE kind IN (?,?) AND state='pending'",
-        (JOB_KIND, QC_JOB_KIND)).fetchone()[0]
-    out["oldest_pending_job_age_s"] = (
-        max(0.0, time.time() - oldest) if oldest is not None else None)
-    out["pending_by_kind"] = {
-        r["kind"]: r["n"] for r in ledger.db.execute(
-            "SELECT kind, COUNT(*) AS n FROM fetch_jobs "
-            "WHERE kind IN (?,?) AND state='pending' GROUP BY kind",
-            (JOB_KIND, QC_JOB_KIND)).fetchall()}
-    out["done_by_kind"] = {}
+    drain_started = _start_accounting(ledger, out, started_at)
     policy = policy_fingerprint(scfg)
     previous_policy = ledger.db.execute(
         "SELECT content FROM artifacts WHERE kind=? "
@@ -527,34 +540,13 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
         jev_client = judgment_client(scfg)
 
     jev_transport = partial(run_lock.call, "jev") if run_lock_fd is not None else None
-    if lane == "backlog" and not cloud_only:
-        try:
-            input_holds = _sweep_input_holds(ledger, scfg, policy)
-            if input_holds:
-                out["input_holds"] = input_holds
-        except Exception:
-            result["errors"].append("semantic: input_hold_sweep_failed")
-    if not cloud_only and scfg["mode"] != "off" and scfg["extract_qc"] == "annotate":
-        try:
-            qc_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
-            if local_judge(scfg):
-                qc_skip_mode = jev_client is None
-            else:
-                qc_skip_mode = (jev_client is None or scfg["jev_held"] or
-                                not getattr(jev_client, "api_key", True) or
-                                runtime.circuit_open(ledger) or jev_usage_today(ledger) >= qc_cap)
-            if qc_skip_mode:
-                semantic_qc._qc_seed(ledger, time.time(), skip_mode=True)
-            else:
-                semantic_qc._qc_seed(ledger, time.time())
-        except Exception:
-            result["errors"].append("semantic: qc_seed_failed")
+    if not cloud_only:
+        _prepare_due_work(ledger, scfg, policy, lane, jev_client, result, out)
     qc_active = scfg["extract_qc"] == "annotate"
     # Semantic jobs whose results no feature reads are never run: they stay
     # pending, unchanged, and become due again once a reader is enabled.
-    verdicts_read = primary_verdicts_consumed(scfg)
     kinds = drain_kinds(scfg)
-    if not verdicts_read:
+    if JOB_KIND not in kinds:
         out["unread_semantic_pending"] = out["pending_by_kind"].get(JOB_KIND, 0)
     if not kinds:
         out["left"] = 0
@@ -809,14 +801,9 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 continue
             if cfg_path is not None:
                 current_cfg = load_config(cfg_path)
-                scfg, errs = runtime_config(current_cfg)
-                errors = errs
-                current_generation = runtime.config_generation(current_cfg)
+                scfg, errors, current_generation = _drain_config(current_cfg, result)
                 observation_config_changed |= current_generation != cfg_generation
                 cfg_generation = current_generation
-                for e in errs:
-                    if e not in result["errors"]:
-                        result["errors"].append(e)
                 if scfg["mode"] == "off":
                     runtime.transition(ledger, token, "defer", retry_in=300)
                     _defer_note(out, "mode_off")

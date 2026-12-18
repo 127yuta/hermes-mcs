@@ -22,6 +22,29 @@ def test_no_runnable_job_kinds_report_empty_runnable_queue(tmp_path, monkeypatch
         db.close()
 
 
+def test_pending_snapshot_counts_both_kinds_and_ignores_unknown_dates(tmp_path, monkeypatch):
+    db = _seeded(tmp_path)
+    try:
+        db.job_add("extract_qc", 1, 2)
+        db.job_add("extract_qc", 1, 3)
+        db.job_add("history", 1, 4)
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET created_at=1")
+            db.db.execute("UPDATE fetch_jobs SET created_at=NULL WHERE kind='semantic'")
+            db.db.execute("UPDATE fetch_jobs SET created_at=120 WHERE kind='extract_qc' AND message_id=2")
+            db.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='extract_qc' AND message_id=3")
+        monkeypatch.setattr(drain, "reprocess_step", lambda *a, **k: {"status": "stub"})
+        monkeypatch.setattr(time, "time", lambda: 150)
+        out = drain.run_due(db, _cfg("assist", summary_mode="off", loop_mode="off"),
+                            {"errors": []}, time.monotonic() + 300, jev_client=_FakeJev())
+        assert out["pending_by_kind"] == {"semantic": 1, "extract_qc": 1}
+        assert out["oldest_pending_job_age_s"] == 30
+        assert out["unread_semantic_pending"] == 1
+        assert out["left"] == 0
+    finally:
+        db.close()
+
+
 def _run(db, max_jobs=2):
     return drain.run_due(db, _cfg("shadow"), {"errors": []}, time.monotonic() + 300,
                          jev_client=_FakeJev(), llm_fn=_llm, lane="backlog", max_jobs=max_jobs)
