@@ -419,3 +419,52 @@ def test_an_unconfirmed_tailscale_check_refuses_only_until_the_next_check(monkey
         devices.clear()
     gateway.stopped.clear()
     assert not check(LOCAL, _answer({"TCP": {"443": {}}})) and gateway.stopped.is_set()
+
+
+def test_a_link_in_another_site_opens_only_the_login_page(monkeypatch):
+    """A browser chat app's link is a cross-site navigation. It gets the patient-free login page, never a session."""
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity,
+                             viewer_login=LOGIN, read_only=False, access_log_dir=None)
+    seen = []
+
+    def session(_server, header, _peer, **kw):
+        seen.append(header)
+        return chat.hc.homecare_devices.Policy("personal", 7, 1), {"staff_id": 7, "name": "合成 職員"} if header else None
+
+    monkeypatch.setattr(chat.hc, "direct_session", session)
+    navigation = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+
+    def request(path="/", extra=(), method="GET", login=LOGIN, replace_rows=None):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers, req.command = server, path, Message(), method
+        req.verified_peer, req.serve_peer = _peer(login), False
+        req.rfile = io.BytesIO(b"")
+        rows = replace_rows if replace_rows is not None else navigation
+        for name, value in [("Host", AUTHORITY), ("Cookie", f"{chat.hc.SESSION_COOKIE}=synthetic-session"),
+                            *rows, *extra]:
+            req.headers[name] = value
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_POST() if method == "POST" else req.do_GET()
+        return sent[0]
+
+    for path in ("/", "/enroll", "/?t=synthetic-code"):
+        answer = request(path)
+        assert answer[0] == 200 and answer[1] is chat.DEVICE_PAGES["personal"]
+    # The cookie a browser may still attach is never resolved or refreshed by the landing.
+    assert seen == [None, None, None]
+    refused = [request("/api/session"), request("/workspace.js"), request("/api/patients"),
+               request(method="POST", extra=[("Origin", "https://" + AUTHORITY), ("Content-Length", "0")]),
+               request(extra=[("Origin", "https://evil.invalid")]),
+               request(login="other@example.invalid"), request(login=None),
+               request(replace_rows=[navigation[0], navigation[1], ("Sec-Fetch-Dest", "iframe")]),
+               request(replace_rows=[navigation[0], ("Sec-Fetch-Mode", "cors"), navigation[2]]),
+               request(replace_rows=[navigation[0], navigation[2]]),
+               request(replace_rows=[*navigation, navigation[0]]),
+               request(replace_rows=[("Sec-Fetch-Site", "same-site"), *navigation[1:]])]
+    assert [answer[0] for answer in refused] == [403] * len(refused)
+    assert not any(page in answer for answer in refused for page in (chat.ENROLL_PAGE, *chat.DEVICE_PAGES.values()))
+    # A same-origin navigation still resolves the session as before.
+    seen.clear()
+    assert request("/enroll", replace_rows=[("Sec-Fetch-Site", "same-origin")])[0] == 200
+    assert seen == [f"{chat.hc.SESSION_COOKIE}=synthetic-session"]

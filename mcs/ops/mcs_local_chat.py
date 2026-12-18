@@ -676,10 +676,15 @@ class ChatHandler(BaseHTTPRequestHandler):
         page_origin = ("https://" if resident else "http://") + authority
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
+        # A link in another site (a browser chat app) opens only the login page. Its script then checks
+        # the session with a same-origin request. No other cross-site request reaches a route.
+        landing = bool(resident and not write and self.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
+                       and self.headers.get_all("Sec-Fetch-Mode") == ["navigate"]
+                       and self.headers.get_all("Sec-Fetch-Dest") == ["document"] and self.command == "GET")
         if (host != [authority] or origin not in (None, page_origin)
                 or len(self.headers.get_all("Origin") or []) > 1
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not landing
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
             self._send(403)
             return None
@@ -693,6 +698,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
+        if landing and route not in ("", "enroll"):
+            self._send(403)
+            return None
         if resident:
             # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
             if not self.verified_peer and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
@@ -722,7 +730,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self._send(403)
                 return None
             try:
-                header = self.headers.get("Cookie")
+                # The landing never resolves or refreshes a session, whatever cookie a browser sends.
+                header = None if landing else self.headers.get("Cookie")
                 if peer:
                     self.device_policy, self.user = hc.direct_session(
                         self.server, header, peer, signing_out=write and route == "api/hc/session.signout",
@@ -735,6 +744,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             except (OSError, sqlite3.Error, RuntimeError):
                 self._send(503)
+                return None
+            if landing:
+                self._enrollment(200)
                 return None
             # Only the sign-in flow can answer without an active staff session.
             auth_exchange = write and peer and route in passkeys.ROUTES and not self.server.read_only

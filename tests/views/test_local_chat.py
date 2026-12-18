@@ -384,7 +384,10 @@ def handler(path, headers=None):
     [("Host", "127.0.0.1:8765"), ("Host", "127.0.0.1:8765")],
     [("Host", "127.0.0.1:8765"), ("Origin", "http://evil.invalid")],
     [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "cross-site")],
-    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "same-site")]])
+    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "same-site")],
+    # Only the resident workspace opens a login page for a link in another site; a capability URL never does.
+    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"),
+     ("Sec-Fetch-Dest", "document")]])
 def test_http_rejects_rebinding_and_cross_site(headers):
     obj, result = handler("/synthetic-capability/", headers)
     obj.do_GET()
