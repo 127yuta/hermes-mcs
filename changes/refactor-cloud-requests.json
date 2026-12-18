@@ -7,7 +7,11 @@
   "details": [
     "1回の送信、応答の検証、再試行までの待ち時間の計算を分けました。",
     "予算の確保中に送信条件が変わった場合と期限が切れた場合は、同じ手順でその回の未送信を記録します。",
-    "処理ごとの用途を一か所で定義し、通常の振り分けと障害時の切り替えで同じ送信条件を確認します。過去の契約に基づく回答の復旧条件は維持しています。"
+    "処理ごとの用途を一か所で定義し、通常の振り分けと障害時の切り替えで同じ送信条件を確認します。過去の契約に基づく回答の復旧条件は維持しています。",
+    "未送信と課金前の拒否を判定するとき、同じ予約の結果と破棄記録をまとめて確認します。記録の欠落、重複、破損がある場合の再送制限は変わりません。"
   ],
-  "refs": ["mcs/llm/transport/cloud_client.py", "mcs/llm/cloud_profile_contract.py", "mcs/llm/cloud_inference.py"]
+  "refs": [
+    "mcs/llm/transport/cloud_client.py", "mcs/llm/cloud_profile_contract.py", "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_request_guard.py", "mcs/llm/cloud_usage_accounting.py", "mcs/llm/cloud_usage_record.py"
+  ]
 }

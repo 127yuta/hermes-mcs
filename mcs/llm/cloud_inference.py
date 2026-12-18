@@ -190,8 +190,7 @@ def reservation_may_hold_paid_work(db, row):
     """Whether a reservation row is not proven to hold no paid work with the provider."""
     from types import SimpleNamespace
     ledger = SimpleNamespace(db=db)
-    if (cloud_request_guard._proven_unsent(ledger, row)
-            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
+    if cloud_request_guard.proven_no_paid_work(ledger, row):
         return False
     try:
         meta = mcs_util.strict_json(row["meta"])
@@ -219,8 +218,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')=? AND "
             "json_extract(meta,'$.unit_key')=? END ORDER BY artifact_id DESC",
             (cloud_usage_record.KINDS[0], project_id, message_id, route, unit_key)).fetchall()
-        rows = [row for row in rows if not cloud_request_guard._proven_unsent(ledger, row)
-                and not cloud_request_guard._proven_unpaid_rejection(ledger, row)]
+        rows = [row for row in rows if not cloud_request_guard.proven_no_paid_work(ledger, row)]
     if not rows:
         return None
     scopes = {}

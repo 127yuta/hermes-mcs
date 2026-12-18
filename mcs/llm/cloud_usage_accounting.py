@@ -509,24 +509,39 @@ def _matching_rows(ledger, kind, reservation_id):
 
 def _matching_bound_rows(ledger, kind, reservation_id):
     """Inspect all retained rows naming this reservation, without unrelated accounting rows."""
+    return _bound_rows_by_kind(ledger, (kind,), reservation_id)[kind]
+
+
+def _bound_rows_by_kind(ledger, kinds, reservation_id):
+    """Read related receipt kinds in one snapshot, including every duplicate.
+
+    Without a verified index, even malformed JSON or a blob containing this
+    identifier must be inspected. Unrelated corrupt rows are outside this proof.
+    """
     if not isinstance(reservation_id, str) or len(reservation_id) != 32:
         raise AnthropicError("pricing_unverified", "reservation_invalid")
+    groups = {kind: [] for kind in kinds}
     with _accounting_snapshot(ledger.db):
-        rows = _indexed_rows(ledger.db, (kind,), [reservation_id], columns=_ROW_COLUMNS, where=_TEXT_ID)
+        rows = _indexed_rows(ledger.db, groups, [reservation_id], columns=_ROW_COLUMNS, where=_TEXT_ID)
         if rows is None:
+            placeholders = ",".join("?" for _ in groups)
             rows = ledger.db.execute(
-                "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
-                "WHERE kind=? AND CASE WHEN json_valid(meta) THEN EXISTS "
+                f"SELECT {_ROW_COLUMNS} FROM artifacts WHERE kind IN ({placeholders}) "
+                "AND CASE WHEN json_valid(meta) THEN EXISTS "
                 "(SELECT 1 FROM json_each(meta) WHERE key='reservation_id' AND type='text' AND value=?) "
                 "WHEN typeof(meta)='text' THEN instr(meta,?)>0 "
                 "WHEN typeof(meta)='blob' THEN instr(meta,CAST(? AS BLOB))>0 ELSE 0 END ORDER BY artifact_id",
-                (kind, reservation_id, reservation_id, reservation_id)).fetchall()
+                (*groups, reservation_id, reservation_id, reservation_id)).fetchall()
     for row in rows:
-        if not isinstance(row["meta"], str) or len(row["meta"]) > 32768:
-            raise AnthropicError("pricing_unverified", "usage_invalid")
-        _accounting_meta(row["meta"])
-        _periods(row["created_at"])
-    return rows
+        groups[row["kind"]].append(row)
+    # Preserve the caller's validation order across kinds.
+    for group in groups.values():
+        for row in group:
+            if not isinstance(row["meta"], str) or len(row["meta"]) > 32768:
+                raise AnthropicError("pricing_unverified", "usage_invalid")
+            _accounting_meta(row["meta"])
+            _periods(row["created_at"])
+    return groups
 
 
 def reservation_evidence(db, artifact_id):

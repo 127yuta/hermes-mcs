@@ -15,7 +15,7 @@ import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
     KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, model_provider, _accounting_snapshot,
-    _confirmed_account_rejection, _matching_bound_rows, _price_definition,
+    _bound_rows_by_kind, _confirmed_account_rejection, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
@@ -1018,9 +1018,9 @@ def _settled_result_proof(ledger, row):
         reservation = _receipt_meta(row['meta'])
         maximum = _reserve_valid(reservation, row)
         rid = reservation['reservation_id']
-        results = _matching_bound_rows(ledger, KINDS[1], rid)
-        if (len(results) != 1 or len(_matching_bound_rows(ledger, KINDS[0], rid)) != 1
-                or _matching_bound_rows(ledger, 'cloud_usage_disposition', rid)):
+        bound = _bound_rows_by_kind(ledger, (KINDS[1], KINDS[0], 'cloud_usage_disposition'), rid)
+        results = bound[KINDS[1]]
+        if len(results) != 1 or len(bound[KINDS[0]]) != 1 or bound['cloud_usage_disposition']:
             return None
         result = _receipt_meta(results[0]['meta'])
         _, settled = _settled(reservation, maximum, [(result, results[0])])
@@ -1029,11 +1029,10 @@ def _settled_result_proof(ledger, row):
         return None
 
 
-def _proven_unsent(ledger, row):
+def _proven_unsent(proof):
     """True when a reservation row is proven to have left nothing with the provider: its one
     result settles it as never sent and no disposition names it. Anything missing, repeated
     or unreadable is not proof."""
-    proof = _settled_result_proof(ledger, row)
     if proof is None:
         return False
     result, settled, _model = proof
@@ -1041,17 +1040,17 @@ def _proven_unsent(ledger, row):
                 and not result.get('disposition'))
 
 
-def _proven_unpaid_rejection(ledger, row):
-    """True when a reservation row is proven to have been refused by the provider's account
-    before any work: its one result settles it as a confirmed unpaid rejection.
+def proven_no_paid_work(ledger, row):
+    """Only a proven non-send or a confirmed unpaid account rejection releases the provider.
 
-    Such a row holds no paid work and no answer now or later, so it must not anchor a unit
-    to the refused provider -- the account stop already bars new sends there, and treating
-    the refusal as continuity evidence would wait on a provider that can never answer while
-    the alternate stands ready. Anything missing, repeated or unreadable is not proof."""
+    Both verdicts must come from the same settlement proof. An incomplete,
+    duplicate or unreadable record still anchors the unit to its provider.
+    """
     proof = _settled_result_proof(ledger, row)
     if proof is None:
         return False
+    if _proven_unsent(proof):
+        return True
     result, _settled_flag, model = proof
     if isinstance(result.get('model'), str):
         model = result['model']
@@ -1083,7 +1082,7 @@ def unit_reserved(ledger, *, route, project_id, message_id, unit_key, source_sig
             "AND (? IS NULL OR json_extract(meta,'$.owner.source_sig') IS ?) END ORDER BY artifact_id"
             + ("" if sent_only else " LIMIT 1"),
             (KINDS[0], project_id, message_id, route, unit_key, source_sig, source_sig)).fetchall()
-        return any(not sent_only or not _proven_unsent(ledger, row) for row in rows)
+        return any(not sent_only or not _proven_unsent(_settled_result_proof(ledger, row)) for row in rows)
 
 
 def _selection_model(settings, selection, max_tokens):
