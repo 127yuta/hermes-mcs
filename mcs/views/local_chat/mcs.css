@@ -644,3 +644,28 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   font-size: var(--fs-s, 0.85em);
   color: var(--muted);
 }
+
+/* Changes since the last visit, inside a patient column. */
+.chat-visit { border-block-end: 1px solid var(--line, #d8dde5); background: var(--panel, #fff); }
+.chat-visit-toggle {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border: 0;
+  background: none;
+  padding: 6px 10px;
+  font-size: var(--fs-s, 0.85em);
+  color: var(--accent, #17635a);
+  cursor: pointer;
+}
+.chat-visit-toggle::before { content: "▸ "; }
+.chat-visit-toggle.open::before { content: "▾ "; }
+.chat-visit-panel { padding: 0 10px 8px; }
+.chat-visit-group { margin: 8px 0 2px; font-size: var(--fs-s, 0.85em); color: var(--muted); }
+.chat-visit-item { padding-block: 2px; }
+.chat-visit-item p, .chat-visit-item blockquote { margin: 2px 0; }
+.chat-visit-item blockquote {
+  border-inline-start: 3px solid var(--line, #c8cdd6);
+  padding-inline-start: 8px;
+  color: var(--muted);
+}

@@ -37,6 +37,7 @@ function chatColumn(key) {
       loading: false, queued: false, controller: null, generation: null,
       scrollTop: 0, expandedPosts: new Set(), newestKey: null, pendingNew: 0,
       feedView: "time", expandedGroups: new Set(), filter: null,
+      visitChanges: null, visitChangesOpen: false,
       el: null, postsEl: null, headEls: null,
     };
     chatColumnState.set(key, cs);
@@ -522,6 +523,96 @@ function syncChatNewPill(cs) {
   pill.textContent = `↑ 新しい投稿 ${cs.pendingNew}件`;
 }
 
+// ---------- changes since the last visit ----------
+const CHAT_VISIT_KINDS = {new_report: "新しい報告", retrospective: "あとから届いた記録", edited: "編集",
+  backfill_found: "過去の記録から見つかった情報", deleted: "削除"};
+async function readChatVisitChanges(cs) {
+  if (cs.visitChanges?.status === "reading") return;
+  cs.visitChanges = {status: "reading"};
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  cs.visitChanges.controller = controller;
+  try {
+    const result = await api("hc/sheet-brief", scopeParams({project: cs.project, section: "changes", page: 0}),
+      {signal: controller?.signal});
+    if (cs.visitChanges?.controller !== controller) return;
+    if (!result?.data?.panel || result.mcs?.project_id == null) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
+    const group = result.mcs.kind === "facility_group";
+    cs.visitChanges = {status: "ready", panel: result.data.panel, group,
+      residents: result.mcs.residents || 0,
+      projectIds: result.data.project_ids || null,
+      generation: state.generation};
+  } catch (error) {
+    if (cs.visitChanges?.controller !== controller && cs.visitChanges?.status !== "reading") return;
+    if (error?.code === "patient_not_linked" || error?.message === "patient_not_linked") {
+      // No ledger patient links this room: the section simply does not apply.
+      cs.visitChanges = {status: "unlinked"};
+    } else {
+      cs.visitChanges = {status: "error", error};
+    }
+  }
+  if (cs.visitChangesOpen) syncChatVisitChanges(cs);
+}
+function syncChatVisitChanges(cs, box = null) {
+  box = box || cs.el?.querySelector(".chat-visit");
+  if (!box) return;
+  if (!hc.enabled) {box.replaceChildren(); return;}  // no ledger, no visit baseline
+  const stateNow = cs.visitChanges;
+  if (!cs.visitChangesOpen) {
+    const open = el("button", "前回の訪問からの変化", "chat-visit-toggle", {type: "button"});
+    open.setAttribute("aria-expanded", "false");
+    open.onclick = () => {
+      cs.visitChangesOpen = true;
+      if (!cs.visitChanges) readChatVisitChanges(cs);
+      syncChatVisitChanges(cs, box);
+    };
+    box.replaceChildren(open);
+    return;
+  }
+  const wrap = el("div", null, "chat-visit-panel");
+  const close = el("button", "前回の訪問からの変化", "chat-visit-toggle open", {type: "button"});
+  close.setAttribute("aria-expanded", "true");
+  close.onclick = () => {cs.visitChangesOpen = false; syncChatVisitChanges(cs, box);};
+  wrap.append(close);
+  if (!stateNow || stateNow.status === "reading") {
+    wrap.append(el("p", "変化を読込んでいます…", "state-note"));
+  } else if (stateNow.status === "unlinked") {
+    wrap.append(el("p", "この部屋は患者台帳と対応付いていないため、訪問を基準にした変化は表示できません。", "state-note"));
+  } else if (stateNow.status === "error") {
+    const retry = el("button", "もう一度読み込む", "text-button", {type: "button"});
+    retry.onclick = () => {cs.visitChanges = null; readChatVisitChanges(cs); syncChatVisitChanges(cs, box);};
+    wrap.append(readProblem("訪問後の変化を確認できませんでした。", stateNow.error, retry.onclick));
+  } else if (stateNow) {
+    const panel = stateNow.panel;
+    if (stateNow.group) wrap.append(el("p",
+      `この部屋は施設グループで共有しています。ほかの入居者についての投稿も含まれます。`, "state-note"));
+    if (panel.head?.length) for (const line of panel.head) wrap.append(el("p", line, "panel-head"));
+    const single = !stateNow.projectIds || stateNow.projectIds.length <= 1;
+    const items = panel.items || [];
+    if (!items.length && panel.body == null) wrap.append(el("p", panel.empty || "変化はありません。", "state-note"));
+    let group = null;
+    const list = el("div", null, "chat-visit-items");
+    for (const item of items.slice(0, 30)) {
+      if (item.group && item.group !== group) {group = item.group; list.append(el("h4", group, "chat-visit-group"));}
+      const row = el("div", null, "chat-visit-item");
+      if (item.quotes?.length) for (const quote of item.quotes) row.append(el("blockquote", quote));
+      else row.append(el("p", item.text || ""));
+      const project = item.project_id ?? (single ? cs.project : null);
+      if (item.message_id && project != null) {
+        const jump = el("button", "根拠の投稿を開く", "text-button", {type: "button"});
+        jump.onclick = () => openDetail({project_id: project, message_id: item.message_id}, {opener: jump});
+        const meta = el("div", null, "panel-item-meta");
+        meta.append(jump);
+        row.append(meta);
+      }
+      list.append(row);
+    }
+    if (items.length > 30) list.append(el("p", `ほか${items.length - 30}件は患者の画面で確認できます。`, "state-note"));
+    wrap.append(list);
+    if (panel.notes?.length) wrap.append(panelNotes(panel.notes));
+  }
+  box.replaceChildren(wrap);
+}
+
 // Build a column's DOM. Reads do not start here: visibility decides that, so columns
 // outside the viewport (or inactive on mobile) cost nothing until they are shown.
 function mountChatColumn(deck, cs) {
@@ -595,6 +686,16 @@ function mountChatColumn(deck, cs) {
     toggle.setAttribute("aria-expanded", String(!filters.hidden));
   };
   head.append(toggle);
+  // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
+  // evidence posts open in the detail reader; a shared facility room never attributes
+  // other residents' notes to this patient.
+  let visitBox = null;
+  if (!cs.feed) {
+    visitBox = el("div", null, "chat-visit");
+    const syncVisit = () => syncChatVisitChanges(cs, visitBox);
+    visitBox.sync = syncVisit;
+    syncVisit();
+  }
   const posts = el("div", null, "chat-col-posts");
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
@@ -605,7 +706,7 @@ function mountChatColumn(deck, cs) {
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
-  section.append(head, filters, posts);
+  section.append(head, filters, ...(visitBox ? [visitBox] : []), posts);
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;

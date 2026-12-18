@@ -1798,7 +1798,10 @@ async function readEvidence(project, message, read = api) {
 }
 async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null} = {}) {
   const project = row.project_id ?? state.project;
-  const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project) : inCurrentChannel(project);
+  // The chat deck has no selected patient: its cards carry their own verified project, so
+  // scope membership is the guard there. The patient timeline keeps its channel check.
+  const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project)
+    : hc.mode === "chats" ? project != null && scopeAllowsProject(project) : inCurrentChannel(project);
   if (!linked()) return;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);

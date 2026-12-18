@@ -453,12 +453,28 @@ def _read_sheet(db, params, ctx):
 
 
 def _sheet_sources(db, params, ctx):
-    """Check the currently selected patient filter and look up the possible links on each page."""
-    patient_id = _id(params.get("patient"))
+    """Check the currently selected patient filter and look up the possible links on each page.
+
+    The chat deck's columns know the MCS room but not the ledger patient; with only ``project``
+    given, the patient is resolved from the room's reserved link. An ambiguous or missing link
+    is an error, never a guess."""
+    if "patient" in params:
+        patient_id = _id(params["patient"])
+    elif params.get("project") is not None:
+        patient_id = None
+    else:
+        raise ValueError("bad_request")
     if ctx.sheet_reader is None:
         raise ValueError("bad_request")
     scope, actor = _ledger_scope(params)
     visible = homecare_scope.visit_filter(db, scope, actor=actor)
+    if patient_id is None:
+        project = _id(params.get("project"))
+        rows = links.reserved_rows(db, project=project) if project is not None else []
+        patients = sorted({row["patient_id"] for row in rows})
+        if len(patients) != 1:
+            raise ValueError("patient_not_linked")
+        patient_id = patients[0]
     if visible is not None and patient_id not in visible:
         raise ValueError("bad_scope")
     return patient_id, [row["project_id"] for row in links.reserved_rows(db, patient_id=patient_id)]

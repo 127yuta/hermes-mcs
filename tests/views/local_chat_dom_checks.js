@@ -2047,6 +2047,8 @@ async function checkChatScreen() {
   sandbox.api = async (kind, values) => {
     calls.push([kind, values?.project ?? null, values?.cursor ?? null]);
     if (kind === "chats") return {items: [row(3, 101, "合成 花子", day + 30), row(2, 102, "合成 次郎", day + 20), row(1, 101, "合成 花子", day + 10)], next_cursor: null};
+    if (kind === "evidence") return {message: {project_id: values.project, message_id: values.message, body_state: "full",
+      body_text: `合成 ${values.message}`, sender_name: "合成 職員", posted_at_ts: day, stored_replies: 0, reply_count: 0}};
     if (kind === "patients") return {items: [], next_cursor: null};
     return {items: [], next_cursor: null};
   };
@@ -2112,9 +2114,56 @@ async function checkChatScreen() {
   assert.equal(params().get("cols"), null);
   assert.ok(!timeline.querySelector('.chat-col[data-project="102"]'));
 
+  // Detail reading opens from a chat card. The deck has no selected patient, so the
+  // card's own verified project is the guard; without it the open used to be a no-op.
+  assert.equal(run("state.project"), null, "the deck never selects a patient");
+  await run("openDetail")({project_id: 101, message_id: 1, body_state: "full", body_text: "合成 1",
+    sender_name: "合成 職員", posted_at_ts: day + 10, stored_replies: 0, reply_count: 0});
+  assert.match(content(byId("detail-content")), /合成 1/, "detail content renders in the chat deck");
+  assert.match(content(byId("detail-position")), /投稿 1/);
+  run("closeDetail()");
+
+  // 「前回の訪問からの変化」: the column reuses the visit sheet's read, and the evidence
+  // post opens in the detail reader. hc.enabled is on in this harness.
+  const visitPanel = {title: "前回の訪問からの変化", items: [
+    {text: "合成の新しい報告", group: "new_report", message_id: 1},
+    {text: "合成の編集", group: "edited", message_id: 2}], notes: [], page: 0, pages: 1};
+  sandbox.api = async (kind, values) => {
+    if (kind === "hc/sheet-brief") {
+      assert.equal(values.project, 102, "the column asks by its room, not a ledger patient");
+      return {patient_id: 55, mcs: {project_id: 102, kind: "patient_room", since: day},
+        data: {section: "changes", panel: visitPanel, snapshot: {generation_id: "g1"}}};
+    }
+    if (kind === "evidence") return {message: {project_id: values.project, message_id: values.message, body_state: "full",
+      body_text: `合成 ${values.message}`, sender_name: "合成 職員", posted_at_ts: day, stored_replies: 0, reply_count: 0}};
+    if (kind === "chats") return {items: [row(2, 102, "合成 次郎", day + 20)], next_cursor: null};
+    return {items: [], next_cursor: null};
+  };
+  await chips[1].onclick();
+  const col = timeline.querySelector('.chat-col[data-project="102"]');
+  const visitToggle = col.querySelector(".chat-visit-toggle");
+  assert.ok(visitToggle, "a patient column offers the visit changes");
+  visitToggle.onclick();
+  assert.match(content(col), /変化を読込んでいます/, "the first open starts the read");
+  for (let i = 0; i < 20 && !content(col).includes("合成の新しい報告"); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(content(col), /合成の新しい報告/);
+  assert.match(content(col), /合成の編集/);
+  const jump = [...col.querySelectorAll("button")].find(node => node.textContent === "根拠の投稿を開く");
+  assert.ok(jump, "every change item jumps to its evidence post");
+  await jump.onclick();
+  assert.match(content(byId("detail-content")), /合成 1/, "the evidence post opens in the detail reader");
+  run("closeDetail()");
+  col.querySelector(".chat-col-close").onclick();
+
   // The hash restores the deck; a single-project link opens the same column. A reload
   // drops the in-memory state, so the restored columns read again.
   calls.length = 0;
+  sandbox.api = async (kind, values) => {
+    calls.push([kind, values?.project ?? null, values?.cursor ?? null]);
+    if (kind === "chats") return {items: [row(3, 101, "合成 花子", day + 30), row(2, 102, "合成 次郎", day + 20), row(1, 101, "合成 花子", day + 10)], next_cursor: null};
+    if (kind === "patients") return {items: [], next_cursor: null};
+    return {items: [], next_cursor: null};
+  };
   run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
   sandbox.location.hash = "#screen=chats&cols=101,102";
   await run("restoreScreenFromHash()");

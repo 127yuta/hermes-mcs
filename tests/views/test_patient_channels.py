@@ -827,6 +827,19 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertNotIn("project_ids", restricted["mcs"])
         self.assertEqual(restricted["data"], chat.brief(self.view, {22}, 22, since=since))
         self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-brief", "", None, restricted), (22, [22]))
+        app.allowed = None
+        # The chat deck's columns know the room but not the ledger patient: the project alone
+        # resolves the same patient through the reserved link, and an unlinked room never guesses.
+        resolved = cards("project=11")
+        self.assertEqual(resolved["patient_id"], patient)
+        self.assertEqual(resolved["data"], cards()["data"])
+        # A sibling room resolves the patient but stays anchored exactly like the patient form.
+        with self.assertRaises(ValueError):
+            cards("project=22")
+        with self.assertRaisesRegex(ValueError, "patient_not_linked"):
+            cards("project=999")
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            cards("project=abc")
 
     def test_context_brief_and_patient_panels_show_both_sources_in_one_patient_scope(self):
         data = chat.read(self.view, None, "context", 22)
