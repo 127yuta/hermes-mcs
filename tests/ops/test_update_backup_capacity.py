@@ -337,22 +337,55 @@ def test_reinstall_plan_treats_an_empty_model_name_as_auto_like_install_sh(capac
     assert "reinstall_model_budget_unverified" not in result["blockers"]
 
 
-@pytest.mark.parametrize(("mem_gib", "expected"), [
-    (16, "qwen3.5-9b"),
-    (24, "qwen3.5-9b"),
-    (31, "qwen3.5-9b"),
-    (32, "qwen4-35b-a3b-iq4xs"),
+@pytest.mark.parametrize(("mem_gib", "chip", "expected"), [
+    (16, "Apple M4", "qwen3.5-9b"),
+    (24, "Apple M4", "qwen3.5-9b"),
+    (31, "Apple M4", "qwen3.5-9b"),
+    (32, "Apple M4", "qwen4-35b-a3b-iq4xs"),
+    (36, "Apple M4 Max", "qwen4-35b-a3b-q4kxl"),
+    (48, "Apple M4 Pro", "qwen4-35b-a3b-q6k"),
+    (64, "Apple M4 Max", "qwen4-35b-a3b-q8kxl"),
+    (96, "Apple M3 Ultra", "qwen4-35b-a3b-q8kxl"),
+    (128, "Apple M4 Max", "qwen3.5-122b-a10b"),
+    (128, "Apple M3 Ultra", "qwen3.5-122b-a10b"),
+    (128, "Apple M4", "qwen4-35b-a3b-q8kxl"),
+    (512, "Apple M3 Ultra", "qwen3.5-397b-a17b"),
+    (512, "Apple M4 Max", "qwen3.5-122b-a10b"),
+    (512, "Apple M4", "qwen4-35b-a3b-q8kxl"),
 ])
-def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkeypatch, mem_gib, expected):
-    # Mirrors install.sh select_model_profile: Qwen4 starts at 32 GB, 24 GB keeps Qwen3.5-9B.
+def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkeypatch, mem_gib, chip, expected):
+    # Parses install.sh's MODEL_LADDER table itself: these rows lock the shared
+    # format so a shell-side edit cannot drift from the budget estimate silently.
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     profiles = update_preflight._install_model_profiles(install_sh)
     monkeypatch.delenv("MCS_LOCAL_MODEL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(update_preflight, "HOME", str(tmp_path))
     (tmp_path / "models").mkdir()
-    answers = {"hw.memsize": str(mem_gib * 1024 ** 3), "machdep.cpu.brand_string": "Apple M4"}
+    answers = {"hw.memsize": str(mem_gib * 1024 ** 3), "machdep.cpu.brand_string": chip}
     monkeypatch.setattr(update_preflight.subprocess, "check_output",
                         lambda argv, **kwargs: answers[argv[-1]] + "\n")
     cfg = {"runtime_mode": "standalone"}
-    assert update_preflight._selected_model_profile(cfg, profiles) == expected
+    assert update_preflight._selected_model_profile(cfg, profiles, install_sh) == expected
+
+
+def test_install_sh_model_tables_parse_completely():
+    # The budget mirrors install.sh by parsing its MODEL_LADDER and
+    # MODEL_FALLBACK_FIRST_FILES blocks; a format edit that breaks parsing must
+    # fail here instead of silently falling back to guessed budgets.
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    profiles = update_preflight._install_model_profiles(install_sh)
+    ladder = update_preflight._install_model_ladder(install_sh)
+    order = update_preflight._fallback_profile_order(install_sh, profiles)
+    assert len(profiles) == 10
+    assert [row[2] for row in ladder] == [
+        "qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen3.5-122b-a10b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen4-35b-a3b-q8kxl", "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl",
+        "qwen4-35b-a3b-iq4xs", "qwen3.5-9b",
+    ]
+    assert order == [
+        "qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl", "qwen4-35b-a3b-iq4xs",
+        "qwen4-35b-a3b-iq3xxs", "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.5-9b",
+    ]
