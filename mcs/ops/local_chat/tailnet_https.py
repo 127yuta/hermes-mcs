@@ -104,7 +104,6 @@ class Gateway:
         self.context = certificate(cli, local.host)
         self.lock = threading.Lock()
         self.recheck_at = 0
-        self.confirmed = True
         self.stopped = threading.Event()
         self.capacity = threading.BoundedSemaphore(16)
         self.listeners = ()
@@ -112,8 +111,8 @@ class Gateway:
     def current(self):
         """Whether this connection may be served. Only a confirmed change stops the listeners.
 
-        A check that could not complete (a time limit or temporary Tailscale error) refuses the
-        connections of this short window and is repeated afterwards. It never counts as a pass."""
+        A check that could not complete (a time limit or temporary Tailscale error) refuses only this
+        connection. The next connection checks again. It never counts as a pass."""
         # A single page loads many assets together. Share only the local interface check for this burst.
         with self.lock:
             if self.stopped.is_set():
@@ -125,11 +124,11 @@ class Gateway:
                     # Another node, account, address or interface, or another app on this name.
                     self.stopped.set()
                     return False
-                self.confirmed = serving is True
-                if self.confirmed:
-                    self.local = updated
+                if serving is not True:
+                    return False
+                self.local = updated
                 self.recheck_at = time.monotonic() + 2
-            return self.confirmed
+        return True
 
     def probe(self, raw, peer):
         """Use the real certificate on the private setup socket. Never impersonate a TCP peer."""

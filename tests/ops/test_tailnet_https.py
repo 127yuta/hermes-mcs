@@ -396,9 +396,12 @@ def test_an_unconfirmed_tailscale_check_refuses_only_until_the_next_check(monkey
 
     assert check(LOCAL)
     assert not check(None) and not gateway.stopped.is_set()        # `tailscale status` timed out
-    assert not gateway.current() and not devices                     # the same burst is not re-run nor passed
+    devices.append(None)
+    assert not gateway.current() and not devices                     # the very next connection asks again
     assert not check(LOCAL, None) and not gateway.stopped.is_set()  # `serve status` timed out
-    assert check(LOCAL, _answer({})) and gateway.local == LOCAL
+    devices.append(LOCAL)
+    serve_status[0] = _answer({})
+    assert gateway.current() and gateway.local == LOCAL and not devices
     # The maintenance round survives an unconfirmed check and keeps the listeners.
     rounds = iter([False, False, True])
 
