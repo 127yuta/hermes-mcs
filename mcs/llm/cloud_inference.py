@@ -199,6 +199,83 @@ def reservation_may_hold_paid_work(db, row):
     return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
 
 
+class _HistoryScopes:
+    """Reconstruct possible contract scopes for one unit, newest reservation first.
+
+    A reproducible scope can recover an answer even when it cannot make a
+    new request. Only resolve_contract at send time decides the latter.
+    """
+
+    def __init__(self, cfg, route, purpose):
+        self.cfg = cfg
+        self.route = route
+        self.purpose = purpose
+        self._current = {}
+        self._unpinned = None
+
+    def _scope(self, pin):
+        if pin is None:
+            return None
+        state = cloud_profile_contract.resolve_contract(
+            self.cfg, pin, route=self.route, purpose=self.purpose, root=HOME, wait=False)
+        if state.settings is None:
+            return None
+        return cloud_policy.scope_generation({**self.cfg, "cloud_llm": state.settings}, pin)
+
+    def _pin(self, provider, stored):
+        if self.route == "patient_context" and stored is not None:
+            recorded = cloud_profile_contract.contract_provider(stored, route=self.route, purpose=self.purpose)
+            if recorded is None or recorded != provider:
+                # An explicit, unreadable pin is not a legacy reservation.
+                raise CloudObservationIncomplete("cloud_profile_unverified")
+            pin = {name: dict(stored[name]) for name in cloud_profile_contract.route_purposes(self.route)}
+            return pin, self._scope(pin)
+        if provider is None:
+            return None, None
+        if provider not in self._current:
+            pin = cloud_profile_contract.route_contract(
+                self.cfg, {"provider": provider}, route=self.route, purpose=self.purpose, root=HOME)
+            self._current[provider] = pin, self._scope(pin)
+        return self._current[provider]
+
+    def candidates(self, meta, model):
+        """Yield (scope, shape) in recovery order. Rebuild legacy pins only on a miss."""
+        if self._unpinned is None:
+            settings = resolve_cloud_settings(self.cfg)
+            self._unpinned = (settings.get("provider"),
+                              cloud_policy.scope_generation({**self.cfg, "cloud_llm": settings}, None))
+        primary, unpinned_scope = self._unpinned
+        provider = cloud_usage_accounting.model_provider(model)
+        fields = {"model": model, "effort": meta.get("effort"), "profile": meta.get("profile"),
+                  "max_tokens": meta.get("max_tokens")}
+        selection = None
+        if self.route == "patient_context" and provider is not None and provider == primary:
+            selection = cloud_profile_contract.contract_selection(
+                {"provider": provider, **fields}, provider, self.purpose)
+
+        # Validate an explicit pin before considering even an unpinned candidate.
+        stored = meta.get("pin")
+        pin, scope = self._pin(provider, stored)
+        yield unpinned_scope, ("unpinned", selection)
+        if scope is not None:
+            yield scope, ("pinned", pin)
+
+        if stored is not None or provider is None or self.route != "patient_context":
+            return
+        # A pre-pin reservation may match one historical combination of
+        # profiles. A candidate still needs an exact input-binding digest.
+        seen = {mcs_util.payload_hash(pin)} if scope is not None else set()
+        for legacy in cloud_profile_contract.legacy_route_contracts(
+                provider, route=self.route, purpose=self.purpose, **fields):
+            digest = mcs_util.payload_hash(legacy)
+            if digest in seen:
+                continue
+            seen.add(digest)
+            scope = self._scope(legacy)
+            if scope is not None:
+                yield scope, ("pinned", legacy)
+
+
 def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message_id, owner, raw_binding):
     """The contract shape this unit's own reservation history was written under, or None.
 
@@ -221,31 +298,9 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         rows = [row for row in rows if not cloud_request_guard.proven_no_paid_work(ledger, row)]
     if not rows:
         return None
-    scopes = {}
-
-    def unpinned_shape():
-        if None not in scopes:
-            settings = resolve_cloud_settings(cfg)
-            scopes[None] = (settings.get("provider"),
-                            cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None))
-        return scopes[None]
-
-    def pinned_shape(provider):
-        if provider not in scopes:
-            pin = cloud_profile_contract.route_contract(cfg, {"provider": provider},
-                                                        route=route, purpose=purpose, root=HOME)
-            if pin is None:
-                scopes[provider] = None
-            else:
-                state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose,
-                                                                root=HOME, wait=False)
-                if state.settings is None:
-                    scopes[provider] = None
-                else:
-                    scopes[provider] = (pin, cloud_policy.scope_generation(
-                        {**cfg, "cloud_llm": state.settings}, pin))
-        return scopes[provider]
-
+    scopes = _HistoryScopes(cfg, route, purpose)
+    attachment = (route == "reextract" and message_id is None and isinstance(owner, dict)
+                  and owner.get("source_type") == "attachment_ocr")
     source = None
     source_read = False
     for row in rows:
@@ -258,86 +313,23 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         recorded = meta.get("input_binding")
         if not isinstance(recorded, str):
             continue
-        unpinned_provider, unpinned_gen = unpinned_shape()
-        candidates = [(None, unpinned_gen, None)]
-        provider = cloud_usage_accounting.model_provider(
-            meta.get("model") if isinstance(meta.get("model"), str) else row["model"])
-        recorded_selection = (
-            cloud_profile_contract.contract_selection(
-                {"provider": provider,
-                 "model": meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
-                 "effort": meta.get("effort"), "profile": meta.get("profile"),
-                 "max_tokens": meta.get("max_tokens")},
-                provider, purpose)
-            if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
-        stored = meta.get("pin")
-        if route == "patient_context" and stored is not None:
-            stored_provider = cloud_profile_contract.contract_provider(stored, route=route, purpose=purpose)
-            if stored_provider is None or stored_provider != provider:
-                # An explicit, unreadable pin is not a legacy reservation.
-                # Never replace it with today's preferred provider.
-                raise CloudObservationIncomplete("cloud_profile_unverified")
-            # Row-level evidence: the exact contract this reservation was written under.
-            # The configuration's own resolution cannot reproduce it once the profiles
-            # have moved on; the stored pin can. Only the scope is reproduced here --
-            # whether the contract may still send is resolve_contract's judgment.
-            stored_pin = {name: dict(stored[name]) for name in cloud_profile_contract.route_purposes(route)}
-            state = cloud_profile_contract.resolve_contract(cfg, stored_pin, route=route, purpose=purpose,
-                                                            root=HOME, wait=False)
-            if state.settings is not None:
-                candidates.append((provider, cloud_policy.scope_generation(
-                    {**cfg, "cloud_llm": state.settings}, stored_pin), stored_pin))
-        elif provider is not None:
-            shape = pinned_shape(provider)
-            if shape is not None:
-                candidates.append((provider, shape[1], shape[0]))
-        def match_candidate(scope, candidate_pin):
-            nonlocal source, source_read
+        model = meta.get("model") if isinstance(meta.get("model"), str) else row["model"]
+        for scope, shape in scopes.candidates(meta, model):
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
-                return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
-            if (route == 'reextract' and message_id is None and isinstance(owner, dict)
-                    and owner.get('source_type') == 'attachment_ocr'):
-                if not source_read:
-                    from attachment_cloud_identity import occurrence
-                    candidate = {'route': route, 'project_id': project_id, 'message_id': None,
-                                 'unit_key': unit_key, 'owner': owner}
-                    found = occurrence(ledger.db, candidate)
-                    source = found[0] if found is not None else False
-                    source_read = True
-                if source is not None and source is not False:
-                    from attachment_cloud_identity import compatible_receipt
-                    if compatible_receipt(ledger.db, meta, source, scope):
-                        return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
-            return None
-
-        for _provider, scope, candidate_pin in candidates:
-            matched = match_candidate(scope, candidate_pin)
-            if matched is not None:
-                return matched
-        if stored is None and provider is not None and route == "patient_context":
-            # Pre-pin reservations carry no stored pin; reconstruct their historical contract
-            # from the row's recorded model/effort/profile and the provider's finite profiles,
-            # accepting a candidate only on an exact input-binding digest match.
-            seen_pins = {mcs_util.payload_hash(candidate_pin)
-                         for _provider, _scope, candidate_pin in candidates if candidate_pin is not None}
-            for legacy_pin in cloud_profile_contract.legacy_route_contracts(
-                    provider, route=route, purpose=purpose,
-                    model=meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
-                    effort=meta.get("effort"), profile=meta.get("profile"),
-                    max_tokens=meta.get("max_tokens")):
-                pin_hash = mcs_util.payload_hash(legacy_pin)
-                if pin_hash in seen_pins:
-                    continue
-                seen_pins.add(pin_hash)
-                state = cloud_profile_contract.resolve_contract(
-                    cfg, legacy_pin, route=route, purpose=purpose, root=HOME, wait=False)
-                if state.settings is None:
-                    continue
-                matched = match_candidate(
-                    cloud_policy.scope_generation({**cfg, "cloud_llm": state.settings}, legacy_pin),
-                    legacy_pin)
-                if matched is not None:
-                    return matched
+                return shape
+            if not attachment:
+                continue
+            if not source_read:
+                from attachment_cloud_identity import occurrence
+                candidate = {"route": route, "project_id": project_id, "message_id": None,
+                             "unit_key": unit_key, "owner": owner}
+                found = occurrence(ledger.db, candidate)
+                source = found[0] if found is not None else None
+                source_read = True
+            if source is not None and source is not False:
+                from attachment_cloud_identity import compatible_receipt
+                if compatible_receipt(ledger.db, meta, source, scope):
+                    return shape
     return None
 
 
