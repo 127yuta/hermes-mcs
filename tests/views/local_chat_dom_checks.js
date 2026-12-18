@@ -2074,7 +2074,7 @@ async function checkChatScreen() {
   assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
   assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
   assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");
-  assert.equal(feedCol.querySelector(".chat-col-head").firstElementChild.textContent, "すべての患者", "the feed column never takes a patient name");
+  assert.equal(content(feedCol.querySelector(".chat-col-head").firstElementChild).trim(), "すべての患者", "the feed column never takes a patient name");
   assert.equal(params().get("screen"), "chats");
   assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
 
@@ -2234,6 +2234,12 @@ async function checkChatChannelIdentity() {
   await run("openOrFocusChatColumn(11)");
   assert.equal(run('chatWorkspace.columns.length'), 2, "no duplicate column for the same chart");
 
+  // The migrated column closes and reopens through either id without ever duplicating.
+  await run("closeChatColumn(11)");
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed", "the migrated column closes by its primary id");
+  await run("openOrFocusChatColumn(22)");
+  assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11", "reopening either room restores the one column");
+
   // A same-named post from a different chart is a different person: it never joins the column.
   await chips[2].onclick();
   assert.ok(timeline.querySelector('.chat-col[data-project="33"]'), "the other chart opens its own column");
@@ -2322,6 +2328,62 @@ async function checkChatNewDiff() {
   await run("refreshChatDeck()");
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(!feedEl.querySelector(".chat-new-pill"), "no diff, no pill");
+  run('setScreen("patients", {view: "mcs"})');
+}
+
+async function checkChatReadWindow() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const day = 1793491200;
+  const post = (id, ts) => ({project_id: 101, message_id: id, patient_name: "合成 花子",
+    posted_at_ts: ts, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  // Two pages of history: ids 5..3 with cursor c1, then ids 2..1 with cursor c2 (exhausted
+  // only after a third page would follow — c2 stays the live continuation here).
+  const pages = {
+    first: {items: [post(5, day + 50), post(4, day + 40), post(3, day + 30)], next_cursor: "c1", replies: []},
+    second: {items: [post(2, day + 20), post(1, day + 10)], next_cursor: "c2", replies: []},
+    third: {items: [], next_cursor: null, replies: []},
+  };
+  let firstPage = pages.first;
+  const cursors = [];
+  sandbox.api = async (kind, values) => {
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    if (!values?.cursor) return firstPage;
+    cursors.push(values.cursor);
+    return values.cursor === "c1" ? pages.second : pages.third;
+  };
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+  await run('setScreen("chats")');
+  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const read = () => run('chatColumnState.get("feed")');
+  assert.equal(read().items.length, 3, "the first page loaded");
+
+  // Page deeper: the window grows and the continuation cursor advances.
+  await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
+  for (let i = 0; i < 20 && read().items.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(read().items.length, 5, "paging extends the window");
+  assert.equal(read().cursor, "c2", "the cursor sits at the window's end");
+
+  // A refresh re-reads the first page only, with one new post at the top. The loaded
+  // window and its paging position must survive the replacement.
+  firstPage = {items: [post(6, day + 60), post(5, day + 50), post(4, day + 40)], next_cursor: "c1", replies: []};
+  await run("refreshChatDeck()");
+  for (let i = 0; i < 20 && read().items.length < 6; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(read().items.length, 6, "the refresh unions instead of discarding deeper pages");
+  assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), "6,5,4,3,2,1",
+    "the union stays in chronological order");
+  assert.equal(read().cursor, "c2", "paging continues from the window's end, not the top page");
+  assert.ok(!read().exhausted, "the window end is still live");
+
+  // Paging after the refresh consumes the window-end cursor exactly once, with no duplicates.
+  await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
+  for (let i = 0; i < 20 && !read().exhausted; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(cursors.join("|"), "c1|c2", "each continuation cursor is consumed exactly once");
+  assert.equal(read().items.length, 6, "no duplicate rows re-enter the window");
+  assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), "6,5,4,3,2,1",
+    "the stream stays whole and ordered");
   run('setScreen("patients", {view: "mcs"})');
 }
 
@@ -9472,7 +9534,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatSavedTray();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatSavedTray();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

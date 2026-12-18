@@ -21,6 +21,9 @@ const chatWorkspace = {
 const chatColumnState = new Map();  // key -> column state, survives navigation within the session
 const chatMobile = globalThis.matchMedia?.("(max-width: 899px)");
 
+function chatScopeSig() {
+  return `${typeof hc === "undefined" || !hc.enabled ? "all" : hc.scope}:${typeof hc === "undefined" ? "" : hc.actor ?? ""}`;
+}
 function chatKey(project) {
   if (project == null) return "feed";
   const row = chatPatientRow(project);
@@ -332,10 +335,12 @@ function renderChatPatientView(cs, fragment, items) {
       const list = el("ul", null, "chat-group-brief");
       const cap = 5;
       for (const item of bullets.slice(0, cap)) {
-        const line = el("li");
-        line.append(el("span", item.label, "chat-group-zone"), item.text);
-        line.onclick = () => openDetail(item.row);
-        line.classList.add("chat-group-line");
+        const line = el("li", null, "chat-group-line");
+        const jump = el("button", null, "chat-group-jump", {type: "button"});
+        jump.append(el("span", item.label, "chat-group-zone"), item.text);
+        jump.title = "根拠の投稿を開く";
+        jump.onclick = () => openDetail(item.row);
+        line.append(jump);
         list.append(line);
       }
       if (bullets.length > cap) list.append(el("li", `ほか ${bullets.length - cap}件`, "chat-group-more"));
@@ -394,10 +399,13 @@ function renderChatChangeView(cs, fragment, items) {
       seen.add(dedupeKey);
       shown += 1;
       const line = el("li", null, "chat-group-line");
-      line.append(el("span", item.row.patient_name || `MCS ID ${item.row.project_id}`, "chat-group-zone"),
+      const jump = el("button", null, "chat-group-jump", {type: "button"});
+      jump.append(el("span", item.row.patient_name || `MCS ID ${item.row.project_id}`, "chat-group-zone"),
         item.text,
         el("time", postTime(item.row.posted_at_ts), "timestamp"));
-      line.onclick = () => openDetail(item.row);
+      jump.title = "根拠の投稿を開く";
+      jump.onclick = () => openDetail(item.row);
+      line.append(jump);
       list.append(line);
     }
     section.append(list);
@@ -436,6 +444,7 @@ function renderChatPosts(cs) {
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.replaceChildren(fragment, status, more);
+  syncChatSaveButtons();
   syncChatColumnTail(cs);
   posts.scrollTop = cs.scrollTop;
 }
@@ -484,6 +493,32 @@ function syncChatColumnTail(cs) {
 // Roots and independently read replies merge into one newest-first stream by their own
 // posted time. Exact duplicates cannot occur (roots and replies are disjoint), but the
 // key guard keeps the merge total if a scope overlap ever repeats a row.
+// The reading position as a message anchor: the first card visible in the column's scroll
+// port plus its pixel distance from the port's top. Layout-less environments (tests) simply
+// capture nothing and keep the plain pixel fallback inside renderChatPosts.
+function chatCaptureAnchor(cs) {
+  const posts = cs.postsEl;
+  if (!posts || typeof posts.getBoundingClientRect !== "function") return null;
+  const viewTop = posts.getBoundingClientRect().top;
+  for (const card of posts.querySelectorAll(".post")) {
+    if (!card.dataset?.message) continue;
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom > viewTop + 1) return {message: card.dataset.message, delta: rect.top - viewTop};
+  }
+  return null;
+}
+function chatRestoreAnchor(cs, anchor) {
+  const posts = cs.postsEl;
+  if (!posts || !anchor || typeof posts.getBoundingClientRect !== "function") return;
+  for (const card of posts.querySelectorAll(".post")) {
+    if (card.dataset?.message !== anchor.message) continue;
+    const now = card.getBoundingClientRect().top - posts.getBoundingClientRect().top;
+    posts.scrollTop += now - anchor.delta;
+    cs.scrollTop = posts.scrollTop;
+    return;
+  }
+}
+
 function mergeChatActivity(roots, replies) {
   const seen = new Set(), merged = [];
   for (const item of [...roots, ...replies]) {
@@ -517,7 +552,7 @@ async function chatPerformRead(cs, {page = false}) {
     if (!page && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
     if (!page) cs.repliesTruncated = Boolean(data.replies_truncated);
     if (page) {
-      cs.items = cs.items.concat(rows);
+      cs.items = mergeChatActivity(cs.items, rows);
     } else {
       // Diff the first page against everything the column knows. New posts and replies sit
       // at the top, so they only count while the reader is scrolled away; late-arriving
@@ -542,13 +577,21 @@ async function chatPerformRead(cs, {page = false}) {
         if (visible && cs.scrollTop <= 80) {diff.posts = 0; diff.replies = 0;}
         if (!chatDiffCount(cs)) chatClearDiff(cs);
       }
-      cs.items = rows;
+      // A refresh re-reads the first page only. The reader may hold several pages of
+      // history: union instead of replacing, so the loaded window and the paging position
+      // at its end survive. Cursors are positional, so the deep cursor stays correct
+      // however many posts arrived at the top.
+      const hadWindow = cs.items.length > 0;
+      const priorCursor = cs.cursor, priorExhausted = cs.exhausted;
+      cs.items = hadWindow ? mergeChatActivity(rows, cs.items) : rows;
+      if (hadWindow) {cs.cursor = priorCursor; cs.exhausted = priorExhausted;}
+      else {cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;}
     }
-    cs.cursor = data.next_cursor;
-    cs.exhausted = !data.next_cursor;
+    if (page) {cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;}
     cs.loaded = true;
     cs.error = null;
     cs.generation = state.generation;
+    cs.scopeSig = chatScopeSig();
     if (!cs.feed && !cs.name) {
       const found = rows.find(item => item.patient_name)?.patient_name;
       if (found) {cs.name = found; syncChatColumnHead(cs);}
@@ -559,7 +602,11 @@ async function chatPerformRead(cs, {page = false}) {
       // Paging appends below the fold; a plain re-render keeps the scroll offset valid.
       renderChatPosts(cs);
     } else {
+      // New posts insert above the reader: re-anchor on the message in view rather than
+      // the pixel offset, which would otherwise point at unrelated content.
+      const anchor = chatCaptureAnchor(cs);
       renderChatPosts(cs);
+      chatRestoreAnchor(cs, anchor);
       syncChatNewPill(cs);
     }
   } catch (error) {
@@ -569,7 +616,7 @@ async function chatPerformRead(cs, {page = false}) {
     // drop it and start the column again from the newest page.
     if (page && error?.code === "cursor_scope_or_generation_changed") {
       cs.cursor = null; cs.items = []; cs.loaded = false;
-      chatReadColumn(cs, {});
+      chatReadColumn(cs, {restart: true});
       return;
     }
     cs.error = error;
@@ -611,6 +658,14 @@ async function refreshChatDeck() {
   usePendingSnapshot();
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
+    if (!cs.feed && cs.visitChanges) {
+      // The visit panel re-reads with the posts: a cached answer would otherwise outlive
+      // the refresh it was supposed to follow. Aborted owners never overwrite the fresh read.
+      try {cs.visitChanges.controller?.abort();} catch {}
+      cs.visitChanges = null;
+      if (cs.visitChangesOpen) void readChatVisitChanges(cs);
+      if (cs.el) syncChatVisitChanges(cs);
+    }
     if (!cs.loaded) continue;
     chatReadColumn(cs, {restart: true});
   }
@@ -727,7 +782,7 @@ async function readChatVisitChanges(cs) {
       projectIds: result.data.project_ids || null,
       generation: state.generation};
   } catch (error) {
-    if (cs.visitChanges?.controller !== controller && cs.visitChanges?.status !== "reading") return;
+    if (cs.visitChanges?.controller !== controller) return;
     if (error?.code === "patient_not_linked" || error?.message === "patient_not_linked") {
       // No ledger patient links this room: the section simply does not apply.
       cs.visitChanges = {status: "unlinked"};
@@ -843,12 +898,14 @@ function mountChatColumn(deck, cs) {
   if (!cs.feed) section.dataset.project = String(cs.project);
   section.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${chatColumnName(cs) || "MCS ID " + cs.project} の投稿`);
   const head = el("div", null, "chat-col-head");
-  const title = el("h2", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`);
-  // On mobile the column name is the patient switcher; there is no horizontal travel.
-  title.classList.add("chat-col-title");
-  title.tabIndex = 0;
-  title.title = "表示を切り替える";
-  title.onclick = () => {if (chatMobile?.matches) openChatSwitcher();}
+  // On mobile the column name is the patient switcher; there is no horizontal travel. A real
+  // button inside the heading keeps the gesture reachable from keyboards as well.
+  const title = el("h2", null, "chat-col-title");
+  const titleButton = el("button", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`,
+    "chat-col-title-button", {type: "button"});
+  titleButton.title = "表示を切り替える";
+  titleButton.onclick = () => {if (chatMobile?.matches) openChatSwitcher();}
+  title.append(titleButton);
   head.append(title);
   if (cs.feed) {
     // Time order, per-patient grouping, per-change grouping over the same loaded window.
@@ -956,7 +1013,7 @@ function mountChatColumn(deck, cs) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title};
+  cs.headEls = {title: titleButton};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (cs.items.length || cs.loaded) renderChatPosts(cs);
   chatObserveColumn(cs);
@@ -1114,14 +1171,18 @@ function rekeyChatColumns() {
   }
   if (changed) {
     writeChatCols(chatColsOrder());
-    // Patient grouping keys sharpen as the list resolves: regroup the feed in place.
-    const feed = chatColumnState.get("feed");
-    if (feed?.loaded && feed.feedView === "patient" && feed.el) renderChatPosts(feed);
+    // A merged-away column can leave the survivor hidden on mobile: resync what shows.
+    syncChatMobileVisibility();
+    updateChatHeading();
   }
   return changed;
 }
 function syncChatRows() {
   rekeyChatColumns();
+  // Patient grouping keys sharpen as the list resolves: regroup the feed in place, even when
+  // no column key changed (a feed-only deck has nothing to rekey but everything to regroup).
+  const feed = chatColumnState.get("feed");
+  if (feed?.loaded && feed.feedView === "patient" && feed.el) renderChatPosts(feed);
   const keys = new Set(chatWorkspace.columns);
   for (const button of $("patients").querySelectorAll(".patient")) {
     const project = Number(button.dataset.project);
@@ -1355,6 +1416,27 @@ async function showChats(options = {}) {
   // Unmount column elements without discarding their state: items, scroll position and
   // expansions are reapplied as each column remounts.
   for (const cs of chatColumnState.values()) {cs.el = null; cs.postsEl = null; cs.headEls = null;}
+  // Invalidate stale generations before mounting: a column mounted as "loaded" is unobserved
+  // immediately, so a later invalidation would leave it empty with no read and no watcher.
+  // The same applies to scope switches: cached rows belong to the scope that read them, and
+  // columns the new scope excludes close rather than show another scope's posts.
+  const sig = chatScopeSig();
+  for (const key of [...chatWorkspace.columns]) {
+    const cs = chatColumn(key);
+    if (!cs.feed && cs.project != null && !scopeAllowsProject(cs.project)) {
+      chatWorkspace.columns.splice(chatWorkspace.columns.indexOf(key), 1);
+      chatCancelRead(cs);
+      chatColumnState.delete(key);
+      if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = "feed";
+      continue;
+    }
+    const staleScope = cs.loaded && cs.scopeSig && cs.scopeSig !== sig;
+    const staleGeneration = cs.loaded && cs.generation && state.generation && cs.generation !== state.generation;
+    if (staleScope || staleGeneration) {
+      cs.items = []; cs.cursor = null; cs.loaded = false; cs.scopeSig = null; chatClearDiff(cs);
+    }
+  }
+  state.chatCols = chatColsOrder();
   for (const key of chatWorkspace.columns) mountChatColumn(deck, chatColumn(key));
   chatDeckInvite(deck);
   syncChatRows();
@@ -1363,10 +1445,6 @@ async function showChats(options = {}) {
   // the column starts again from the newest page on the accepted snapshot.
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
-    if (cs.loaded && cs.generation && state.generation && cs.generation !== state.generation) {
-      cs.items = []; cs.cursor = null; cs.loaded = false; chatClearDiff(cs);
-      renderChatPosts(cs);
-    }
     if (cs.loaded && cs.postsEl) renderChatPosts(cs);
   }
   setActiveChatColumn(chatWorkspace.activeKey);

@@ -496,8 +496,10 @@ function patientList(added = null, follow = false) {
     count.setAttribute("aria-label", count.title);
     button.append(label, count);
     button.onclick = () => {
-      if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
-      else if (hc.mode === "chats") toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
+      // The chat row opens its column even while an update waits: navigating away to the
+      // patient timeline is the patients-screen behaviour, not the deck's.
+      if (hc.mode === "chats") toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
+      else if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
       else selectPatient(patient, {button});
       $("patient-name").focus({preventScroll: true});
     };
