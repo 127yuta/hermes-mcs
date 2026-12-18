@@ -834,9 +834,7 @@ def archive_tx(db, message_id, *, actor, version, allowed_projects=None):
     """Archive a message (author or admin only); rows remain for audit."""
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
-    staff = db.execute("SELECT staff_id, admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
-    if staff is None:
-        raise ValueError("actor_required")
+    admin = records.actor_is_admin(db, actor)
     if type(message_id) is not int or message_id <= 0 or type(version) is not int:
         raise records.InvalidFields(["message_id"])
     row = db.execute(
@@ -845,7 +843,7 @@ def archive_tx(db, message_id, *, actor, version, allowed_projects=None):
     ).fetchone()
     if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
-    if row["author_staff_id"] != actor and not staff["admin"]:
+    if row["author_staff_id"] != actor and not admin:
         raise ValueError("admin_required")
     if row["version"] != version:
         raise Conflict("version_conflict")

@@ -7,6 +7,7 @@ import time
 
 from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -175,13 +176,19 @@ def record_id(value):
     return value
 
 
-def require_actor(db, actor, *, admin=False):
-    """The actor must be active staff; ``admin`` also needs the core administration right."""
+def actor_is_admin(db, actor) -> bool:
+    """Require an active staff identity and return its current administration right."""
     row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1",
-                     (actor,)).fetchone() if type(actor) is int else None
+                     (actor,)).fetchone() if positive(actor) else None
     if row is None:
         raise ValueError("actor_required")
-    if admin and not row["admin"]:
+    return bool(row["admin"])
+
+
+def require_actor(db, actor, *, admin=False):
+    """The actor must be active staff; ``admin`` also needs the core administration right."""
+    is_admin = actor_is_admin(db, actor)
+    if admin and not is_admin:
         raise ValueError("admin_required")
 
 

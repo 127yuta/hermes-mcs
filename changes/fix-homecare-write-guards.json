@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "在宅業務の設定更新時に最新の職員権限を確認",
+  "summary": "設定の保存直前に管理者権限や職員の有効状態が変わった場合、変更後の権限で保存の可否を判定します。不正な職員IDを指定した場合は、設定やメッセージに変更を加える前に操作を止めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "職員の有効状態と管理者権限の確認を共通化しました。設定更新、メッセージのアーカイブとも、データベースの書き込みを開始してから確認します。",
+    "設定ごとの権限、常駐環境での操作条件、変更理由と監査記録の要件は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_records.py", "mcs/homecare/core/homecare_api.py",
+           "mcs/homecare/core/homecare_messages.py"]
+}

@@ -44,6 +44,19 @@ def _setup_tenant(db):
     return s1, s2, s3, p1
 
 
+@pytest.mark.parametrize("actor", [True, 1.0, "1", [], {}, 2**63])
+def test_archive_rejects_invalid_actors_before_mutating_a_borrowed_transaction(db, actor):
+    _, author, *_ = _setup_tenant(db)
+    event = homecare_messages.create(db, {"body": "合成投稿"}, actor=author)
+    mid = event["message_id"]
+    with homecare_store.transaction(db):
+        with pytest.raises(ValueError, match="actor_required"):
+            homecare_messages.archive_tx(db, mid, actor=actor, version=1)
+        row = db.execute("SELECT version,archived_at FROM tenant_messages WHERE message_id=?", (mid,)).fetchone()
+        assert tuple(row) == (1, None)
+        assert not db.execute("SELECT 1 FROM audit_events WHERE kind='tenant_message.archive'").fetchone()
+
+
 def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_title(db):
     _s1, s2, _s3, p1 = _setup_tenant(db)
     base_now = 1_800_000_000.0
