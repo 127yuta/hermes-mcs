@@ -282,9 +282,10 @@ function rxVisitCandidates(rx) {
     const now = ++turn;
     box.replaceChildren(el("p", "訪問候補を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const data = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
+      const reply = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
       if (turn !== now || !box.isConnected) return;
-      if (data.prescription_id !== rx.prescription_id || data.patient_id !== rx.patient_id) {
+      const data = reply?.candidates;
+      if (data?.prescription_id !== rx.prescription_id || data?.patient_id !== rx.patient_id) {
         box.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
         return;
       }

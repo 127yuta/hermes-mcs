@@ -63,7 +63,7 @@ CORE_SCHEMA = {
         "label": "作業の既定の期限(日)", "type": "int", "default": 7, "min": 1, "max": 90,
         "description": "タスク作成画面で期限日の初期値に使う日数（作成日から数える）。期限なしのタスクは引き続き作れ、"
                        "サーバー側で期限を自動補完しない（期限なしは有効な状態のため）",
-        "admin_only": True, "implemented": False,
+        "admin_only": True, "implemented": True,
     },
     "core.schedule.show_staff_names": {
         "label": "患者・家族向けの予定表に職員の名前を出す", "type": "bool", "default": True,

@@ -66,7 +66,7 @@ function officeDayInput(value, label) {
 function holidayPrepCard(current) {
   const box = el("div");
   const start = officeDayInput(siteToday(), "期間の開始日");
-  const endDay = new Date(Date.now() + 15 * 86400e3).toISOString().slice(0, 10);
+  const endDay = shiftDay(siteToday(), 15);
   const end = officeDayInput(endDay, "期間の終了日");
   const show = el("button", "期間を表示", "button", {type: "submit"});
   const form = el("form", null, "hc-inline pharmacy-period");
