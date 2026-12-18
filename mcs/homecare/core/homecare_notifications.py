@@ -11,6 +11,7 @@ import homecare_duties
 import homecare_links
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 from homecare_visits import SITE_TIME, site_today
 
 CATEGORIES = (
@@ -512,7 +513,7 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
     records.require_actor(db, actor)
     if item_type not in BOOKMARK_TYPES:
         raise records.InvalidFields(["item_type"])
-    if type(item_id) is not int or item_id <= 0:
+    if not positive(item_id):
         raise records.InvalidFields(["item_id"])
     bad = []
     clean_note = records.text_field({"note": note}, bad, "note", 200)
@@ -570,7 +571,7 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, allowe
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if type(notification_id) is not int or notification_id <= 0:
+    if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     current_ts = time.time() if now is None else float(now)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
@@ -906,7 +907,7 @@ def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notif
     where = "recipient_staff_id=? AND entity_type=? AND entity_id=?"
     args = [now, actor, entity_type, entity_id]
     if notification_id is not None:
-        if type(notification_id) is not int or notification_id <= 0:
+        if not positive(notification_id):
             raise records.InvalidFields(["notification_id"])
         where += (" AND notification_id=? AND dismissed_at IS NULL AND project_id IS ?"
                   " AND patient_id IS ? AND created_at>=?")
@@ -930,20 +931,16 @@ def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if not isinstance(notification_ids, list) or not notification_ids or len(notification_ids) > 200:
+    if (not isinstance(notification_ids, list) or not 1 <= len(notification_ids) <= 200
+            or not all(positive(nid) for nid in notification_ids)):
         raise records.InvalidFields(["notification_ids"])
-    ids = []
-    for nid in notification_ids:
-        if type(nid) is not int or nid <= 0:
-            raise records.InvalidFields(["notification_ids"])
-        ids.append(nid)
     now = time.time()
-    marks = ",".join("?" for _ in ids)
+    marks = ",".join("?" for _ in notification_ids)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks}) AND {scope_sql}",
-        (now, actor, *ids, *scope_args),
+        (now, actor, *notification_ids, *scope_args),
     )
     return {"updated": cursor.rowcount, "read_at": now}
 
@@ -975,7 +972,7 @@ def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_project
         clauses.append("category=?")
         args.append(category)
     if up_to_id is not None:
-        if type(up_to_id) is not int or up_to_id <= 0:
+        if not positive(up_to_id):
             raise records.InvalidFields(["up_to_id"])
         clauses.append("notification_id<=?")
         args.append(up_to_id)
@@ -998,7 +995,7 @@ def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if type(notification_id) is not int or notification_id <= 0:
+    if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     now = time.time()
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)

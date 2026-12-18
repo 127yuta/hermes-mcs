@@ -80,11 +80,11 @@ def unknown_fields(values, fields):
 
 
 def optional_positive_id(values, bad, field):
-    """Accept a positive JSON integer. Missing, null and empty mean unset. Reject numeric strings and booleans."""
+    """Accept a positive SQLite ID from JSON. Missing, null and empty mean unset."""
     value = values.get(field)
     if value in (None, ""):
         return None
-    if type(value) is not int or value <= 0:
+    if not positive(value):
         bad.append(field)
         return None
     return value
@@ -169,9 +169,12 @@ def page(fetch, params, *, size):
 
 def record_id(value):
     """A positive integer id from JSON or a query string; anything else is a bad request."""
-    if isinstance(value, str) and value.isdigit():
-        value = int(value)
-    if type(value) is not int or value <= 0:
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            raise ValueError("bad_request") from None
+    if not positive(value):
         raise ValueError("bad_request")
     return value
 

@@ -7,6 +7,7 @@ import time
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 CHANNELS = ("general", "patient", "direct")
 PRIORITIES = ("normal", "important", "urgent")
@@ -35,7 +36,7 @@ def _clean_mentions(db, raw, bad):
         return []
     ids = []
     for item in raw:
-        if type(item) is not int or item <= 0:
+        if not positive(item):
             bad.append("mentions")
             return []
         if item not in ids:
@@ -463,7 +464,7 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
-    if type(message_id) is not int or message_id <= 0:
+    if not positive(message_id):
         raise records.InvalidFields(["message_id"])
     if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
         raise records.InvalidFields(["values"])
@@ -678,7 +679,7 @@ def react_tx(db, message_id, reaction, *, actor, allowed_projects=None, active=_
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
-    if type(message_id) is not int or message_id <= 0:
+    if not positive(message_id):
         raise records.InvalidFields(["message_id"])
     if reaction not in REACTIONS:
         raise records.InvalidFields(["reaction"])
@@ -731,7 +732,7 @@ def resolve_tx(db, message_id, resolved, *, actor, version, allowed_projects=Non
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
-    if type(message_id) is not int or message_id <= 0 or type(resolved) is not bool or type(version) is not int:
+    if not positive(message_id) or type(resolved) is not bool or type(version) is not int:
         raise records.InvalidFields(["message_id"])
     row = db.execute(
         "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
@@ -767,7 +768,7 @@ def ack_tx(db, message_id, *, actor, note="", allowed_projects=None, notificatio
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
-    if type(message_id) is not int or message_id <= 0:
+    if not positive(message_id):
         raise records.InvalidFields(["message_id"])
     bad = []
     clean_note = records.text_field({"note": note}, bad, "note", 200)
@@ -805,7 +806,7 @@ def pin_tx(db, message_id, pinned, *, actor, version, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
-    if type(message_id) is not int or message_id <= 0 or type(pinned) is not bool or type(version) is not int:
+    if not positive(message_id) or type(pinned) is not bool or type(version) is not int:
         raise records.InvalidFields(["message_id"])
     row = db.execute(
         "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
@@ -835,7 +836,7 @@ def archive_tx(db, message_id, *, actor, version, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     admin = records.actor_is_admin(db, actor)
-    if type(message_id) is not int or message_id <= 0 or type(version) is not int:
+    if not positive(message_id) or type(version) is not int:
         raise records.InvalidFields(["message_id"])
     row = db.execute(
         "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",

@@ -57,6 +57,41 @@ def test_archive_rejects_invalid_actors_before_mutating_a_borrowed_transaction(d
         assert not db.execute("SELECT 1 FROM audit_events WHERE kind='tenant_message.archive'").fetchone()
 
 
+def test_reference_ids_are_checked_before_sql_binding(db):
+    actor, *_ = _setup_tenant(db)
+    oversized = 2**63
+    for field, write in (
+        ("parent_id", lambda: homecare_messages.create(db, {"body": "合成", "parent_id": oversized}, actor=actor)),
+        ("mentions", lambda: homecare_messages.create(db, {"body": "合成", "mentions": [oversized]}, actor=actor)),
+        ("message_id", lambda: homecare_messages.pin(db, oversized, True, actor=actor, version=1)),
+        ("source_message_id", lambda: homecare_tasks.create(
+            db, {"title": "合成", "source_message_id": oversized}, actor=actor)),
+        ("task_id", lambda: homecare_tasks.comment(db, oversized, "合成", actor=actor)),
+        ("notification_ids", lambda: homecare_notifications.mark_read(db, [1, oversized], actor=actor)),
+    ):
+        with pytest.raises(homecare_records.InvalidFields) as caught:
+            write()
+        assert caught.value.fields == [field]
+        assert not db.in_transaction
+    assert not db.execute("SELECT 1 FROM tenant_messages").fetchone()
+    assert not db.execute("SELECT 1 FROM tenant_tasks").fetchone()
+
+
+def test_positive_record_ids_stay_in_sqlite_range_and_keep_query_conversion():
+    maximum = 2**63 - 1
+    assert homecare_records.record_id(str(maximum)) == maximum
+    assert homecare_records.record_id("００１") == 1
+    for value in (True, 0, 2**63, str(2**63), "²", "9" * 6000):
+        with pytest.raises(ValueError, match="bad_request"):
+            homecare_records.record_id(value)
+    bad = []
+    assert homecare_records.optional_positive_id({"id": maximum}, bad, "id") == maximum
+    assert homecare_records.optional_positive_id({"id": ""}, bad, "id") is None
+    assert bad == []
+    assert homecare_records.optional_positive_id({"id": "1"}, bad, "id") is None
+    assert bad == ["id"]
+
+
 def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_title(db):
     _s1, s2, _s3, p1 = _setup_tenant(db)
     base_now = 1_800_000_000.0

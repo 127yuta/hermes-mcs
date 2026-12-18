@@ -8,6 +8,7 @@ import time
 import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 from homecare_visits import site_today
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
@@ -362,7 +363,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
-    if type(task_id) is not int or task_id <= 0:
+    if not positive(task_id):
         raise records.InvalidFields(["task_id"])
     if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
         raise records.InvalidFields(["values"])
@@ -469,7 +470,7 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
-    if type(task_id) is not int or task_id <= 0 or type(item_id) is not int or type(done) is not bool or type(version) is not int:
+    if not positive(task_id) or type(item_id) is not int or type(done) is not bool or type(version) is not int:
         raise records.InvalidFields(["task_id"])
     before = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
     if before is None or (before["project_id"] is not None and allowed_projects is not None
@@ -510,7 +511,7 @@ def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
-    if type(task_id) is not int or task_id <= 0:
+    if not positive(task_id):
         raise records.InvalidFields(["task_id"])
     bad = []
     clean_body = records.text_field({"body": body}, bad, "body", 1000, required=True)
