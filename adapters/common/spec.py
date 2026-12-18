@@ -17,6 +17,7 @@ import hashlib
 import re
 
 from .envelopes import canonical
+from .provider_spec import validate_provider_states
 
 SCHEMA = "mcs-card-render/v1"
 OPS = ("create", "update", "revoke", "notice")
@@ -375,14 +376,8 @@ def _transport_parts_cost(spec, parts) -> int:
     return slots
 
 
-def validate(spec) -> dict:
-    """Shape + budget check. Returns the spec or raises ValueError with
-    a stable reason (surfaced to receipts/logs — no PHI in the reason)."""
-    if not isinstance(spec, dict):
-        _err("bad_spec")
-    _validate_head(spec)
-    _known_keys(spec, SPEC_KEYS, "spec")
-    _known_keys(_validate_delivery(spec), DELIVERY_KEYS, "delivery")
+def _validate_parts(spec):
+    """Check shape and version gates before using any structured content."""
     parts = spec.get("parts")
     if not isinstance(parts, dict):
         _err("bad_parts")
@@ -427,154 +422,13 @@ def validate(spec) -> dict:
             or spec.get("kind") != "thread"
             or spec.get("delivery", {}).get("transport", "discord") != "slack"):
         _err("bad_slack_thread_policy")
-    states = [c for c in containers if isinstance(c, dict) and "provider_states" in c]
-    scoped = [c for c in containers if isinstance(c, dict) and "provider_scope" in c]
-    visible = [c for c in containers if isinstance(c, dict) and "visible_providers" in c]
-    progress = [c for c in containers if isinstance(c, dict) and
-                ("processing_status" in c or "provider_sequence" in c)]
-    context_progress = [c for c in containers if isinstance(c, dict) and 'context_progress' in c]
-    extraction_progress = [c for c in containers if isinstance(c, dict) and 'extraction_progress' in c]
-    if context_progress and parts.get('processing_display_version') not in (3, 4, 5):
-        _err('bad_context_progress')
-    if extraction_progress and parts.get('processing_display_version') != 5:
-        _err('bad_extraction_progress')
-    footer = parts.get("footer")
-    if isinstance(footer, list) and any(isinstance(c, dict) and
-                                       any(k in c for k in ("provider_scope", "visible_providers",
-                                                            "processing_status", "provider_sequence", "context_progress",
-                                                            "extraction_progress"))
-                                       for c in footer):
-        _err("bad_provider_states")
-    if states or scoped or visible or progress or "provider_states_version" in parts:
-        version = parts.get("provider_states_version")
-        if (spec.get("kind") != "thread" or type(version) is not int
-                or version not in (1, 2, 3, 4) or not states):
-            _err("bad_provider_states")
-        from processing_route import (PROVIDERS as DISPLAY_PROVIDERS, PROVIDER_NAMES, STATE_LABELS,
-                                      provider_text, validate_provider_sequence, validate_visible_providers)
-        label_keys = ("done", "partial", "skipped", "unused", "pending", "failed", "unknown")
-        labels = {key: STATE_LABELS[key] for key in label_keys}
-        if parts.get("processing_display_version") in (2, 3, 4, 5):
-            labels.update((key, STATE_LABELS[key]) for key in ("incomplete", "attention", "unverified"))
-        providers = tuple((key, PROVIDER_NAMES[key]) for key in DISPLAY_PROVIDERS)
+    validate_provider_states(spec, parts)
+    return parts
 
-        def checked_values(container, allowed):
-            values = container.get("provider_states")
-            if (not isinstance(values, dict) or set(values) != {key for key, _ in providers}
-                    or any(not isinstance(value, str) or value not in allowed for value in values.values())):
-                _err("bad_provider_states")
-            return values
 
-        if version == 1:
-            if scoped or visible or progress:
-                _err("bad_provider_states")
-            for container in states:
-                values = checked_values(container, labels)
-                if container.get("type") != "text" or container.get("rule") is not True:
-                    _err("bad_provider_states")
-                fallback = provider_text(values)
-                if not isinstance(container.get("text"), str) or not container["text"].endswith("\n" + fallback):
-                    _err("bad_provider_states")
-        else:
-            if len(scoped) != 1:
-                _err("bad_provider_states")
-            header = scoped[0]
-            if (header.get("provider_scope") != "header" or header.get("type") != "text"
-                    or "rule" in header or "provider_states" not in header):
-                _err("bad_provider_states")
-            if version in (3, 4):
-                selected = header.get("visible_providers")
-                if len(visible) != 1 or visible[0] is not header:
-                    _err("bad_provider_states")
-                validate_visible_providers(selected)
-            elif visible:
-                _err("bad_provider_states")
-            else:
-                selected = [key for key, _ in providers]
-            status_labels = {"pending": "解析待ち", "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
-                             "attention": "解析未完了・要確認", "unknown": "状況不明"}
-            if version == 4:
-                status = header.get("processing_status")
-                sequence = header.get("provider_sequence")
-                allowed_status = (status_labels if parts.get('processing_display_version') == 5 else
-                                  {key: value for key, value in status_labels.items()
-                                   if key != 'pending'})
-                if (len(progress) != 1 or progress[0] is not header
-                        or not isinstance(status, str) or status not in allowed_status
-                        or "provider_sequence" not in header):
-                    _err("bad_provider_states")
-                validate_provider_sequence(selected, sequence)
-                if (parts.get('processing_display_version') == 3
-                        or (parts.get('processing_display_version') in (4, 5) and context_progress)):
-                    from processing_route import valid_context_progress
-                    if (context_progress != [header] or selected != ['jev', 'local']
-                            or sequence is not None or not valid_context_progress(header.get('context_progress'))):
-                        _err('bad_context_progress')
-                if parts.get('processing_display_version') == 5 and not context_progress:
-                    _err('bad_context_progress')
-                if parts.get('processing_display_version') == 5:
-                    from processing_route import valid_extraction_progress
-                    if (extraction_progress != [header]
-                            or not valid_extraction_progress(header.get('extraction_progress'))):
-                        _err('bad_extraction_progress')
-            elif progress:
-                _err("bad_provider_states")
-            header_index = next(i for i, container in enumerate(containers) if container is header)
-            if (header_index != 1 or not isinstance(containers[0], dict)
-                    or containers[0].get("type") != "heading"):
-                _err("bad_provider_states")
-            posts = []
-            for index, container in enumerate(containers):
-                if not isinstance(container, dict) or container is header:
-                    continue
-                is_post = container.get("type") == "text" and container.get("rule") is True
-                if "provider_scope" in container or ("provider_states" in container and not is_post):
-                    _err("bad_provider_states")
-                if is_post:
-                    if index <= header_index:
-                        _err("bad_provider_states")
-                    posts.append(checked_values(container, labels) if "provider_states" in container
-                                 else {key: "unknown" for key, _ in providers})
-            header_labels = {**labels, "used": STATE_LABELS["used"]}
-            values = checked_values(header, header_labels)
-            if len(posts) == 1:
-                aggregate = posts[0]
-            else:
-                aggregate = {key: ("used" if any(post[key] in ("done", "partial") for post in posts)
-                                  else "unknown") for key, _ in providers}
-            if parts.get("processing_display_version") in (2, 3, 4, 5):
-                from processing_route import aggregate_provider_states
-                aggregate = aggregate_provider_states(posts, followup=True)
-            if values != aggregate:
-                _err("bad_provider_states")
-            names = dict(providers)
-            fallback = provider_text(values, selected, sequence if version == 4 else None)
-            provider_fallback = fallback
-            fallbacks = [fallback]
-            if version == 4:
-                order = " → ".join(names[key] for key in sequence) if sequence else "不明"
-                if (parts.get('processing_display_version') in (3, 4, 5)
-                        and 'context_progress' in header):
-                    from processing_route import context_progress_texts, extraction_progress_text
-                    if parts.get('processing_display_version') == 5:
-                        extraction_text = extraction_progress_text(header['extraction_progress'])
-                        fallbacks = [' · '.join(value for value in (
-                            extraction_text, progress_text, provider_fallback) if value)
-                                     for progress_text in context_progress_texts(
-                                         header['context_progress'], parts['processing_display_version'])]
-                    else:
-                        fallbacks = [' · '.join(value for value in (status_labels[status], progress_text,
-                                                                    provider_fallback) if value)
-                                     for progress_text in context_progress_texts(
-                                         header['context_progress'], parts['processing_display_version'])]
-                else:
-                    fallbacks = [status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback]
-            text = header.get("text")
-            if (not isinstance(text, str) or len(text.splitlines()) != 1
-                    or all(text != candidate and not (text.endswith(" · " + candidate)
-                                                  and len(text) > len(candidate) + 3)
-                           for candidate in fallbacks)):
-                _err("bad_provider_states")
+def _validate_budget(spec, parts):
+    """Validate visible content and controls in their established rejection order."""
+    containers = parts["containers"]
     budget = MAX_COMPONENTS
     text_budget = MAX_TOTAL_TEXT
     slots, text = _containers_cost(containers)
@@ -614,6 +468,10 @@ def validate(spec) -> dict:
                     budget -= 2 * len(members) + (len(members) + 9) // 10
     if budget < 0:
         _err("component_budget")
+
+
+def _validate_delivery_plan(spec, parts):
+    """Validate the sealed part list and which actions this delivery may carry."""
     name = parts.get("thread_name")
     if name is not None and not _text(name, MAX_THREAD_NAME):
         _err("bad_thread_name")
@@ -647,6 +505,19 @@ def validate(spec) -> dict:
             or not parts.get("manifest") or not parts.get("thread_body_parts")
             or not any(p["kind"] == "thread" for p in parts["manifest"])):
         _err("bad_thread_drug_actions")
+
+
+def validate(spec) -> dict:
+    """Shape + budget check. Returns the spec or raises ValueError with
+    a stable reason (surfaced to receipts/logs — no PHI in the reason)."""
+    if not isinstance(spec, dict):
+        _err("bad_spec")
+    _validate_head(spec)
+    _known_keys(spec, SPEC_KEYS, "spec")
+    _known_keys(_validate_delivery(spec), DELIVERY_KEYS, "delivery")
+    parts = _validate_parts(spec)
+    _validate_budget(spec, parts)
+    _validate_delivery_plan(spec, parts)
     return spec
 
 

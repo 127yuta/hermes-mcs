@@ -30,6 +30,10 @@ COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
 LEGACY_COMPACT_STATUS_LABELS = {**COMPACT_STATUS_LABELS, "解析未完了・要確認": "! 要確認"}
 PROCESSING_DISPLAY_VERSION = 5
+PROCESSING_STATUS_LABELS = {
+    "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
+    "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
+}
 
 
 def compact_marks(display_version=PROCESSING_DISPLAY_VERSION):

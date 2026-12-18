@@ -41,6 +41,7 @@ from mcs_util import payload_hash, positive
 from mcs_config import positive_number_problem
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender, mentions_self
+from processing_route import PROCESSING_STATUS_LABELS as PROCESSING_STATUS_LABELS
 from stamp_format import stamp_counts, thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
@@ -204,12 +205,6 @@ def progress_state(db, mid, cfg):
     import extraction_progress
     row = db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone()
     return extraction_progress.message_progress(db, row, cfg=cfg) if row is not None else None
-
-
-PROCESSING_STATUS_LABELS = {
-    "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
-    "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
-}
 
 
 def _extraction_completion(progresses):
