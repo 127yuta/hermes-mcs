@@ -121,6 +121,12 @@ STANDALONE_WATCHED_JOBS = ("extract-0", "extract-2", "extract-night", "lineworks
                            "cmd_int", "mcs_check", "mcs_deep")
 
 
+# resident care-board status file (mcs_local_chat); absent when care-board is not deployed
+LOCAL_CHAT_STATUS_REL = os.path.join("data", "local_chat_status.json")
+LOCAL_CHAT_IMPORT_FAIL_STREAK = 3
+LOCAL_CHAT_IMPORT_FAIL_SPAN_S = 300
+
+
 from stats_math import finite_number  # noqa: E402 - one shared rule
 
 
@@ -624,6 +630,48 @@ def _apply_attachment_ocr(obs: dict, home: str, now: float, cfg: dict) -> None:
         obs["state_reasons"] = reasons
 
 
+def _apply_local_chat(obs: dict, home: str, now: float) -> None:
+    """Detect TLS renewal failure or sustained PatientImport failure when local_chat_status.json exists."""
+    path = os.path.join(home, LOCAL_CHAT_STATUS_REL)
+    if not os.path.lexists(path):
+        return
+    try:
+        data = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
+    except (OSError, ValueError, RecursionError):
+        return
+    if not isinstance(data, dict):
+        return
+    detected = []
+    tls = data.get("tls")
+    tls_state = tls.get("state") if isinstance(tls, dict) else None
+    if tls_state == "renewal_failed":
+        detected.append("local_chat_tls_renewal_failed")
+    imp = data.get("patient_import")
+    imp_state = imp.get("state") if isinstance(imp, dict) else None
+    if imp_state == "unavailable":
+        failures = imp.get("consecutive_failures")
+        since = imp.get("failing_since")
+        sustained_count = _count(failures) and failures >= LOCAL_CHAT_IMPORT_FAIL_STREAK
+        sustained_span = (finite_number(since) and 0 <= since <= now + STANDALONE_CLOCK_SKEW_S
+                          and now - since >= LOCAL_CHAT_IMPORT_FAIL_SPAN_S)
+        if sustained_count or sustained_span:
+            detected.append("local_chat_patient_import_failed")
+    if not detected:
+        return
+    obs["local_chat"] = {
+        "tls_state": tls_state if _is_code(tls_state) else None,
+        "patient_import_state": imp_state if _is_code(imp_state) else None,
+        "reasons": list(detected),
+    }
+    reasons = list(obs.get("state_reasons") or [])
+    for code in detected:
+        if code not in reasons:
+            reasons.append(code)
+    obs["state_reasons"] = reasons
+    if obs["status"] == "ok":
+        obs["status"] = "degraded"
+
+
 def _observe_delivery(home: str, cfg: dict, now: float):
     import health_delivery
     return health_delivery.observe(home, cfg, now)
@@ -1042,6 +1090,7 @@ def _observe(home: str, now: float, cfg: dict, deadline: int) -> dict:
         _apply_standalone(obs, home, now, cfg)
     _apply_collection_lock(obs, home, now)
     _apply_attachment_ocr(obs, home, now, cfg)
+    _apply_local_chat(obs, home, now)
     return obs
 
 
@@ -1130,7 +1179,7 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
     new_reason = bool(prior_known and not transition and gained
                   and obs["status"] != "ok"
                   and (obs["status"] != "stale"
-                       or any(r.startswith(("standalone_", "attachment_ocr_", CONFIG_BLOCKED))
+                       or any(r.startswith(("standalone_", "attachment_ocr_", "local_chat_", CONFIG_BLOCKED))
                               or r == "run_lock_starved" or r in _DELIVERY_CURRENT.values()
                               for r in gained))) or recorded_new
     from mcs_util import valid_hash

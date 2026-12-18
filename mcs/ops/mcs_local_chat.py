@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import stat
@@ -27,6 +28,7 @@ from mcs_config import TAILNET_HOST, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
+import safe_io
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
@@ -203,15 +205,11 @@ def _drop_leftover_link(path):
             continue
 
 
-def resident_csrf_key(socket_path, scope):
-    """The CSRF key of the resident workspace, the same for every launch.
+def _load_resident_csrf_key(socket_path, scope):
+    """Return ``(csrf_key, fell_back)`` for the resident workspace.
 
-    A restart (an update, a crash or a reboot) used to refuse the first save of every open page.
-    The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role.
-    An open page compares the session's build to notice an update. The file sits next to the private
-    socket, in the directory _prepare_unix_socket already checked. Without a usable file each launch
-    has its own key. A leftover temporary link (a crash, or another launch between its link and unlink)
-    is removed first, so the shared key is used again instead of a key per launch."""
+    ``fell_back`` is True when the shared key file could not be read or created and an ephemeral
+    per-launch key had to be used instead."""
     path = Path(socket_path).with_name(Path(socket_path).name + ".csrf")
     secret = _read_private_key(path)
     if secret is None:
@@ -239,8 +237,20 @@ def resident_csrf_key(socket_path, scope):
         _drop_leftover_link(path)
         secret = _read_private_key(path)
     if secret is None:
-        return secrets.token_urlsafe(32)
-    return hmac.digest(secret, ("hermes-mcs/local-chat/csrf/v1\0" + scope).encode(), "sha256").hex()
+        return secrets.token_urlsafe(32), True
+    return hmac.digest(secret, ("hermes-mcs/local-chat/csrf/v1\0" + scope).encode(), "sha256").hex(), False
+
+
+def resident_csrf_key(socket_path, scope):
+    """The CSRF key of the resident workspace, the same for every launch.
+
+    A restart (an update, a crash or a reboot) used to refuse the first save of every open page.
+    The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role.
+    An open page compares the session's build to notice an update. The file sits next to the private
+    socket, in the directory _prepare_unix_socket already checked. Without a usable file each launch
+    has its own key. A leftover temporary link (a crash, or another launch between its link and unlink)
+    is removed first, so the shared key is used again instead of a key per launch."""
+    return _load_resident_csrf_key(socket_path, scope)[0]
 
 
 SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
@@ -543,6 +553,10 @@ class DenialRecords:
             self._recorded.pop((login, reason, surface), None)
 
 
+STATUS_FILENAME = "local_chat_status.json"
+STATUS_INTERVAL_S = 30
+
+
 class ChatServer(ThreadingHTTPServer):
     """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
     access logging and the same read-only route restrictions. A login-restricted (personal) workspace is
@@ -565,6 +579,7 @@ class ChatServer(ThreadingHTTPServer):
             raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
         self.https_identity = https_identity
         self.https_probe = None
+        self.https_gateway = None
         self.ceremonies = passkeys.Ceremonies() if https_identity else None
         self.read_only = read_only
         self.viewer_login = viewer_login.strip().lower() if viewer_login is not None else None
@@ -578,16 +593,26 @@ class ChatServer(ThreadingHTTPServer):
         # A non-secret label of the screen code. An open page compares it to see that the service was updated.
         self.build = None
         if tailnet_host:
-            self.build = hashlib.sha256(local_chat_assets.resident_page()["workspace.js"][0]).hexdigest()[:16]
+            self.build = local_chat_assets.build_hash()
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
+        self.status_path = self.access_log_dir / STATUS_FILENAME if resident else None
+        self.started_at = time.time()
+        self._status_lock = threading.Lock()
+        self._next_status_at = 0.0
+        self._import_failures = 0
+        self._import_failing_since = None
+        self._last_import_state = None
+        self._http_5xx = 0
+        self._handler_errors = 0
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
         # Writes carry this value in a header that a cross-site page cannot read or set. It changes on every
         # launch of a loopback URL; the resident workspace keeps it across launches (resident_csrf_key).
         self.csrf = secrets.token_urlsafe(32)
+        self.csrf_key_fallback = False
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
@@ -603,16 +628,83 @@ class ChatServer(ThreadingHTTPServer):
         if resident:
             self.address_family = socket.AF_UNIX
             _prepare_unix_socket(self.socket_path)
-            self.csrf = resident_csrf_key(self.socket_path, f"{tailnet_host}\0{https_identity or ''}")
+            self.csrf, self.csrf_key_fallback = _load_resident_csrf_key(
+                self.socket_path, f"{tailnet_host}\0{https_identity or ''}")
             super().__init__(str(self.socket_path), ChatHandler)
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
         self.patient_import = hc.PatientImport(self)
         self.patient_import.refresh()
+        self.write_status(force=True)
+
+    def record_http_5xx(self):
+        with self._status_lock:
+            self._http_5xx += 1
+
+    def _update_import_tracking(self, now):
+        state_name = (self.patient_import.state or {}).get("state", "waiting")
+        if state_name == "unavailable" and not hc.snapshot_unpublished(self.snapshot):
+            self._import_failures += 1
+            if self._import_failing_since is None:
+                self._import_failing_since = now
+        elif state_name == "ready":
+            self._import_failures = 0
+            self._import_failing_since = None
+        changed = state_name != self._last_import_state
+        self._last_import_state = state_name
+        return state_name, changed
+
+    def status_snapshot(self, now=None):
+        """Non-PHI operational status for local_chat_status.json (codes, timestamps and counts only)."""
+        now = time.time() if now is None else now
+        gateway = self.https_gateway
+        tls_info = gateway.tls_status() if gateway is not None else {
+            "state": "disabled", "not_after": None, "last_renew_at": None,
+            "last_error": None, "consecutive_failures": 0}
+        with self._status_lock:
+            state_name, _ = self._update_import_tracking(now)
+            return {
+                "version": 1,
+                "pid": os.getpid(),
+                "started_at": self.started_at,
+                "heartbeat_at": now,
+                "mode": "direct_https" if self.https_identity else "serve",
+                "read_only": bool(self.read_only),
+                "build": self.build,
+                "csrf_key_fallback": bool(self.csrf_key_fallback),
+                "patient_import": {
+                    "state": state_name,
+                    "consecutive_failures": self._import_failures,
+                    "failing_since": self._import_failing_since,
+                },
+                "tls": tls_info,
+                "recent_errors": {
+                    "http_5xx": self._http_5xx,
+                    "handler_errors": self._handler_errors,
+                },
+            }
+
+    def write_status(self, *, force=False):
+        """Atomically publish non-PHI runtime status to data/local_chat_status.json."""
+        if self.status_path is None:
+            return False
+        mono = time.monotonic()
+        if not force and mono < self._next_status_at:
+            return False
+        payload = self.status_snapshot()
+        self._next_status_at = mono + STATUS_INTERVAL_S
+        try:
+            safe_io.atomic_publish_text(str(self.status_path), json.dumps(payload, ensure_ascii=False))
+        except OSError:
+            return False
+        return True
 
     def service_actions(self):
         """Import new charts even when nobody has the board open."""
+        before = (self.patient_import.state or {}).get("state")
         self.patient_import.refresh()
+        after = (self.patient_import.state or {}).get("state")
+        self.write_status(force=after != before)
 
     def server_bind(self):
         TCPServer.server_bind(self)
@@ -650,7 +742,8 @@ class ChatServer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         # No request paths, patient data or exceptions in console logs.
-        pass
+        with self._status_lock:
+            self._handler_errors += 1
 
 
 def etag_matches(header, etag):
@@ -719,6 +812,10 @@ class ChatHandler(BaseHTTPRequestHandler):
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         # A write may leave an unread body, and a refusal makes the browser start over on a fresh connection.
         self._answered = True
+        if status >= 500:
+            recorder = getattr(self.server, "record_http_5xx", None)
+            if callable(recorder):
+                recorder()
         if not self._keeps_connection(status):
             self.close_connection = True
         self.send_response(status)
@@ -766,10 +863,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         """A JSON error carrying one fixed code."""
         self._json(status, {"error": code}, compress=False)
 
+    def _cookie_header(self):
+        cookies = self.headers.get_all("Cookie") or ()
+        return "; ".join(cookies) if cookies else None
+
     def _csrf_token(self):
         if not self.server.tailnet_host:
             return self.server.csrf
-        return hc.browser_csrf(self.server.csrf, hc.session_cookie(self.headers.get("Cookie")), self.user)
+        return hc.browser_csrf(self.server.csrf, hc.session_cookie(self._cookie_header()), self.user)
 
     def _csrf_matches(self):
         values = self.headers.get_all("X-MCS-CSRF") or []
@@ -897,7 +998,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             try:
                 # The landing never resolves or refreshes a session, whatever cookie a browser sends.
-                header = None if landing else self.headers.get("Cookie")
+                header = None if landing else self._cookie_header()
                 if peer:
                     self.device_policy, self.user = hc.direct_session(
                         self.server, header, peer, signing_out=write and route == "api/hc/session.signout",
@@ -952,7 +1053,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         device = {}
         if self.device_policy and self.user:
             # Stable across a service restart, changes on every new login. Never a bearer credential.
-            cookie = hc.session_cookie(self.headers.get("Cookie"))
+            cookie = hc.session_cookie(self._cookie_header())
             device["device"] = {"mode": self.device_policy.mode,
                                 "session": hc.screen_id(cookie),
                                 "has_passkey": self.user.get("has_passkey", bool(self.device_policy.shared)),
@@ -1200,13 +1301,30 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if route == "api/hc/session.signout":
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
-                    body["session"] = hc.session_cookie(self.headers.get("Cookie"))
+                    body["session"] = hc.session_cookie(self._cookie_header())
             hc.handle(self, "POST", route[7:], body=body)
 
 
 # Codes the direct-TLS start can fail with; any other failure is recorded as https_start_failed.
 HTTPS_START_CODES = frozenset({"unavailable_personal_https", "certificate_unavailable", "invalid_tunnel",
                                "tunnel_unavailable", "invalid_address", "not_tailnet"})
+
+
+@contextmanager
+def _install_sigterm(on_sigterm):
+    """Register a graceful SIGTERM handler on the main thread and restore the prior handler on exit."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handle(_signum, _frame):
+        on_sigterm()
+
+    previous = signal.signal(signal.SIGTERM, _handle)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def exit_record(reason):
@@ -1359,8 +1477,16 @@ def main(argv=None):
         if server.https_identity:
             import tailnet_https
             from remote_access_setup import tailscale_cli
+            stop_event = threading.Event()
+            sigterm = threading.Event()
+
+            def _stop_https():
+                sigterm.set()
+                stop_event.set()
+
             try:
-                reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+                with _install_sigterm(_stop_https):
+                    reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler, stop_event=stop_event)
             except (OSError, ValueError, RuntimeError) as exc:
                 exit_record(str(exc) if isinstance(exc, ValueError) and str(exc) in HTTPS_START_CODES
                             else "https_start_failed")
@@ -1369,7 +1495,7 @@ def main(argv=None):
                 exit_record("interrupted")
                 return
             # The listeners closed: launchd starts the agent again and re-resolves the pinned identity.
-            exit_record(reason or "https_stopped")
+            exit_record(reason or ("sigterm" if sigterm.is_set() else "https_stopped"))
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
@@ -1385,8 +1511,17 @@ def main(argv=None):
             print("この Mac で次の専用 URL を開いてください（localhost ではなく 127.0.0.1 の URL をそのまま開いてください）。"
                   "この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)
+        shutting_down = threading.Event()
+
+        def _stop_server():
+            if not shutting_down.is_set():
+                shutting_down.set()
+                # server.shutdown() waits for serve_forever() and must not run inside the signal handler thread.
+                threading.Thread(target=server.shutdown, daemon=True).start()
+
         try:
-            server.serve_forever()
+            with _install_sigterm(_stop_server):
+                server.serve_forever()
         except KeyboardInterrupt:
             pass
 

@@ -1,6 +1,7 @@
 """ケアボードの巡回確認操作（preview・confirm）を認証済み職員だけに提供する。"""
 import json
 import math
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -248,6 +249,15 @@ def confirm(handler, body):
     handler._json(200, {"operation": "round", "phase": "confirm", "receipt": receipt})
 
 
+def open_readonly_sqlite(path):
+    """Open a SQLite file strictly read-only via a resolved file:// URI with a short busy timeout."""
+    if path is None:
+        return None
+    db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=1)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def local_gate(handler, *, write=False):
     """The resident authenticated-staff gate shared by the round operation endpoints."""
     server = handler.server
@@ -308,6 +318,13 @@ def _receipt_confirmations(db, ids, since):
             [value for key, value in sorted(withdrawn.items()) if key[0] in ids])
 
 
+def _audit_marks(handler, projects):
+    projects = sorted({project for project in projects if type(project) is int})
+    batch_size = 100
+    return all(handler._audit("view", "round_marks", patients=projects[start:start + batch_size], outcome="ok")
+               for start in range(0, len(projects) or 1, batch_size))
+
+
 def marks(handler, query):
     """Current unwithdrawn round confirmations for requested message ids, read from the live ledger.
 
@@ -315,14 +332,19 @@ def marks(handler, query):
     actor and time only, never message text.
     """
     denied = local_gate(handler)
-    if denied:
-        handler._send(denied)
+    if denied or handler.server.live_ledger is None:
+        handler._send(denied or 404)
         return
-    parsed = parse_qs(query or "")
-    raw = (parsed.get("message_ids") or [""])[0]
     try:
-        ids = sorted({int(part) for part in raw.split(",") if part})
-        since = float((parsed.get("since") or [""])[0])
+        parsed = parse_qs(query or "", keep_blank_values=True, max_num_fields=4)
+        if (set(parsed) != {"message_ids", "since"}
+                or any(len(values) != 1 or not values[0] for values in parsed.values())):
+            raise ValueError("bad_request")
+        parts = parsed["message_ids"][0].split(",")
+        if not parts or any(not part or not part.isascii() or not part.isdigit() for part in parts):
+            raise ValueError("bad_request")
+        ids = sorted({int(part) for part in parts})
+        since = float(parsed["since"][0])
     except ValueError:
         handler._error(400, "bad_request")
         return
@@ -332,9 +354,15 @@ def marks(handler, query):
     # The overlay only bridges the gap to the next snapshot; an older ``since`` reads no further back.
     since = max(since, time.time() - MARKS_LOOKBACK_S)
     try:
-        db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
-        db.row_factory = sqlite3.Row
+        db = open_readonly_sqlite(handler.server.live_ledger)
         try:
+            owners = {row["message_id"]: row["project_id"] for row in db.execute(
+                "SELECT message_id,project_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),))}
+            if handler.server.allowed is not None and any(
+                    mid not in owners or owners[mid] not in handler.server.allowed for mid in ids):
+                handler._error(403, "project_not_allowed")
+                return
             rows, withdrawn = _receipt_confirmations(db, set(ids), since)
         finally:
             db.close()
@@ -344,6 +372,10 @@ def marks(handler, query):
     if handler.server.allowed is not None and any(
             row["project_id"] not in handler.server.allowed for row in (*rows, *withdrawn)):
         handler._error(403, "project_not_allowed")
+        return
+    projects = (*owners.values(), *(row["project_id"] for row in (*rows, *withdrawn)))
+    if not _audit_marks(handler, projects):
+        handler._error(503, "access_log_unavailable")
         return
     grouped = {mid: [] for mid in ids}
     for row in rows:

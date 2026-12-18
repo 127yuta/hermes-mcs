@@ -30,7 +30,8 @@ def _homecare_files(handler):
 
 
 def status(handler, query):
-    if handler.server.tailnet_host and handler.user is None:
+    """Office-wide system status is unavailable to room-restricted sessions."""
+    if handler.server.allowed is not None or (handler.server.tailnet_host and handler.user is None):
         handler._send(403)
         return
     if query:
@@ -61,6 +62,9 @@ def status(handler, query):
         except (OSError, ValueError):
             pass
     answer["homecare_files"] = _homecare_files(handler)
+    if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
     handler._json(200, answer)
 
 

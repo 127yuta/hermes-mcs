@@ -5,6 +5,7 @@ import sqlite3
 import time
 import uuid
 
+import local_chat_rounds
 import mcs_account
 import mcs_util
 import notify_spool
@@ -60,6 +61,14 @@ def _receipt_state(receipt):
     return out
 
 
+def _audit_status(handler, project_id=None):
+    if not handler.server.tailnet_host:
+        return True
+    pid = project_id if type(project_id) is int else None
+    return handler._audit("view", "stamp_status", project_id=pid,
+                          patients=[pid] if pid is not None else (), outcome="ok")
+
+
 def status(handler, query):
     """The recorded outcome of one queued local stamp operation.
 
@@ -79,17 +88,46 @@ def status(handler, query):
         handler._error(400, "bad_request")
         return
     if handler.server.cmd_int is None:
+        if not _audit_status(handler):
+            handler._error(503, "access_log_unavailable")
+            return
         handler._json(200, {"state": "unknown"})
         return
     try:
         raw = (handler.server.cmd_int.parent / "cmd_results" / (command_id + ".json")).read_bytes()
     except OSError:
+        if not _audit_status(handler):
+            handler._error(503, "access_log_unavailable")
+            return
         handler._json(200, {"state": "queued"})
         return
     try:
         receipt = json.loads(raw)
     except ValueError:
+        if not _audit_status(handler):
+            handler._error(503, "access_log_unavailable")
+            return
         handler._json(200, {"state": "unknown"})
+        return
+    if not isinstance(receipt, dict):
+        if not _audit_status(handler):
+            handler._error(503, "access_log_unavailable")
+            return
+        handler._json(200, {"state": "unknown"})
+        return
+    project_id = receipt.get("project_id")
+    if handler.server.allowed is not None and project_id is not None:
+        if type(project_id) is not int or project_id not in handler.server.allowed:
+            handler._error(403, "project_not_allowed")
+            return
+    actor = receipt.get("actor")
+    if actor is not None and handler.user is not None:
+        is_admin = bool(handler.user.get("admin"))
+        if not is_admin and actor != _actor(handler):
+            handler._error(403, "actor_mismatch")
+            return
+    if not _audit_status(handler, project_id):
+        handler._error(503, "access_log_unavailable")
         return
     handler._json(200, _receipt_state(receipt))
 
@@ -164,9 +202,11 @@ def queue(handler, body):
     if not _body_valid(body):
         handler._error(400, "bad_request")
         return
+    if server.snapshot is None:
+        handler._send(404)
+        return
     try:
-        snap = sqlite3.connect(f"file:{server.snapshot}?mode=ro", uri=True)
-        snap.row_factory = sqlite3.Row
+        snap = local_chat_rounds.open_readonly_sqlite(server.snapshot)
         try:
             req, error = _command(handler, snap, body, account)
         finally:
