@@ -327,7 +327,11 @@ $("clear-search").onclick = () => {
 };
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
-$("refresh").onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true});
+$("refresh").onclick = () => leaveEditors(document.body, () => {
+  // The chat deck keeps its columns, positions and reading state across a refresh.
+  if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}
+  location.reload();
+}, {reloading: true});
 function applyPatientFilters() {
   const kind = document.body.dataset.listKind;
   if (kind === "unified") loadHcPatients({searchMode: "input"});

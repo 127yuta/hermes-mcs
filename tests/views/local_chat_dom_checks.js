@@ -2270,6 +2270,61 @@ async function checkChatChannelIdentity() {
   run('setScreen("patients", {view: "mcs"})');
 }
 
+async function checkChatNewDiff() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const day = 1793491200;
+  const post = (id, ts, extra = {}) => ({project_id: 101, message_id: id, patient_name: "合成 花子",
+    posted_at_ts: ts, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: [], ...extra});
+  let items = [post(3, day + 30), post(2, day + 20), post(1, day + 10)];
+  sandbox.api = async kind => ({items: kind === "chats" ? items : [], next_cursor: null, replies: []});
+  sandbox.location.hash = "";
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+  await run('setScreen("chats")');
+  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const feedEl = byId("timeline").querySelector(".chat-feed");
+  assert.ok(feedEl, "the feed mounted");
+  assert.ok(!feedEl.querySelector(".chat-new-pill"), "no pill before anything changes");
+
+  // A refresh with every kind of change: a new post, a new reply, a late-arriving record
+  // and an edit. Scrolled away, the pill counts them all by kind.
+  run('chatColumnState.get("feed").scrollTop = 200');
+  items = [post(6, day + 60), post(5, day + 50, {parent_id: 3}), post(4, day + 5),
+    post(3, day + 30, {body_text: "合成 3 編集"}), post(2, day + 20), post(1, day + 10)];
+  await run("refreshChatDeck()");
+  for (let i = 0; i < 20 && !feedEl.querySelector(".chat-new-pill"); i++) await new Promise(resolve => setTimeout(resolve, 0));
+  const pill = feedEl.querySelector(".chat-new-pill");
+  assert.ok(pill, "the pill appears after a refresh with news");
+  assert.match(pill.textContent, /新しい投稿 1件/, "new posts counted");
+  assert.match(pill.textContent, /返信 1件/, "replies counted");
+  assert.match(pill.textContent, /あとから届いた記録 1件/, "late records counted");
+  assert.match(pill.textContent, /編集 1件/, "edits counted");
+
+  // New posts are visible at the top: reading there clears only their kinds, edits stay.
+  run('chatColumnState.get("feed").scrollTop = 0');
+  feedEl.querySelector(".chat-col-posts").scrollTop = 0;
+  // the scroll listener is what clears them; the harness element keeps listeners — dispatch by hand
+  run('(function(){const cs = chatColumnState.get("feed"); if (!cs.scrollTop && (cs.pendingDiff.posts || cs.pendingDiff.replies)) {cs.pendingDiff.posts = 0; cs.pendingDiff.replies = 0; syncChatNewPill(cs);}})()');
+  const pillAfter = feedEl.querySelector(".chat-new-pill");
+  assert.ok(pillAfter, "unseen edits keep the pill");
+  assert.ok(!pillAfter.textContent.includes("新しい投稿"), "top-visible kinds clear");
+  assert.match(pillAfter.textContent, /編集 1件/, "edits stay until acknowledged");
+
+  // With only edits or late records left, the pill jumps to the first changed card in
+  // reading order (here the late record, which sits above the edit).
+  pillAfter.onclick();
+  const lateCard = feedEl.querySelector('[data-message="101:4"]');
+  assert.ok(lateCard?.scrollOptions, "the pill jumps to the first changed card");
+  assert.ok(!feedEl.querySelector(".chat-new-pill"), "acknowledging clears the pill");
+
+  // A refresh without changes never raises the pill.
+  await run("refreshChatDeck()");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(!feedEl.querySelector(".chat-new-pill"), "no diff, no pill");
+  run('setScreen("patients", {view: "mcs"})');
+}
+
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
@@ -9270,7 +9325,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

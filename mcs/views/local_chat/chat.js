@@ -35,7 +35,8 @@ function chatColumn(key) {
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
-      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, pendingNew: 0,
+      scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null,
+      pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
       feedView: "time", expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false,
       el: null, postsEl: null, headEls: null,
@@ -489,12 +490,28 @@ async function chatPerformRead(cs, {page = false}) {
     if (page) {
       cs.items = cs.items.concat(rows);
     } else {
-      // Count genuinely new posts against the previous head for the new-posts pill.
+      // Diff the first page against everything the column knows. New posts and replies sit
+      // at the top, so they only count while the reader is scrolled away; late-arriving
+      // records and edits never move to the top, so they always count until acknowledged.
       if (before && rows.length) {
         const key = item => `${item.project_id}:${item.message_id}`;
-        const at = rows.findIndex(item => key(item) === key(before));
-        const fresh = at < 0 ? rows.length : at;
-        if (fresh && cs.scrollTop > 80) cs.pendingNew += fresh;
+        const oldByKey = new Map(cs.items.map(item => [key(item), item]));
+        const headTime = before.posted_at_ts ?? null;
+        const diff = cs.pendingDiff;
+        for (const row of rows) {
+          const old = oldByKey.get(key(row));
+          if (!old) {
+            if (row.parent_id) diff.replies += 1;
+            else if (headTime != null && (row.posted_at_ts ?? headTime) < headTime) {diff.backfill += 1; diff.keys.add(key(row));}
+            else diff.posts += 1;
+          } else if (row.body_text !== old.body_text || row.body_state !== old.body_state) {
+            diff.edits += 1;
+            diff.keys.add(key(row));
+          }
+        }
+        const visible = diff.posts || diff.replies;
+        if (visible && cs.scrollTop <= 80) {diff.posts = 0; diff.replies = 0;}
+        if (!chatDiffCount(cs)) chatClearDiff(cs);
       }
       cs.items = rows;
     }
@@ -514,7 +531,7 @@ async function chatPerformRead(cs, {page = false}) {
       renderChatPosts(cs);
     } else {
       renderChatPosts(cs);
-      if (cs.pendingNew) syncChatNewPill(cs);
+      syncChatNewPill(cs);
     }
   } catch (error) {
     if (!live()) return;
@@ -558,6 +575,18 @@ function chatReadColumn(cs, {page = false, restart = false} = {}) {
   chatQueueRead(cs, () => chatPerformRead(cs, {page}));
 }
 
+// The chat screen refreshes in place: the generation advances, every open column re-reads
+// its first page, and positions, expansions and the hash survive. What arrived shows in the
+// per-column pill by kind — a full reload would drop all of that context.
+async function refreshChatDeck() {
+  usePendingSnapshot();
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumn(key);
+    if (!cs.loaded) continue;
+    chatReadColumn(cs, {restart: true});
+  }
+}
+
 // ---------- columns ----------
 function syncChatColumnHead(cs) {
   if (!cs.headEls) return;
@@ -566,20 +595,41 @@ function syncChatColumnHead(cs) {
   cs.el.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${cs.headEls.title.textContent} の投稿`);
 }
 
+function chatDiffCount(cs) {
+  const diff = cs.pendingDiff;
+  return diff.posts + diff.replies + diff.edits + diff.backfill;
+}
+function chatClearDiff(cs) {
+  cs.pendingDiff = {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()};
+}
+// The pill names what arrived by kind. Activating it jumps to the news: the top for new
+// posts, the first changed card when only edits or late records arrived.
 function syncChatNewPill(cs) {
   if (!cs.el) return;
   let pill = cs.el.querySelector(".chat-new-pill");
-  if (!cs.pendingNew) {pill?.remove(); return;}
+  if (!chatDiffCount(cs)) {pill?.remove(); return;}
   if (!pill) {
     pill = el("button", null, "chat-new-pill", {type: "button"});
     pill.onclick = () => {
-      cs.pendingNew = 0;
-      if (cs.postsEl) cs.postsEl.scrollTo({top: 0, behavior: "smooth"});
+      const diff = cs.pendingDiff;
+      const jumpKey = !diff.posts && !diff.replies && diff.keys.size ? [...diff.keys][0] : null;
+      chatClearDiff(cs);
+      const target = jumpKey && cs.postsEl?.querySelector(`[data-message="${jumpKey}"]`);
+      if (target && cs.postsEl) {
+        target.scrollIntoView({block: "start"});
+      } else if (cs.postsEl) {
+        cs.postsEl.scrollTo({top: 0, behavior: "smooth"});
+      }
       syncChatNewPill(cs);
     };
     cs.el.append(pill);
   }
-  pill.textContent = `↑ 新しい投稿 ${cs.pendingNew}件`;
+  const diff = cs.pendingDiff, parts = [];
+  if (diff.posts) parts.push(`新しい投稿 ${diff.posts}件`);
+  if (diff.replies) parts.push(`返信 ${diff.replies}件`);
+  if (diff.backfill) parts.push(`あとから届いた記録 ${diff.backfill}件`);
+  if (diff.edits) parts.push(`編集 ${diff.edits}件`);
+  pill.textContent = "↑ " + parts.join("・");
 }
 
 // ---------- changes since the last visit ----------
@@ -775,7 +825,11 @@ function mountChatColumn(deck, cs) {
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
     cs.scrollTop = posts.scrollTop;
-    if (!posts.scrollTop && cs.pendingNew) {cs.pendingNew = 0; syncChatNewPill(cs);}
+    if (!posts.scrollTop && (cs.pendingDiff.posts || cs.pendingDiff.replies)) {
+      cs.pendingDiff.posts = 0; cs.pendingDiff.replies = 0;
+      if (!chatDiffCount(cs)) chatClearDiff(cs);
+      syncChatNewPill(cs);
+    }
   }, {passive: true});
   const status = el("p", "投稿を読込中…", "empty", {role: "status"});
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
@@ -1056,7 +1110,7 @@ async function showChats(options = {}) {
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
     if (cs.loaded && cs.generation && state.generation && cs.generation !== state.generation) {
-      cs.items = []; cs.cursor = null; cs.loaded = false; cs.pendingNew = 0;
+      cs.items = []; cs.cursor = null; cs.loaded = false; chatClearDiff(cs);
       renderChatPosts(cs);
     }
     if (cs.loaded && cs.postsEl) renderChatPosts(cs);
