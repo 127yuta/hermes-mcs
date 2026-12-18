@@ -10,7 +10,7 @@ import json
 import os
 import sqlite3
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 
 import notify_cards as cards
 import notify_scope
@@ -18,21 +18,14 @@ import notify_spool
 import notify_parts
 from notify_render import presenter, quiet_thread_card, source_fingerprint, thread_notification_rows
 from notify_scope import card_row, render_row, scope_matches, stored_scope
-from notify_transport_settle import _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, settle_attempt_tx as settle_attempt_tx
+from notify_transport_settle import (
+    _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error,
+    settle_attempt_tx as settle_attempt_tx, transport_transaction as transport_transaction,
+)
 from notify_part_receipts import _discord_group_part_error as _discord_group_part_error, apply_part_receipt as apply_part_receipt, settle_part_receipt as settle_part_receipt
 
 
 # ---------- settle (receipt / resolve shared finalization) ----------
-
-
-@contextmanager
-def transport_transaction(db):
-    """Own one transport transaction without committing or rolling back a caller's work."""
-    if db.in_transaction:
-        raise sqlite3.ProgrammingError("transport_transaction_already_active")
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        yield
 
 
 def apply_transport_begin(ledger, req, cfg, now=None) -> dict:
@@ -467,8 +460,7 @@ def apply_thread_receipt(ledger, req, cfg, now=None) -> dict:
     card delivery — failure here never resends the card."""
     db = cards.connection(ledger)
     now = time.time() if now is None else now
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with transport_transaction(db):
         render = render_row(db, req["delivery_id"])
         if render is None or render["card_id"] is None:
             return {"applied": False, "error": "unknown_delivery"}

@@ -1,7 +1,10 @@
 """配送試行の結果を記録し、ファイル群と依存パートの決着を確定する。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import sqlite3
+
 import notify_cards as cards
 import notify_parts
 from notify_scope import card_row, scope_matches
@@ -12,6 +15,16 @@ from notify_scope import card_row, scope_matches
 MESSAGE_GONE = frozenset(
     {"http_404", "http_410", "unknown_message", "message_deleted",
      "gone"})
+
+
+@contextmanager
+def transport_transaction(db):
+    """Own one transport transaction without committing or rolling back a caller's work."""
+    if db.in_transaction:
+        raise sqlite3.ProgrammingError("transport_transaction_already_active")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
 
 
 def _not_sent_state(db, card, render, error_code):

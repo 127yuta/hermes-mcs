@@ -6,7 +6,10 @@ import time
 import notify_cards as cards
 import notify_parts
 from notify_scope import card_row, render_row
-from notify_transport_settle import _sealed_echo, _settle_discord_group_members, _settle_file_group_members, _settle_group_dependents, files_echo_error
+from notify_transport_settle import (
+    _sealed_echo, _settle_discord_group_members, _settle_file_group_members,
+    _settle_group_dependents, files_echo_error, transport_transaction,
+)
 
 
 def _discord_group_part_error(db, render, part, req) -> str | None:
@@ -96,8 +99,7 @@ def apply_part_receipt(ledger, req, cfg, now=None, *, issue_successor=True) -> d
     db = cards.connection(ledger)
     now = time.time() if now is None else now
     specs = []
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with transport_transaction(db):
         before = db.execute(
             "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
             (req["delivery_id"], req["part_id"])).fetchone()
