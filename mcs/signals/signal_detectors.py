@@ -13,17 +13,22 @@ from mcs_queries import DAY_S, JST, REPLY_GAP
 import fetch_job_kinds
 from health_policy import COVERAGE_STALL_S
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
-from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
+from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, JSON_OBJECT_SQL,
                                 MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL,
                                 iter_period_ends, med_capability_evidence, med_is_patient_current,
-                                med_period_artifacts, item_unverified, transition_cooccurrences)
+                                med_period_artifacts, item_unverified, patient_med_mention_sql,
+                                transition_cooccurrences)
 from clinical_medication_text import MED_FORMS
 from clinical_values import patient_item_scope
 
 from addressee import own_target_words, target_sql
 from self_identity import self_sets
 from signal_evidence_queries import (
+    REQ_ACTIONABLE_SQL as REQ_ACTIONABLE_SQL,
     _member_sql,
+    _patient_med_source,
+    _request_rows,
+    _self_post_pred,
     _self_author_pred,
     _engagement_checker,
     _self_reaction_response,
@@ -52,24 +57,6 @@ def _med_excludes(sig_cfg):
             if isinstance(x, str) and x.strip()}
 
 
-
-
-def _patient_fact_keys(db, key, horizon):
-    """Source-bound item identities for SQL detectors, before latest-episode grouping."""
-    valid = []
-    for aid, index, raw, body, name in db.execute(
-            f"SELECT a.artifact_id,je.key,je.value,m.body_text,p.patient_name "
-            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-            "JOIN patients p ON p.project_id=m.project_id "
-            f"JOIN json_each({json_or_null('a.content')},?) je "
-            f"WHERE a.kind IN ({FACT_KINDS_SQL}) {current_fact_pred()} "
-            "AND m.posted_at_ts>=? AND je.type='object'", ("$." + key, horizon)):
-        item = json.loads(raw)
-        if patient_item_scope(item, body, patient_name=name, surface=item.get("name")) == "patient":
-            valid.append(f"{aid}:{index}")
-    return json.dumps(valid)
-
-
 def _med_followup(db, now, th, sig_cfg):
     """Per (room, med surface form) episodes: flag when the LATEST
     change-action mention of a med in a non-archived room has passed the
@@ -94,6 +81,7 @@ def _med_followup(db, now, th, sig_cfg):
     orgs, _, _ = self_sets(sig_cfg, db)
     self_pred, self_params = _self_author_pred(orgs)
     excludes = _med_excludes(sig_cfg)
+    source, source_params = _patient_med_source(db, now - th["followup_max_age_d"] * DAY_S)
     # streamed: one statement consumed before any other read, so the
     # snapshot is the same as fetchall without holding every Row
     rows = db.execute(
@@ -101,21 +89,10 @@ def _med_followup(db, now, th, sig_cfg):
                 SELECT m.project_id AS pid, m.message_id AS mid,
                        m.posted_at_ts AS ts,
                        TRIM(json_extract({JSON_OBJECT_SQL},'$.name')) AS med
-                FROM artifacts a
-                JOIN messages m ON m.message_id=a.message_id
-                JOIN patients p ON p.project_id=m.project_id
-                JOIN json_each({json_or_null('a.content')},'$.meds') je
-                WHERE a.kind IN ({FACT_KINDS_SQL})
-                  {current_fact_pred()}
-                  AND (a.artifact_id || ':' || je.key) IN (SELECT value FROM json_each(?))
-                  AND m.posted_at_ts IS NOT NULL
-                  AND m.posted_at_ts >= ?
-                  AND COALESCE(p.is_archived,0)=0
+                {source}
                   {self_pred}
                   AND json_extract({JSON_OBJECT_SQL},'$.action')
                       IN ({CHANGE_ACTIONS_SQL})
-                  AND json_type({JSON_OBJECT_SQL},'$.name')='text'
-                  AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''
                   -- a negated / other-person / historical-report med
                   -- mention is not a change needing follow-up
                   AND {MED_PATIENT_CURRENT_SQL}
@@ -132,8 +109,7 @@ def _med_followup(db, now, th, sig_cfg):
                                      AND m2.posted_at_ts <= mm.ts + ?
                                      AND m2.body_state IS NOT 'deleted')
             FROM med_msgs mm""",
-        (_patient_fact_keys(db, "meds", now - th["followup_max_age_d"] * DAY_S),
-         now - th["followup_max_age_d"] * DAY_S, *self_params,
+        (*source_params, *self_params,
          now - th["followup_days"] * DAY_S,
          th["followup_days"] * DAY_S))
     # Group in Python: SQL TRIM keeps inner/U+3000 whitespace, so spelling
@@ -511,13 +487,6 @@ def _transition_reconciliation(db, now, th, sig_cfg):
 # A bare 薬 match would sweep in task-like free-text targets (「薬の
 # 確認」), so own-office matching is restricted to the centralized
 # profession/facility words and exact request_targets in addressee.py.
-# a poster's own plan is not a request somebody must answer — neither
-# detector fires on it (#20 order 3); a question addressed to the
-# pharmacy is still a consultation that needs a reply, so it counts
-REQ_ACTIONABLE_SQL = (f"COALESCE(json_extract({JSON_OBJECT_SQL},'$.kind'),'') "
-                      "<> 'self_plan'")
-
-
 def _pharmacist_request(db, now, th, sig_cfg):
     """extract_llm requests addressed to the pharmacy (a pharmacist-role
     target or configured request_targets) whose mention passed the
@@ -532,28 +501,11 @@ def _pharmacist_request(db, now, th, sig_cfg):
     target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
                         own_target_words(sig_cfg, db))
     # Empty/不明 targets never count as own-office-addressed.
-    # streamed: one statement consumed before any other read, so the
-    # snapshot is the same as fetchall without holding every Row
-    rows = db.execute(
-        f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
-                   json_extract({JSON_OBJECT_SQL},'$.action') AS act
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.requests') je
-            WHERE a.kind IN ({FACT_KINDS_SQL})
-              {current_fact_pred()}
-              AND m.posted_at_ts IS NOT NULL
-              AND m.posted_at_ts >= ?
-              AND m.posted_at_ts <= ?
-              AND COALESCE(p.is_archived,0)=0
-              AND {ITEM_CONFIRMED_SQL}
-              AND {REQ_ACTIONABLE_SQL}
-              AND {target.sql}
-            ORDER BY m.project_id, m.message_id""",
-        (now - th["fyi_max_age_d"] * DAY_S,
-         now - th["request_response_days"] * DAY_S,
-         *target.params))
+    rows = _request_rows(
+        db, now - th["fyi_max_age_d"] * DAY_S,
+        until=now - th["request_response_days"] * DAY_S,
+        fields=f"json_extract({JSON_OBJECT_SQL},'$.action') AS act",
+        where=target.sql, params=target.params)
     groups = {}
     for pid, mid, ts, act in rows:
         groups.setdefault((pid, mid, ts), []).append(act)
@@ -586,24 +538,11 @@ def _rx_request_visibility(db, now, th, sig_cfg):
                         own_target_words(sig_cfg, db))
     # the pharmacy's own inquiries belong to pharmacist_inquiry_unanswered
     own_pred, own_params = _self_author_pred(orgs, "m")
-    # streamed: one statement consumed before any other read, so the
-    # snapshot is the same as fetchall without holding every Row
-    rows = db.execute(
-        f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
-                   json_extract({JSON_OBJECT_SQL},'$.to') AS rto,
-                   json_extract({JSON_OBJECT_SQL},'$.action') AS act
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.requests') je
-            WHERE a.kind IN ({FACT_KINDS_SQL})
-              {current_fact_pred()}
-              AND m.posted_at_ts IS NOT NULL
-              AND m.posted_at_ts >= ?
-              AND COALESCE(p.is_archived,0)=0
-              AND {ITEM_CONFIRMED_SQL}
-              AND {REQ_ACTIONABLE_SQL}
-              AND NOT {target.sql}
+    rows = _request_rows(
+        db, now - th["fyi_max_age_d"] * DAY_S,
+        fields=f"""json_extract({JSON_OBJECT_SQL},'$.to') AS rto,
+                   json_extract({JSON_OBJECT_SQL},'$.action') AS act""",
+        where=f"""NOT {target.sql}
               AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.to'),'')
                   NOT IN ('','不明')
               AND (json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%処方%'
@@ -611,9 +550,8 @@ def _rx_request_visibility(db, now, th, sig_cfg):
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%内服%'
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%残薬%'
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%一包化%')
-              {own_pred}
-            ORDER BY m.project_id, m.message_id""",
-        (now - th["fyi_max_age_d"] * DAY_S, *target.params, *own_params))
+              {own_pred}""",
+        params=(*target.params, *own_params))
     groups = {}
     for pid, mid, ts, rto, act in rows:
         groups.setdefault((pid, mid, ts), []).append((rto, act))
@@ -696,7 +634,7 @@ def _inquiry_replied(db, pid, mid, ts, orgs):
     """A later post by a physician anywhere in the room (own organization
     included), or in the same thread by another sender of a known
     organization outside the own ones."""
-    other = "".join(f" AND {_member_sql('reply.organization')}=0" for _ in orgs)
+    other, other_params = _self_author_pred(orgs, "reply")
     return db.execute(
         "SELECT 1 FROM messages reply, messages m WHERE m.message_id=? "
         "AND reply.project_id=? AND reply.posted_at_ts>? "
@@ -706,7 +644,7 @@ def _inquiry_replied(db, pid, mid, ts, orgs):
         "OR (reply.parent_id=COALESCE(m.parent_id,m.message_id) "
         "AND reply.sender_id IS NOT m.sender_id "
         "AND TRIM(COALESCE(reply.organization,''))<>''" + other + ")) LIMIT 1",
-        (mid, pid, ts, "医師", *orgs)).fetchone() is not None
+        (mid, pid, ts, "医師", *other_params)).fetchone() is not None
 
 
 def _pharmacist_inquiry(db, now, th, sig_cfg):
@@ -721,30 +659,15 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
         return
     # The exact PHYSICIAN_TARGETS check below is the whole target filter;
     # own-office words are not consulted for outgoing inquiries.
-    own = " OR ".join(f"{_member_sql('m.organization')}>0" for _ in orgs)
-    # streamed: one statement consumed before any other read
-    rows = db.execute(
-        f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
-                   json_extract({JSON_OBJECT_SQL},'$.to') AS target,
+    own, own_params = _self_post_pred((), orgs, "m")
+    rows = _request_rows(
+        db, now - th["fyi_max_age_d"] * DAY_S,
+        until=now - th["request_response_days"] * DAY_S,
+        fields=f"""json_extract({JSON_OBJECT_SQL},'$.to') AS target,
                    json_extract({JSON_OBJECT_SQL},'$.action') AS act,
                    json_extract({JSON_OBJECT_SQL},'$.evidence') AS quote,
-                   json_extract({json_or_null('a.content')},'$.meds') AS meds
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.requests') je
-            WHERE a.kind IN ({FACT_KINDS_SQL})
-              {current_fact_pred()}
-              AND m.posted_at_ts IS NOT NULL
-              AND m.posted_at_ts >= ?
-              AND m.posted_at_ts <= ?
-              AND COALESCE(p.is_archived,0)=0
-              AND ({own})
-              AND {ITEM_CONFIRMED_SQL}
-              AND {REQ_ACTIONABLE_SQL}
-            ORDER BY m.project_id, m.message_id""",
-        (now - th["fyi_max_age_d"] * DAY_S,
-         now - th["request_response_days"] * DAY_S, *orgs))
+                   json_extract({json_or_null('a.content')},'$.meds') AS meds""",
+        where=own, params=own_params)
     groups = {}
     for pid, mid, ts, target, act, quote, meds in rows:
         if not isinstance(target, str) or target.strip() not in PHYSICIAN_TARGETS:
@@ -839,33 +762,17 @@ def _adherence_concern(db, now, th, sig_cfg):
     self_pred, self_params = _self_author_pred(orgs)
     horizon = now - th["fyi_max_age_d"] * DAY_S
     groups = {}
-    # streamed: one statement consumed before any other read, so the
-    # snapshot is the same as fetchall without holding every Row
+    source, source_params = _patient_med_source(db, horizon)
     rows = db.execute(
         f"""SELECT m.project_id, m.message_id, m.posted_at_ts,
                    TRIM(json_extract({JSON_OBJECT_SQL},'$.name')) AS med
-            FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            JOIN patients p ON p.project_id=m.project_id
-            JOIN json_each({json_or_null('a.content')},'$.meds') je
-            WHERE a.kind IN ({FACT_KINDS_SQL})
-              {current_fact_pred()}
-              AND (a.artifact_id || ':' || je.key) IN (SELECT value FROM json_each(?))
-              AND m.posted_at_ts IS NOT NULL
-              AND m.posted_at_ts >= ?
-              AND COALESCE(p.is_archived,0)=0
+            {source}
               {self_pred}
-              AND json_type({JSON_OBJECT_SQL},'$.name')='text'
-              AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''
-              AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.subject'),
-                           'patient')='patient'
-              AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.status'),
-                           'current')!='past'
-              AND {ITEM_CONFIRMED_SQL}
+              AND {patient_med_mention_sql()}
               AND (json_extract({JSON_OBJECT_SQL},'$.negated') IS 1
                    OR NOT ({MED_NOT_CAPABILITY_SQL}))
             ORDER BY m.project_id, m.message_id""",
-        (_patient_fact_keys(db, "meds", horizon), horizon, *self_params))
+        (*source_params, *self_params))
     for pid, mid, ts, med in rows:
         groups.setdefault((pid, mid, ts), []).append(med)
     # SQL-side prefilter narrows the Python phrase scan to rows that
