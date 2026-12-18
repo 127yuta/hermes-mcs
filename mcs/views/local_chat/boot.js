@@ -131,6 +131,9 @@ function recordHeading(title, identity) {
 }
 // Keep the patient name visible. If enlarged labels or several notices leave
 // too little space for a post, let the background move with the page, too.
+// Touch tablets always read that way: the rows below the main navigation scroll
+// away and an on-screen keyboard covers less of a post. Wide desktop windows keep columns.
+const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
   const directoryTools = $("directory-tools"), patientForm = $("patient-form");
@@ -151,25 +154,31 @@ if (globalThis.ResizeObserver) {
     // can scroll away, and short windows need space to read more than a few lines.
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
-    const controls = reading && compact ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const height = controls ? controls.offsetHeight - prefix : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const pinned = height && innerHeight - navHeight - heading - height >= Math.max(144, 6 * font) ? controls : null;
+    const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
+    const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
+    // A tablet's navigation and bell sit above the name, so they stay too. On a
+    // touch screen, the record tabs and search stay below the name.
+    const site = $("site-header").offsetHeight, stuck = flow && touchTablet?.matches ? site : 0;
+    const controls = reading && (compact || stuck) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    const height = controls ? controls.offsetHeight - prefix : 0;
+    const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
       if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
-    setHeight("--site-height", $("site-header").offsetHeight);
-    setHeight("--name-height", heading);
-    setHeight("--patient-heading", heading + (pinned ? height : 0));
+    setHeight("--site-height", site);
+    // Offsets from the top of the viewport: the name row, then the pinned rows below it.
+    setHeight("--head-top", stuck);
+    setHeight("--name-height", stuck + heading);
+    setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
+    body.classList.toggle("pin-site", Boolean(stuck));
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
     body.classList.toggle("pin-directory", Boolean(pinTools));
     setHeight("--directory-pin", pinTools ? toolsHeight : 0);
-    const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
-    const flow = reading && (compact || innerHeight <= 600 || room < 16 * font);
     for (const row of [bar, sub]) {
       if (row.classList.contains("pinned") === (pinned === row)) continue;
       keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));

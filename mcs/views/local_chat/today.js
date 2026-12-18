@@ -940,7 +940,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   function showUncounted(rows) {
     uncounted.replaceChildren();
     if (!rows.length) return;
-    uncounted.append(el("h3", `取得未完了のMCSの部屋 ${rows.length}件`),
+    uncounted.append(el("h3", `MCSの投稿に未取得がある部屋 ${rows.length}件`),
       el("p", "確認項目の集計に含まれていない投稿がある可能性があります。", "hc-quiet"));
     let drawn = 0;
     function next() {

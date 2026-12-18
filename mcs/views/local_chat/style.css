@@ -158,6 +158,12 @@ details.inline-help[open] .help-bubble { display: block; }
 :is(button, a).chip { min-width: 24px; min-height: 30px; border: 1px solid currentColor; }
 button.chip { cursor: pointer; }
 button.chip:hover { filter: brightness(.96); }
+/* Touch: a 36px chip answers a 44px tap. Rows of chips leave room so two targets never overlap. */
+@media (any-pointer: coarse) {
+  :is(button, a).chip { position: relative; min-height: 36px; }
+  :is(button, a).chip::before { content: ""; position: absolute; inset: -5px 0; }
+  .page-sub:has(:is(button, a).chip), .chips:has(> :is(button, a).chip) { row-gap: 10px; }
+}
 .chip-planned { color: var(--planned-ink); background: var(--planned-bg); }
 .chip-done { color: var(--done-ink); background: var(--done-bg); }
 .chip-cancelled { color: var(--cancelled-ink); background: var(--cancelled-bg); text-decoration: line-through; }
@@ -527,9 +533,13 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .read-page[data-view="mcs"] :is(.page-sub, .patient-context) { max-height: none; overflow: visible; }
   :root:has(> .read-page[data-view="mcs"]) { scroll-padding-block-start: var(--patient-heading); }
   .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
+  /* Touch tablets (boot.js): the navigation and bell stay above the name. */
+  .read-page[data-view="mcs"].pin-site #site-header { position: sticky; top: 0; z-index: 11; }
+  .read-page[data-view="mcs"].pin-site .page-head { top: var(--head-top); }
 }
 @media (min-width: 900px) and (min-height: 601px) {
   .read-page[data-view="mcs"] .sidebar { height: max(12rem, 100dvh - var(--site-height, 52px)); position: sticky; top: 0; }
+  .read-page[data-view="mcs"].pin-site .sidebar:not(.fit-viewport) { top: var(--head-top); }
   .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
   }
