@@ -566,3 +566,50 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   font-size: var(--fs-s, 0.85em);
   color: var(--muted);
 }
+
+/* Feed arrangements: per-patient briefs and per-change grouping over the loaded window. */
+.chat-feed-views { display: flex; gap: 4px; margin-inline-start: auto; }
+.chat-feed-view {
+  border: 1px solid var(--line, #c8cdd6);
+  background: var(--panel, #fff);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: var(--fs-s, 0.85em);
+  cursor: pointer;
+}
+.chat-feed-view.active {
+  background: var(--accent, #17635a);
+  border-color: var(--accent, #17635a);
+  color: #fff;
+}
+.chat-group {
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #d8dde5);
+  border-radius: var(--radius, 10px);
+  padding: 10px 12px;
+}
+.chat-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.chat-group-head h3 { margin: 0; font-size: 1em; }
+.chat-group-meta { display: flex; gap: 10px; color: var(--muted); font-size: var(--fs-s, 0.85em); }
+.chat-group-brief { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.chat-group-line { cursor: pointer; padding: 2px 4px; border-radius: 6px; overflow-wrap: anywhere; }
+.chat-group-line:hover { background: var(--hover, #eef3f2); }
+.chat-group-zone {
+  display: inline-block;
+  margin-inline-end: 8px;
+  color: var(--accent, #17635a);
+  font-size: var(--fs-s, 0.85em);
+}
+.chat-group-more { color: var(--muted); font-size: var(--fs-s, 0.85em); }
+.chat-group-actions { display: flex; gap: 12px; margin-block-start: 8px; }
+.chat-group-posts { display: grid; gap: 10px; margin-block-start: 10px; }
+.chat-change-zone {
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #d8dde5);
+  border-radius: var(--radius, 10px);
+  padding: 10px 12px;
+}
+.chat-change-zone h3 { margin: 0 0 6px; font-size: 1em; }
+.chat-change-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.chat-change-list .timestamp { margin-inline-start: 8px; color: var(--muted); font-size: var(--fs-s, 0.85em); }

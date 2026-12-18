@@ -36,6 +36,7 @@ function chatColumn(key) {
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
       scrollTop: 0, expandedPosts: new Set(), newestKey: null, pendingNew: 0,
+      feedView: "time", expandedGroups: new Set(),
       el: null, postsEl: null, headEls: null,
     };
     chatColumnState.set(key, cs);
@@ -164,17 +165,160 @@ function chatPost(row, cs, {feed = false} = {}) {
   return card;
 }
 
+// ---------- feed arrangements: time / per-patient / per-change ----------
+// The tiered summary's zones already carry the grouping the arrangements need; no new
+// inference runs for them. Everything arranges only what the column has loaded, and the
+// views say so — grouping never claims to cover posts beyond the read window.
+const CHAT_ZONE_ORDER = ["action", "medication", "condition", "measurements", "services", "life"];
+const CHAT_ZONE_NAMES = {action: "依頼", medication: "薬", condition: "状態", measurements: "測定",
+  services: "予定・出来事", life: "生活・意向", hearsay: "伝聞", others: "ご家族・ほかの方", unverified: "原文で確かめる"};
+function chatZoneItems(row) {
+  const out = [];
+  for (const zone of row.summary_zones || []) {
+    for (const item of zone.items || []) out.push({zone: zone.key, label: CHAT_ZONE_NAMES[zone.key] || zone.label, text: item.text, row});
+  }
+  return out;
+}
+function chatPatientGroups(items) {
+  const groups = new Map();
+  for (const row of items) {
+    const key = row.project_id;
+    if (!groups.has(key)) groups.set(key, {project: key, name: row.patient_name, rows: [], replies: 0, latest: 0});
+    const group = groups.get(key);
+    group.rows.push(row);
+    if (row.parent_id) group.replies += 1;
+    group.latest = Math.max(group.latest, row.posted_at_ts ?? -1);
+    if (!group.name && row.patient_name) group.name = row.patient_name;
+  }
+  return [...groups.values()].sort((a, b) => b.latest - a.latest);
+}
+// The per-patient brief: zone items in reading order, duplicates removed, unsummarized posts counted.
+function chatGroupBrief(group) {
+  const seen = new Set(), bullets = [];
+  const rows = [...group.rows].sort((a, b) => (b.posted_at_ts ?? -1) - (a.posted_at_ts ?? -1));
+  for (const key of CHAT_ZONE_ORDER) {
+    for (const row of rows) {
+      for (const item of chatZoneItems(row)) {
+        if (item.zone !== key || seen.has(item.text)) continue;
+        seen.add(item.text);
+        bullets.push(item);
+      }
+    }
+  }
+  const unsummarized = group.rows.filter(row => !row.parent_id && row.body_state !== "deleted" &&
+    !(row.summary_lines || []).some(line => line.trim())).length;
+  return {bullets, unsummarized};
+}
+
+function renderChatPatientView(cs, fragment) {
+  for (const group of chatPatientGroups(cs.items)) {
+    const card = el("section", null, "chat-group");
+    const head = el("div", null, "chat-group-head");
+    const name = el("h3", group.name || `MCS ID ${group.project}`);
+    head.append(name);
+    const meta = el("div", null, "chat-group-meta");
+    const counts = `${group.rows.length - group.replies}件の投稿${group.replies ? `・返信${group.replies}件` : ""}`;
+    meta.append(el("span", `最終 ${postTime(group.latest)}`), el("span", counts));
+    head.append(meta);
+    card.append(head);
+    const {bullets, unsummarized} = chatGroupBrief(group);
+    if (bullets.length) {
+      const list = el("ul", null, "chat-group-brief");
+      const cap = 5;
+      for (const item of bullets.slice(0, cap)) {
+        const line = el("li");
+        line.append(el("span", item.label, "chat-group-zone"), item.text);
+        line.onclick = () => openDetail(item.row);
+        line.classList.add("chat-group-line");
+        list.append(line);
+      }
+      if (bullets.length > cap) list.append(el("li", `ほか ${bullets.length - cap}件`, "chat-group-more"));
+      card.append(list);
+    }
+    if (unsummarized) card.append(el("p", `うち${unsummarized}件は要約を確認できません。原文で確認してください。`, "state-note"));
+    const actions = el("div", null, "chat-group-actions");
+    const expand = el("button", null, "text-button", {type: "button"});
+    const openKey = "g" + group.project;
+    const expanded = cs.expandedGroups.has(openKey);
+    const syncExpand = () => {
+      expand.textContent = `${cs.expandedGroups.has(openKey) ? "関連投稿を閉じる" : `関連投稿${group.rows.length}件`}`;
+      expand.setAttribute("aria-expanded", String(cs.expandedGroups.has(openKey)));
+    };
+    syncExpand();
+    expand.onclick = () => {
+      if (cs.expandedGroups.has(openKey)) cs.expandedGroups.delete(openKey);
+      else cs.expandedGroups.add(openKey);
+      renderChatPosts(cs);
+    };
+    const open = el("button", "患者チャットを開く", "text-button", {type: "button"});
+    open.onclick = () => openOrFocusChatColumn(group.project, {name: group.name});
+    actions.append(expand, open);
+    card.append(actions);
+    if (expanded) {
+      const postsBox = el("div", null, "chat-group-posts");
+      for (const row of group.rows) postsBox.append(chatPost(row, cs, {feed: false}));
+      card.append(postsBox);
+    }
+    fragment.append(card);
+  }
+}
+
+function renderChatChangeView(cs, fragment) {
+  const byZone = new Map(), unclassified = [];
+  for (const row of cs.items) {
+    const items = chatZoneItems(row);
+    if (!items.length) {unclassified.push(row); continue;}
+    for (const item of items) {
+      if (!byZone.has(item.zone)) byZone.set(item.zone, []);
+      byZone.get(item.zone).push(item);
+    }
+  }
+  const keys = [...CHAT_ZONE_ORDER, "hearsay", "others", "unverified"].filter(key => byZone.has(key));
+  for (const key of keys) {
+    const items = byZone.get(key);
+    const section = el("section", null, "chat-change-zone");
+    section.append(el("h3", CHAT_ZONE_NAMES[key] || key));
+    const list = el("ul", null, "chat-change-list");
+    const cap = 20;
+    const seen = new Set();
+    let shown = 0;
+    for (const item of items) {
+      const dedupeKey = `${item.row.project_id}:${item.text}`;
+      if (seen.has(dedupeKey) || shown >= cap) continue;
+      seen.add(dedupeKey);
+      shown += 1;
+      const line = el("li", null, "chat-group-line");
+      line.append(el("span", item.row.patient_name || `MCS ID ${item.row.project_id}`, "chat-group-zone"),
+        item.text,
+        el("time", postTime(item.row.posted_at_ts), "timestamp"));
+      line.onclick = () => openDetail(item.row);
+      list.append(line);
+    }
+    section.append(list);
+    if (items.length > shown) section.append(el("p", `ほか${items.length - shown}件は投稿順の表示で確認できます。`, "state-note"));
+    fragment.append(section);
+  }
+  if (unclassified.length) {
+    const note = el("p", `${unclassified.length}件の投稿は分類を確認できません（要約の処理待ち・未取得を含みます）。投稿順の表示に原文があります。`, "state-note");
+    fragment.append(note);
+  }
+}
+
 // Rebuild a column's posts from its cached items. Cheaper than it looks: pages arrive in
 // chunks of 50 and renders only happen on data change, never on scroll.
 function renderChatPosts(cs) {
   const posts = cs.postsEl;
   if (!posts) return;
   const fragment = document.createDocumentFragment();
-  let lastDay = null;
-  for (const row of cs.items) {
-    const day = chatDayLabel(row.posted_at_ts);
-    if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
-    fragment.append(chatPost(row, cs, {feed: cs.feed}));
+  if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment);
+  else if (cs.feed && cs.feedView === "change") renderChatChangeView(cs, fragment);
+  else {
+    let lastDay = null;
+    for (const row of cs.items) {
+      const day = chatDayLabel(row.posted_at_ts);
+      if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day;}
+      fragment.append(chatPost(row, cs, {feed: cs.feed}));
+    }
   }
   const status = el("p", null, "empty", {role: "status"});
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
@@ -360,6 +504,27 @@ function mountChatColumn(deck, cs) {
   title.title = "表示を切り替える";
   title.onclick = () => {if (chatMobile?.matches) openChatSwitcher();}
   head.append(title);
+  if (cs.feed) {
+    // Time order, per-patient grouping, per-change grouping over the same loaded window.
+    const views = el("div", null, "chat-feed-views", {role: "group", "aria-label": "フィードの整理方法"});
+    for (const [mode, label] of [["time", "投稿順"], ["patient", "患者別"], ["change", "変化別"]]) {
+      const button = el("button", label, "chat-feed-view", {type: "button"});
+      button.dataset.feedView = mode;
+      button.setAttribute("aria-pressed", String(cs.feedView === mode));
+      if (cs.feedView === mode) button.classList.add("active");
+      button.onclick = () => {
+        cs.feedView = mode;
+        for (const peer of views.children) {
+          const on = peer.dataset.feedView === mode;
+          peer.classList.toggle("active", on);
+          peer.setAttribute("aria-pressed", String(on));
+        }
+        renderChatPosts(cs);
+      };
+      views.append(button);
+    }
+    head.append(views);
+  }
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
