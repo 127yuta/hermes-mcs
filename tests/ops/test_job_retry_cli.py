@@ -419,6 +419,55 @@ def test_cli_retirable_skips_malformed_payload_json(world, capsys):
     assert [item['job_id'] for item in out['jobs']] == [job]
 
 
+@pytest.mark.parametrize('problem', ['target_range', 'blob', 'too_large', 'infinite_time'])
+def test_unverifiable_job_is_neither_listed_nor_retired(world, capsys, problem):
+    from operation_contract import RETRY_PAYLOAD_MAX_BYTES
+    ledger, job, payload, cfg = prepare_retirable(world)
+    if problem == 'target_range':
+        payload['targets'] = [42, 2**63]
+    if problem == 'too_large':
+        payload['padding'] = 'x' * RETRY_PAYLOAD_MAX_BYTES
+    raw = json.dumps(payload)
+    stamp = float('-inf') if problem == 'infinite_time' else 1
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET payload=?,created_at=?,updated_at=? WHERE job_id=?",
+                          (raw.encode() if problem == 'blob' else raw, stamp, stamp, job))
+    assert job_cli.main(['retirable']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    request = retire_request(world)
+    receipt = mcs_requests.apply_command(ledger, request, cfg=cfg)
+    assert receipt['error'] == ('retire_age_unverified' if problem == 'infinite_time' else 'invalid_payload')
+    assert mcs_requests.apply_command(ledger, request, cfg=cfg) == receipt
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_retirable_stops_reading_after_proving_truncation(world, capsys, monkeypatch):
+    ledger, job, payload, _ = prepare_retirable(world)
+    with ledger.db:
+        ledger.db.executemany(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+            "VALUES('semantic',1,?,?,'pending',0,1,1)",
+            [(mid, json.dumps({**payload, 'targets': [mid]})) for mid in (101, 102, 103)])
+    monkeypatch.setattr(cloud_cli, 'READ_ROWS', 2)
+    assert job_cli.main(['retirable', '--limit', '1']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['truncated'] is True
+    assert [item['job_id'] for item in report['jobs']] == [job]
+
+
+def test_retire_checks_progress_on_the_targets_that_were_confirmed(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Older stored JSON permits duplicate non-version keys. Python takes
+    # the last targets value, but a SQL path may resolve the first one.
+    raw = '{"targets":[43],' + json.dumps(payload)[1:]
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?", (raw, job))
+        ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,created_at) "
+                          "VALUES('semantic_summary',1,42,1)")
+    receipt = mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)
+    assert receipt['error'] == 'retire_progress_unverified'
+
+
 def test_retired_job_is_diagnosed_as_retired_not_as_an_unknown_failure(world):
     ledger, job, payload, cfg = prepare_retirable(world)
     assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'

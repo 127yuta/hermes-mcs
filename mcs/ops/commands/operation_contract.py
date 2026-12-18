@@ -169,6 +169,25 @@ def bounded_integer(value, low: int, high: int) -> bool:
     return type(value) is int and low <= value <= high
 
 
+def valid_semantic_targets(targets):
+    """Every target must fit in the signed SQLite message ID column."""
+    return isinstance(targets, list) and bool(targets) and all(positive(mid) for mid in targets)
+
+
+def retire_progress_sql():
+    """Correlate progress with the enclosing job.project_id and job.payload."""
+    from semantic_policy import RETIRE_PROGRESS_KINDS
+    marks = ",".join("?" for _ in RETIRE_PROGRESS_KINDS)
+    # The unary + removes json_each.value's affinity. Compare like a bound ID,
+    # including in old ledgers that stored message_id as text.
+    return (f"""
+        SELECT 1 FROM json_each(job.payload, '$.targets') target
+        CROSS JOIN main.artifacts artifact
+        WHERE artifact.project_id=job.project_id AND artifact.message_id=+target.value
+          AND artifact.kind IN ({marks})
+    """, RETIRE_PROGRESS_KINDS)
+
+
 def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
     """Validate an ordinary or explicitly extended semantic retry.
 
@@ -179,10 +198,8 @@ def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
     """
     if not isinstance(payload, dict):
         return "invalid_payload"
-    if 'targets' in payload:
-        targets = payload['targets']
-        if not isinstance(targets, list) or not targets or any(not positive(mid) for mid in targets):
-            return "invalid_payload"
+    if "targets" in payload and not valid_semantic_targets(payload["targets"]):
+        return "invalid_payload"
     from inference_version import CURRENT_VERSION, LEGACY_VERSION, read_version
     if read_version(payload) not in (CURRENT_VERSION, LEGACY_VERSION):
         return "unsupported_inference_version"
