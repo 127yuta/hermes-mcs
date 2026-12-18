@@ -36,7 +36,8 @@ def scope_patients(db, scope, *, actor=None, today=None):
     if kind == "all":
         return {r[0] for r in db.execute("SELECT patient_id FROM patients")}
     if kind == "home":
-        return scope_patients(db, "all", today=today) - facilities.residents(db, today=today)
+        active = {r[0] for r in db.execute("SELECT patient_id FROM patients WHERE status!='ended'")}
+        return active - facilities.residents(db, today=today)
     if kind == "person":
         return {value} if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (value,)).fetchone() else set()
     if kind == "facility":

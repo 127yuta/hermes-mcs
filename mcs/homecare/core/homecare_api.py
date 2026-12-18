@@ -44,6 +44,7 @@ import datetime
 import homecare_availability
 import homecare_check_results
 import homecare_checks
+import homecare_devices
 import homecare_duties
 import homecare_external_visits as external
 import homecare_handovers
@@ -53,6 +54,7 @@ import homecare_messages
 import homecare_monthly
 import homecare_notifications
 import homecare_organizations
+import homecare_passkeys
 import homecare_professionals
 import homecare_post_suggestions as post_suggestions
 import homecare_preferences
@@ -76,7 +78,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
-                    "already_decided", "no_open_absence"})
+                    "already_decided", "no_open_absence", "organization_inactive"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
@@ -240,7 +242,7 @@ def _read_urgent_staffing(db, params, ctx):
 
 
 def _read_organizations(db, params, ctx):
-    result = {"items": homecare_organizations.list_all(db)}
+    result = {"items": homecare_organizations.list_all(db, include_inactive=params.get("inactive") == "1")}
     if params.get("picker") == "1":
         result.update(kinds=homecare_organizations.KINDS, relations=homecare_organizations.RELATIONS,
                       facilities=homecare_organizations.available_facilities(db))
@@ -878,6 +880,53 @@ def _read_task(db, params, ctx):
         db, _id(params.get("id")), actor=_id(params.get("actor")), allowed_projects=ctx.allowed)}
 
 
+def _read_staff_security(db, params, ctx):
+    actor = _id(params.get("actor"))
+    target = _opt_int(params, "staff_id")
+    records.require_actor(db, actor, admin=(target is None or target != actor))
+    passkeys = homecare_passkeys.list_passkeys(db, staff_id=target)
+    return {
+        "devices": homecare_devices.list_devices_detail(db, staff_id=target),
+        "passkeys": passkeys,
+        "passkey_count": len(passkeys),
+        "passkey_limit": homecare_passkeys.MAX_PASSKEYS,
+        "sessions": homecare_devices.list_active_sessions(db, staff_id=target),
+    }
+
+
+def _read_staff_offboarding(db, params, ctx):
+    return records.staff_offboarding_summary(db, _id(params.get("staff_id")), today=visits.site_today())
+
+
+def _read_audit_log(db, params, ctx):
+    actor = _id(params.get("actor"))
+    records.require_actor(db, actor, admin=True)
+    tab = params.get("tab") or "audit"
+    kind = params.get("kind") or None
+    target_staff = _opt_int(params, "staff") if params.get("staff") not in (None, "") else _opt_int(params, "staff_id")
+    start_day = params.get("from") or None
+    end_day = params.get("to") or None
+    day_range = params.get("range") or ""
+    if day_range:
+        parts = day_range.split("..", 1)
+        if len(parts) != 2:
+            raise ValueError("bad_request")
+        start_day = parts[0] or None
+        end_day = parts[1] or None
+    raw_offset = params.get("offset")
+    if raw_offset in (None, ""):
+        offset = 0
+    elif isinstance(raw_offset, str) and raw_offset.isascii() and raw_offset.isdigit():
+        offset = int(raw_offset)
+    else:
+        raise ValueError("bad_request")
+    limit = _opt_int(params, "limit") or 50
+    return homecare_history.audit_log(
+        db, tab=tab, kind=kind, staff_id=target_staff,
+        start_day=start_day, end_day=end_day, limit=limit, offset=offset,
+    )
+
+
 READS = {
     "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
@@ -944,6 +993,9 @@ READS = {
     "message": homecare_registry.read(_read_message),
     "tasks": homecare_registry.read(_read_tasks),
     "task": homecare_registry.read(_read_task),
+    "staff-security": homecare_registry.read(_read_staff_security),
+    "staff-offboarding": homecare_registry.read(_read_staff_offboarding),
+    "audit-log": homecare_registry.read(_read_audit_log),
 }
 
 
@@ -1258,10 +1310,25 @@ def _write_organization_create(db, body, op, ctx):
     return {"record": homecare_organizations.create(db, body.get("values"), actor=actor)}
 
 
+def _write_organization_update(db, body, op, ctx):
+    actor = body.get("actor")
+    return {"record": homecare_organizations.update(
+        db, _id(body.get("id")), body.get("values"),
+        expected_version=body.get("expected_version"), actor=actor)}
+
+
 def _write_organization_contact_create(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         return {"record": homecare_organizations.add_contact_tx(db, body.get("values"), actor=actor)}
+
+
+def _write_organization_contact_update(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": homecare_organizations.update_contact_tx(
+            db, _id(body.get("id")), body.get("values"),
+            expected_version=body.get("expected_version"), actor=actor)}
 
 
 def _write_patient_professional(db, body, op, ctx):
@@ -1732,6 +1799,21 @@ def _write_session_revoke_staff(db, body, op, ctx):
     return {"revoked": count}
 
 
+def _write_session_revoke(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        revoked = homecare_devices.revoke_session_by_id_tx(
+            db, _id(body.get("id")), actor=actor, reason=body.get("reason"))
+    return {"revoked": revoked}
+
+
+def _write_passkey_revoke(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return homecare_passkeys.revoke_passkey_tx(
+            db, _id(body.get("id")), actor=actor, reason=body.get("reason"))
+
+
 def _write_team_assign(db, body, op, ctx):
     actor = body.get("actor")
     role, seen = body.get("role"), body.get("assignments")
@@ -1961,7 +2043,9 @@ WRITES = {
     "external-visit.update": homecare_registry.write(_write_external_visit_update),
     "patient-preferences.update": homecare_registry.write(_write_patient_preferences_update),
     "organization.create": homecare_registry.write(_write_organization_create),
+    "organization.update": homecare_registry.write(_write_organization_update),
     "organization-contact.create": homecare_registry.write(_write_organization_contact_create),
+    "organization-contact.update": homecare_registry.write(_write_organization_contact_update),
     "patient-organization.link": homecare_registry.write(_write_patient_organization_link),
     "patient-organization.end": homecare_registry.write(_write_patient_organization_end),
     "patient-professional.link": homecare_registry.write(_write_patient_professional),
@@ -2033,6 +2117,8 @@ WRITES = {
     "duty.end": homecare_registry.write(_write_duty_end),
     "session.signout": homecare_registry.write(_write_session_signout),
     "session.revoke_staff": homecare_registry.write(_write_session_revoke_staff),
+    "session.revoke": homecare_registry.write(_write_session_revoke),
+    "passkey.revoke": homecare_registry.write(_write_passkey_revoke),
     "team.assign": homecare_registry.write(_write_team_assign),
     "team.end": homecare_registry.write(_write_team_end),
     "link": homecare_registry.write(_write_link),

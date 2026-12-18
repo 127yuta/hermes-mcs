@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from homecare_store import transaction
+import homecare_records as records
+from homecare_store import audit, transaction
 
 SHARED_IDLE = 5 * 60
 SHARED_LIMIT = 8 * 3600
@@ -102,3 +103,64 @@ def bind_personal(db, peer, staff_id, now, *, legacy=False):
 def list_devices(db):
     return [dict(row) for row in db.execute(
         "SELECT device_key,label,mode,staff_id FROM staff_devices WHERE mode!='revoked' ORDER BY label,device_key")]
+
+
+def list_devices_detail(db, *, staff_id=None):
+    """Approved devices with owner name and last recorded session activity."""
+    where = "d.mode!='revoked'"
+    params = ()
+    if staff_id is not None:
+        where += " AND (d.staff_id=? OR d.mode='shared')"
+        params = (staff_id,)
+    rows = db.execute(
+        "SELECT d.device_key, d.label, d.mode, d.staff_id, s.name AS staff_name, d.changed_at, "
+        "u.last_used_at FROM staff_devices d "
+        "LEFT JOIN staff s ON s.staff_id=d.staff_id "
+        "LEFT JOIN (SELECT device_key, MAX(COALESCE(last_used_at, created_at)) AS last_used_at "
+        "FROM staff_sessions GROUP BY device_key) u ON u.device_key=d.device_key "
+        f"WHERE {where} ORDER BY d.mode='shared', d.label, d.device_key",
+        params,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_active_sessions(db, *, staff_id=None, now=None):
+    """Currently valid sessions without exposing raw hashes or tokens."""
+    now = time.time() if now is None else now
+    where = "x.revoked_at IS NULL AND x.expires_at>? AND (x.idle_deadline IS NULL OR x.idle_deadline>?)"
+    params = [now, now]
+    if staff_id is not None:
+        where += " AND x.staff_id=?"
+        params.append(staff_id)
+    rows = db.execute(
+        "SELECT x.rowid AS session_id, x.staff_id, s.name AS staff_name, x.tailscale_login, "
+        "x.created_at, x.expires_at, x.last_used_at, d.label AS device_label, d.mode AS device_mode, "
+        "x.idle_deadline IS NOT NULL AS shared, x.passkey_hash IS NOT NULL AS has_passkey "
+        "FROM staff_sessions x JOIN staff s ON s.staff_id=x.staff_id "
+        "LEFT JOIN staff_devices d ON d.device_key=x.device_key "
+        f"WHERE {where} ORDER BY COALESCE(x.last_used_at, x.created_at) DESC, x.rowid DESC",
+        tuple(params),
+    ).fetchall()
+    return [{**dict(row), "shared": bool(row["shared"]), "has_passkey": bool(row["has_passkey"])} for row in rows]
+
+
+def revoke_session_by_id_tx(db, session_id, *, actor, reason, now=None):
+    """Revoke one active session by its rowid with an audit reason; self or administrator only."""
+    if not db.in_transaction:
+        raise RuntimeError("session revoke outside transaction")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("reason_required")
+    clean_reason = reason.strip()
+    if len(clean_reason) > 200:
+        raise records.InvalidFields(["reason"])
+    row = db.execute(
+        "SELECT rowid AS session_id, staff_id FROM staff_sessions WHERE rowid=? AND revoked_at IS NULL",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    records.require_actor(db, actor, admin=(row["staff_id"] != actor))
+    now = time.time() if now is None else now
+    db.execute("UPDATE staff_sessions SET revoked_at=? WHERE rowid=? AND revoked_at IS NULL", (now, session_id))
+    audit(db, actor, "session.revoke", row["staff_id"], None, {"session_id": session_id, "reason": clean_reason})
+    return True

@@ -1,7 +1,7 @@
 """Staff and patient register commands with field validation, version checks and an audit trail."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
 import time
 
@@ -308,6 +308,13 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     if kind == "staff":
+        values = dict(values)
+        end_duties = values.pop("end_duties", False)
+        end_identities = values.pop("end_identities", False)
+        if type(end_duties) is not bool:
+            raise InvalidFields(["end_duties"])
+        if type(end_identities) is not bool:
+            raise InvalidFields(["end_identities"])
         current = {field: before[field] for field in STAFF_FIELDS} | {
             "admin": bool(before["admin"]), "active": bool(before["active"])}
         row, codes = _clean_staff(current | values, registry, before["qualifications"])
@@ -323,6 +330,24 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
                 raise InvalidFields(locked)
         _require_assignments_still_valid(db, registry, record_id, row["active"], codes)
         _set_qualifications(db, record_id, codes)
+        if not row["active"]:
+            now_end = time.time()
+            if end_duties:
+                duties = db.execute("SELECT * FROM staff_duties WHERE staff_id=? AND ended_at IS NULL",
+                                    (record_id,)).fetchall()
+                for duty in duties:
+                    db.execute("UPDATE staff_duties SET ended_at=?,ended_by=? WHERE duty_id=? AND ended_at IS NULL",
+                               (now_end, actor, duty["duty_id"]))
+                    audit(db, actor, "duty.end", duty["duty_id"], dict(duty),
+                          {**dict(duty), "ended_at": now_end, "ended_by": actor})
+            if end_identities:
+                identities = db.execute("SELECT * FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                                        (record_id,)).fetchall()
+                for ident in identities:
+                    db.execute("UPDATE staff_identities SET ended_at=?,ended_by=? WHERE identity_id=? AND ended_at IS NULL",
+                               (now_end, actor, ident["identity_id"]))
+                    audit(db, actor, "identity.end", ident["identity_id"], dict(ident),
+                          {**dict(ident), "ended_at": now_end, "ended_by": actor})
         table, key = "staff", "staff_id"
     else:
         values = dict(values)
@@ -394,6 +419,40 @@ def _unique_login(db, row, record_id):
 def staff_list(db):
     return [{**dict(row), "qualifications": qualifications(db, row["staff_id"])}
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
+
+
+def staff_offboarding_summary(db, staff_id, *, today=None):
+    """Counts of remaining visits, open tasks, care-team roles, duties and identities before deactivation."""
+    if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
+        raise ValueError("not_found")
+    if today is None:
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+    upcoming_visits = db.execute(
+        "SELECT COUNT(*) FROM visits WHERE staff_id=? AND status='planned' AND visit_date>=?",
+        (staff_id, today),
+    ).fetchone()[0]
+    has_tasks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_tasks'").fetchone()
+    open_tasks = db.execute(
+        "SELECT COUNT(*) FROM tenant_tasks WHERE assignee_staff_id=? AND status IN ('open','in_progress')",
+        (staff_id,),
+    ).fetchone()[0] if has_tasks else 0
+    active_duties = db.execute(
+        "SELECT COUNT(*) FROM staff_duties WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    active_identities = db.execute(
+        "SELECT COUNT(*) FROM staff_identities WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    active_care_team = db.execute(
+        "SELECT COUNT(*) FROM care_team WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    return {
+        "staff_id": staff_id,
+        "upcoming_visits": upcoming_visits,
+        "open_tasks": open_tasks,
+        "active_duties": active_duties,
+        "active_identities": active_identities,
+        "active_care_team": active_care_team,
+    }
 
 
 def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):
