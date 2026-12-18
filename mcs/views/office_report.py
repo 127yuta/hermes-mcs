@@ -312,12 +312,14 @@ def build(view,path,parsed):
     now=Report((today,today),kind,value)
     links={}
     favorites=[]
+    favorite_actors={}
     if path is not None:
         try:
             with closing(homecare_store.connect_readonly(path)) as db:
                 db.execute("BEGIN")
                 import homecare_report_favorites
                 favorites=homecare_report_favorites.sections(db)
+                favorite_actors=homecare_report_favorites.section_actors(db)
                 if kind not in ("profession","organization"):
                     current=homecare_links.current_rows(db, mcs_db=view.db)
                     links={x["project_id"]:x["patient_id"] for x in current if x["kind"]=="patient_room"}
@@ -377,7 +379,7 @@ def build(view,path,parsed):
         finally:
             db.row_factory=old
     return {"selected":reports[0].export(),"previous":reports[1].export(),"current":now.export(),
-            "choices":choices,"favorites":favorites,"snapshot":view.meta}
+            "choices":choices,"favorites":favorites,"favorite_actors":favorite_actors,"snapshot":view.meta}
 
 
 def pipeline(r, db, stamp):
