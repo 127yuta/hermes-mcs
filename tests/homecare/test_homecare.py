@@ -775,6 +775,54 @@ def test_resident_pages_are_bound_to_one_browser_and_server_launch(server):
         "resident": True, "authenticated": False}
 
 
+def test_a_restart_of_the_same_screen_build_keeps_the_page_tokens(server, tmp_path):
+    """The first save after a service restart is accepted. A new screen build or an unsafe key file changes it."""
+    import hashlib
+    import os
+    import local_chat_assets
+
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o700)
+    sock = folder / "local-chat.sock"
+    first = chat.resident_csrf_key(sock, "build-a")
+    key = folder / "local-chat.sock.csrf"
+    assert key.stat().st_mode & 0o777 == 0o600 and key.stat().st_size == 32
+    assert first == chat.resident_csrf_key(sock, "build-a") and len(first) == 64
+    assert chat.resident_csrf_key(sock, "build-b") != first
+    assert not [p.name for p in folder.iterdir() if p.name.endswith(".tmp")]
+    # The page tokens derived from it survive a restart, and a write passes.
+    server.tailnet_host = TAILNET
+    cookie, _staff = enroll_session(server)
+    server.csrf = first
+    before = json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["csrf"]
+    server.csrf = chat.resident_csrf_key(sock, "build-a")
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["csrf"] == before
+    # Never use a key that another user or process could read, replace or redirect: one key per launch.
+    for unsafe in ("mode", "symlink", "size"):
+        key.unlink()
+        if unsafe == "symlink":
+            (folder / "elsewhere").write_bytes(os.urandom(32))
+            (folder / "elsewhere").chmod(0o600)
+            key.symlink_to(folder / "elsewhere")
+        else:
+            key.write_bytes(os.urandom(32 if unsafe == "mode" else 31))
+            key.chmod(0o644 if unsafe == "mode" else 0o600)
+        kept = key.read_bytes()
+        once, twice = chat.resident_csrf_key(sock, "build-a"), chat.resident_csrf_key(sock, "build-a")
+        assert once != twice and key.read_bytes() == kept
+    key.unlink()
+    folder.chmod(0o500)
+    try:
+        assert chat.resident_csrf_key(sock, "build-a") != chat.resident_csrf_key(sock, "build-a")
+    finally:
+        folder.chmod(0o700)
+    # The open page learns the build of the screen it runs, only after signing in.
+    workspace = local_chat_assets.resident_page()["workspace.js"][0]
+    server.build = hashlib.sha256(workspace).hexdigest()[:16]
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["build"] == server.build
+    assert "build" not in json.loads(resident_request(server, "GET", "/api/session")[1])
+
+
 def test_enrollment_sets_a_host_bound_session_cookie_and_older_cookies_still_sign_in(server):
     server.tailnet_host = TAILNET
     import homecare_sessions

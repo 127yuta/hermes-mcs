@@ -146,6 +146,62 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
+CSRF_KEY_BYTES = 32
+
+
+def _read_private_key(path):
+    """The key bytes of a regular, private file of this user, else None. Never echo them."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_nlink != 1 or info.st_size != CSRF_KEY_BYTES):
+            return None
+        data = os.read(fd, CSRF_KEY_BYTES + 1)
+        return data if len(data) == CSRF_KEY_BYTES else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def resident_csrf_key(socket_path, scope):
+    """The CSRF key of the resident workspace: the same for every launch of one screen build.
+
+    A restart (an update, a crash or a reboot) used to refuse the first save of every open page.
+    The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role, and a
+    new screen build still changes every token. The file sits next to the private socket, in the
+    directory _prepare_unix_socket already checked. Without a usable file each launch has its own key."""
+    path = Path(socket_path).with_name(Path(socket_path).name + ".csrf")
+    secret = _read_private_key(path)
+    if secret is None:
+        tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, secrets.token_bytes(CSRF_KEY_BYTES))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            # A hard link publishes the complete file and never replaces an existing one.
+            os.link(tmp, path)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        secret = _read_private_key(path)
+    if secret is None:
+        return secrets.token_urlsafe(32)
+    return hmac.digest(secret, ("hermes-mcs/local-chat/csrf/v1\0" + scope).encode(), "sha256").hex()
+
+
 SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
@@ -422,15 +478,18 @@ class ChatServer(ThreadingHTTPServer):
         if socket_path is not None and not resident:
             raise ValueError("socket_path needs resident mode")
         self.tailnet_host = tailnet_host
+        # A non-secret label of the screen code. An open page compares it to see that the service was updated.
+        self.build = None
         if tailnet_host:
-            local_chat_assets.resident_page()
+            self.build = hashlib.sha256(local_chat_assets.resident_page()["workspace.js"][0]).hexdigest()[:16]
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
-        # Writes carry this per-launch value in a header that a cross-site page cannot read or set.
+        # Writes carry this value in a header that a cross-site page cannot read or set. It changes on every
+        # launch of a loopback URL; the resident workspace keeps it for one screen build (resident_csrf_key).
         self.csrf = secrets.token_urlsafe(32)
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
@@ -447,6 +506,7 @@ class ChatServer(ThreadingHTTPServer):
         if resident:
             self.address_family = socket.AF_UNIX
             _prepare_unix_socket(self.socket_path)
+            self.csrf = resident_csrf_key(self.socket_path, f"{tailnet_host}\0{https_identity or ''}\0{self.build}")
             super().__init__(str(self.socket_path), ChatHandler)
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
@@ -804,6 +864,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
+                "build": getattr(self.server, "build", None),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
