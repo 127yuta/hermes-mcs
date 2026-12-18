@@ -1,7 +1,6 @@
 """Local LLM evaluator with the Jev question-and-answer contract."""
 from __future__ import annotations
 
-import inspect
 import json
 import os
 import sys
@@ -79,22 +78,6 @@ def build_prompt(state: dict, questions: dict) -> str:
     ))
 
 
-def _keyword_callable(fn, names) -> set:
-    try:
-        params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError):
-        return set()
-    accepted = set()
-    variable = False
-    for param in params:
-        if param.kind is inspect.Parameter.VAR_KEYWORD:
-            variable = True
-        elif param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            inspect.Parameter.KEYWORD_ONLY) and param.name in names:
-            accepted.add(param.name)
-    return set(names) if variable else accepted
-
-
 class LocalJevClient:
     """Evaluate Jev-shaped question sets with the installation's local LLM.
 
@@ -143,14 +126,9 @@ class LocalJevClient:
         return semantic_transport.llm_chat
 
     def _generate(self, prompt: str, timeout: float):
+        from semantic_runtime import model_kwargs
         fn = self._llm()
-        accepted = _keyword_callable(fn, ("timeout", "max_tokens"))
-        kwargs = {}
-        if "timeout" in accepted:
-            kwargs["timeout"] = timeout
-        if "max_tokens" in accepted:
-            kwargs["max_tokens"] = self.max_tokens
-        return fn(prompt, **kwargs)
+        return fn(prompt, **model_kwargs(fn, timeout=timeout, max_tokens=self.max_tokens))
 
     def _send(self, prompt: str, timeout: float, transport):
         if transport is None:
