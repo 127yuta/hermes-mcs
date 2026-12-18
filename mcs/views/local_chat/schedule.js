@@ -49,11 +49,14 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
     else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
   };
   const readDay = async () => {
-    const [schedule, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null),
-      api("hc/rounds", {date}).catch(() => null)]);
+    const [schedule, rounds, meetings] = await Promise.all([
+      api("hc/schedule", {date}).catch(() => null),
+      api("hc/rounds", {date}).catch(() => null),
+      api("hc/meetings-on", {day: date}).catch(() => null),
+    ]);
     if (!current()) return;
     const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-    body.replaceChildren(dayBoard(date, data, rounds));
+    body.replaceChildren(dayBoard(date, data, rounds, meetings));
   };
   await Promise.all([readDay(), readWeek()]);
 }
@@ -691,7 +694,32 @@ function dayTools(date) {
   return {box, grid};
 }
 
-function dayBoard(date, data, roundsData) {
+function dayMeetingsSection(rows) {
+  const items = scopedRows(rows || [], "patient");
+  if (!items.length) return null;
+  const kinds = {
+    "core.discharge_conference": "退院前カンファレンス",
+    "core.care_team_meeting": "サービス担当者会議",
+    ...(hc.meta?.meeting_kinds || {}),
+  };
+  const attendanceLabels = hc.meta?.meeting_attendance || {attend: "出席", absent_with_reply: "欠席して照会に回答", absent: "欠席"};
+  const list = el("ul", null, "visit-review-list", {"aria-label": "この日のカンファレンス・会議一覧"});
+  for (const row of items) {
+    const time = row.start_time ? [row.start_time, row.end_time].filter(Boolean).join("〜") : "時刻未定";
+    const kind = kinds[row.kind] || row.kind || "会議";
+    const who = el("button", ledgerIdentity(row.patient_name, row.patient_id), "text-button", {type: "button"});
+    who.onclick = () => openPatient(row.patient_id);
+    const attendees = (row.staff_ids || []).map(assignedName).join("・");
+    const details = [row.place, attendees && `出席: ${attendees}`, row.attendance && attendanceLabels[row.attendance]].filter(Boolean).join("　");
+    const entry = el("li", null, null, el("strong", time), " ", chip(kind, "info"), " ", who);
+    if (details) entry.append(" ", el("span", details, "hc-quiet"));
+    if (row.note) entry.append(el("p", row.note, "hc-quiet"));
+    list.append(entry);
+  }
+  return card(`カンファレンス・会議 ${items.length}件`, [list]);
+}
+
+function dayBoard(date, data, roundsData, meetingsData = null) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -740,7 +768,8 @@ function dayBoard(date, data, roundsData) {
     }
   }
   if (data.items.length || events.length || staff.size) bar.append(counts, people);
-  list.append(bar, ...roundNote, tools.box, entriesBox);
+  const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items) : null;
+  list.append(bar, ...roundNote, tools.box, entriesBox, ...(meetingsSection ? [meetingsSection] : []));
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
     output.pick(who, staff.get(who) || "全員", shown);
