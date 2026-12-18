@@ -274,6 +274,57 @@ def _message_items(db, rows, actor, allowed_projects):
     return out
 
 
+def _emit_message_tx(db, row, *, recipients, category, severity, title, summary, dedupe_key):
+    """Every alert uses the stored message's links, author and edit time, and opens its thread root."""
+    if recipients:
+        notifications.emit_tx(
+            db, recipients=recipients, category=category, severity=severity, title=title, summary=summary,
+            entity_type="tenant_message", entity_id=row["parent_id"] or row["message_id"],
+            patient_id=row["patient_id"], project_id=row["project_id"], mcs_message_id=row["mcs_message_id"],
+            actor_staff_id=row["author_staff_id"], dedupe_key=dedupe_key, created_at=row["updated_at"])
+
+
+def _notify_created_tx(db, row, mentions, parent, participants):
+    actor = row["author_staff_id"]
+    direct = row["channel"] == "direct"
+    heading = row["title"] or (parent["title"] if parent is not None else "")
+    title, summary = notifications.message_preview(
+        heading, row["body"], author_name=row["author_name"], patient_name=row["patient_name"],
+        channel=row["channel"], needs_resolution=row["needs_resolution"])
+    if parent is not None:
+        title = f"返信: {title}"
+    prefix = "tmsg_reply" if parent is not None else "tmsg"
+    key = f"{prefix}:{row['message_id']}"
+    targets = [sid for sid in mentions if sid != actor]
+    _emit_message_tx(
+        db, row, recipients=targets, category="mention",
+        severity="urgent" if row["priority"] == "urgent" else "important",
+        title=title, summary=summary, dedupe_key=f"{key}:mention")
+
+    if parent is None:
+        if direct:
+            return
+        audience = notifications.active_staff_ids(db)
+        suffix = "broadcast"
+    else:
+        audience = list(participants)
+        # A former participant's earlier reply never restores access to a direct thread.
+        if not direct:
+            audience.extend(r[0] for r in db.execute(
+                "SELECT DISTINCT r.author_staff_id FROM tenant_messages r JOIN tenant_messages m ON m.message_id=r.parent_id "
+                f"WHERE r.parent_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'm')}",
+                (row["parent_id"],)))
+        suffix = "thread"
+    excluded = {actor, *targets}
+    others = [sid for sid in dict.fromkeys(audience) if sid not in excluded]
+    severity = row["priority"]
+    if severity == "normal" and row["needs_resolution"]:
+        severity = "important"
+    _emit_message_tx(
+        db, row, recipients=others, category="mention" if direct else "message", severity=severity,
+        title=title, summary=summary, dedupe_key=f"{key}:{suffix}")
+
+
 def create_tx(db, values, *, actor, allowed_projects=None):
     """Create a tenant message (or thread reply), parse @mentions, cross-fill patient links, and notify."""
     if not db.in_transaction:
@@ -367,104 +418,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         "needs_resolution": bool(needs_resolution), "mentions": mentions,
     })
 
-    author_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
-    patient_name = None
-    if patient_id is not None:
-        prow = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
-        patient_name = prow["name"] if prow else None
-    heading = title or (parent["title"] if parent is not None and parent["title"] else "")
-    notif_title, notif_summary = notifications.message_preview(
-        heading, body, author_name=author_name, patient_name=patient_name,
-        channel=channel, needs_resolution=needs_resolution)
-    if parent_id is not None:
-        notif_title = f"返信: {notif_title}"
-    severity = "urgent" if priority == "urgent" else ("important" if (priority == "important" or needs_resolution) else "normal")
-    target_entity_id = parent_id if parent_id is not None else message_id
-
-    if parent is not None:
-        if channel != "direct":
-            participants.extend(row[0] for row in db.execute(
-                "SELECT DISTINCT r.author_staff_id FROM tenant_messages r JOIN tenant_messages m ON m.message_id=r.parent_id "
-                f"WHERE r.parent_id=? AND r.archived_at IS NULL AND {notifications.same_thread_scope_sql('r', 'm')}",
-                (parent_id,)))
-        direct_targets = [sid for sid in mentions if sid != actor]
-        excluded = {actor, *direct_targets}
-        thread_targets = [sid for sid in dict.fromkeys(participants) if sid not in excluded]
-        if direct_targets:
-            notifications.emit_tx(
-                db,
-                recipients=direct_targets,
-                category="mention",
-                severity="important" if severity == "normal" else severity,
-                title=notif_title,
-                summary=notif_summary,
-                entity_type="tenant_message",
-                entity_id=target_entity_id,
-                patient_id=patient_id,
-                project_id=project_id,
-                mcs_message_id=mcs_message_id,
-                actor_staff_id=actor,
-                dedupe_key=f"tmsg_reply:{message_id}:mention",
-                created_at=now,
-            )
-        if thread_targets:
-            notifications.emit_tx(
-                db,
-                recipients=thread_targets,
-                category="mention" if channel == "direct" else "message",
-                severity=severity,
-                title=notif_title,
-                summary=notif_summary,
-                entity_type="tenant_message",
-                entity_id=target_entity_id,
-                patient_id=patient_id,
-                project_id=project_id,
-                mcs_message_id=mcs_message_id,
-                actor_staff_id=actor,
-                dedupe_key=f"tmsg_reply:{message_id}:thread",
-                created_at=now,
-            )
-    else:
-        mention_targets = [sid for sid in mentions if sid != actor]
-        if mention_targets:
-            notifications.emit_tx(
-                db,
-                recipients=mention_targets,
-                category="mention",
-                severity="urgent" if priority == "urgent" else "important",
-                title=notif_title,
-                summary=notif_summary,
-                entity_type="tenant_message",
-                entity_id=message_id,
-                patient_id=patient_id,
-                project_id=project_id,
-                mcs_message_id=mcs_message_id,
-                actor_staff_id=actor,
-                dedupe_key=f"tmsg:{message_id}:mention",
-                created_at=now,
-            )
-        if channel != "direct":
-            others = [sid for sid in notifications.active_staff_ids(db)
-                      if sid != actor and sid not in mention_targets]
-            if others:
-                notifications.emit_tx(
-                    db,
-                    recipients=others,
-                    category="message",
-                    severity=severity,
-                    title=notif_title,
-                    summary=notif_summary,
-                    entity_type="tenant_message",
-                    entity_id=message_id,
-                    patient_id=patient_id,
-                    project_id=project_id,
-                    mcs_message_id=mcs_message_id,
-                    actor_staff_id=actor,
-                    dedupe_key=f"tmsg:{message_id}:broadcast",
-                    created_at=now,
-                )
-
     row = db.execute(f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=?", (message_id,)).fetchone()
+    _notify_created_tx(db, row, mentions, parent, participants)
     return _hydrate(db, [row], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
 
 
@@ -559,26 +514,14 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
     if plan is not None:
         _store_mentions(db, message_id, plan, direct_root=direct_root, now=now)
         notify_new = [sid for sid in plan.recipients if sid != actor and sid not in plan.previous]
-    if notify_new:
-        author_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
-        notifications.emit_tx(
-            db,
-            recipients=notify_new,
-            category="mention",
-            severity="urgent" if priority == "urgent" else "important",
-            title=f"メンション追加: {title or author_name + 'からの連絡'}",
-            summary=f"{author_name}: {body}",
-            entity_type="tenant_message",
-            entity_id=before["parent_id"] or message_id,
-            patient_id=before["patient_id"],
-            project_id=before["project_id"],
-            mcs_message_id=before["mcs_message_id"],
-            actor_staff_id=actor,
-            dedupe_key=f"tmsg_edit:{message_id}:v{next_version}:mention",
-            created_at=now,
-        )
-
     row = db.execute(f"{_MESSAGE_WITH_NAMES} WHERE m.message_id=?", (message_id,)).fetchone()
+    if notify_new:
+        _emit_message_tx(
+            db, row, recipients=notify_new, category="mention",
+            severity="urgent" if priority == "urgent" else "important",
+            title=f"メンション追加: {title or row['author_name'] + 'からの連絡'}",
+            summary=f"{row['author_name']}: {body}",
+            dedupe_key=f"tmsg_edit:{message_id}:v{next_version}:mention")
     return _hydrate(
         db, [row], actor=actor, include_replies=before["parent_id"] is None, allowed_projects=allowed_projects)[0]
 
