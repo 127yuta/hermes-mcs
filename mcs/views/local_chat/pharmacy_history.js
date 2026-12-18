@@ -273,6 +273,43 @@ function rxSheetEntry(rx, expanded) {
   entry.open = expanded;
   return entry;
 }
+// Rule-based date candidates for the next visit after a prescription arrived (#690).
+// The rules only offer; a person adopts anything in the schedule itself.
+function rxVisitCandidates(rx) {
+  const box = el("div", null, "rx-visit-candidates");
+  let turn = 0;
+  const load = async () => {
+    const now = ++turn;
+    box.replaceChildren(el("p", "訪問候補を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
+      if (turn !== now || !box.isConnected) return;
+      if (data.prescription_id !== rx.prescription_id || data.patient_id !== rx.patient_id) {
+        box.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
+        return;
+      }
+      const nodes = [];
+      nodes.push(el("p", `服用開始の見込みは ${data.first_dosing_day ? longDay(data.first_dosing_day) : "未定"} です。決まった規則で出した空きの候補で、患者の都合や入院は考慮していません。採用は人が確かめてから行います。`, "hc-note"));
+      if (data.patient_absent) nodes.push(el("p", "この期間は不在期間と重なります。訪問の予定は不在の記録を確かめてから入れてください。", "visit-caution"));
+      const candidates = data.candidates || [];
+      if (!candidates.length) nodes.push(el("p", "担当の薬剤師に空きの候補はありませんでした。", "hc-quiet"));
+      else {
+        const list = el("ul", null, "hc-list");
+        for (const candidate of candidates) {
+          list.append(el("li", [longDay(candidate.date), candidate.start || "時刻未定", staffLabel(candidate.staff_id)].join("　")));
+        }
+        nodes.push(list);
+      }
+      box.replaceChildren(...nodes);
+    } catch (error) {
+      if (turn !== now || !box.isConnected) return;
+      box.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
+    }
+  };
+  load();
+  return box;
+}
+
 function rxEntry(rx, reload) {
   const item = el("details", null, "rx-record");
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
@@ -291,6 +328,7 @@ function rxEntry(rx, reload) {
       if (!rx.voided_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
       return view;
     }]]]);
+    if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
     if (!rx.voided_at) panels.set("edit", ["編集", () => rxForm(rx.patient_id, rx, reload)]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     panels.set("draft", [rx.void_kind === "wrong_patient" ? "患者を選び直す" : "下書き", () => rxDraftFrom(rx, reload)]);

@@ -709,3 +709,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 .item-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .item-detail h2 { margin-top: 0; }
 .item-detail-reason { padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+
+/* Patient-scoped notify-level setting and the cross-patient operations/pharmacy lists. */
+.notify-level { margin: 6px 0 10px; }
+.notify-level-form { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 12px; max-width: 34rem; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.notify-level-form .review-reason { width: 100%; }
+.request-patient { font-weight: 600; }
