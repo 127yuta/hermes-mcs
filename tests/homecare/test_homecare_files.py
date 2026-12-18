@@ -305,13 +305,14 @@ def test_prune_honors_a_longer_configured_retention(db):
     assert not (root / written["sha256"]).exists()
 
 
-def test_prune_aborts_on_a_corrupt_retention_setting_without_deleting(db):
+@pytest.mark.parametrize("bad_value", ["not-json{", "false", "true", "0", "-5", "\"90\"", "null"])
+def test_prune_aborts_on_a_corrupt_retention_setting_without_deleting(db, bad_value):
     actor, patient = _setup(db)
     written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
     root = files.root_for(db)
     files.withdraw(db, written["file_id"], actor=actor)
     db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
-    _retention_setting(db, "not-json{", actor)
+    _retention_setting(db, bad_value, actor)
     with pytest.raises((ValueError, TypeError)):
         files.prune_withdrawn(db, root)
     assert (root / written["sha256"]).exists()
