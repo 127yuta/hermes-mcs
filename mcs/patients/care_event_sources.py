@@ -1,5 +1,6 @@
 """Read bounded, source-bound care events from one caller-owned patient snapshot."""
 import hashlib
+import json
 import sqlite3
 import artifact_content
 import care_event_timeline
@@ -185,6 +186,11 @@ def collect(db, project_id, *, cfg=None, limit=_MAX_MESSAGES, event_limit=_MAX_E
     coverage["truncated"] = len(rows) > limit
     model = extract_llm.resolved_model(cfg) if isinstance(cfg, dict) else None
     coverage["state"] = "observed"
+    # Every examined post's canonical presence in one read of the caller's snapshot.
+    canonical_posts = {row[0] for row in db.execute(
+        "SELECT DISTINCT message_id FROM artifacts WHERE message_id IN (SELECT value FROM json_each(?)) "
+        "AND kind IN ('canonical_projection','semantic_facts_v4')",
+        (json.dumps([row[0] for row in rows[:limit]]),))}
     for mid, state, body_length, html_length in rows[:limit]:
         coverage["examined"] += 1
         if state == "deleted":
@@ -212,10 +218,7 @@ def collect(db, project_id, *, cfg=None, limit=_MAX_MESSAGES, event_limit=_MAX_E
             continue
         # A canonical row, current or stale, requires the audited evidence
         # chain; a good local extraction never replaces it.
-        canonical_present = db.execute(
-            "SELECT 1 FROM artifacts WHERE message_id=? AND kind IN "
-            "('canonical_projection','semantic_facts_v4') LIMIT 1",
-            (m["message_id"],)).fetchone() is not None
+        canonical_present = m["message_id"] in canonical_posts
         artifact = db.execute(
             "SELECT a.artifact_id,a.kind,a.meta,a.model,octet_length(a.content) AS content_length,"
             "CASE WHEN octet_length(a.content)<=? THEN a.content END AS content FROM artifacts a "
