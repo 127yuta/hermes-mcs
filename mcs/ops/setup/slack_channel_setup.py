@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-import hashlib
 import json
 import os
 import stat
@@ -13,13 +12,9 @@ import uuid
 
 import config_edit
 import safe_io
+from mcs_util import payload_hash
 
 _ID = re.compile(r'[A-Z][A-Z0-9]{8,}')
-
-
-def _hash(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                    ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
 def _root(root):
@@ -71,14 +66,14 @@ def _validate(root, state):
                 raise ValueError
         elif set(planned) != plan_keys:
             raise ValueError
-        if state['plan_hash'] != _hash(planned) or not re.fullmatch(r'[0-9a-f]{64}', planned['base_hash']):
+        if state['plan_hash'] != payload_hash(planned) or not re.fullmatch(r'[0-9a-f]{64}', planned['base_hash']):
             raise ValueError
         history = state.get('rebase', [])
         if (not isinstance(history, list)
                 or any(not isinstance(entry, dict) or set(entry) != {'plan_hash', 'base_hash'}
                        or not re.fullmatch(r'[0-9a-f]{64}', entry['plan_hash'])
                        or not re.fullmatch(r'[0-9a-f]{64}', entry['base_hash'])
-                       or _hash({**planned, 'base_hash': entry['base_hash']}) != entry['plan_hash']
+                       or payload_hash({**planned, 'base_hash': entry['base_hash']}) != entry['plan_hash']
                        for entry in history)):
             raise ValueError
         binding = planned['binding']
@@ -497,7 +492,7 @@ def plan(cfg, *, users=None):
         raise ValueError('slack_setup_profile_conflict')
     return {'binding': binding, 'users': users, 'roles': roles,
             'surfaces': surfaces,
-            'base_hash': _hash(cfg), 'runtime_mode': cfg.get('runtime_mode', 'hermes')}
+            'base_hash': payload_hash(cfg), 'runtime_mode': cfg.get('runtime_mode', 'hermes')}
 
 
 def prepare(root, cfg, *, users=None):
@@ -519,15 +514,15 @@ def prepare(root, cfg, *, users=None):
             return None
         if _flags_migration_pending(cfg, state):
             return None
-        key = _hash(desired)
+        key = payload_hash(desired)
         if state:
-            if state.get('state') == 'verified' and state.get('candidate_hash') == _hash(cfg):
+            if state.get('state') == 'verified' and state.get('candidate_hash') == payload_hash(cfg):
                 state.update(state='applied', applied_hash=state['candidate_hash'])
                 if state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state):
                     state['worker_ready'] = False
                 save(root, state)
                 return None
-            if state.get('state') == 'applied' and state.get('applied_hash') == _hash(cfg):
+            if state.get('state') == 'applied' and state.get('applied_hash') == payload_hash(cfg):
                 return None
             if state.get('plan_hash') != key:
                 if _rebase_allowed(state, desired, cfg):
@@ -548,9 +543,9 @@ def prepare(root, cfg, *, users=None):
 def candidate(root, cfg):
     """Return a verified route-only candidate; the setup owner performs its existing CAS."""
     state = read(root)
-    if creation_unneeded(cfg, state) or state is None or state.get('state') == 'applied' and state.get('applied_hash') == _hash(cfg):
+    if creation_unneeded(cfg, state) or state is None or state.get('state') == 'applied' and state.get('applied_hash') == payload_hash(cfg):
         return cfg
-    if state.get('state') != 'verified' or state.get('plan', {}).get('base_hash') != _hash(cfg):
+    if state.get('state') != 'verified' or state.get('plan', {}).get('base_hash') != payload_hash(cfg):
         raise ValueError('slack_setup_not_ready_or_config_changed')
     roles = state['roles']
     patient, system = roles['patient']['id'], roles['system']['id']
@@ -718,7 +713,7 @@ def stage_config(root, previous, saved):
             raise ValueError('slack_setup_saved_config_mismatch')
         if state['state'] == 'applied':
             return
-        state['candidate_hash'] = _hash(saved)
+        state['candidate_hash'] = payload_hash(saved)
         save(root, state)
 
 
@@ -733,14 +728,14 @@ def applied(root, previous, saved):
         if state is None:
             return
         if state.get('state') == 'applied':
-            if state.get('applied_hash') != _hash(saved):
+            if state.get('applied_hash') != payload_hash(saved):
                 raise ValueError('slack_setup_saved_config_mismatch')
             return
         if candidate(root, previous) != saved:
             raise ValueError('slack_setup_saved_config_mismatch')
-        if state.get('candidate_hash') not in (None, _hash(saved)):
+        if state.get('candidate_hash') not in (None, payload_hash(saved)):
             raise ValueError('slack_setup_saved_config_mismatch')
-        state.update(state='applied', applied_hash=_hash(saved))
+        state.update(state='applied', applied_hash=payload_hash(saved))
         if (state['plan']['runtime_mode'] == 'hermes' and surfaces_card(state)
                 and ((previous.get('notify') or {}).get('slack') or {}).get('channel_id')
                     != ((saved.get('notify') or {}).get('slack') or {}).get('channel_id')):
@@ -800,14 +795,14 @@ def finish_runtime(root, cfg, args):
         # crash after it converges without another external call.
         if state.get('flags_ready') is True:
             return
-        if state.get('applied_hash') != _hash(cfg):
+        if state.get('applied_hash') != payload_hash(cfg):
             raise ValueError('slack_setup_not_ready_or_config_changed')
         _publish_flags_ready(root, cfg, state)
         return
     if _post_complete(state):
         return
     standalone = state['plan']['runtime_mode'] == 'standalone'
-    if state.get('applied_hash') != _hash(cfg) and not (
+    if state.get('applied_hash') != payload_hash(cfg) and not (
             standalone and _applied_channels_match(cfg, state)):
         raise ValueError('slack_setup_not_ready_or_config_changed')
     if standalone:
