@@ -422,6 +422,7 @@ async function loadSearch(live = false) {
     }
     if (error) search.live = false;
     const retrying = errorBox.contains(document.activeElement);
+    const otherBox = sources ? search.senderError : search.sourceError;
     const target = preserveFollowing(scroller(), sources ? search.senders : search.list, () => {
       errorBox.replaceChildren();
       status.hidden = !!error;
@@ -430,8 +431,17 @@ async function loadSearch(live = false) {
         search.namesPending = false;
         syncSearchEmpty(search);
       }
+      // One lost connection fails both reads. Say it once and let a single button repeat both.
+      const shared = otherBox.firstElementChild;
+      if (error.code === "connection_failed" && shared?.searchKinds && shared.searchError === error.message) {
+        shared.searchKinds.add(kind);
+        shared.problemLabel.textContent = "検索できませんでした。";
+        return null;
+      }
+      const kinds = new Set([kind]);
       const problem = readProblem(sources ? "本文・添付を検索できませんでした。" : "投稿者名での検索はできませんでした。",
-        error, () => firstPage(kind));
+        error, () => Promise.all([...kinds].map(name => firstPage(name))));
+      Object.assign(problem, {searchKinds: kinds, searchError: error.message});
       errorBox.append(problem);
       return problem.querySelector("button");
     });

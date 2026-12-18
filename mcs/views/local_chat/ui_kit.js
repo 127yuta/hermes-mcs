@@ -479,7 +479,8 @@ function bindReadButton(button, read, current = null) {
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
   message.setAttribute("role", "alert");
-  message.append(el("p", label));
+  notice.problemLabel = el("p", label);
+  message.append(notice.problemLabel);
   if (error?.message) message.append(el("p", error.message));
   notice.append(message);
   if (retry) {
@@ -489,7 +490,7 @@ function readProblem(label, error, retry) {
   }
   return notice;
 }
-function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
 // A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
@@ -544,14 +545,101 @@ async function workspaceFetch(route, options = {}) {
     headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
   const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
-  let reply = await send();
+  let reply = await reachServer(send, read);
   if (scoped && signal(reply) === "refresh") {
-    if (await checkResidentSession() && read) reply = await send();
+    if (await checkResidentSession() && read) reply = await reachServer(send, read);
   }
   // A refusal for a single record or action must not discard the reader's other work.
   // Only this answer ends the login; a shared PC also drops its local unlock value.
   if (signal(reply) === "required") endResidentSession();
   return reply;
+}
+
+// One connection state for every request. An update restart or a dropped network is said once, in a band
+// that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
+const connection = {lost: false, missedRead: false, timer: null, build: null, newer: false};
+const connectionRetryMs = 5000;
+async function reachServer(send, read) {
+  let reply;
+  try {reply = await send();}
+  catch (error) {
+    if (error?.name !== "AbortError") connectionFailed(read);
+    throw error;
+  }
+  // A proxy in front answers 502/504 while the board itself is stopped.
+  if (reply.status === 502 || reply.status === 504) connectionFailed(read);
+  else connectionRestored();
+  return reply;
+}
+function connectionBand(text, ...actions) {
+  let band = $("connection-band");
+  if (!band) {
+    band = el("div", null, "connection-band", {id: "connection-band", role: "status"});
+    $("error").before(band);
+  }
+  band.replaceChildren(el("p", text), ...actions);
+  band.hidden = false;
+  return band;
+}
+function hideConnectionBand() {
+  const band = $("connection-band");
+  if (band && !connection.newer) band.hidden = true;
+}
+function connectionFailed(read) {
+  if (read) connection.missedRead = true;
+  if (connection.lost) return;
+  connection.lost = true;
+  if (!connection.newer) connectionBand("接続を待っています。つながると自動で読み直します。");
+  connection.timer ??= setTimeout(reconnect, connectionRetryMs);
+}
+async function reconnect() {
+  connection.timer = null;
+  if (!connection.lost || closingSession) return;
+  // The session answer carries no patient rows and names the running build.
+  try {
+    if (hc.resident && hc.user) await checkResidentSession({fresh: true});
+    else await api("session");
+  } catch { /* Still unreachable: try again below. */ }
+  if (connection.lost && !closingSession && !connection.timer) connection.timer = setTimeout(reconnect, connectionRetryMs);
+}
+function connectionRestored() {
+  if (!connection.lost) return;
+  connection.lost = false;
+  if (connection.timer) clearTimeout(connection.timer);
+  connection.timer = null;
+  const missed = connection.missedRead;
+  connection.missedRead = false;
+  // The reply that proved the connection is answered first; the screen follows after it.
+  setTimeout(() => afterReconnect(missed), 0);
+}
+function afterReconnect(missed) {
+  if (connection.lost || closingSession) return;
+  if (!missed || connection.newer) return hideConnectionBand();
+  // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
+  if (!hasEditors(document.body) && !pageDrafts.size && !readingSnapshot()) {
+    hideConnectionBand();
+    return Promise.resolve(rereadScreen()).catch(fail);
+  }
+  const again = el("button", "もう一度読み込む", "button", {type: "button"});
+  again.onclick = () => leaveEditors(document.body, () => {hideConnectionBand(); return rereadScreen();}).catch(fail);
+  connectionBand("接続が戻りました。入力中の内容はそのまま残しています。", again);
+}
+function rereadScreen() {
+  $("error").hidden = true;
+  if (typeof restoreScreenFromHash === "function" && document.body.dataset.mode) return restoreScreenFromHash();
+  // The first screen never opened, so nothing on it can be lost.
+  location.reload();
+}
+// The first session answer names the build this page came with. A different one after a restart
+// means the scripts on this page are older than the server.
+function noteServerBuild(build) {
+  if (typeof build !== "string" || !build) return;
+  if (connection.build == null) {connection.build = build; return;}
+  if (build === connection.build || connection.newer) return;
+  connection.newer = true;
+  const reload = el("button", "再読み込み", "button", {type: "button"});
+  reload.onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true}).catch(fail);
+  connectionBand("ケアボードが新しい版に更新されました。「再読み込み」を押すと新しい版で開きます。", reload);
 }
 
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.

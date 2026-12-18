@@ -165,13 +165,15 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
     if (err?.name === "AbortError") throw err;
-    throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
+    // The connection band says it is waiting and retries; each place offers its own way to read again.
+    throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
   }
   if (reply.status === 304) return null;
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
+  if (kind === "session" && reply.ok) noteServerBuild(data?.build);
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);

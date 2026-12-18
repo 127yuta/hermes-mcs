@@ -59,7 +59,7 @@ const document = {body: Object.assign(new Element("body"), {dataset: {}}), activ
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
-const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
+const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
@@ -469,6 +469,7 @@ async function checkMedsOutOfOrder() {
   assert.equal(document.activeElement, other, "keep focus when the reader moves elsewhere during loading");
 }
 function find(node, test) {if (test(node)) return node; for (const child of node.children || []) {const hit = find(child, test); if (hit) return hit;} return null;}
+function findAll(node, test, out = []) {if (test(node)) out.push(node); for (const child of node.children || []) findAll(child, test, out); return out;}
 const button = (node, text) => find(node, child => child.tagName === "button" && child.textContent === text);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function checkStateChips() {
@@ -876,7 +877,8 @@ async function checkDisplayGaps() {
   // F3: browser errors are worded for the reader.
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await assert.rejects(run("api")("timeline"), /ケアボードに接続できませんでした/);
+  await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
+    error.message === "通信できませんでした。電波やネットワークの状態を確かめてください。");
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
@@ -1268,6 +1270,16 @@ async function checkMcsData() {
   sandbox.api = async kind => {if (kind === "senders") throw Object.assign(new Error("x"), {code: "cursor_scope_or_generation_changed"}); return {state: "searched", items: [], notes: [], next_cursor: null};};
   await run("loadSearch()");
   assert.match(content(byId("panel-view")), /投稿者名での検索はできませんでした/);
+  // One lost connection fails both reads: one notice, one button that repeats both.
+  sandbox.api = async () => {throw Object.assign(new Error("通信できませんでした。合成"), {code: "connection_failed"});};
+  await run("loadSearch()");
+  const lost = find(byId("panel-view"), node => node.className === "read-problem");
+  assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 1);
+  assert.equal(content(lost).trim(), "検索できませんでした。\n通信できませんでした。合成\nもう一度読み込む");
+  sandbox.api = async kind => kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};
+  await lost.querySelector("button").onclick();
+  assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 0, "the one button repeated both reads");
+  assert.match(content(byId("panel-view")), /合成の一致なし。/);
   // Punctuation is a search word: it is searched, not refused.
   run("state.query = '、。'");
   sandbox.api = async (kind, params) => {assert.equal(params.q, "、。"); return kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};};
@@ -3625,6 +3637,72 @@ async function checkSignOutRecovery() {
     await signOut();
     assert.deepEqual(visits, ["サインアウト", "sent", "signed-out"]);
   } finally {Object.assign(sandbox, saved);}
+}
+// An update restart: one band that waits and retries, a re-read once the server answers, and a reload offer for a newer build.
+async function checkConnectionBand() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = {fetch: sandbox.fetch, restoreScreenFromHash: sandbox.restoreScreenFromHash, readingSnapshot: sandbox.readingSnapshot,
+    hasEditors: sandbox.hasEditors, leaveEditors: sandbox.leaveEditors, location: sandbox.location};
+  const residentBefore = run("hc.resident"), mode = document.body.dataset.mode, rereads = [], reloads = [];
+  const band = () => document.getElementById("connection-band");
+  const session = build => async () => ({ok: true, status: 200, json: async () => ({authenticated: true, resident: false, build})});
+  try {
+    run("hc.resident = false; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})");
+    timers.splice(0);
+    document.body.dataset.mode = "patients";
+    band().hidden = true;
+    sandbox.restoreScreenFromHash = async () => {rereads.push("screen");};
+    sandbox.readingSnapshot = () => false;
+    sandbox.hasEditors = () => false;
+    sandbox.location = {reload: () => reloads.push("reload")};
+    sandbox.fetch = session("b1");
+    await run('api("session")');
+    assert.equal(band().hidden, true, "a healthy connection shows no band");
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    await assert.rejects(run('api("counts")'));
+    assert.equal(band().hidden, false);
+    assert.match(content(band()), /接続を待っています/);
+    assert.equal(timers.length, 1, "one retry timer for any number of failed reads");
+    await runTimers();
+    assert.equal(timers.length, 1, "still away: try again later");
+    sandbox.fetch = session("b1");
+    await runTimers();
+    assert.deepEqual(rereads, []);
+    await runTimers();
+    assert.deepEqual(rereads, ["screen"], "the failed reads are repeated once the server answers");
+    assert.equal(band().hidden, true);
+    // An open entry is never re-read behind the operator's back.
+    sandbox.hasEditors = () => true;
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    sandbox.fetch = session("b1");
+    await runTimers();
+    await runTimers();
+    assert.deepEqual(rereads, ["screen"]);
+    assert.match(content(band()), /接続が戻りました。入力中の内容はそのまま残しています。/);
+    assert.deepEqual(buttonTexts(band()), ["もう一度読み込む"]);
+    // A newer build only offers a reload, through the unsaved-input guard.
+    sandbox.fetch = session("b2");
+    await run('api("session")');
+    assert.match(content(band()), /新しい版に更新されました。「再読み込み」を押すと/);
+    assert.deepEqual(buttonTexts(band()), ["再読み込み"]);
+    assert.deepEqual(reloads, [], "never reload by itself");
+    let guarded = 0;
+    sandbox.leaveEditors = async (_root, proceed, options) => {guarded++; assert.equal(options.reloading, true); return proceed();};
+    await band().children.find(child => child.tagName === "button").onclick();
+    assert.equal(guarded, 1);
+    assert.deepEqual(reloads, ["reload"]);
+    sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+    await assert.rejects(run('api("timeline")'));
+    assert.match(content(band()), /新しい版/, "the reload offer stays while the server is away again");
+  } finally {
+    Object.assign(sandbox, saved);
+    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})`);
+    timers.splice(0);
+    document.body.dataset.mode = mode;
+    band().hidden = true;
+  }
 }
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
@@ -8470,7 +8548,7 @@ async function checkTenantCollabAndNotifications() {
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
