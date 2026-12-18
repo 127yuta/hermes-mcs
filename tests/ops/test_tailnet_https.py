@@ -30,7 +30,7 @@ def test_listener_bounds_the_wait_before_dispatching_a_worker(monkeypatch, avail
     # Exercise the same release path deterministically, without a real socket or a timed sleep.
     monkeypatch.setattr(tls.socketserver.ThreadingTCPServer, "process_request", tls.Listener.finish_request)
     server.process_request("synthetic", None)
-    capacity.acquire.assert_called_once_with(timeout=1.0)
+    capacity.acquire.assert_called_once_with(timeout=0.1)
     assert handled == (["synthetic"] if available else [])
     assert closed == ([] if available else ["synthetic"])
     assert capacity.release.call_count == int(available)
@@ -582,3 +582,89 @@ def test_the_exit_record_is_one_json_line_with_a_fixed_code(capsys):
     assert captured.out == ""
     assert [json.loads(line) for line in captured.err.splitlines()] == [
         {"event": "local_chat_exit", "reason": "tailnet_unanswered"}]
+
+
+def test_transient_tunnel_glitches_are_unconfirmed_not_device_changes(monkeypatch):
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    # Missing utun entry (e.g. immediately after wake) -> Unconfirmed, not None
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="lo0: flags=8049<UP>\n"))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+    # utun exists but is not yet UP -> Unconfirmed
+    down = f"utun3: flags=8050<POINTOPOINT>\n\tinet {V4} --> {V4}\n\tinet6 {V6} prefixlen 48\n"
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=down))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+    # utun disappears before if_nametoindex resolves -> Unconfirmed
+    up = f"utun3: flags=8051<UP,POINTOPOINT>\n\tinet {V4} --> {V4}\n\tinet6 {V6} prefixlen 48\n"
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=up))
+    monkeypatch.setattr(socket, "if_nametoindex", lambda _name: (_ for _ in ()).throw(OSError("gone")))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+
+
+def test_gateway_capacity_and_certificate_renewal_status(gateway, monkeypatch):
+    g = gateway.gateway
+    assert tls.MAX_CONNECTIONS == 64
+    assert tls.Listener.request_queue_size == 64
+    assert g.capacity._value == 64
+    writes = []
+    g.workspace.write_status = lambda *, force=False: writes.append(force)
+    # Trigger renewal failure
+    monkeypatch.setattr(tls, "certificate", lambda *a: (_ for _ in ()).throw(ValueError("certificate_unavailable")))
+    g._record_cert_renewal(error="certificate_unavailable")
+    st = g.tls_status()
+    assert st["state"] == "renewal_failed" and st["last_error"] == "certificate_unavailable"
+    assert st["consecutive_failures"] == 1 and writes == [True]
+    # Recovery resets failure state
+    g._record_cert_renewal(context="synthetic-context-2")
+    st2 = g.tls_status()
+    assert st2["state"] == "ok" and st2["last_error"] is None and st2["consecutive_failures"] == 0
+    assert writes == [True, True]
+
+
+def test_multiple_cookie_headers_are_joined_consistently(writable):
+    req = chat.ChatHandler.__new__(chat.ChatHandler)
+    req.server, req.path, req.headers = writable, "/api/session", Message()
+    req.verified_peer, req.serve_peer = _peer(LOGIN), False
+    req.headers["Host"] = AUTHORITY
+    req.headers["Cookie"] = "other=1"
+    req.headers["Cookie"] = f"{chat.hc.SESSION_COOKIE}=synthetic-session"
+    sent = []
+    req._send = lambda *args: sent.append(args)
+    req.do_GET()
+    assert sent[0][0] == 200
+    payload = json.loads(sent[0][1])
+    assert payload["authenticated"] if "authenticated" in payload else payload["user"]["staff_id"] == 7
+    assert payload["csrf"] == writable.browser_csrf
+
+
+def test_build_hash_changes_when_html_css_or_js_changes(monkeypatch):
+    import local_chat_assets
+    base = {"": (b"<html>1</html>", b""), "workspace.css": (b"body{}", b""), "workspace.js": (b"1;", b"")}
+    monkeypatch.setattr(local_chat_assets, "resident_page", lambda: base)
+    h0 = local_chat_assets.build_hash()
+    for key, val in (("", b"<html>2</html>"), ("workspace.css", b"body{color:red}"), ("workspace.js", b"2;")):
+        mutated = {**base, key: (val, b"")}
+        monkeypatch.setattr(local_chat_assets, "resident_page", lambda m=mutated: m)
+        assert local_chat_assets.build_hash() != h0
+
+
+def test_health_watch_local_chat_status_integration(tmp_path):
+    import health_watch
+    obs = {"status": "ok", "state_reasons": []}
+    # Absent file: no warning in environments without care-board
+    health_watch._apply_local_chat(obs, str(tmp_path), now=1000.0)
+    assert obs["status"] == "ok" and obs["state_reasons"] == []
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    status_file = data_dir / "local_chat_status.json"
+    status_file.write_text(json.dumps({
+        "version": 1,
+        "tls": {"state": "renewal_failed", "last_error": "certificate_unavailable"},
+        "patient_import": {"state": "unavailable", "consecutive_failures": 3, "failing_since": 600.0},
+    }))
+    health_watch._apply_local_chat(obs, str(tmp_path), now=1000.0)
+    assert obs["status"] == "degraded"
+    assert "local_chat_tls_renewal_failed" in obs["state_reasons"]
+    assert "local_chat_patient_import_failed" in obs["state_reasons"]

@@ -76,7 +76,8 @@ STARTING_STATES = frozenset({"NoState", "Starting"})
 def tunnel(ips):
     """Require all advertised addresses to belong uniquely to the same active macOS tunnel.
 
-    Raises Unconfirmed when the interfaces could not be listed."""
+    Raises Unconfirmed when the interfaces could not be listed or the tunnel is transiently
+    absent, not yet UP, or vanishes before its index can be resolved."""
     if sys.platform != "darwin":
         return None
     result = run("/sbin/ifconfig", "-a", timeout=3)
@@ -86,11 +87,21 @@ def tunnel(ips):
     names = set()
     for ip in ips:
         matches = [b for b in blocks if re.search(rf"(?m)^\s+inet6? {re.escape(ip)}\s", b)]
-        if len(matches) != 1 or not re.match(r"utun[0-9]+: flags=[0-9a-fA-F]+<UP,", matches[0]):
+        if not matches:
+            raise Unconfirmed("tunnel_not_ready")
+        if len(matches) != 1:
             return None
-        names.add(matches[0].split(":", 1)[0])
+        header = matches[0]
+        if not re.match(r"utun[0-9]+:", header):
+            return None
+        if not re.match(r"utun[0-9]+: flags=[0-9a-fA-F]+<UP,", header):
+            raise Unconfirmed("tunnel_down")
+        names.add(header.split(":", 1)[0])
     if len(names) == 1:
-        return socket.if_nametoindex(names.pop())
+        try:
+            return socket.if_nametoindex(names.pop())
+        except OSError:
+            raise Unconfirmed("interface_index_unavailable") from None
     return None
 
 

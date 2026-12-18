@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "常駐ケアボードの停止・Tailscale接続・監査とスコープ境界の安定性を改善",
+  "summary": "常駐ケアボードがSIGTERMで処理中リクエストの完了を待って安全に終了し、一時的なTailscaleトンネル揺らぎや証明書更新失敗を過敏に停止させず監視へ伝えるようになりました。また、巡回確認・スタンプ結果・システム状態の取得で監査ログ記録とアクセス範囲・本人確認を徹底しました。",
+  "upgrade": "追加操作は不要です。常駐ケアボードを再起動すると新しい挙動と data/local_chat_status.json の出力が有効になります。",
+  "details": [
+    "SIGTERM 受信時に直結 HTTPS では gateway.stopped を立て、通常/Serve 起動時は別スレッドから server.shutdown() を呼んで処理中リクエスト完了後に終了する。",
+    "build ハッシュの対象を index.html・workspace.css・workspace.js の3種連結へ拡張し、Cookie ヘッダーの複数行結合と CSRF 鍵フォールバック状態の記録を統一した。",
+    "起動時および定期処理で非PHIの状態ファイル data/local_chat_status.json を原子的に書き出し、health_watch が存在する環境でのみ TLS 証明書更新失敗や PatientImport 継続失敗を検知できるようにした。",
+    "Tailscale トンネルの一時未検出や if_nametoindex の OSError を Unconfirmed 扱いとし、直結 HTTPS の同時接続上限を 64 へ引き上げ、accept 待ち時間を短縮した。",
+    "live_ledger / snapshot の読み取りを解決済み file:// URI + mode=ro + timeout=1 に統一し、round.marks・stamp-status・system.status の監査ログ必須化・スコープ検査・本人確認・空値クエリ検証を強化した。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/local_chat/tailnet_client.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/local_chat/local_chat_rounds.py",
+    "mcs/ops/local_chat/local_chat_stamps.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "mcs/ingest/health_watch.py"
+  ]
+}

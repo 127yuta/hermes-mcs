@@ -50,6 +50,18 @@ def resident_page():
     return {name: (data, gzip.compress(data, compresslevel=5, mtime=0)) for name, data in files.items()}
 
 
+def build_hash():
+    """A non-secret label covering the resident HTML, CSS and JS bundles."""
+    page = resident_page()
+    digest = hashlib.sha256()
+    for name in ("", "workspace.css", "workspace.js"):
+        digest.update(name.encode("ascii"))
+        digest.update(b"\0")
+        digest.update(page[name][0])
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
 def _etag(data):
     """A strong tag of the exact bytes sent. Each content coding has its own representation."""
     return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'

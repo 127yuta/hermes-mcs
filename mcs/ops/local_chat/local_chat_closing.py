@@ -23,9 +23,7 @@ def _scope(handler):
 
 
 def _live(handler):
-    db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    return db
+    return local_chat_rounds.open_readonly_sqlite(getattr(handler.server, "live_ledger", None))
 
 
 def _first_day(handler):
@@ -80,6 +78,9 @@ def preview(handler, body):
     error = closing_view.close_date_error(close_date, time.time())
     if error:
         handler._error(400, error)
+        return
+    if getattr(handler.server, "live_ledger", None) is None:
+        handler._send(404)
         return
     db = None
     try:
@@ -136,6 +137,9 @@ def confirm(handler, body):
     if error:
         handler._error(400, error)
         return
+    if getattr(handler.server, "live_ledger", None) is None:
+        handler._send(404)
+        return
     db = None
     try:
         db = _live(handler)
@@ -169,8 +173,11 @@ def carryover(handler, query):
     if denied:
         handler._send(denied)
         return
-    if parse_qs(query or ""):
+    if query:
         handler._error(400, "bad_request")
+        return
+    if getattr(handler.server, "live_ledger", None) is None:
+        handler._send(404)
         return
     today = datetime.fromtimestamp(time.time(), closing_view.JST).date()
     close_date = (today - timedelta(days=1)).isoformat()
@@ -240,7 +247,8 @@ def history(handler, query):
         return
     try:
         params = parse_qs(query or "", keep_blank_values=True, max_num_fields=2)
-        if (params.keys() - {"date", "through", "before"} or any(len(values) != 1 for values in params.values())
+        if (params.keys() - {"date", "through", "before"}
+                or any(len(values) != 1 or not values[0] for values in params.values())
                 or "through" in params and len(params) != 1 or "before" in params and "date" not in params):
             raise ValueError("bad_request")
         close_date = params.get("date", [None])[0]
@@ -253,6 +261,9 @@ def history(handler, query):
         return
     if any(day is not None and not closing_view.valid_close_date(day) for day in (close_date, through)):
         handler._error(400, "bad_close_date")
+        return
+    if getattr(handler.server, "live_ledger", None) is None:
+        handler._send(404)
         return
     if _first_day(handler):
         handler._error(503, "closing_not_ready")

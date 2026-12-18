@@ -1327,3 +1327,92 @@ def test_urgent_alert_is_not_repeated_once_read_or_handled_by_a_colleague(env, t
         (HASH2,)))
     assert lcn.renotify_urgent(db, env.server.snapshot, ESCALATION, now=T0 + 31 * 60) == 0
     db.close()
+
+
+def test_round_marks_eliminates_existence_oracle_and_requires_audit(env):
+    import access_log
+    # Out-of-scope message_id with NO receipt still returns 403 (no existence oracle)
+    env.server.allowed = {2}
+    status, raw = round_marks(env)
+    assert status == 403 and json.loads(raw) == {"error": "project_not_allowed"}
+    # Allowed message_id records round_marks audit entry
+    env.server.allowed = {1}
+    status, _raw = round_marks(env)
+    assert status == 200
+    entries = [e for e in access_log.read(env.server.access_log_dir) if e["kind"] == "round_marks"]
+    assert len(entries) == 1 and entries[0]["patients"] == [1]
+    # Unwritable access log fails closed with 503
+    blocker = env.server.access_log_dir / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    status, raw = round_marks(env)
+    assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
+
+
+def test_round_marks_and_closing_reject_blank_queries_and_missing_live_ledger(env):
+    assert call(env.server, "GET", f"/api/ops/round.marks?message_ids=&since={T}", cookie=env.cookie)[0] == 400
+    assert call(env.server, "GET", f"/api/ops/round.marks?message_ids=100,,&since={T}", cookie=env.cookie)[0] == 400
+    assert call(env.server, "GET", f"/api/ops/round.marks?message_ids=100&since={T}&extra=1", cookie=env.cookie)[0] == 400
+    assert call(env.server, "GET", "/api/ops/closing.carryover?blank=", cookie=env.cookie)[0] == 400
+    assert call(env.server, "GET", "/api/ops/closing.history?date=", cookie=env.cookie)[0] == 400
+    env.server.live_ledger = None
+    assert round_marks(env)[0] == 404
+    assert call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)[0] == 404
+    assert call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)[0] == 404
+
+
+def test_system_status_requires_unrestricted_scope_and_audit(env):
+    import access_log
+    status, _raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    assert status == 200
+    entries = [e for e in access_log.read(env.server.access_log_dir) if e["kind"] == "system_status"]
+    assert len(entries) == 1 and entries[0]["outcome"] == "ok"
+    env.server.allowed = {1}
+    assert call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)[0] == 403
+    env.server.allowed = None
+    blocker = env.server.access_log_dir / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    status, raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
+
+
+def test_stamp_status_enforces_scope_actor_and_audit(env):
+    import access_log
+    import homecare_sessions
+    import homecare_store
+
+    results = env.cmd_int.parent / "cmd_results"
+    results.mkdir(exist_ok=True)
+    cid = str(uuid.uuid4())
+    # Create a non-admin staff member
+    db = homecare_store.connect(env.server.homecare, env.server.homecare_registry.modules)
+    try:
+        token = homecare_sessions.issue_enrollment(db)
+        other_cookie, other_staff = homecare_sessions.redeem(
+            db, token, "other@example.invalid", registry=env.server.homecare_registry, name="合成 一般職員")
+    finally:
+        db.close()
+    (results / f"{cid}.json").write_text(json.dumps({
+        "stamp_state": "confirmed", "project_id": 1, "actor": f"homecare:{env.staff['staff_id']}"
+    }))
+    # Non-admin querying another staff member's stamp receipt -> 403 actor_mismatch
+    status, raw = call(env.server, "GET", f"/api/hc/stamp-status?id={cid}",
+                       cookie=other_cookie, login="other@example.invalid")
+    assert status == 403 and json.loads(raw) == {"error": "actor_mismatch"}
+    # Admin (and owner) succeeds and writes audit log
+    status, raw = call(env.server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=env.cookie)
+    assert status == 200 and json.loads(raw) == {"state": "confirmed"}
+    entries = [e for e in access_log.read(env.server.access_log_dir) if e["kind"] == "stamp_status"]
+    assert len(entries) == 1 and entries[0]["project_id"] == 1
+    # Out-of-scope project_id -> 403 project_not_allowed
+    env.server.allowed = {2}
+    status, raw = call(env.server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=env.cookie)
+    assert status == 403 and json.loads(raw) == {"error": "project_not_allowed"}
+    env.server.allowed = None
+    # Unwritable access log -> 503
+    blocker = env.server.access_log_dir / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    status, raw = call(env.server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=env.cookie)
+    assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
