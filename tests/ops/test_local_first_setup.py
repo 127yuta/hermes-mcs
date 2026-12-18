@@ -204,7 +204,7 @@ class LocalSetupCommandTests(unittest.TestCase):
             self.stack.enter_context(patch.object(mcs_setup, method, return_value=0))
         for method in ("wizard_optional_features", "wizard_drug_map", "offer_sdc_enrollment"):
             self.stack.enter_context(patch.object(setup_wizard, method))
-        self.stack.enter_context(patch("api_key_setup.run", side_effect=AssertionError("unexpected credential setup")))
+        key_setup = self.stack.enter_context(patch("api_key_setup.run", return_value=0))
         self.stack.enter_context(patch("cloud_cli.pending_key_presence", return_value={}))
         def respond(prompt):
             self.assertTrue(interactive, "non-interactive setup should not ask for consent")
@@ -225,6 +225,9 @@ class LocalSetupCommandTests(unittest.TestCase):
         self.assertNotIn("notify_system_target", cfg)
         self.assertEqual(cfg["install_args"], ["--with-tailscale"])
         self.assertEqual(call.call_count, int(interactive))
+        # The optional key dialog is independent of the notification surface:
+        # interactive init opens it for board-only use as well, --yes never does.
+        self.assertEqual(key_setup.call_count, int(interactive))
         return result
 
     def test_interactive_setup_enters_staff_registration_after_saving(self):
