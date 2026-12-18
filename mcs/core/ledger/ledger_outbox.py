@@ -2,7 +2,9 @@
 import time
 
 from mcs_util import loads_dict
-from notify_outbox_contract import insert_intent_once_tx, insert_intent_tx, text_progress_json
+from notify_outbox_contract import (
+    DELIVERY_MATCH_SQL, delivery_params, insert_intent_once_tx, insert_intent_tx, text_progress_json,
+)
 
 
 class LedgerOutboxMixin:
@@ -112,11 +114,18 @@ class LedgerOutboxMixin:
               time.time(), event_id))
         self.db.commit()
 
-    def outbox_set_payload(self, event_id: int, payload: str):
+    def outbox_set_payload(self, event_id: int, payload: str, *, expected=None):
         """Fix an event's payload before its first part is sent, so a resumed send relays it unchanged."""
-        self.db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
-                        (payload, time.time(), event_id))
+        if expected is not None and event_id != expected["event_id"]:
+            return False
+        where = DELIVERY_MATCH_SQL if expected is not None else "event_id=:event_id"
+        params = delivery_params(expected) if expected is not None else {"event_id": event_id}
+        changed = self.db.execute(
+            "UPDATE notify_outbox SET payload=:fixed,updated_at=:now WHERE " + where,
+            {**params, "fixed": payload, "now": time.time()}).rowcount
         self.db.commit()
+        if expected is not None:
+            return bool(changed)
 
     def outbox_hold(self, event_id: int, reason: str | None = None,
                     detail_code: str | None = None, *, commit: bool = True):
@@ -157,13 +166,11 @@ class LedgerOutboxMixin:
         """Retire a never-started notice only while its due row and lack of a card batch still match."""
         with self.db:
             changed = self.db.execute(
-                """UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=?
-                   WHERE event_id=? AND state IS ? AND next_try IS ? AND attempts IS ?
-                     AND payload IS ? AND progress IS ? AND route IS ?
-                     AND NOT EXISTS (SELECT 1 FROM notification_intent_batches b
-                                     WHERE b.event_id=notify_outbox.event_id)""",
-                (time.time(), ev["event_id"], ev["state"], ev["next_try"], ev["attempts"],
-                 ev["payload"], ev["progress"], ev["route"])).rowcount
+                "UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=:now WHERE "
+                + DELIVERY_MATCH_SQL +
+                " AND NOT EXISTS (SELECT 1 FROM notification_intent_batches b"
+                " WHERE b.event_id=notify_outbox.event_id)",
+                {**delivery_params(ev), "now": time.time()}).rowcount
         return bool(changed)
 
     def outbox_suppress(self, event_id: int):

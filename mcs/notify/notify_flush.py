@@ -39,7 +39,10 @@ import semantic_render
 from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
-from notify_outbox_contract import delivery_route as _route, new_messages_key, same_delivery_attempt, text_progress_json
+from notify_outbox_contract import (
+    DELIVERY_MATCH_SQL, delivery_params, delivery_route as _route, new_messages_key,
+    same_delivery_attempt, text_progress_json,
+)
 from notify_flush_progress import _has_sent_progress, _send_never_began, _progress
 from notify_flush_errors import _TRANSIENT_SEND_CODES as _TRANSIENT_SEND_CODES, TRANSIENT_HOLD_AFTER_S as TRANSIENT_HOLD_AFTER_S, PRE_SEND_MAX_ATTEMPTS as PRE_SEND_MAX_ATTEMPTS, _retry_backoff as _retry_backoff, _transient_failing_for as _transient_failing_for, _transient_pre_send as _transient_pre_send
 TEXT_CHUNK_WIDTH = 1900
@@ -64,27 +67,23 @@ def _drop_turned_off_notice(ledger, ev, cfg, res) -> bool:
           and _route(ev) == "text" and not isinstance(cfg, mcs_util.UnreadableConfig)):
         system = cfg.get("notify_system_target")
         disabled = (system is None or isinstance(system, str) and system.strip() in ("", "off"))
-        if not disabled or not _send_never_began(ev):
-            return False
-        import notify_spool
-        disabled = notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+        disabled = disabled and _send_never_began(ev)
     elif (ev["kind"] in ("new_messages", "attachment_followup", "semantic_notice", "task_reminder",
                          "daily_digest", "urgent_notice", "signal")
           and chat_destination.patient_delivery_off(cfg) and _send_never_began(ev)):
-        # Only untouched, unsealed patient notices can be retired. A card batch owns its delivery
-        # evidence, and a restore or a later writer can still change a previously due row.
-        import notify_spool
-        if notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None:
-            return False
-        if ledger.outbox_suppress_unsealed(ev):
-            res["suppressed"] += 1
-            return True
-        return False
+        disabled = True
     else:
         disabled = False
     if not disabled:
         return False
-    ledger.outbox_suppress(ev["event_id"])
+    if ev["kind"] != "periodic_summary":
+        import notify_spool
+        if notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None:
+            return False
+    # A sealed batch owns its delivery evidence. A later writer may also
+    # have changed a previously due row while configuration was checked.
+    if not ledger.outbox_suppress_unsealed(ev):
+        return False
     res["suppressed"] += 1
     return True
 
@@ -239,6 +238,23 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
         raise
 
 
+def _route_to_interactive(ledger, ev, cfg, res):
+    """Transfer an unstarted text event only while its original receipt still matches."""
+    if not _send_never_began(ev):
+        reason = "send_outcome_unknown" if ev["kind"] == "signal" else "thread_route_after_partial"
+        held = _hold_if_snapshot(ledger, ev, cfg, reason, rescue=False)
+        res["failed" if held else "skipped"] += 1
+        return None
+    with ledger.db:
+        changed = ledger.db.execute(
+            "UPDATE notify_outbox SET route='interactive' WHERE " + DELIVERY_MATCH_SQL,
+            delivery_params(ev)).rowcount
+    if not changed:
+        res["skipped"] += 1
+        return None
+    return {**dict(ev), "route": "interactive"}
+
+
 def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     """Card-route intent. Sealed batches stay card-owned even with the
     switch off — a text send here could double-deliver, and begins are
@@ -270,25 +286,18 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
             return True
         return False
     if ev["kind"] == "attachment_followup" and _route(ev) == "text":
-        if not _send_never_began(ev):
-            hold_event(ledger, ev, cfg, reason="thread_route_after_partial", rescue=False)
-            res["failed"] += 1
-            return True
-        with ledger.db:
-            changed = ledger.db.execute(
-                "UPDATE notify_outbox SET route='interactive' WHERE event_id=? "
-                "AND kind='attachment_followup' AND route='text' "
-                "AND state IN ('pending','failed') AND progress IS ?",
-                (ev["event_id"], ev["progress"])).rowcount
-        if not changed:
-            res["skipped"] += 1
+        ev = _route_to_interactive(ledger, ev, cfg, res)
+        if ev is None:
             return True
     try:
         outcome = notify_cards.dispatch_intent(ledger, ev, cfg)
-        if outcome.get("text_fallback") and not sealed and _send_never_began(ev) \
-                and _text_fallback_in_audience(cfg, ev, ledger.db) \
-                and notify_cards.revert_to_text(ledger, ev["event_id"], expected=ev):
-            return False
+        if (outcome.get("text_fallback") and not sealed and _send_never_began(ev)
+                and _text_fallback_in_audience(cfg, ev, ledger.db)):
+            if notify_cards.revert_to_text(ledger, ev["event_id"], expected=ev):
+                return False
+            # The event changed or was sealed. Its owner decides any retry.
+            res["skipped"] += 1
+            return True
         _record_dispatch_outcome(ledger, ev, res, outcome)
     except Exception:
         _dispatch_raised(ledger, ev, res)
@@ -902,12 +911,9 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                 res["restore_pending"] = res.get("restore_pending", 0) + 1
                 continue
         if ev["kind"] in ("urgent_notice", "signal") and _route(ev) != "interactive":
-            if not _send_never_began(ev):
-                hold_event(ledger, ev, cfg, reason=("send_outcome_unknown" if ev["kind"] == "signal" else "thread_route_after_partial"), rescue=False)
-                res["failed"] += 1
+            ev = _route_to_interactive(ledger, ev, cfg, res)
+            if ev is None:
                 continue
-            ledger.db.execute("UPDATE notify_outbox SET route='interactive' WHERE event_id=?", (ev["event_id"],))
-            ledger.db.commit()
         if grouped(ev):
             group.append(ev)
             if len(group) == notify_cards.DISPATCH_GROUP_LIMIT:

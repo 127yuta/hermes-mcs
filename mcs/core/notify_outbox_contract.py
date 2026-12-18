@@ -8,6 +8,19 @@ from mcs_util import payload_hash, positive, strict_json
 INTERACTIVE_KINDS = frozenset({"new_messages", "signal", "daily_digest", "urgent_notice", "patient_history"})
 _KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
 
+# A read/modify/write under BEGIN IMMEDIATE and a conditional UPDATE
+# must both check every part of the delivery identity and receipt.
+_ATTEMPT_FIELDS = ("event_id", "kind", "project_id", "payload", "state", "next_try", "attempts", "progress")
+DELIVERY_MATCH_SQL = (
+    "state IN ('pending','failed') AND next_try IS NOT NULL AND route IS :route AND "
+    + " AND ".join(f"{key} IS :{key}" for key in _ATTEMPT_FIELDS)
+)
+
+
+def delivery_params(ev):
+    """Bind a pending outbox row without adopting other fields as SQL parameters."""
+    return {key: ev[key] for key in (*_ATTEMPT_FIELDS, "route")}
+
 
 def delivery_route(ev):
     """Legacy events without a route use text delivery."""
@@ -22,8 +35,7 @@ def same_delivery_attempt(current, expected, *, route=None):
     return (current is not None and current["state"] in ("pending", "failed")
             and current["next_try"] is not None
             and delivery_route(current) == (delivery_route(expected) if route is None else route)
-            and all(current[key] == expected[key] for key in
-                    ("event_id", "kind", "project_id", "payload", "state", "next_try", "attempts", "progress")))
+            and all(current[key] == expected[key] for key in _ATTEMPT_FIELDS))
 
 
 def text_progress_json(next_chunk, sent_ids, fingerprint, sending=None):

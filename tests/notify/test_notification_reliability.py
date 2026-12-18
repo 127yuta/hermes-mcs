@@ -217,6 +217,49 @@ def test_text_delivery_respects_concurrent_replacement(text_world, monkeypatch, 
     assert not w.led.db.in_transaction
 
 
+@pytest.mark.parametrize("kind", ["run_failed", "periodic_summary", "new_messages"])
+@pytest.mark.parametrize("field,value", [
+    ("project_id", 2), ("kind", "task_reminder"), ("progress", '{"sending":1}'),
+])
+def test_turning_off_delivery_never_suppresses_a_changed_row(text_world, kind, field, value):
+    led = text_world.led
+    eid = led.outbox_add(kind, None, {}, route="text")
+    event = _row(led, eid)
+    with led.db:
+        led.db.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (value, eid))
+    before = _row(led, eid)
+    assert not notify_flush._drop_turned_off_notice(led, event, {"notify_target": "off"}, {"suppressed": 0})
+    assert _row(led, eid) == before
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_attachment_card_fallback_keeps_the_latest_route_and_receipt(text_world, monkeypatch, changed):
+    import notify_cards
+    import notify_parts
+    import notify_scope
+
+    led = text_world.led
+    eid = led.outbox_add("attachment_followup", 1, {"message_ids": [1]}, route="text")
+    monkeypatch.setattr(notify_scope, "interactive_enabled", lambda cfg: True)
+    monkeypatch.setattr(notify_parts, "late_attachment_thread", lambda cfg: True)
+
+    def fallback(ledger, event, cfg):
+        assert event["route"] == _row(ledger, eid)["route"] == "interactive"
+        if changed:
+            ledger.outbox_mark(eid, "accepted", "other")
+        return {"error": "attachment_thread_unavailable", "text_fallback": True}
+
+    monkeypatch.setattr(notify_cards, "dispatch_intent", fallback)
+    result = notify_flush.flush(led)
+    row = _row(led, eid)
+    assert row["state"] == "accepted" and row["attempts"] == 1 and result["failed"] == 0
+    if changed:
+        assert row["route"] == "interactive" and row["accepted_ref"] == "other"
+        assert result["skipped"] == 1 and not text_world.calls
+    else:
+        assert row["route"] == "text" and result["sent"] == 1 and len(text_world.calls) == 1
+
+
 @pytest.mark.parametrize("point", ["reserved", "transport", "ack", "accepted"])
 def test_crash_windows_never_blind_resend_after_reopen(text_world, monkeypatch, point):
     class Crash(BaseException):
