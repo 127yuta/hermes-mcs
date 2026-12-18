@@ -635,7 +635,7 @@ def _batch_pending_messages(view, in_scope_projects, existing_proj_cursors, *, g
                 f"SELECT project_id, fs, message_id FROM ("
                 f"  SELECT project_id, {fs_col} AS fs, message_id, "
                 f"         ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY {fs_col} DESC, message_id DESC) AS rn "
-                f"  FROM messages WHERE project_id IN ({marks})"
+                f"  FROM messages m WHERE project_id IN ({marks})"
                 f") WHERE rn = 1",
                 tuple(chunk),
             ):
