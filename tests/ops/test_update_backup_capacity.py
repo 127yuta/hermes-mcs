@@ -236,10 +236,51 @@ def test_reinstall_budget_reuses_only_a_complete_model_list(monkeypatch, tmp_pat
             closed.append(True)
 
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: False)
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     assert update_preflight.reinstall_disk_requirement(
         {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3 + (0 if reuse else 16_564_259_744)
     assert closed == [True]
+
+
+@pytest.mark.parametrize("loaded,reuse", [(True, False), (False, True)], ids=["loaded", "not-loaded"])
+def test_reinstall_budget_reuses_a_foreign_server_only_when_the_agent_is_not_loaded(monkeypatch, tmp_path, loaded, reuse):
+    # install.sh keeps a serving port only when the plist is gone AND launchd no
+    # longer binds ai.mcs.llamaserver; a removed plist with the agent still loaded
+    # makes the installer fetch its own model, so the bytes must stay in the budget.
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "qwen3.8-27b")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setattr(update_preflight, "_model_server_ready", lambda: True)
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: loaded)
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    assert update_preflight.reinstall_disk_requirement(
+        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3 + (0 if reuse else 16_564_259_744)
+
+
+def test_reinstall_budget_decodes_plist_xml_entities_like_the_installer(monkeypatch, tmp_path):
+    # install.sh unescapes the active plist path before comparing it with the model
+    # directory; a home containing '&' must still select the running model's profile.
+    home = tmp_path / "home& synthetic"
+    model_dir = home / "models"
+    model_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: True)
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    model = model_dir / "Qwen3.8-27B-UD-Q4_K_M.gguf"
+    escaped = str(model).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    (agents / "ai.mcs.llamaserver.plist").write_text(f"<string>-m</string><string>{escaped}</string>")
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    base = 6 * 1024 ** 3
+    assert update_preflight.reinstall_disk_requirement({"runtime_mode": "standalone"}, [], install_sh) == base + 16_564_259_744
+    model.write_text("present")
+    assert update_preflight.reinstall_disk_requirement({"runtime_mode": "standalone"}, [], install_sh) == base
 
 
 def test_reinstall_budget_follows_the_model_the_installer_is_told_to_use(monkeypatch, tmp_path):

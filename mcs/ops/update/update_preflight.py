@@ -12,6 +12,7 @@ from contextlib import closing, suppress
 import mcs_runtime  # noqa: E402
 import runtime_inspection  # noqa: E402
 import service_management  # noqa: E402
+import service_launchd  # noqa: E402
 import mcs_util  # noqa: E402
 import mcs_config  # noqa: E402
 import install_options  # noqa: E402
@@ -146,6 +147,23 @@ def _requested_model_profile() -> str | None:
     raise ValueError("reinstall_model_budget_unverified")
 
 
+def _plist_xml_unescape(text: str) -> str:
+    """Decode the same entities in the same order as install.sh's active-plist read
+    (``&amp;`` last, so a literal ``&amp;lt;`` stays an encoded ``<``)."""
+    for entity, char in (("&quot;", '"'), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")):
+        text = text.replace(entity, char)
+    return text
+
+
+def _agent_loaded(label: str) -> bool:
+    """install.sh's ``loaded()`` through the shared launchd probe: an agent still
+    bound in launchd owns its configured model even when its plist file was removed
+    by hand; treating the port as a foreign reusable server then would shrink the
+    disk budget wrongly. An unanswerable probe is not proof of a stop, exactly as
+    the shell's nonzero exit."""
+    return bool(service_launchd.agent_loaded(label, paths=_service_paths()))
+
+
 def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]]) -> str | None:
     requested = _requested_model_profile()
     if requested is not None or not profiles:
@@ -154,9 +172,9 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
     plist = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "ai.mcs.llamaserver.plist")
     try:
         with open(plist, encoding="utf-8") as stream:
-            match = re.search(r"<string>-m</string><string>([^<]+)</string>", stream.read(65536))
-        if match and os.path.dirname(match.group(1)) == model_dir:
-            active = os.path.basename(match.group(1))
+            match = re.search(r"<string>-m</string><string>([^<]*)</string>", stream.read(65536))
+        if match and os.path.dirname(_plist_xml_unescape(match.group(1))) == model_dir:
+            active = os.path.basename(_plist_xml_unescape(match.group(1)))
             for key, specs in profiles.items():
                 if specs and specs[0][0] == active:
                     return key
@@ -245,7 +263,8 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
     agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
     if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
         return need
-    if not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist")) and _model_server_ready():
+    if (not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist"))
+            and not _agent_loaded("ai.mcs.llamaserver") and _model_server_ready()):
         return need
     model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
     need += _missing_model_bytes(model_dir, specs)
