@@ -809,13 +809,18 @@ def _state_unreadable(path: str) -> bool:
         return True
 
 
-def _errors_transient(obs: dict) -> bool:
-    """stage_errors may wait only when every recorded error category is transient."""
-    from collection_diagnostics import CATEGORIES
+def _known_errors_all(obs: dict, accept) -> bool:
+    """Known stage_errors with at least one counted category, every counted one passing ``accept``."""
     errors = (obs.get("collection_diagnostics") or {}).get("errors") or {}
     counts = errors.get("categories")
     return (errors.get("state") == "known" and isinstance(counts, dict) and any(counts.values())
-            and all(CATEGORIES[k][2] for k, n in counts.items() if n))
+            and all(accept(k) for k, n in counts.items() if n))
+
+
+def _errors_transient(obs: dict) -> bool:
+    """stage_errors may wait only when every recorded error category is transient."""
+    from collection_diagnostics import CATEGORIES
+    return _known_errors_all(obs, lambda category: CATEGORIES[category][2])
 
 
 def _alert_reasons(obs: dict) -> list:
@@ -824,10 +829,7 @@ def _alert_reasons(obs: dict) -> list:
 
 def _errors_login_only(obs: dict) -> bool:
     """True when recorded stage_errors carry only login/authentication categories."""
-    errors = (obs.get("collection_diagnostics") or {}).get("errors") or {}
-    counts = errors.get("categories")
-    return (errors.get("state") == "known" and isinstance(counts, dict) and any(counts.values())
-            and all(k in ("login", "authentication") for k, n in counts.items() if n))
+    return _known_errors_all(obs, lambda category: category in ("login", "authentication"))
 
 
 _OCR_STATUS_MISSING = "attachment_ocr_status_missing"
