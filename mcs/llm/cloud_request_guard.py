@@ -134,6 +134,18 @@ def owns_request(db, *, route, project_id, message_id):
     return owns_any_request(db, route=route, project_id=project_id, message_ids=[message_id])
 
 
+def _owns_unfinished_request(db, rows):
+    """Only a unique, bound local replacement can release each matching reservation."""
+    for row in rows:
+        try:
+            reservation = _receipt_meta(row['meta'])
+        except (AnthropicError, ValueError, TypeError, KeyError):
+            return True
+        if not _superseded_local_ended(db, reservation, row):
+            return True
+    return False
+
+
 def owns_unit_request(db, *, route, project_id, unit_key):
     """owns_request keyed on a durable unit_key for targets without a message id —
     attachment pages reserve `attachment_ocr:<id>:<page>:cloud`. A reservation
@@ -146,14 +158,7 @@ def owns_unit_request(db, *, route, project_id, unit_key):
         f"AND project_id=? AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND json_valid(meta) "
         "AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL)",
         (project_id, unit_key, route)).fetchall()
-    for row in rows:
-        try:
-            reservation = _receipt_meta(row['meta'])
-        except (AnthropicError, ValueError, TypeError, KeyError):
-            return True
-        if not _superseded_local_ended(db, reservation, row):
-            return True
-    return False
+    return _owns_unfinished_request(db, rows)
 
 
 def owns_member_request(db, *, route, project_id, target_id, identity=None):
@@ -203,40 +208,36 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
         "OR json_extract(meta,'$.owner.semantic_target_id')=?)))",
         (KINDS[0], project_id, target_id, route,
          target_id, target_id, target_id, target_id)).fetchall()
-    for row in rows:
-        # With an identity every candidate is receipt-parsed before any
-        # member/nonmember classification: json_extract reads the first of
-        # duplicate keys while json.loads keeps the last, so a row that hides
-        # member fields behind "owner":{...},"owner":null would otherwise skip
-        # strict validation entirely via the non-member branch.
-        try:
-            meta = _receipt_meta(row["meta"]) if identity is not None else json.loads(row["meta"])
-        except (TypeError, ValueError):
-            return True
-        if not isinstance(meta, dict):
-            return True
-        owner = meta.get("owner")
-        if (meta.get("logical_target_id") is not None
-                or isinstance(owner, dict) and owner.get("semantic_target_id") is not None):
-            if identity is None:
-                return True
-            try:
-                _reserve_valid(meta, row)
-                old_identity = _semantic_financial_identity(meta)
-            except (AnthropicError, ValueError, TypeError, KeyError):
-                return True
-            if old_identity is not None and old_identity != identity:
-                continue
-            # A valid request local work already replaced (superseded_local) owns nothing:
-            # its send stays refused and its answer is never adopted.
-            if _superseded_local_ended(db, meta, row):
-                continue
-            return True
-        if (isinstance(meta.get("unit_key"), str) and meta["unit_key"]
-                and meta.get("message_id") == row["message_id"]):
-            continue
+    return any(_owns_member_row(db, row, identity) for row in rows)
+
+
+def _owns_member_row(db, row, identity):
+    """Hold an unverified member or an ambiguous receipt, including duplicate fields."""
+    # With an identity, parse strictly *before* classifying the member. SQLite
+    # reads the first duplicate field, whereas json.loads retains the last.
+    try:
+        meta = _receipt_meta(row["meta"]) if identity is not None else json.loads(row["meta"])
+    except (TypeError, ValueError):
         return True
-    return False
+    if not isinstance(meta, dict):
+        return True
+    owner = meta.get("owner")
+    member = (meta.get("logical_target_id") is not None
+              or isinstance(owner, dict) and owner.get("semantic_target_id") is not None)
+    if not member:
+        # Only a complete non-member request proves the local path is independent.
+        return not (isinstance(meta.get("unit_key"), str) and meta["unit_key"]
+                    and meta.get("message_id") == row["message_id"])
+    if identity is None:
+        return True
+    try:
+        _reserve_valid(meta, row)
+        old_identity = _semantic_financial_identity(meta)
+    except (AnthropicError, ValueError, TypeError, KeyError):
+        return True
+    if old_identity is not None and old_identity != identity:
+        return False
+    return not _superseded_local_ended(db, meta, row)
 
 
 def owns_any_request(db, *, route, project_id, message_ids):
@@ -259,14 +260,7 @@ def owns_any_request(db, *, route, project_id, message_ids):
         ")",
         (KINDS[0], project_id, route, *ids, *ids,
          *(str(m) for m in ids), *ids, *ids, *ids)).fetchall()
-    for row in rows:
-        try:
-            reservation = _receipt_meta(row['meta'])
-        except (AnthropicError, ValueError, TypeError, KeyError):
-            return True
-        if not _superseded_local_ended(db, reservation, row):
-            return True
-    return False
+    return _owns_unfinished_request(db, rows)
 
 
 def _logical_request_fp(body):
