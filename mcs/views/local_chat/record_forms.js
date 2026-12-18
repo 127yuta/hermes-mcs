@@ -481,6 +481,13 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     let data, write, owner;
     const creating = !current, resend = pendingCreate, actor = hc.actor;
+    // The server keeps a create's answer for a day. Past that a resend would be a new create, so stop well before.
+    if (resend && Date.now() - resend.since > RESEND_WINDOW_MS) {
+      message.dataset.tone = "warn";
+      message.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      save.disabled = true;
+      return;
+    }
     if (resend && resend.actor !== actor) {
       message.dataset.tone = "warn";
       message.textContent = "操作者が変わったため、送り直していません。登録したときの操作者に戻してから「もう一度送信」を押してください。";
@@ -516,14 +523,14 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       save.textContent = "保存中…";
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (failure) {
-      // The access log is written after a create commits, so its failure leaves the outcome as unknown as a lost answer.
+      // An access-log refusal of the first create is treated like a lost answer: resending the same key is safe either way.
       const error = creating && failure.code === "access_log_unavailable" ?
         Object.assign(new Error(failure.message), {code: "outcome_unknown", fields: []}) : failure;
       // A lost answer may have stored the create. Once a key may be stored, only the server's word that the create
       // itself refused (nothing stored under the key) releases it: a gate, session or storage refusal of a resend
       // says nothing about the earlier attempt, and a new key could register the record twice.
       const keep = creating && write?.body?.request_key && !error.requestKeyUnused && (resend || error.code === "outcome_unknown");
-      pendingCreate = keep ? {write, owner, actor} : null;
+      pendingCreate = keep ? {write, owner, actor, since: resend?.since ?? Date.now()} : null;
       lock(false); save.textContent = pendingCreate ? "もう一度送信" : creating ? createLabel : "保存";
       saveFailed(error, save, message, creating, Boolean(pendingCreate));
       if (compare && !pendingCreate && (error.code === "outcome_unknown" || !creating && error.code === "version_conflict")) {
@@ -625,6 +632,8 @@ function saveFailed(error, save, message, creating, resendable = false) {
     "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。";
   save.disabled = unsure && !resendable;
 }
+// Well inside the day the server keeps a create's answer (homecare_write_requests).
+const RESEND_WINDOW_MS = 20 * 60 * 60 * 1000;
 // A random key for one create request. Without browser support the form keeps the re-read path above.
 function newRequestKey() {
   return globalThis.crypto?.randomUUID?.() || null;

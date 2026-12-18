@@ -1131,9 +1131,13 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
     # A launch limited to other rooms names neither the linked room nor its id (care-board-channel-scope).
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None,
-                                                        "kind": "patient_room", "out_of_scope": True}
-    seen = len(list(access_log.read(tmp_path)))
+    answer = json.loads(data)
+    assert status == 200 and answer["mcs"] == {"project_id": None, "patient_name": None,
+                                               "kind": "patient_room", "out_of_scope": True}
+    # Nor does its link history or the access record: an id the answer withholds is not recorded either.
+    assert answer["history"] and all(set(entry) == {"link_id"} for entry in answer["history"])
+    assert list(access_log.read(tmp_path)) == []
+    seen = 0
     # In an unrestricted launch the linked room has left the current snapshot scope: no name is returned, but its id is.
     server.allowed = None
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)

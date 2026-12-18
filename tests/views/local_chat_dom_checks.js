@@ -4341,7 +4341,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
       assert.equal(save.disabled, false, `${kind} ${mode}`);
       if (kind === "patient" && mode === "create") {
-        // The access log is written after the create commits: its failure is as unknown as a lost answer.
+        // An access-log refusal of a create is handled as cautiously as a lost answer.
         const logged = make(), button = logged.querySelectorAll("button").find(node => node.textContent === "登録");
         sandbox.fetch = async () => reply({error: "access_log_unavailable"}, false, 503);
         await logged.onsubmit({preventDefault() {}});
@@ -4406,7 +4406,7 @@ async function checkHomecareCreateOutcomeUnknown() {
     await form.onsubmit({preventDefault() {}});
     assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0002");
     assert.equal(save.textContent, "保存");
-    // A first try whose access record failed after the commit keeps its key like a lost answer.
+    // A first try refused for its access record keeps its key like a lost answer.
     keys.push("synthetic-request-key-0003");
     const again = run('recordForm("patient", PATIENT_FORM, null, () => {})');
     again.querySelector('[name="name"]').value = "合成 次郎";
@@ -4419,6 +4419,24 @@ async function checkHomecareCreateOutcomeUnknown() {
     await again.onsubmit({preventDefault() {}});
     assert.equal(sent.at(-1)[1].request_key, "synthetic-request-key-0003");
     assert.deepEqual(sent.at(-1)[1], sent.at(-2)[1]);
+    // The server keeps a create's answer for a day; well before that the form stops resending and asks for a re-read.
+    keys.push("synthetic-request-key-0004");
+    const late = run('recordForm("patient", PATIENT_FORM, null, () => {})');
+    late.querySelector('[name="name"]').value = "合成 三郎";
+    const lateSave = late.querySelectorAll("button").find(node => node.textContent === "登録");
+    const realNow = run("Date.now");
+    try {
+      run("Date.now = () => 1_000_000_000_000");
+      sandbox.fetch = capture(async () => {throw new TypeError("Failed to fetch");});
+      await late.onsubmit({preventDefault() {}});
+      assert.equal(lateSave.textContent, "もう一度送信");
+      const before = sent.length;
+      run("Date.now = () => 1_000_000_000_000 + 21 * 60 * 60 * 1000");
+      await late.onsubmit({preventDefault() {}});
+      assert.equal(sent.length, before, "no resend once the server may have forgotten the key");
+      assert.equal(lateSave.disabled, true);
+      assert.match(content(late), /最初の送信から時間がたったため、送り直していません/);
+    } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");}
     run("delete hc.meta.request_key_ops");
     sandbox.crypto = previousCrypto;
   }
