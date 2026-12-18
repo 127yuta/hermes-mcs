@@ -300,7 +300,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker details[open], [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker details[open], .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
@@ -527,12 +527,15 @@ function patientList(added = null, follow = false) {
 }
 // The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
 function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
-function writeHashParams(params) {
+function writeHashParams(params, {push = false} = {}) {
   const text = params.toString(), hash = text ? `#${text}` : "";
   if (printReturn) {printReturn.hash = hash; return;}
-  if (globalThis.history?.replaceState) {
-    const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
-    globalThis.history.replaceState(null, "", hash || base || "./");
+  const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
+  const next = hash || base || "./";
+  const method = push && globalThis.history?.pushState ? "pushState" : "replaceState";
+  if (globalThis.history?.[method]) {
+    if (push && (globalThis.location?.hash || "") === hash) return;
+    globalThis.history[method](null, "", next);
   } else if (globalThis.location) globalThis.location.hash = hash;
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
@@ -1159,7 +1162,7 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
   const request = ++state.contextRequest, panel = $("patient-context"), signal = replaceRead("context");
   const current = () => request === state.contextRequest && project === state.project && !closingSession;
   const background = contextDisclosure(current);
-  replacePatientInfo(panel, el("h2", "患者コンテキスト"), background.details);
+  replacePatientInfo(panel, el("h2", "患者の背景"), background.details);
   try {
     // A long history can occupy the server while it is still building the first posts.
     // Yield only briefly; even a stalled or failed timeline must not block the background.
@@ -1182,7 +1185,7 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
       togglePatientContext();
       return retry;
     });
-    replacePatientInfo(panel, el("h2", "患者コンテキスト"), problem);
+    replacePatientInfo(panel, el("h2", "患者の背景"), problem);
     if (focus) problem.querySelector("button").focus({preventScroll: true});
   }
 }
@@ -1900,7 +1903,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       feedback.replaceChildren();
       let mark;
       for (const file of page.items) {
-        const entry = attachmentEntry(file);
+        const entry = attachmentEntry(file, source);
         list.append(entry);
         mark ||= attachmentSearchMark(entry, file, row.message_id, hit);
       }
@@ -1959,7 +1962,7 @@ const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れ
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
 const fileErrorText = code => fileErrors[code] || (/^http_\d{3}$/.test(code) ? `MCS サーバーのエラー（HTTP ${code.slice(5)}）` : "理由を判別できません");
-function attachmentEntry(file) {
+function attachmentEntry(file, project = file?.project_id ?? null) {
   // Every recorded attachment fact: file state and reason, size, OCR state, OCR pages and what was found in them.
   const entry = el("details"), ocr = file.ocr || {}, stored = ["downloaded", "pruned"].includes(file.state);
   entry.append(el("summary", file.name || `添付 ${file.attachment_id}`));
@@ -1970,6 +1973,17 @@ function attachmentEntry(file) {
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
   entry.append(states);
+  const projectId = Number(project), attachmentId = Number(file.attachment_id);
+  if (file.state === "downloaded" && ocr.original_available !== false &&
+      Number.isSafeInteger(projectId) && projectId > 0 &&
+      Number.isSafeInteger(attachmentId) && attachmentId > 0) {
+    const openOriginal = el("a", "原本を開く", "text-button", {
+      href: `/api/mcs-attachment?project=${encodeURIComponent(String(projectId))}&attachment=${encodeURIComponent(String(attachmentId))}`,
+      target: "_blank",
+      rel: "noreferrer noopener",
+    });
+    entry.append(openOriginal);
+  }
   if (file.state !== "downloaded" && file.error && file.error !== "not_recorded") entry.append(el("p", `理由: ${fileErrorText(file.error)}`, "state-note"));
   if (ocr.state === "rejected_by_policy" && /^https:\/\//.test(ocr.original_project_url || "")) {
     const link = el("a", "MCS で原本を確認する", "text-button");

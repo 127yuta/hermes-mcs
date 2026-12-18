@@ -51,6 +51,7 @@ const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
 const postTime = ts => fmt(ts, {...(ts != null && jstYear(ts * 1000) !== jstYear(Date.now()) ? {year: "numeric"} : {}), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
 const shortDate = ts => fmt(ts, jstYear(ts * 1000) === jstYear(Date.now()) ? {month: "numeric", day: "numeric"} : {year: "numeric", month: "numeric", day: "numeric"});
 // `attrs` sets properties (value, type, name, required) or, when the element has no such property, plain attributes (maxlength).
+const BLOCKED_EL_PROPS = new Set(["innerhtml", "outerhtml", "srcdoc", "insertadjacenthtml", "onload", "onerror"]);
 function el(tag, text, cls, ...rest) {
   // 4番目以降は子か属性の対象。要素（tagName のあるもの）は子としてappendし、素のオブジェクトは属性として扱う。
   const node = document.createElement(tag);
@@ -60,7 +61,16 @@ function el(tag, text, cls, ...rest) {
     if (item == null) return;
     if (Array.isArray(item)) {for (const entry of item) put(entry); return;}
     if (typeof item === "object" && item.tagName !== undefined) {node.append(item); return;}
-    if (typeof item === "object") {for (const [key, value] of Object.entries(item)) {if (key in node) node[key] = value; else node.setAttribute(key, value);} return;}
+    if (typeof item === "object") {
+      for (const [key, value] of Object.entries(item)) {
+        const lower = key.toLowerCase();
+        if (BLOCKED_EL_PROPS.has(lower) || (/^on[a-z]/.test(lower) && typeof value !== "function")) {
+          throw new TypeError(`Blocked unsafe property in el(): ${key}`);
+        }
+        if (key in node) node[key] = value; else node.setAttribute(key, value);
+      }
+      return;
+    }
     node.append(String(item));
   };
   for (const item of rest) put(item);
@@ -221,10 +231,12 @@ async function batchStep(status, label, task) {
 
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
+let reviewSequence = 0;
 function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
+  const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
-  heading.id = "action-review-title";
+  heading.id = `action-review-title-${seq}`;
   dialog.setAttribute("aria-labelledby", heading.id);
   // Keep the patient visible while the operator scrolls through evidence or fills in a reason.
   const header = el("div", null, "review-header", heading);
@@ -232,7 +244,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
   if (typeof patient === "string" && patient && patient.length <= 48) {
     const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
-    const identity = el("p", subject, "review-subject", {id: "action-review-subject"});
+    const identity = el("p", subject, "review-subject", {id: `action-review-subject-${seq}`});
     header.append(identity);
     dialog.setAttribute("aria-describedby", identity.id);
     fields = fields.slice(medicalId ? 2 : 1);
@@ -557,8 +569,12 @@ async function workspaceFetch(route, options = {}) {
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {lost: false, missedRead: false, timer: null, build: null, newer: false};
-const connectionRetryMs = 5000;
+const connection = {lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false};
+const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
+function scheduleReconnect() {
+  if (!connection.lost || closingSession || connection.timer || document.hidden) return;
+  connection.timer = setTimeout(reconnect, connection.delay || connectionRetryMs);
+}
 async function reachServer(send, read) {
   let reply;
   try {reply = await send();}
@@ -589,22 +605,27 @@ function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
+  connection.delay = connectionRetryMs;
   if (!connection.newer) connectionBand("接続を待っています。つながると自動で読み直します。");
-  connection.timer ??= setTimeout(reconnect, connectionRetryMs);
+  scheduleReconnect();
 }
 async function reconnect() {
   connection.timer = null;
-  if (!connection.lost || closingSession) return;
+  if (!connection.lost || closingSession || document.hidden) return;
   // The session answer carries no patient rows and names the running build.
   try {
     if (hc.resident && hc.user) await checkResidentSession({fresh: true});
     else await api("session");
   } catch { /* Still unreachable: try again below. */ }
-  if (connection.lost && !closingSession && !connection.timer) connection.timer = setTimeout(reconnect, connectionRetryMs);
+  if (connection.lost && !closingSession && !connection.timer) {
+    connection.delay = Math.min(connectionMaxRetryMs, (connection.delay || connectionRetryMs) * 2);
+    scheduleReconnect();
+  }
 }
 function connectionRestored() {
   if (!connection.lost) return;
   connection.lost = false;
+  connection.delay = connectionRetryMs;
   if (connection.timer) clearTimeout(connection.timer);
   connection.timer = null;
   const missed = connection.missedRead;
@@ -612,6 +633,12 @@ function connectionRestored() {
   // The reply that proved the connection is answered first; the screen follows after it.
   setTimeout(() => afterReconnect(missed), 0);
 }
+document.addEventListener?.("visibilitychange", () => {
+  if (!document.hidden && connection.lost && !closingSession && !connection.timer) {
+    connection.delay = connectionRetryMs;
+    reconnect();
+  }
+});
 function afterReconnect(missed) {
   if (connection.lost || closingSession) return;
   if (!missed || connection.newer) return hideConnectionBand();

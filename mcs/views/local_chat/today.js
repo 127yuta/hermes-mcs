@@ -114,7 +114,7 @@ async function submitRoundAction(item, action, button, status, frame = null) {
 }
 
 const outsideChannels = {phone: "電話", fax: "FAX", in_person: "対面", other: "その他"};
-const outsideKinds = {message: "投稿", signal: "シグナル", task: "期限のある作業", loop: "Loop候補"};
+const outsideKinds = {message: "投稿", signal: "シグナル", task: "期限のある作業", loop: "未完了のやり取り候補"};
 
 async function submitExternalDoneAction(item, button, status, frame = null) {
   const channel = el("select", null, "", {required: true});
@@ -690,7 +690,7 @@ async function adoptLoopCandidate(item, button, status) {
   try {
     const data = await api("item", {id: item.item_id});
     const detail = data.item || {}, candidate = detail.loop_candidate;
-    if (!candidate?.adoption_eligible) throw new Error("採用できる現行のLoop候補は見つかっていません。");
+    if (!candidate?.adoption_eligible) throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
     const project = detail.project_id || item.project_id;
     // The request form belongs to the patient's room: open it first, as opening a linked post does.
     const opening = openLinkedPatient(project), request = state.patientRequest;
@@ -701,7 +701,7 @@ async function adoptLoopCandidate(item, button, status) {
                       evidence: detail.evidence});
   } catch (error) {
     button.disabled = false;
-    if (button.isConnected) status.textContent = error.message || "Loop候補を読み込めませんでした。";
+    if (button.isConnected) status.textContent = error.message || "未完了のやり取り候補を読み込めませんでした。";
     else fail(error);
   }
 }
@@ -719,7 +719,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   queue.append(toolbar, controls);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   hcMain(host);
-  const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応", loop: "Loop候補", notify_review: "通知レベルの見直し"};
+  const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応", loop: "未完了のやり取り候補", notify_review: "通知レベルの見直し"};
   const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
   const filter = el("select");
   filter.append(new Option("すべて", ""));

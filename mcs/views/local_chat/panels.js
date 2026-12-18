@@ -106,6 +106,7 @@ function loadMain(firstPage = null, {live = false} = {}) {
   if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
   if (timeline) {
+    disconnectRegisteredObservers();
     $("panel-view").replaceChildren();
     return loadTimeline({firstPage});
   }
@@ -124,6 +125,19 @@ function panelNotes(notes) {
   box.hidden = !box.children.length;
   return box;
 }
+function renderMeasurementsTable(title, rows) {
+  const headers = ["日時", "項目", "値", "単位", "条件", "出典"];
+  const cells = rows.map(row => {
+    const when = row.measured_on || (typeof row.posted_at_ts === "number" ? postTime(row.posted_at_ts) : row.posted_at || row.issued_at || "");
+    const name = row.name || row.label || row.kind || row.key || "測定値";
+    const value = row.value ?? row.raw_value ?? "";
+    const unit = row.unit || "";
+    const condition = row.condition || "";
+    const source = row.message_id ? openPostButton(row.message_id, row) : (row.source || "");
+    return [when, name, value, unit, condition, source];
+  });
+  return registeredTable(title || "測定値", headers, cells, "measurements");
+}
 function renderPanel(view, onPage) {
   const box = el("div", null, "panel");
   box.append(el("h2", view.title || ""));
@@ -136,12 +150,19 @@ function renderPanel(view, onPage) {
     if (line.startsWith("■")) box.append(el("h3", line.slice(1).trim(), "panel-group-head"));
     else if (line) box.append(el("p", line, "panel-line"));
   }
-  let group;
-  for (const item of view.items || []) {
-    if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
-    box.append(panelItem(item));
+  const measurementRows = Array.isArray(view.measurements) && view.measurements.length ? view.measurements
+    : (view.section === "measurements" || state.panel === "measurements") && Array.isArray(view.items) && view.items.some(item => item && item.value !== undefined)
+      ? view.items : null;
+  if (measurementRows) {
+    box.append(renderMeasurementsTable(view.title || "測定値", measurementRows));
+  } else {
+    let group;
+    for (const item of view.items || []) {
+      if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
+      box.append(panelItem(item));
+    }
   }
-  if (!view.items?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
+  if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
   if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
   if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
@@ -263,6 +284,7 @@ wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.proj
 // next heading (or retry button) only if the reader has stayed with it.
 function startRecordPage(target, label, follow) {
   const main = target === $("panel-view"), scroll = main ? scroller() : $("detail");
+  if (main) disconnectRegisteredObservers();
   const loading = el("p", label, "empty");
   loading.setAttribute("role", "status");
   target.replaceChildren(loading);
@@ -587,7 +609,17 @@ const registeredReasons = {
   association_unverified: "MCS の医療記録との対応付けを確認できません", cached_session_required: "ログイン情報がないため取得していません",
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
+const registeredObservers = new Set();
+function disconnectRegisteredObservers(onlyDetached = false) {
+  for (const entry of registeredObservers) {
+    if (!onlyDetached || !entry.wrap.isConnected) {
+      entry.observer.disconnect();
+      registeredObservers.delete(entry);
+    }
+  }
+}
 function registeredTable(label, headers, rows, type, dateHint = "") {
+  disconnectRegisteredObservers(true);
   const {table, body} = rowTable(headers, {label, className: type});
   const wide = type === "measurements" && headers.length > 3;
   if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}
@@ -610,7 +642,13 @@ function registeredTable(label, headers, rows, type, dateHint = "") {
   area.append(hint, wrap);
   if (body.querySelector(".value-absent")) area.append(el("p", "— は表示できる値がない欄です。", "panel-head"));
   if (globalThis.ResizeObserver) {
+    const entry = {observer: null, wrap};
     const observer = new ResizeObserver(() => {
+      if (!wrap.isConnected) {
+        observer.disconnect();
+        registeredObservers.delete(entry);
+        return;
+      }
       const across = wrap.scrollWidth > wrap.clientWidth + 1, down = wrap.scrollHeight > wrap.clientHeight + 1;
       if (across || down) {
         wrap.tabIndex = 0;
@@ -624,6 +662,8 @@ function registeredTable(label, headers, rows, type, dateHint = "") {
       hint.hidden = !across;
       hint.textContent = across ? "残りの列は表を左右に動かして確認できます。" : "";
     });
+    entry.observer = observer;
+    registeredObservers.add(entry);
     observer.observe(wrap); observer.observe(table);
   } else wrap.tabIndex = 0;
   return area;

@@ -168,6 +168,7 @@ button.chip { cursor: pointer; }
 button.chip:hover { filter: brightness(.96); }
 /* Touch: a 36px chip answers a 44px tap. Rows of chips leave room so two targets never overlap. */
 @media (any-pointer: coarse) {
+  :root { --control: 44px; }
   :is(button, a).chip { position: relative; min-height: 36px; }
   :is(button, a).chip::before { content: ""; position: absolute; inset: -5px 0; }
   .page-sub:has(:is(button, a).chip), .chips:has(> :is(button, a).chip) { row-gap: 10px; }

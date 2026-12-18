@@ -23,7 +23,13 @@ function pharmacyEvidence(label, read, refresh) {
 }
 function previsitReview(patientId, current, readPart = api) {
   const title = "訪問前の1枚";
-  const part = pharmacyPart(title, current, () => readPart("hc/pharmacy/previsit-sheet", {patient: patientId}), ({sheet}, reload) => {
+  const part = pharmacyPart(title, current, async () => {
+    const [sheetData, expectedData] = await Promise.all([
+      readPart("hc/pharmacy/previsit-sheet", {patient: patientId}),
+      readPart("hc/pharmacy/expected-next", {patient_id: patientId}).catch(() => null),
+    ]);
+    return {...sheetData, expected_width: expectedData?.expected ?? null};
+  }, ({sheet, expected_width: expectedWidth}, reload) => {
     const diff = sheet.prescription_diff, carry = sheet.carryover;
     const area = el("div", null, "previsit-material");
     const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -46,9 +52,18 @@ function previsitReview(patientId, current, readPart = api) {
           rx.version === source.version && !rx.voided_at ? rxSummary(rx) : null;
       }, reload));
     });
+    const baseNext = expectedWidth?.expected || sheet.expected_next;
     const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"),
-      el("strong", sheet.expected_next ? longDay(sheet.expected_next) : "計算できる服用期間なし"),
+      el("strong", baseNext ? longDay(baseNext) : "計算できる服用期間なし"),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
+    if (expectedWidth?.adjusted) {
+      next.append(el("p", `過去の傾向を踏まえた目安: ${longDay(expectedWidth.adjusted)}${expectedWidth.label ? `（${expectedWidth.label}）` : ""}`, "hc-quiet"));
+    } else if (expectedWidth?.label) {
+      next.append(el("p", expectedWidth.label, "hc-quiet"));
+    }
+    if (baseNext) {
+      next.append(el("p", "処方変更・残薬・次回訪問日の調整に向けて、訪問前に準備内容を確認してください。", "hc-quiet"));
+    }
     const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
     const [source] = carry.evidence;
     if (source) {
