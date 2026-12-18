@@ -339,18 +339,36 @@ def _setting_int(db, key, default):
         return default
 
 
+def _setting_int_strict(db, key, default):
+    """Read a setting int for destructive use: ``default`` applies only when the row is absent.
+
+    A transient read error or a corrupt value raises instead of falling back, because callers use
+    the result for irreversible deletion — falling back could shorten a longer configured retention
+    and destroy content early."""
+    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
+    if row is None:
+        return default
+    try:
+        raw = row["value_json"]
+    except (TypeError, KeyError, IndexError):
+        raw = row[0]
+    return int(json.loads(raw))
+
+
 def prune_withdrawn(db, root, *, days=None, now=None):
     """Delete the content of rows withdrawn longer than ``days`` ago, unless a live row names the same content.
 
     The ledger rows stay; only the bytes go.  Links are never followed: a planted symlink in the store
-    removes itself, not its target.  ``days`` defaults to the output-retention setting (30 unset).
+    removes itself, not its target.  ``days`` defaults to the output-retention setting (30 unset);
+    a read failure or corrupt value raises instead of falling back to that default, so a longer
+    configured retention is never silently shortened into early deletion.
     The rows are read and the content unlinked inside the write lock, so a registration of the same
     content in progress either commits first (and its row protects the file) or stores the bytes again
     afterwards.  A read-only connection cannot take the write lock — SQLite never contends for one it
     cannot use — so the lock and the re-read go through a short read-write connection that writes nothing.
     """
     if days is None:
-        days = max(1, _setting_int(db, "core.security.output_retention_days", 30))
+        days = max(1, _setting_int_strict(db, "core.security.output_retention_days", 30))
     now = time.time() if now is None else now
     cutoff = now - days * 86400
     row = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()

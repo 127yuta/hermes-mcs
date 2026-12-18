@@ -282,6 +282,53 @@ def test_prune_withdrawn_removes_old_content_but_keeps_live_references(db):
     assert len(files.of_patient(db, patient, include_withdrawn=True)) == 2
 
 
+def _retention_setting(db, value_json, actor):
+    now = time.time()
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.security.output_retention_days','core',?,?,?,?)",
+               (value_json, actor, now, now))
+
+
+def test_prune_honors_a_longer_configured_retention(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    _retention_setting(db, "90", actor)
+    # withdrawn 31 days ago but retention is 90: content stays
+    assert files.prune_withdrawn(db, root) == 0
+    assert (root / written["sha256"]).exists()
+    # once past the configured retention it goes
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 91 * 86400, written["file_id"]))
+    assert files.prune_withdrawn(db, root) == 1
+    assert not (root / written["sha256"]).exists()
+
+
+def test_prune_aborts_on_a_corrupt_retention_setting_without_deleting(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    _retention_setting(db, "not-json{", actor)
+    with pytest.raises((ValueError, TypeError)):
+        files.prune_withdrawn(db, root)
+    assert (root / written["sha256"]).exists()
+
+
+def test_prune_aborts_when_the_retention_setting_read_fails(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    db.execute("DROP TABLE homecare_settings")
+    with pytest.raises(sqlite3.Error):
+        files.prune_withdrawn(db, root)
+    assert (root / written["sha256"]).exists()
+
+
 def test_prune_never_unlinks_content_while_the_same_content_is_registering(db, tmp_path):
     actor, patient = _setup(db)
     written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)

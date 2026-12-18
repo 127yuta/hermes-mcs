@@ -457,6 +457,72 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
     assert homecare_notifications.project_sync_cursors(db)[101] == (base + count, count)
 
 
+def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch):
+    import sqlite3
+
+    import ledger
+
+    sender, recipient, _s3, _p1 = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    base = 1_800_000_000.0
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
+    path = tmp_path / "synthetic.db"
+    store = ledger.Ledger(str(path))
+    try:
+        store.ensure_patient(101)
+        with store.db:
+            store.db.execute(
+                "INSERT INTO messages(message_id,project_id,sender_id,sender_name,profession,organization,"
+                "posted_at_ts,first_seen,body_text,body_state,content_hash,reply_count) "
+                "VALUES(1,101,77,'合成投稿者','','',?,?,'合成の緊急本文','full',?,0)",
+                (base + 1, base + 1, f"{1:064x}"))
+            store.db.execute(
+                "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                "first_seen_at,last_seen_at) VALUES(?,'synthetic','urgent',101,1,1,?,?)",
+                ("b" * 32, base + 2, base + 2))
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snaps"))
+    finally:
+        store.close()
+    server = SimpleNamespace(homecare=tmp_path / "homecare.db", homecare_registry=REGISTRY,
+                             allowed={101}, snapshot=snapshot)
+
+    class FailingDb:
+        """Fails only the per-page urgent lookup, like a transient read error after the batch read."""
+
+        def __init__(self, real):
+            self._real = real
+
+        def execute(self, sql, *args):
+            if "DISTINCT message_id" in sql:
+                raise sqlite3.OperationalError("synthetic read failure")
+            return self._real.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    real_view = hc.View
+
+    def patched_view(snapshot_path, *args, **kwargs):
+        view = real_view(snapshot_path, *args, **kwargs)
+        view.db = FailingDb(view.db)
+        return view
+
+    monkeypatch.setattr(hc, "View", patched_view)
+    hc.answer(server, "GET", "notifications", "category=mcs_urgent", actor=recipient)
+
+    # The aborted sync wrote nothing: no normal downgrade of the urgent post, and the cursor stayed.
+    assert db.execute(
+        "SELECT count(*) FROM staff_notifications WHERE category IN ('mcs_post','mcs_urgent')").fetchone()[0] == 0
+    assert 101 not in homecare_notifications.project_sync_cursors(db)
+
+    # After the transient failure clears, the same post arrives as an urgent notification.
+    monkeypatch.setattr(hc, "View", real_view)
+    result = hc.answer(server, "GET", "notifications", "category=mcs_urgent", actor=recipient)
+    assert result["unread_urgent"] == 1
+    assert db.execute(
+        "SELECT count(*) FROM staff_notifications WHERE category='mcs_post'").fetchone()[0] == 0
+
+
 def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)
