@@ -212,8 +212,9 @@ def _rollup_inputs(db, messages, arts, refs, cfg, *, expected_model=_unresolved_
 
 def _current_extraction_page(db, project_id, message_ids):
     """Read current extractions for a message page in the original artifact order."""
-    # The page filter names a.message_id (equal to m.message_id by the join) so SQLite can start from the
-    # artifact (kind, message_id) index instead of scanning the patient's artifacts once per page.
+    # The page filter names a.message_id (equal to m.message_id by the join) so SQLite drops the other
+    # pages' artifacts before the current-row checks that read m. The patient's artifacts are still
+    # visited once per page, at a much smaller cost each.
     arts = {}
     for row in db.execute(f"""
         SELECT a.message_id,a.kind,a.content FROM artifacts a

@@ -71,8 +71,9 @@ def test_reference_marks_follow_the_page(tmp_path):
         assert marks == {1}
 
 
-def test_page_read_cost_follows_the_page_not_the_patient(tmp_path):
-    # The page filter must narrow the artifact rows before the current-row checks run on them.
+def test_page_read_checks_only_the_page_artifacts(tmp_path):
+    # The page filter must narrow the artifact rows before the current-row checks run on them; the
+    # patient's other artifacts are still visited, so the bound is a ratio, not a constant.
     with closing(_setup(tmp_path, 300)[0]) as ledger:
         db = ledger.db
         page = _steps(db, lambda: rollup_source_pages._current_extraction_page(db, 1, [5]))
