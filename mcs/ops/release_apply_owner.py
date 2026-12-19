@@ -76,7 +76,6 @@ _EFFECT_CHILDREN = set()
 _EFFECT_ARTIFACTS = {}
 _EFFECT_IMPORTED = set()
 _EFFECT_COMPLETED = {}
-_LIVE_CONTINUATIONS = {}
 
 
 @dataclass(frozen=True, repr=False)

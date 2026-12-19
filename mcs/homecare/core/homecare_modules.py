@@ -5,6 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+from homecare_schema_contract import Table
+from homecare_tables import TABLES as CORE_TABLES
+
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 
 
@@ -64,6 +67,8 @@ class Module:
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
+    # The module's tables and their schema-contract classification (#935); the lint is in homecare_schema_contract.
+    tables: dict[str, Table] = field(default_factory=dict)
     api: object = None
 
     def __post_init__(self):
@@ -95,7 +100,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                              "core.care_team_meeting": "サービス担当者会議"},
               unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
-                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",))})
+                             "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
+              tables=CORE_TABLES)
 
 
 class Registry:

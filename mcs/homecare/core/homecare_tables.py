@@ -1,0 +1,113 @@
+"""The core's table classification for the schema contract (#935); the lint is in homecare_schema_contract.
+
+Exemptions are visible on purpose: an ``allow`` entry with its ``note`` means the table deviates from
+its kind today, why that is tolerated, and that the gap is a hardening candidate rather than a pattern
+to copy. ``updated_at``/``created_at`` deviations mean the table predates the convention.
+"""
+from __future__ import annotations
+
+from homecare_schema_contract import APPEND_ONLY, AUDIT, CHILD, MUTABLE_ROOT, PROJECTION, Table
+
+_NO_AUDIT_KIND = "no dedicated audit kind in the write paths; audit coverage is a hardening candidate"
+_PREDATES_TIMESTAMPS = "predates the created_at/updated_at convention; recorded as a deviation, not rewritten"
+_NO_UPDATED_AT = "predates the updated_at convention; recorded as a deviation, not rewritten"
+
+# Migrations 0042 and 0045 were applied to deployed ledgers before the index naming rule; renaming
+# an index needs a new migration, so the original names stay recorded here.
+_APPLIED_INDEX_NAMES = "index names predate the naming rule and are already applied to deployed ledgers"
+
+TABLES = {
+    # The operational audit trail itself.
+    "audit_events": Table(AUDIT),
+    # Versioned, audited entities.
+    "patients": Table(MUTABLE_ROOT, audit="audited as patient.*"),
+    "staff": Table(MUTABLE_ROOT, audit="audited as staff.*"),
+    "visits": Table(MUTABLE_ROOT, audit="audited as visit.*"),
+    "visit_rounds": Table(MUTABLE_ROOT, audit="audited as round.*"),
+    "visit_series": Table(MUTABLE_ROOT, audit="audited as series.*",
+                          allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
+    "facilities": Table(MUTABLE_ROOT, audit="audited as facility.*"),
+    "facility_contacts": Table(MUTABLE_ROOT, audit="audited as facility_contact.*"),
+    "organizations": Table(MUTABLE_ROOT, audit="audited as organization.*"),
+    "organization_contacts": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "patient_absences": Table(MUTABLE_ROOT, audit="audited as absence.*"),
+    "patient_allergies": Table(MUTABLE_ROOT, audit="audited as allergy.*"),
+    "patient_conditions": Table(MUTABLE_ROOT, audit="audited as condition.*"),
+    "patient_keypersons": Table(MUTABLE_ROOT, audit="audited as keyperson.*"),
+    "patient_meetings": Table(MUTABLE_ROOT, audit="audited as meeting.*"),
+    "patient_organizations": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    "patient_residencies": Table(MUTABLE_ROOT, audit="audited as residency.*",
+                                 allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                 note=_PREDATES_TIMESTAMPS),
+    "patient_preferences": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+                                 allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                 note=_PREDATES_TIMESTAMPS),
+    "staff_availability": Table(MUTABLE_ROOT, audit="audited as availability.update",
+                                allow=("mutable_root.created_at", "mutable_root.updated_at"),
+                                note=_PREDATES_TIMESTAMPS),
+    "staff_devices": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND,
+                           allow=("mutable_root.version", "mutable_root.created_at", "mutable_root.updated_at"),
+                           note="carries revision/changed_at instead of the standard version/created_at/updated_at"),
+    "staff_events": Table(MUTABLE_ROOT, audit="audited as staff_event.*"),
+    "suggestions": Table(MUTABLE_ROOT, audit="audited as suggestion.*",
+                         allow=("mutable_root.updated_at",),
+                         note="content is immutable once written (trigger-guarded); status transitions carry "
+                              "version but the table predates the updated_at convention"),
+    "tenant_messages": Table(MUTABLE_ROOT, audit="audited as message.*"),
+    "tenant_tasks": Table(MUTABLE_ROOT, audit="audited as task.*"),
+    "external_visits": Table(MUTABLE_ROOT, audit="audited as external_visit.*",
+                             allow=("mutable_root.updated_at",), note=_NO_UPDATED_AT),
+    "homecare_settings": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    # Written once; immutable or constrained by triggers.
+    "output_events": Table(APPEND_ONLY),
+    "patient_mcs_links": Table(APPEND_ONLY),
+    "patient_mcs_link_sources": Table(APPEND_ONLY),
+    "schedule_handovers": Table(APPEND_ONLY),
+    "visit_batch_items": Table(APPEND_ONLY),
+    "visit_batches": Table(APPEND_ONLY,
+                           allow=("append_only.delete_guard",),
+                           note="updates are constrained to the revert transition by trigger; deletes are "
+                                "unguarded though never performed in code — a hardening candidate"),
+    "staff_device_events": Table(APPEND_ONLY,
+                                 allow=("append_only.update_guard", "append_only.delete_guard"),
+                                 note="written once and never mutated in code, but the guarding triggers were "
+                                      "never added — a hardening candidate"),
+    # Rows owned by a parent entity; the parent's version and audit cover them.
+    "mcs_patient_channels": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
+    "patient_professionals": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
+    "care_team": Table(CHILD),
+    "facility_units": Table(CHILD),
+    "followup_item_marks": Table(CHILD,
+                                 allow=("naming.index",),
+                                 note="the idx_-prefixed index predates the <table>_* naming convention"),
+    "monthly_review_marks": Table(CHILD),
+    "notice_acks": Table(CHILD),
+    "patient_allergy_none": Table(CHILD),
+    "patient_files": Table(CHILD),
+    "patient_meeting_staff": Table(CHILD),
+    "patient_profiles": Table(CHILD),
+    "report_favorites": Table(CHILD),
+    "schedule_check_dismissals": Table(CHILD),
+    "schedule_output_summaries": Table(CHILD),
+    "staff_bookmarks": Table(CHILD),
+    "staff_duties": Table(CHILD),
+    "staff_enrollments": Table(CHILD),
+    "staff_identities": Table(CHILD),
+    "staff_notification_prefs": Table(CHILD),
+    "staff_notifications": Table(CHILD),
+    "staff_passkeys": Table(CHILD),
+    "staff_qualifications": Table(CHILD),
+    "staff_sessions": Table(CHILD),
+    "tenant_message_acks": Table(CHILD),
+    "tenant_message_mentions": Table(CHILD),
+    "tenant_message_reactions": Table(CHILD),
+    "tenant_task_comments": Table(CHILD),
+    "visit_memos": Table(CHILD),
+    "visit_series_exceptions": Table(CHILD),
+    # Derived or operational state: rebuildable or transient, carrying no audit contract.
+    "patient_locations": Table(PROJECTION),
+    "facility_locations": Table(PROJECTION),
+    "notification_sync_state": Table(PROJECTION),
+    # Answered create requests kept for a day so a resent form returns the same answer.
+    "write_requests": Table(PROJECTION),
+}
