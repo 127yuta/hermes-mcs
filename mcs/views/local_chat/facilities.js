@@ -167,7 +167,7 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       slot.replaceChildren(...(node ? [node] : []));
       named(node?.textContent || "");
     };
-    if (waiting === "pending") {slot.append(chip("確認項目 確認中", "muted")); named("確認項目 確認中");}
+    if (waiting === "pending") {slot.append(chip("確認項目 読み込み中", "muted")); named("確認項目 読み込み中");}
     else box.showWaiting(waiting);
     counts.append(slot);
   }
@@ -227,6 +227,8 @@ function facilityWaitingChip(summary) {
 function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null});}
 // Opens a resident's chart from the board. Only this trip puts a way back on the patient heading.
 function openFacilityResident(facility, patientId, tab = "") {
+  // An editor left open asks first; the way back is recorded only for the move that actually happens.
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab));
   facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop};
   const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
   // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.

@@ -293,3 +293,27 @@ def test_board_rows_carry_the_next_visit_and_name_kinds_in_the_shared_words(tmp_
     finally:
         view.close()
         db.close()
+
+
+def test_a_resident_with_one_room_unread_is_never_a_known_zero(tmp_path):
+    # Two personal rooms: room 1 has no open item, room 5 is held. The held room stays out of the count,
+    # but it was not read, so the zero from room 1 alone is not a known count.
+    view = _mcs(tmp_path, rooms=(1, 5), items={5: 2})
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            patient = _patient(db, registry, admin, "合成 二部屋")
+            _reside(db, patient, facility, north, "101")
+            _link(db, admin, patient, 1)
+            _link(db, admin, patient, 5)
+            db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at,hold_reason) "
+                       "VALUES(5,500,'medical',0,'identity_changed')")
+        found = facility_board.facility_board(view, db, facility, None, now=NOW)
+        [row] = found["items"]
+        assert row["state"] == "ok" and row["waiting"] == 0
+        assert row["complete"] is False and not facility_board._known(row)
+        assert found["totals"]["uncounted"] == 1
+    finally:
+        view.close()
+        db.close()

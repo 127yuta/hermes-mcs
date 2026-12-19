@@ -3906,9 +3906,16 @@ async function checkFacilityBoard() {
   assert.deepEqual(run("JSON.stringify(hc.facilityView.back)"), JSON.stringify({facility_id: 2, patient_id: 11, scroll: 640}));
   assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームのボードへ戻る");
   assert.equal(run("facilityReturnAction(12)").length, 0, "another patient's chart has no way back");
+  // The patient heading itself carries the button (homecare.js patientHeading).
+  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
+  const headingButtons = () => document.getElementById("patient-chips").querySelectorAll(".facility-return").length +
+    document.getElementById("heading-actions").querySelectorAll(".facility-return").length;
+  assert.equal(headingButtons(), 1);
   run("facilityReturnAction(11)")[0].onclick();
   assert.deepEqual(moves.pop(), ["facilities", {}]);
   assert.equal(run("facilityReturnAction(11)").length, 0, "the way back ends with the next screen change");
+  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
+  assert.equal(headingButtons(), 0);
   // An unlinked resident's row says what to do next and opens that chart's 登録内容.
   const guide = card.querySelector(".facility-row-guide");
   assert.match(content(guide), /MCSの部屋が未連携[\s\S]*「登録内容」でMCSの部屋を対応付けると、確認項目を数えられます。[\s\S]*登録内容を開く/);
@@ -3942,12 +3949,12 @@ async function checkFacilityBoard() {
   await run("showFacilities()");
   await tick();
   const page = document.getElementById("panel-view");
-  assert.match(content(page), /確認項目 確認中[\s\S]*次の施設訪問/);
+  assert.match(content(page), /確認項目 読み込み中[\s\S]*次の施設訪問/);
   assert.match(content(page), /合成 花子（201）/, "a single facility opens on its board");
   answer({items: [{facility_id: 2, residents: 3, waiting: 2, waiting_people: 1, uncounted: 0}]});
   await tick();
   assert.match(content(page), /確認項目あり 1人（2件）/);
-  assert.doesNotMatch(content(page), /確認項目 確認中/);
+  assert.doesNotMatch(content(page), /確認項目 読み込み中/);
   // Back from a resident's chart: the same facility, panel, unit and filter, the scroll, and focus on that resident.
   const others = [{...sandbox.facility, facility_id: 7, name: "合成荘", next_round: null},
                   {...sandbox.facility, facility_id: 8, name: "見本の里", next_round: {round_date: "2026-11-10", start_time: "09:00", unit_name: null}},
