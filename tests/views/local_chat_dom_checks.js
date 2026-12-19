@@ -7892,6 +7892,9 @@ async function checkModuleCheckRules() {
     assert.deepEqual([...Object.keys(run("CHECK_RULES"))].filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
     const labels = [...run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))')];
     assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
+    // The filter of the results names a module's kinds the same way, not "その他" (objects from the vm realm compare as JSON).
+    const choices = JSON.parse(run('JSON.stringify(checkRuleChoices([{rule: "pharmacy_weekly_limit"}, {rule: "pharmacy_no_coverage"}, {rule: "pharmacy_weekly_limit"}, {rule: "synthetic_unknown_kind"}]))'));
+    assert.deepEqual(choices, [["pharmacy_weekly_limit", "週の訪問回数が目安を超過（2）"], ["pharmacy_no_coverage", "保険の別が未登録（1）"], ["synthetic_unknown_kind", "その他（1）"]], "the filter names a module's finding kinds by their declared labels");
     const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
     assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");

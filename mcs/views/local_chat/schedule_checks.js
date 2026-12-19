@@ -12,7 +12,14 @@ const CHECK_RULES = {
 };
 
 // An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.
-function checkLabel(item) {return CHECK_RULES[item.rule] || hc.meta?.check_rules?.[item.rule] || item.detail.label || "訪問予定の確認";}
+function checkRuleLabel(rule) {return CHECK_RULES[rule] || hc.meta?.check_rules?.[rule];}
+function checkLabel(item) {return checkRuleLabel(item.rule) || item.detail.label || "訪問予定の確認";}
+// The filter's choices: each kind present with its count, named like the findings themselves.
+function checkRuleChoices(items) {
+  const totals = new Map();
+  for (const item of items) totals.set(item.rule, (totals.get(item.rule) || 0) + 1);
+  return [...totals].map(([key, n]) => [key, `${checkRuleLabel(key) || "その他"}（${n}）`]);
+}
 function moduleCheckExplanation(item, data) {
   for (const module of Object.values(hc.modules)) {
     const text = module.checkExplanation?.(item, data);
@@ -144,14 +151,13 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   };
   const paint = () => {
     buttons.forEach(([key, button]) => button.setAttribute("aria-pressed", String(filters.tab === key)));
-    const totals = new Map();
-    for (const item of groups[filters.tab]) totals.set(item.rule, (totals.get(item.rule) || 0) + 1);
-    if (!totals.has(filters.rule)) filters.rule = "";
-    rule = pickList([["", "すべての項目"], ...[...totals].map(([key, n]) => [key, `${CHECK_RULES[key] || "その他"}（${n}）`])]);
+    const choices = checkRuleChoices(groups[filters.tab]);
+    if (!choices.some(([key]) => key === filters.rule)) filters.rule = "";
+    rule = pickList([["", "すべての項目"], ...choices]);
     rule.setAttribute("aria-label", "確認する項目");
     rule.value = filters.rule;
     rule.onchange = search.oninput = () => {filters.limit = 30; filter();};
-    rule.hidden = totals.size < 2;
+    rule.hidden = choices.length < 2;
     toolbar.replaceChildren(search, rule);
     toolbar.hidden = !groups[filters.tab].length;
     filter();
