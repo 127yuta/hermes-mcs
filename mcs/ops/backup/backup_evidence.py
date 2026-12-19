@@ -32,7 +32,7 @@ from maintenance_errors import MaintenanceError
 from mcs_queries import REPLY_GAP
 from stats_math import finite_number
 from safe_io import atomic_write, fdopen_owned, fsync_dir
-from mcs_util import has_sqlite_sidecars, strict_json
+from mcs_util import has_sqlite_sidecars, strict_json, text_sha256, valid_hash
 
 MAX_RECORD_BYTES = 65536
 READ_CHUNK = 65536
@@ -223,8 +223,7 @@ def valid_generation_proof(proof) -> bool:
     """Strict per-generation proof shape kept outside the small state record."""
     return (isinstance(proof, dict)
             and set(proof) == {"sha256", "created_at", "verified_at", "format_version"}
-            and isinstance(proof.get("sha256"), str)
-            and re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is not None
+            and valid_hash(proof.get("sha256"))
             and finite_number(proof.get("created_at")) and proof["created_at"] > 0
             and finite_number(proof.get("verified_at")) and proof["verified_at"] > 0
             and proof.get("format_version") in (1, 3))
@@ -480,7 +479,7 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     # older daily generations are kept compressed; they still count as local generations
     local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db(\.xz)?")
     offsite_names = _scan_generation_names(
-        Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+        Path(policy.destination), _BUNDLE_NAME)
     generation_evidence_error = False
     try:
         generation_proofs = read_generation_proofs(records, state)
@@ -524,10 +523,8 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
 
 def validate_cloud_success(result) -> dict:
     if (not isinstance(result, dict)
-            or not isinstance(result.get("object"), str)
-            or re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", result["object"]) is None
-            or not isinstance(result.get("sha256"), str)
-            or re.fullmatch(r"[0-9a-f]{64}", result["sha256"]) is None
+            or not _valid_bundle_name(result.get("object"))
+            or not valid_hash(result.get("sha256"))
             or type(result.get("size")) is not int or result["size"] < 1
             or not finite_number(result.get("uploaded_at")) or result["uploaded_at"] <= 0
             or result.get("object_lock_mode") != "COMPLIANCE"
@@ -591,8 +588,7 @@ def status(state_dir: str, policy: BackupPolicy
             and proof.get("action") == "drill" and proof.get("key_source") == "key_fd"
             and proof.get("escrow_custody_confirmed") is True
             and proof.get("escrow_verified_at") == out["last_escrow_drill_at"]
-            and isinstance(proof.get("escrow_reason_sha256"), str)
-            and re.fullmatch(r"[0-9a-f]{64}", proof["escrow_reason_sha256"])):
+            and valid_hash(proof.get("escrow_reason_sha256"))):
         out["last_escrow_drill_at"] = None
     source_at = out["source_last_successful_run"]
     age = time.time() - source_at if isinstance(source_at, (int, float)) \
@@ -707,7 +703,7 @@ def record_success(records: Records, state, action: str, result, *,
     if approval_reason is not None:
         update["last_expired_generation_approval"] = {
             "at": now, "action": action,
-            "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+            "reason_sha256": text_sha256(approval_reason),
             "receipt_sha256": result.get("sha256")}
     if action == "offsite":
         update.pop("last_offsite_error", None)
@@ -730,20 +726,17 @@ def record_success(records: Records, state, action: str, result, *,
                       last_verified_source_at=result["inventory"]["last_successful_run"],
                       last_verify_key_source=key_source)
         if action in ("drill", "restore"):
-            folder = records.root / "drills"
-            folder.mkdir(mode=0o700, exist_ok=True)
-            require_private_directory(folder)
-            name = "drills/" + os.urandom(16).hex() + ".json"
+            name = _new_drill_record_name(records)
             records.write(name, {"v": 1, "action": action, "completed_at": now,
                                 "policy_id": state["policy_id"], "key_source": key_source,
                                 "recovery_scope": "collect_only", "delivery_policy": "hold_all",
                                 "outbound_attempts": 0,
                                 "escrow_custody_confirmed": escrow_reason is not None,
                                 "escrow_verified_at": now if escrow_reason is not None else None,
-                                "escrow_reason_sha256": (hashlib.sha256(escrow_reason.encode()).hexdigest()
+                                "escrow_reason_sha256": (text_sha256(escrow_reason)
                                     if escrow_reason is not None else None),
                                 "expired_generation_approval": ({
-                                    "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+                                    "reason_sha256": text_sha256(approval_reason),
                                     "receipt_sha256": result.get("sha256")}
                                     if approval_reason is not None else None),
                                 "held_render_count": held_render_count(destination, **(
@@ -1034,6 +1027,14 @@ def periodic_drill_status(records: Records, policy: BackupPolicy, state) -> dict
     return result
 
 
+def _new_drill_record_name(records: Records) -> str:
+    """A fresh record name in the private drills folder, created on demand."""
+    folder = records.root / "drills"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    require_private_directory(folder)
+    return "drills/" + os.urandom(16).hex() + ".json"
+
+
 def review_periodic_drill(records: Records, policy: BackupPolicy, *, attempt_id: str,
                           reason: str) -> dict:
     """Record human review of one interrupted slot after its manual removal."""
@@ -1047,13 +1048,10 @@ def review_periodic_drill(records: Records, policy: BackupPolicy, *, attempt_id:
             or attempt.get("policy_fingerprint") != periodic_drill_fingerprint(policy)
             or os.path.lexists(Path(policy.scratch_dir) / "periodic-drill")):
         raise BackupError("backup_periodic_state_unverified")
-    folder = records.root / "drills"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    require_private_directory(folder)
-    name = "drills/" + os.urandom(16).hex() + ".json"
+    name = _new_drill_record_name(records)
     records.write(name, {"v": 1, "action": "periodic_review", "policy_id": policy.policy_id,
                         "at": time.time(), "human_confirmed": True, "attempt": attempt,
-                        "reason_sha256": hashlib.sha256(reason.encode()).hexdigest()})
+                        "reason_sha256": text_sha256(reason)})
     records.write("backup_state.json", {**state,
         "periodic_drill_attempt": state.get("last_periodic_drill_success"),
         "last_periodic_review_record": name})
