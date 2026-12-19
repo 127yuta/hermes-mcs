@@ -16402,6 +16402,7 @@ async function checkPrescriptionRowsKeepFilledValues() {
     for (const how of ["split", "move"]) {
       const {form, second} = await twoRows();
       if (how === "split") form.grid.split(second); else form.grid.moveRow(second, null);
+      await settle();
       const next = rxRps(form)[1];
       assert.equal(next.querySelector('[name="ended_on"]').value, "2027-01-02", `${how}: the new rp starts with the same period`);
       h.type(form, "28", next.querySelector('[name="days"]'));
