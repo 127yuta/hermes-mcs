@@ -58,7 +58,13 @@ function rxDoseAmount(dose) {
 }
 const rxNumber = value => String(value ?? "").trim() === "" ? null : Number(value);
 // A value changed by the screen tells the form it changed, as typing would (dirty tracking and problems listen).
-function rxNotify(node) {node.dispatchEvent?.(new Event("input", {bubbles: true}));}
+// The event is marked: the field's own listeners tell it from typing, so a filled value is not taken for a hand one.
+function rxNotify(node) {
+  if (!node.dispatchEvent) return;
+  const event = new Event("input", {bubbles: true});
+  event.rxFilled = true;
+  node.dispatchEvent(event);
+}
 const rxInput = (row, key) => row.querySelector(`[name="${key}"]`);
 function rxControl(name, value, label, attrs = {}) {
   const input = el("input", null, "", {name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
@@ -135,7 +141,7 @@ function drugPicker(row, name, line) {
   const changed = event => {
     if (row.dataset.code && name.value.trim() !== row.dataset.name) select({});
     else close();
-    if (composing || event?.isComposing || !name.value.trim() || row.dataset.code) return;
+    if (composing || event?.isComposing || event?.rxFilled || !name.value.trim() || row.dataset.code) return;
     const turn = token;
     timer = setTimeout(() => {
       if (turn === token && row.isConnected) return lookup();

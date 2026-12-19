@@ -161,7 +161,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
   const grid = rxGrid(record, {patientId, changed: () => changed(), leave: () => note.focus(),
-    message: text => {message.textContent = text;}});
+    message: text => {message.textContent = text;}, advance: target => advance(target),
+    excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   const menu = rxMenu(form);
   grid.menu = menu;
@@ -237,7 +238,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const box = el("p", null, "rx-review-note", el("span", `要確認　${reason}`), keep);
       const done = () => {row.review.done = true; box.remove(); row.refreshMarks(); refreshNext();};
       keep.onclick = done;
-      for (const input of Object.values(row.inputs)) input.addEventListener("input", () => {if (!row.review.done) done();});
+      for (const input of Object.values(row.inputs)) input.addEventListener("input", event => {if (!event?.rxFilled && !row.review.done) done();});
       row.querySelector(".rx-c-name").append(box);
       row.refreshMarks();
     });
@@ -420,11 +421,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Enter in a field never sends the form by itself; it goes on to the next field.
     event.preventDefault();
     if (target.dataset?.enter !== "1") return;
+    advance(target);
+  });
+  // The move Enter makes from a field; the usage field also calls it once the candidates it waited for came.
+  function advance(target) {
     if (grid.enter(target)) return;
     const order = [...form.querySelectorAll('[data-enter="1"]')].filter(node => rxShown(node, form));
     const following = order[order.indexOf(target) + 1];
     (following || save).focus();
-  });
+  }
 
   // ---- Saving.
   const lock = state => {

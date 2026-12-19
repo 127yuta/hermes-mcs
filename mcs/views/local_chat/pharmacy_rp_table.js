@@ -333,7 +333,11 @@ function rxGrid(record, options = {}) {
         }
       })();
     };
-    ended.addEventListener("input", () => {periodTurn++; derived = false; periodNote.textContent = ""; periodText.textContent = rxPeriodText(started.value, ended.value);});
+    // Only a typed end stops following; the end this screen filled tells the form without becoming a hand one.
+    ended.addEventListener("input", event => {
+      if (event?.rxFilled) return;
+      periodTurn++; derived = false; periodNote.textContent = ""; periodText.textContent = rxPeriodText(started.value, ended.value);
+    });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
 
     // ---- The breakdown of the usage: read from the text or filled from a candidate; a hand-typed value stays.
@@ -390,7 +394,8 @@ function rxGrid(record, options = {}) {
       const turn = ++readTurn;
       usageNote.textContent = "用法の内訳を確かめています…";
       try {
-        // Dosing text belongs in the CSRF-protected request body, never in a query string.
+        // The dose and the usage to read go in the CSRF-protected body. (The candidates below are a GET whose q is only
+        // the search word typed in the field, as the drug search sends its q.)
         const dose = named(rp)[0]?.inputs.dose.value.trim() || "";
         const {ok, data} = await csrfPost("api/hc/pharmacy/usage.preview", {dose, usage: text}, hc.csrf);
         if (!rp.isConnected || turn !== readTurn) return;
@@ -445,7 +450,7 @@ function rxGrid(record, options = {}) {
     const candidates = async query => {
       const turn = ++candidateTurn;
       const coded = named(rp).find(row => row.dataset.code);
-      const params = {q: query, patient_id: options.patientId, rp_index: rp.number || rps().length + 1};
+      const params = {q: query, patient_id: options.patientId, rp_index: rp.number || rps().length + 1, exclude_id: options.excludeId?.()};
       if (coded) Object.assign(params, {code_system: coded.dataset.system, drug_code: coded.dataset.code});
       try {
         const data = await api("hc/pharmacy/usage-candidates", params);
@@ -474,53 +479,72 @@ function rxGrid(record, options = {}) {
     usage.addEventListener("compositionstart", () => {composing = true;});
     usage.addEventListener("compositionend", () => {composing = false; typed();});
     usage.addEventListener("input", event => {
+      // A chosen candidate already set its breakdown; only typing makes the breakdown stale.
+      if (event?.rxFilled) return;
       invalidate();
       if (!composing && !event?.isComposing) typed();
     });
     usage.addEventListener("blur", () => {closeChoices(); syncRead();});
     usage.addEventListener("keydown", event => {
       if (composing || event.isComposing || event.keyCode === 229) return;
-      const options = choices.children;
+      const shown = choices.children;
       const mark = next => {
-        if (active >= 0) options[active].setAttribute("aria-selected", "false");
+        if (active >= 0) shown[active].setAttribute("aria-selected", "false");
         active = next;
-        options[active].setAttribute("aria-selected", "true");
-        usage.setAttribute("aria-activedescendant", options[active].id);
-        options[active].scrollIntoView?.({block: "nearest"});
+        shown[active].setAttribute("aria-selected", "true");
+        usage.setAttribute("aria-activedescendant", shown[active].id);
+        shown[active].scrollIntoView?.({block: "nearest"});
       };
+      const plain = event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey;
+      const text = usage.value.trim().normalize("NFKC");
+      const byNumber = list => /^\d+$/.test(text) ? list.find(entry => String(entry.number) === text) : null;
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !event.altKey) {
         event.preventDefault();
-        if (!options.length) {candidates(usage.value.trim()); return;}
+        if (!shown.length) {candidates(usage.value.trim()); return;}
         const down = event.key === "ArrowDown";
-        mark(active < 0 ? (down ? 0 : options.length - 1) : (active + (down ? 1 : -1) + options.length) % options.length);
-      } else if (event.key === "Escape" && (options.length || candidateTimer)) {
+        mark(active < 0 ? (down ? 0 : shown.length - 1) : (active + (down ? 1 : -1) + shown.length) % shown.length);
+      } else if (event.key === "Escape" && (shown.length || candidateTimer)) {
         event.preventDefault(); event.stopPropagation(); closeChoices();
-      } else if (event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey && options.length) {
+      } else if (plain && shown.length) {
         // A number typed alone takes the candidate of that number; the arrows take the marked one. Enter goes on.
-        const text = usage.value.trim().normalize("NFKC");
-        const item = active >= 0 ? items[active] : /^\d+$/.test(text) ? items.find(entry => String(entry.number) === text) : null;
+        const item = active >= 0 ? items[active] : byNumber(items);
         if (item) choose(item); else closeChoices();
+      } else if (plain && /^\d+$/.test(text)) {
+        // A number and Enter before the list came: wait for it, take that number if it is there, then go on.
+        event.preventDefault(); event.stopPropagation();
+        if (candidateTimer) clearTimeout(candidateTimer);
+        candidateTimer = null;
+        const typedNow = usage.value;
+        candidates(usage.value.trim()).then(() => {
+          if (!rp.isConnected || usage.value !== typedNow) return;
+          const item = byNumber(items);
+          if (item) choose(item); else closeChoices();
+          options.advance?.(usage);
+        });
       } else if (event.key === "Tab") closeChoices();
     });
 
     // ---- A prn rp: the total follows the count and the dose until it is typed.
+    // A saved rp opens with its totals as stored: the total follows only once the count is typed here.
+    let totalFollows = !lines.length;
     rp.autoTotal = () => {
       for (const row of rowsOf(rp)) {
         const total = row.inputs.total_quantity, unit = row.inputs.total_unit;
-        if (rp.kind !== "prn" || (total.value && !row.totalAuto)) {row.parts.auto.textContent = ""; continue;}
+        if (rp.kind !== "prn" || !totalFollows || (total.value && !row.totalAuto)) {row.parts.auto.textContent = ""; continue;}
         const dose = rxDoseAmount(row.inputs.dose.value), count = Number(times.value);
         if (!dose || !(count > 0)) {
           if (row.totalAuto) {total.value = ""; unit.value = ""; row.totalAuto = false;}
           row.parts.auto.textContent = "";
           continue;
         }
-        total.value = String(Math.round(dose.amount * count * 1000) / 1000);
+        // The server takes a total within 1e-6 of the count times the dose; 1e-7 only trims the float noise.
+        total.value = String(Math.round(dose.amount * count * 1e7) / 1e7);
         if (!unit.value || row.totalAuto) unit.value = dose.unit;
         row.totalAuto = true;
         row.parts.auto.textContent = "回数×1回量";
       }
     };
-    times.addEventListener("input", () => rp.autoTotal());
+    times.addEventListener("input", () => {totalFollows = true; rp.autoTotal();});
 
     rp.values = () => {
       const value = control => String(control.value ?? "").trim();
