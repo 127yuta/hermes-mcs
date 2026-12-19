@@ -7264,7 +7264,8 @@ function checkSheetPrescriptions() {
     {...row, prescription_id: 2, issued_on: "2026-10-01"}]);
   const entries = view.querySelectorAll(".rx-record");
   assert.deepEqual(entries.map(item => item.open), [true, true, false]);
-  assert.match(content(entries[0]), /処方ID 4[\s\S]*確定待ち[\s\S]*合成薬[\s\S]*説明の補足/);
+  assert.match(content(entries[0]), /10\/2[\s\S]*確定待ち[\s\S]*合成薬[\s\S]*説明の補足/);
+  assert.doesNotMatch(content(view), /処方ID/, "a prescription is named by its date and origin, not an internal number");
   assert.equal(view.querySelectorAll("button").length, 1);
   assert.equal(view.querySelector(".prescriptions").textContent, "処方歴を開く");
 }

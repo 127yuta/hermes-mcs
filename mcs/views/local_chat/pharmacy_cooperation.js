@@ -489,7 +489,8 @@ function coopOfferScopeReturn(back) {
   const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
   restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
   restore.onclick = async () => {if (await applyScope(back.scope)) await setScreen(back.screen);};
-  page.prepend(el("div", null, "hc-notice state-note", {role: "status"},
+  // Not .hc-notice: showNotice() replaces the page's .hc-notice, which belongs to saved writes.
+  page.prepend(el("div", null, "hc-inline state-note coop-scope-return", {role: "status"},
     el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore));
 }
 function coopPatientButton(row) {

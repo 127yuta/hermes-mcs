@@ -51,7 +51,7 @@ function previsitReview(patientId, current, readPart = api) {
       change.append(list);
     }
     diff.evidence.forEach((source, index) => {
-      const label = [index ? "前回" : "今回", source.issued_on && dayLabel(source.issued_on), source.institution, source.department]
+      const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
         .filter(Boolean).join(" ・ ");
       change.append(pharmacyEvidence(label, async () => {
         const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});

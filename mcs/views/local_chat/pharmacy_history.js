@@ -91,8 +91,7 @@ function rxRestore(rx, reload) {
 }
 
 function rxComparisonLabel(other) {
-  return other ? [other.issued_on, other.institution, other.department,
-    `処方ID ${other.prescription_id}`].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
+  return other ? [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i) {
   return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, line.days ? `${line.days}日分` : ""].filter(Boolean).join(" ・ ");
@@ -260,7 +259,7 @@ function rxHeadline(rx, reason) {
   const state = rx.voided_at ? `取消し済み（${reason}）` : rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
   const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
   return el("summary", null, "rx-headline",
-    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on)), el("span", `処方ID ${rx.prescription_id}`, "hc-quiet")),
+    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on))),
     el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
 }
 function rxReadView(rx) {
