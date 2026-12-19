@@ -159,6 +159,21 @@ def test_csv_preview_resolves_codes_and_names_and_reports_the_rest_without_savin
     assert _rows(db) == []
 
 
+def test_csv_preview_adopts_only_an_exact_code_or_name_and_names_what_each_line_became(adopted, tmp_path, monkeypatch):
+    import drug_catalog
+    cfg, searched, search = _cfg(tmp_path), [], drug_catalog.search
+    monkeypatch.setattr(drug_catalog, "search", lambda cfg, text, **kw: searched.append(text) or search(cfg, text, **kw))
+    preview = adopted.preview(cfg, ["900000505", "見本軟膏", "見本錠J  od 5mg", "", "900000503"])
+    # code lines are looked up together in one pass; only the other lines are searched
+    assert searched == ["見本軟膏", "見本錠J  od 5mg"]
+    assert [(row["line"], row["code"], row["name"]) for row in preview["resolved"]] == [
+        (1, "900000505", "見本軟膏L 0.1%"), (3, "900000502", "見本錠J OD 5mg"), (5, "900000503", "見本錠R 5mg")]
+    # one product hit by only part of its name is a candidate to check, never adopted on its own
+    assert [(row["line"], row["text"], row["candidates"], row["count"]) for row in preview["ambiguous"]] == [
+        (2, "見本軟膏", ["見本軟膏L 0.1%"], 1)]
+    assert preview["codes"] == ["900000505", "900000502", "900000503"] and preview["missing"] == []
+
+
 def test_csv_import_checks_the_digest_and_writes_one_transaction_with_an_audit_per_drug(db, adopted, tmp_path):
     cfg, people = _cfg(tmp_path), _people(db)
     actor = people["pharmacist"]

@@ -121,6 +121,15 @@ def test_every_word_must_hit_and_a_number_is_a_strength_or_a_code_head(tmp_path)
     assert drug_catalog.search(cfg, "見本 別物") == []
 
 
+def test_a_number_shorter_than_four_digits_is_a_strength_never_a_code_head(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([("100000401", "試験錠1mg"), ("100000402", "試験錠2mg"),
+                                             ("600000403", "試験錠3mg")]))
+    assert _codes(drug_catalog.search(cfg, "試験 1")) == ["100000401"]
+    assert drug_catalog.search(cfg, "試験 6") == []
+    assert drug_catalog.search(cfg, "試験 600") == []
+    assert sorted(_codes(drug_catalog.search(cfg, "試験 1000"))) == ["100000401", "100000402"]
+
+
 def test_hiragana_half_width_kana_and_full_width_letters_fold_alike(tmp_path):
     cfg = _cfg(tmp_path, _products_document([("900000201", "ミホンカプセル10mg"),
                                              ("900000202", "ミホン錠OD20mg")]))

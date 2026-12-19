@@ -13617,7 +13617,7 @@ async function checkPrescriptionDrugSearch() {
   if (run("typeof rxLineRow") !== "function") return;
   assert.equal(run("typeof adoptedDrugsPanel"), "function", "the adopted-drug screen is part of the pharmacy scripts");
   const prior = {api: sandbox.api, csrfPost: sandbox.csrfPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout,
-    Event: sandbox.Event, AbortController: sandbox.AbortController, TextDecoder: sandbox.TextDecoder};
+    Event: sandbox.Event, AbortController: sandbox.AbortController, TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf, meta: model.meta};
   const primaries = node => findAll(node, child => child.tagName === "button" && !child.hidden &&
     String(child.className).split(" ").includes("button-primary"));
@@ -13627,6 +13627,7 @@ async function checkPrescriptionDrugSearch() {
     sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
     sandbox.AbortController = AbortController;
     sandbox.TextDecoder = TextDecoder;
+    sandbox.TextEncoder = TextEncoder;
     const timers = new Map();
     let serial = 0;
     sandbox.setTimeout = callback => {timers.set(++serial, callback); return serial;};
@@ -13716,6 +13717,9 @@ async function checkPrescriptionDrugSearch() {
         removed_at: null, removed_by: null, version: 1},
       {adopted_id: 3, code_system: "mhlw_medicine", drug_code: "6200000L1", name: "見本軟膏L 0.1%", generic_name: null,
         form_code: "6", generic: null, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: 1796100000, removed_by: 2, version: 2},
+      {adopted_id: 4, code_system: "mhlw_medicine", drug_code: "6200000G1", name: "見本錠G 1mg", generic_name: null,
+        form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
         removed_at: 1796100000, removed_by: 2, version: 2}],
       catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
     const panelReads = [];
@@ -13743,6 +13747,9 @@ async function checkPrescriptionDrugSearch() {
     text = content(panel);
     assert.match(text, /見本軟膏L 0\.1%/);
     assert.ok(button(panel, "もう一度採用する"), "a removed drug can be adopted again");
+    assert.equal(findAll(panel, node => node.tagName === "button" && node.textContent === "もう一度採用する").length, 1,
+      "a removed drug the dictionary no longer has offers no re-adoption");
+    assert.match(text, /辞書にないため採用できません/);
     assert.equal(primaries(panel).length, 1);
 
     // ---- 5. Removing goes through the write with its version.
@@ -13754,7 +13761,7 @@ async function checkPrescriptionDrugSearch() {
     // and only "この内容で採用する" is green while it is shown.
     const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
     const choose = async (fileName, body) => {
-      const bytes = new TextEncoder().encode(body);
+      const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
       fileInput.files = [{name: fileName, size: bytes.length, arrayBuffer: async () => bytes.buffer}];
       await fileInput.onchange();
       await settle();
@@ -13763,16 +13770,33 @@ async function checkPrescriptionDrugSearch() {
     await choose("多すぎる.csv", Array.from({length: 501}, (_, i) => `62000${String(i).padStart(4, "0")}`).join("\n"));
     assert.equal(posts.length, 0, "an oversized list is never sent");
     assert.match(content(panel), /500行まで/);
+    // Bytes neither UTF-8 nor Shift_JIS can read are refused, never sent with replacement characters.
+    await choose("壊れた.csv", new Uint8Array([0x82, 0x20, 0x0a]));
+    assert.equal(posts.length, 0, "an unreadable file is never sent");
+    assert.match(content(panel), /読めませんでした/);
+    // A Shift_JIS file under 64KB can grow past the request limit as UTF-8: refused before sending.
+    const wide = new Uint8Array(400 * 121);
+    for (let n = 0; n < 400; n++) {
+      for (let c = 0; c < 60; c++) wide.set([0x82, 0xa0], n * 121 + c * 2);   // あ in Shift_JIS
+      wide[n * 121 + 120] = 0x0a;
+    }
+    await choose("全角の多い一覧.csv", wide);
+    assert.equal(posts.length, 0, "a list over the request limit is never sent");
+    assert.match(content(panel), /一度に取り込める量を超えています/);
     answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
       digest: "d".repeat(64), resolved: [{line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"}],
-      ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"]}],
-      missing: [{line: 3, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
-    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n");
-    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "見本錠Z 1mg"], actor: 1}]);
+      ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
+        {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
+      missing: [{line: 4, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
+    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏"], actor: 1}],
+      "blank lines are sent too, so each line keeps its number in the file");
     text = content(panel);
     assert.match(text, /まだ保存していません/);
-    assert.match(text, /規格が複数/);
-    assert.match(text, /見つかりません/);
+    assert.match(text, /1行目「6200000J1」→ 見本錠J 5mg（6200000J1）/, "each line that will be adopted names its drug and code");
+    assert.match(text, /2行目「見本錠R」は規格が複数/);
+    assert.match(text, /5行目「見本軟膏」は名前が完全には一致しません（候補: 見本軟膏L 0\.1%）/);
+    assert.match(text, /4行目「見本錠Z 1mg」はマスターに見つかりません/);
     assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],
       "while the import is reviewed only its acceptance is green");
     await button(panel, "この内容で採用する").onclick();
