@@ -981,7 +981,7 @@ function chatForgetState(reason) {
     for (const key of chatWorkspace.columns) {
       const cs = chatColumn(key);
       syncChatColumnHead(cs);
-      chatEnsureRead(cs);
+      if (cs.feed || scopeAllowsProject(cs.project)) chatEnsureRead(cs);
     }
   }
 }
@@ -1015,18 +1015,16 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // per-column pill by kind — a full reload would drop all of that context. Hidden columns
 // (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
 async function refreshChatDeck() {
+  // The visit panels re-read with the posts: a cached answer would otherwise outlive the
+  // refresh it was supposed to follow. Dropped first, so a generation change that forgets
+  // state below and the redraw here start one read per open panel, not two.
+  const visits = chatWorkspace.columns.map(key => chatColumn(key)).filter(cs => !cs.feed && cs.visitChanges);
+  for (const cs of visits) chatStopVisitChanges(cs);
   usePendingSnapshot();
   chatCheckEpoch();
+  for (const cs of visits) if (cs.el) syncChatVisitChanges(cs);
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
-    if (!cs.feed && cs.visitChanges) {
-      // The visit panel re-reads with the posts: a cached answer would otherwise outlive
-      // the refresh it was supposed to follow. Aborted owners never overwrite the fresh read.
-      try {cs.visitChanges.controller?.abort();} catch {}
-      cs.visitChanges = null;
-      if (cs.visitChangesOpen) void readChatVisitChanges(cs);
-      if (cs.el) syncChatVisitChanges(cs);
-    }
     // A column that never started reading still has its first read due when shown.
     if (!cs.loaded && !cs.loading && !cs.queued && !cs.stale) continue;
     if (chatColumnShown(cs)) chatReadColumn(cs, {restart: true});
@@ -1144,13 +1142,15 @@ const CHAT_VISIT_KINDS = {new_report: "新しい報告", retrospective: "あと�
   backfill_found: "過去の記録から見つかった情報", deleted: "削除"};
 async function readChatVisitChanges(cs) {
   if (cs.visitChanges?.status === "reading") return;
-  cs.visitChanges = {status: "reading"};
+  // The read is identified by its own entry: a stopped read's late answer never lands, also
+  // where AbortController does not exist.
   const controller = globalThis.AbortController ? new AbortController() : null;
-  cs.visitChanges.controller = controller;
+  const entry = {status: "reading", controller};
+  cs.visitChanges = entry;
   try {
     const result = await api("hc/sheet-brief", scopeParams({project: cs.project, section: "changes", page: 0}),
       {signal: controller?.signal});
-    if (cs.visitChanges?.controller !== controller) return;
+    if (cs.visitChanges !== entry) return;
     if (!result?.data?.panel || result.mcs?.project_id == null) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
     const group = result.mcs.kind === "facility_group";
     cs.visitChanges = {status: "ready", panel: result.data.panel, group,
@@ -1158,7 +1158,7 @@ async function readChatVisitChanges(cs) {
       projectIds: result.data.project_ids || null,
       generation: state.generation};
   } catch (error) {
-    if (cs.visitChanges?.controller !== controller) return;
+    if (cs.visitChanges !== entry) return;
     if (error?.code === "patient_not_linked" || error?.message === "patient_not_linked") {
       // No ledger patient links this room: the section simply does not apply.
       cs.visitChanges = {status: "unlinked"};
@@ -1172,13 +1172,15 @@ function syncChatVisitChanges(cs, box = null) {
   box = box || cs.el?.querySelector(".chat-visit");
   if (!box) return;
   if (!hc.enabled) {box.replaceChildren(); return;}  // no ledger, no visit baseline
+  // An open panel whose read was dropped (a refresh, or a scope, operator or generation
+  // change) reads again as soon as it is drawn.
+  if (cs.visitChangesOpen && !cs.visitChanges) void readChatVisitChanges(cs);
   const stateNow = cs.visitChanges;
   if (!cs.visitChangesOpen) {
     const open = el("button", "前回の訪問からの変化", "chat-visit-toggle", {type: "button"});
     open.setAttribute("aria-expanded", "false");
     open.onclick = () => {
       cs.visitChangesOpen = true;
-      if (!cs.visitChanges) readChatVisitChanges(cs);
       syncChatVisitChanges(cs, box);
     };
     box.replaceChildren(open);
@@ -1195,7 +1197,7 @@ function syncChatVisitChanges(cs, box = null) {
     wrap.append(el("p", "この部屋は患者台帳と対応付いていないため、訪問を基準にした変化は表示できません。", "state-note"));
   } else if (stateNow.status === "error") {
     const retry = el("button", "もう一度読み込む", "text-button", {type: "button"});
-    retry.onclick = () => {cs.visitChanges = null; readChatVisitChanges(cs); syncChatVisitChanges(cs, box);};
+    retry.onclick = () => {cs.visitChanges = null; syncChatVisitChanges(cs, box);};
     wrap.append(readProblem("訪問後の変化を確認できませんでした。", stateNow.error, retry.onclick));
   } else if (stateNow) {
     const panel = stateNow.panel;
@@ -1393,6 +1395,8 @@ function mountChatColumn(deck, cs) {
   const posts = el("div", null, "chat-col-posts");
   // Scroll position is column state: capture it continuously so any rebuild restores it.
   posts.addEventListener("scroll", () => {
+    // A scroll to a position the page did not set (a scrollbar drag included) is the reader's own.
+    if (cs.seek && posts.scrollTop !== cs.lastSetTop) chatUserMoved(cs);
     cs.scrollTop = posts.scrollTop;
     // The anchor follows the reader; a restore in progress keeps the one it is looking for.
     if (!cs.seek) cs.anchor = chatCaptureAnchor(cs) || cs.anchor;

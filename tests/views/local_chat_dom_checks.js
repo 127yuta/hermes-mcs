@@ -2832,7 +2832,7 @@ async function checkChatColumnNavigation() {
   sandbox.navRows = Object.values(rows);
   // Every chats read is recorded as "project|cursor". serve() answers it: an object at once,
   // an Error as a rejection, null holds it for the check to answer.
-  const asked = [], held = [], searched = [];
+  const asked = [], held = [], searched = [], visits = [];
   const plain = values => ({items: [post(1, values.project ?? 101)], next_cursor: null, replies: []});
   let serve = plain;
   sandbox.api = (kind, values) => {
@@ -2840,6 +2840,9 @@ async function checkChatColumnNavigation() {
       searched.push(values?.q ?? null);
       return Promise.resolve({items: Object.values(rows).filter(row => !values?.q || row.patient_name.includes(values.q)), next_cursor: null});
     }
+    if (kind === "hc/scope") return Promise.resolve({scope: values.scope, patients: [], projects: [101]});
+    // 「前回の訪問からの変化」 reads wait for the check to answer them.
+    if (kind === "hc/sheet-brief") return new Promise(resolve => visits.push({project: values.project, resolve}));
     if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
     asked.push(`${values?.project ?? "feed"}|${values?.cursor ?? ""}`);
     const answer = serve(values || {});
@@ -2987,17 +2990,21 @@ async function checkChatColumnNavigation() {
     assert.equal(run('chatColumnState.has("p103")'), false, "an operator change forgets closed columns");
     assert.equal(run("chatSavedPosts.size"), 0, "an operator change empties the saved tray");
     assert.equal(reads(101).length, opened + 1, "the open column reads again for the new operator");
-    // The scope bar does the same.
+    // The scope bar does the same; a column the new scope excludes is not read.
+    await open("#screen=chats&cols=101,102,103");
     await open("#screen=chats&cols=101,102");
-    await open("#screen=chats&cols=101");
     run('chatSavedPosts.set("101:1", {row: chatColumnState.get("p101").items[0], savedAt: 0})');
-    run('hc.scope = "合成"; chatWorkspace.epoch = {sig: chatScopeSig(), generation: state.generation}');
     opened = reads(101).length;
-    await run('applyScope("all")');
+    const outside = reads(102).length;
+    await run('applyScope("合成範囲")');
     await flush();
-    assert.equal(run('chatColumnState.has("p102")'), false, "a scope change forgets closed columns");
+    assert.equal(run("hc.scope"), "合成範囲");
+    assert.equal(run('chatColumnState.has("p103")'), false, "a scope change forgets closed columns");
     assert.equal(run("chatSavedPosts.size"), 0, "a scope change empties the saved tray");
     assert.equal(reads(101).length, opened + 1, "the open column reads again in the new scope");
+    assert.equal(reads(102).length, outside, "a column outside the new scope is not read");
+    await run('applyScope("all")');
+    await flush();
 
     // The reading position is a post: after a new generation the window restarts and the post
     // is searched for over the next pages, then the reader is put back at the same offset.
@@ -3065,12 +3072,41 @@ async function checkChatColumnNavigation() {
     await flush();
     assert.deepEqual(asked.slice(opened).filter(entry => entry.startsWith("101|")), ["101|", "101|d1"], "the search asked for the next page");
     posts = col("p101").querySelector(".chat-col-posts");
-    posts.listeners.wheel({});
-    assert.equal(run('chatColumnState.get("p101").seek'), null, "a manual move stops the search");
+    assert.ok(run('chatColumnState.get("p101").seek'), "the search is pending");
+    posts.scrollTop = 37;  // a scrollbar drag: no wheel, touch or key event
+    posts.listeners.scroll({});
+    assert.equal(run('chatColumnState.get("p101").seek'), null, "a scroll the page did not make stops the search");
     held.shift().resolve({items: [post(28)], next_cursor: "d2", replies: []});
     await flush();
     assert.ok(!asked.includes("101|d2"), "no further page is read after the reader took over");
     assert.equal(run('chatColumnState.get("p101").restoreFailed'), false, "a stopped search is not a failure");
+
+    // An open 「前回の訪問からの変化」 panel reads again after an operator change and once after a
+    // new generation; a stopped read's late answer never lands (the harness has no AbortController).
+    serve = plain;
+    const toggle = () => col("p101").querySelector(".chat-visit-toggle");
+    const panel = (text, project = 101) => ({patient_id: 55, mcs: {project_id: project, kind: "patient_room", since: day},
+      data: {section: "changes", panel: {title: "前回の訪問からの変化", items: [{text, group: "new_report", message_id: 1}], notes: [], page: 0, pages: 1}}});
+    visits.length = 0;
+    toggle().onclick();
+    assert.equal(visits.length, 1, "opening the panel reads it");
+    visits[0].resolve(panel("合成の変化A"));
+    await flush();
+    assert.match(content(col("p101")), /合成の変化A/);
+    run("hc.actor = 8; chatCheckEpoch()");
+    await flush();
+    assert.equal(visits.length, 2, "an operator change reads the open panel again");
+    assert.doesNotMatch(content(col("p101")), /合成の変化A/, "the previous operator's changes are gone");
+    run('pendingSnapshot({generation_id: "g-nav-5", generated_at: "2026-11-06T00:00:00Z"})');
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(visits.length, 3, "a refresh with a new generation reads the open panel exactly once");
+    visits[1].resolve(panel("合成の古い変化"));
+    await flush();
+    assert.doesNotMatch(content(col("p101")), /合成の古い変化/, "a stopped read's late answer never lands");
+    visits[2].resolve(panel("合成の変化C"));
+    await flush();
+    assert.match(content(col("p101")), /合成の変化C/, "the current read fills the panel");
 
     // The deck's horizontal position comes back when the screen is shown again.
     const deck = byId("timeline");
@@ -3086,6 +3122,7 @@ async function checkChatColumnNavigation() {
     sandbox.api = saved.api;
     sandbox.mobileColumns = saved.mobileColumns;
     for (const entry of held.splice(0)) entry.resolve({items: [], next_cursor: null, replies: []});
+    for (const entry of visits.splice(0)) entry.resolve({});
     run('hc.actor = null; hc.scope = "all"; chatWorkspace.notice = null; chatWorkspace.deckLeft = 0; pendingSnapshot(null); chatSavedPosts.clear()');
     run("state.generation = " + JSON.stringify(saved.generation));
     sandbox.location.hash = "";
