@@ -229,10 +229,7 @@ def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
     verified = valid(tmp, deadline)
     elapsed = max(0.0, monotonic() - started)
     if measure:
-        try:
-            size = os.path.getsize(tmp)
-        except OSError:
-            size = 0
+        size = _size_or_zero(tmp)
         if verified:
             _record_backup_measurement("verify", size, elapsed)
         elif deadline is not None and monotonic() >= deadline:
@@ -268,9 +265,27 @@ def publish_backup(db_path: str, tmp: str, dest: str,
         raise
 
 
+def _size_or_zero(path: str) -> int:
+    """Size of ``path`` for budgets and measurements; 0 when it cannot be read."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
 def backup_need_mb(db_path: str) -> float:
     """Room for two ledger copies above the disk floor."""
     return os.path.getsize(db_path) * 2 / (1024 * 1024) + disk_floor_mb()
+
+
+def _short_of_room(directory: str, db_path: str) -> bool:
+    """Whether ``directory`` has less free space than a copy of ``db_path`` needs."""
+    return shutil.disk_usage(directory).free / (1024 * 1024) < backup_need_mb(db_path)
+
+
+def _daily_class(prefix: str) -> str:
+    """The backup class of ``prefix``'s daily copies."""
+    return "daily" if prefix == "ledger" else "homecare_daily"
 
 
 def _backup_performance_path() -> str:
@@ -318,10 +333,7 @@ def _measurement_row(state: dict, key: str, max_age_s: float, now: float) -> dic
 
 def backup_copy_time_needed_s(db_path: str) -> float:
     """Seconds the ledger copy is budgeted to take, from fresh local evidence."""
-    try:
-        size = os.path.getsize(db_path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(db_path)
     state = _read_backup_performance()
     now = time.time()
     measured = _measurement_row(state, "copy", BACKUP_MEASUREMENT_MAX_AGE_S, now)
@@ -336,10 +348,7 @@ def backup_copy_time_needed_s(db_path: str) -> float:
 
 def backup_verify_time_needed_s(db_path: str) -> float:
     """Seconds the ledger quick_check is budgeted to take, with congestion headroom."""
-    try:
-        size = os.path.getsize(db_path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(db_path)
     state = _read_backup_performance()
     now = time.time()
     measured = _measurement_row(state, "verify", BACKUP_MEASUREMENT_MAX_AGE_S, now)
@@ -364,19 +373,13 @@ def backup_time_needed_s(db_path: str) -> float:
 
 def _oneshot_backup_time_needed_s(db_path: str) -> float:
     """Seconds pre-update and home-care copies budget under their unchanged one-shot rule."""
-    try:
-        size = os.path.getsize(db_path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(db_path)
     return size / BACKUP_RATE_BPS + BACKUP_MARGIN_S
 
 
 def _oneshot_verify_time_needed_s(db_path: str) -> float:
     """Seconds a one-shot backup's existing copy is budgeted to re-check."""
-    try:
-        size = os.path.getsize(db_path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(db_path)
     return size / BACKUP_RATE_BPS + BACKUP_VERIFY_MARGIN_S
 
 
@@ -492,16 +495,13 @@ def _stage_ledger_copy(db_path: str, stamp: str, deadline: float | None):
         if deadline is not None and monotonic() >= deadline and isinstance(error, Exception):
             raise MaintenanceError("backup_deadline_exceeded") from None
         raise
-    try:
-        size = os.path.getsize(db_path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(db_path)
     _record_backup_measurement("copy", size, max(0.0, monotonic() - started))
     return staged, stamp, os.stat(staged)
 
 
 def _after_daily_publish(prefix: str, valid, deadline: float | None):
-    files = _daily_backups("daily" if prefix == "ledger" else "homecare_daily", prefix)
+    files = _daily_backups(_daily_class(prefix), prefix)
     # Recheck retained copies only when rotation is due and their markers are stale.
     if len(files) > BACKUP_KEEP:
         for retained in files[-BACKUP_KEEP:]:
@@ -595,10 +595,7 @@ def _revalidate_compressed_copy(path: str, deadline: float | None) -> bool:
 
 def backup_compress_time_needed_s(path: str) -> float:
     """Seconds compressing plus verifying one copy is budgeted to take."""
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        size = 0
+    size = _size_or_zero(path)
     state = _read_backup_performance()
     now = time.time()
     compress = _measurement_row(state, "compress", BACKUP_MEASUREMENT_MAX_AGE_S, now)
@@ -646,7 +643,7 @@ def compress_rotation_copy(path: str, deadline: float | None = None) -> str:
         return "compressed"
     # compressing needs room for the plaintext copy plus its compressed form
     # on top of the same floor the daily copy itself requires
-    if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(path):
+    if _short_of_room(BACKUP_DIR, path):
         return "skipped"
     started = monotonic()
     fd, tmp = tempfile.mkstemp(prefix=name + "-", suffix=BACKUP_COPY_TMP_SUFFIX, dir=BACKUP_DIR)
@@ -729,7 +726,7 @@ def _unlink_rotation_source(path: str) -> None:
 def compress_rotated_backups(prefix: str, deadline: float | None = None) -> int:
     """Compress every retained rotation copy except the newest generation,
     newest-eligible first, while the deadline fits; returns how many finished."""
-    kind = "daily" if prefix == "ledger" else "homecare_daily"
+    kind = _daily_class(prefix)
     files = _daily_backups(kind, prefix)
     compressed = 0
     for path in reversed(files[:-1]):
@@ -992,7 +989,7 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
         if deadline is not None and (
                 deadline - monotonic() < backup_copy_time_needed_s(db_path)):
             return "skipped_deadline"
-        if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(db_path):
+        if _short_of_room(BACKUP_DIR, db_path):
             return "skipped_disk_low"
         staged = _stage_ledger_copy(db_path, stamp, deadline)
         outcome = _publish_staged_copy(staged, valid, deadline)
@@ -1002,7 +999,7 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
     if deadline is not None and (
             deadline - monotonic() < _oneshot_backup_time_needed_s(db_path)):
         return "skipped_deadline"
-    if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(db_path):
+    if _short_of_room(BACKUP_DIR, db_path):
         return "skipped_disk_low"
     # private from creation; prune_leftovers sweeps a copy a hard kill strands
     fd, tmp = tempfile.mkstemp(
@@ -1341,7 +1338,7 @@ def _stamped_copy(db_path: str, prefix: str, valid, deadline: float | None, *,
     os.makedirs(backup_dir, mode=0o700, exist_ok=True)
     os.chmod(backup_dir, 0o700)
     # same room check as daily_backup: apply bails on this before quiesce
-    if shutil.disk_usage(backup_dir).free / (1024 * 1024) < backup_need_mb(db_path):
+    if _short_of_room(backup_dir, db_path):
         raise MaintenanceError("backup_disk_low")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     fd, tmp = tempfile.mkstemp(prefix=f"{prefix}-{stamp}-", suffix=".db.tmp", dir=backup_dir)
