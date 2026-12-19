@@ -263,3 +263,57 @@ def test_a_count_from_an_incomplete_fetch_is_flagged_as_a_lower_bound(tmp_path):
     finally:
         view.close()
         db.close()
+
+
+def test_board_rows_carry_the_next_visit_and_name_kinds_in_the_shared_words(tmp_path):
+    import local_chat_vocabulary
+    import patient_board
+
+    view, db, facility, people = _scenario(tmp_path)
+    try:
+        with db:
+            admin = db.execute("SELECT min(staff_id) FROM staff").fetchone()[0]
+            for visit_id, day, status in ((1, "2026-11-09", "planned"), (2, "2026-11-05", "planned"),
+                                          (3, "2026-11-04", "cancelled"), (4, "2026-11-01", "planned")):
+                db.execute("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,start_time,status,created_at,updated_at)"
+                           " VALUES(?,?,?,'pharmacy.home_visit',?,NULL,?,0,0)", (visit_id, people["合成 太郎"], admin, day, status))
+        found = facility_board.facility_board(view, db, facility, {1, 2, 3, 9}, now=NOW)
+        rows = {row["name"]: row for row in found["items"]}
+        # The earliest planned visit from today on: a cancelled or past one is not next.
+        assert rows["合成 太郎"]["next_visit"] == "2026-11-05"
+        assert rows["合成 次郎"]["next_visit"] is None and rows["未連携 さくら"]["next_visit"] is None
+        assert rows["合成 太郎"]["open"] == {"urgent": 1}
+        # The patient board, the inbox titles and the browser vocabulary use one set of words for the kinds.
+        words = local_chat_vocabulary.ITEM_KINDS
+        assert {kind: title for kind, (title, _) in followup_items.KIND_TITLES.items()} == words
+        assert local_chat_vocabulary.payload()["item_kinds"] == words
+        board = patient_board.board(view, {1}, homecare_db=db, now=NOW)
+        [item] = board["items"]
+        assert item["status"].startswith(f"{words['urgent']}1") and item["next_visit"] == "2026-11-05"
+    finally:
+        view.close()
+        db.close()
+
+
+def test_a_resident_with_one_room_unread_is_never_a_known_zero(tmp_path):
+    # Two personal rooms: room 1 has no open item, room 5 is held. The held room stays out of the count,
+    # but it was not read, so the zero from room 1 alone is not a known count.
+    view = _mcs(tmp_path, rooms=(1, 5), items={5: 2})
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            patient = _patient(db, registry, admin, "合成 二部屋")
+            _reside(db, patient, facility, north, "101")
+            _link(db, admin, patient, 1)
+            _link(db, admin, patient, 5)
+            db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at,hold_reason) "
+                       "VALUES(5,500,'medical',0,'identity_changed')")
+        found = facility_board.facility_board(view, db, facility, None, now=NOW)
+        [row] = found["items"]
+        assert row["state"] == "ok" and row["waiting"] == 0
+        assert row["complete"] is False and not facility_board._known(row)
+        assert found["totals"]["uncounted"] == 1
+    finally:
+        view.close()
+        db.close()

@@ -186,8 +186,8 @@ function mcsStatsCards(data) {
     section("依頼と期限", "台帳で未着手・進行中の依頼。集計日が期限のものは期限超過に含みません。", [
       ["未着手・進行中", "open"], ["期限超過", "overdue"], ["うち8日以上超過", "over_week"],
       ["集計日が期限", "today"], ["期限の指定なし", "undated"], ["期限を読み取れない", "invalid"]]),
-    section("開いているシグナル", "集計時点で開いている見直し候補のシグナル（事業所全体）。職員別には数えません。", [
-      ["開いているシグナル", "signals_open"]], c.signals_open_unreadable ? "集計不可（読めない記録あり）" : acquisitionLabel("not_fetched")),
+    section("見直しの候補（シグナル）", "集計時点で見直しを終えていないシグナル（事業所全体）。職員別には数えません。", [
+      ["開いている候補", "signals_open"]], c.signals_open_unreadable ? "集計不可（読めない記録あり）" : acquisitionLabel("not_fetched")),
     section("投稿の確認", "直近30日間。時間は最初の確認時刻を特定できた投稿のみで集計します。", [
       ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
       ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],

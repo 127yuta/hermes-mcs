@@ -13,6 +13,19 @@ FOLLOWUP_KINDS = {
     "work": "作業",
 }
 
+# The open-item kinds of the follow-up inbox (followup_items.kind), in the order the screens list them.
+# The inbox, the patient board, the facility board and the board marks all use these words.
+ITEM_KINDS = {
+    "urgent": "緊急",
+    "task": "依頼",
+    "mention": "宛先確認",
+    "own_unreacted": "自分の投稿の反応",
+    "rx_period": "処方期限",
+    "signal": "シグナル",
+    "notify_review": "通知レベルの見直し",
+    "loop": "未完了のやり取り候補",
+}
+
 FOLLOWUP_STATES = {
     "unseen": "未確認",
     "acknowledged": "確認済み",
@@ -37,5 +50,5 @@ REQUEST_STATUSES = {
 
 def payload():
     """The browser-visible vocabulary as plain JSON-compatible mappings."""
-    return {"followup_kinds": FOLLOWUP_KINDS, "followup_states": FOLLOWUP_STATES,
+    return {"followup_kinds": FOLLOWUP_KINDS, "item_kinds": ITEM_KINDS, "followup_states": FOLLOWUP_STATES,
             "acquisition_states": ACQUISITION_STATES, "request_statuses": REQUEST_STATUSES}

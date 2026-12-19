@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import signal_store
+from local_chat_vocabulary import ITEM_KINDS
 from snapshot_access import table_exists
 
 RETENTION_DAYS = 180
@@ -175,16 +176,18 @@ def sync(db, cfg, now=None):
 
 
 _VALUE_COLUMNS = ("kind", "project_id", "message_id", "signal_key", "priority")
-KIND_TITLES = {
-    "mention": ("宛先の確認", "自分や事業所への連絡に返信の記録が見つかりません"),
-    "signal": ("シグナル", "未解消のシグナルがあります"),
-    "urgent": ("緊急", "至急を示す投稿があります"),
-    "task": ("期限のある作業", "依頼の期限が近いか過ぎています"),
-    "rx_period": ("処方期間", "処方期間の終了が近いか過ぎています"),
-    "own_unreacted": ("自分の投稿の反応", "自分の投稿に反応の記録が見つかりません"),
-    "loop": ("Loop候補", "採用の確認を待つLoop候補があります"),
-    "notify_review": ("通知レベルの見直し", "通知を控える設定の見直し時期を過ぎています"),
+_KIND_REASONS = {
+    "mention": "自分や事業所への連絡に返信の記録が見つかりません",
+    "signal": "未解消のシグナルがあります",
+    "urgent": "至急を示す投稿があります",
+    "task": "依頼の期限が近いか過ぎています",
+    "rx_period": "処方期間の終了が近いか過ぎています",
+    "own_unreacted": "自分の投稿に反応の記録が見つかりません",
+    "loop": "採用の確認を待つLoop候補があります",
+    "notify_review": "通知を控える設定の見直し時期を過ぎています",
 }
+# The titles are the shared words of local_chat_vocabulary, so every screen names a kind the same way.
+KIND_TITLES = {kind: (ITEM_KINDS[kind], reason) for kind, reason in _KIND_REASONS.items()}
 
 
 

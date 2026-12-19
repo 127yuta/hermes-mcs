@@ -4,6 +4,14 @@
 const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
 
+// The open-item kinds (followup_items.kind) in one set of words, shared by the inbox, the patient and facility
+// boards and the board marks. It mirrors local_chat_vocabulary.ITEM_KINDS for a server that sends no vocabulary.
+const ITEM_KIND_LABELS = {urgent: "緊急", task: "依頼", mention: "宛先確認", own_unreacted: "自分の投稿の反応",
+  rx_period: "処方期限", signal: "シグナル", notify_review: "通知レベルの見直し", loop: "未完了のやり取り候補"};
+function itemKindLabel(kind) {
+  return (typeof hc === "undefined" ? null : hc.vocabulary)?.item_kinds?.[kind] || ITEM_KIND_LABELS[kind] || kind;
+}
+
 const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
 
 // A missing response may follow a successful write. Offer receipt reads, never a second confirm.
@@ -114,13 +122,13 @@ async function submitRoundAction(item, action, button, status, frame = null) {
 }
 
 const outsideChannels = {phone: "電話", fax: "FAX", in_person: "対面", other: "その他"};
-const outsideKinds = {message: "投稿", signal: "シグナル", task: "期限のある作業", loop: "未完了のやり取り候補"};
+const outsideKind = kind => kind === "message" ? "投稿" : itemKindLabel(kind);
 
 async function submitExternalDoneAction(item, button, status, frame = null) {
   const channel = el("select", null, "", {required: true});
   channel.append(new Option("手段を選んでください", ""));
   for (const [key, label] of Object.entries(outsideChannels)) channel.append(new Option(label, key));
-  const fields = [...itemFields(item), ["対象", outsideKinds[item.external_target.target_kind]]];
+  const fields = [...itemFields(item), ["対象", outsideKind(item.external_target.target_kind)]];
   let draft = "";
   while (button.isConnected) {
     const reason = await reviewAction({title: "MCSの外での対応を記録", fields, controls: [reviewField("対応手段（必須）", channel)],
@@ -179,7 +187,7 @@ async function submitRoundBatch(batchItems, button, frame) {
     const accepted = await reviewAction({title: "新着をまとめて確認",
       estimate: batchEstimate(`記録の反映の目安　${wait}`, "結果を約5分間、自動で確認します。"),
       fields: [["患者", first.patient_name], ["MCS ID", first.project_id],
-      ["記録対象", `宛先の確認 ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
+      ["記録対象", `${itemKindLabel("mention")} ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
       controls: [...posts, checked], accept: `${count}件の確認を記録`});
     if (!accepted || !frame.current()) return false;
     frame.status.textContent = `${count}件の確認を送信しています…`;
@@ -719,7 +727,8 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   queue.append(toolbar, controls);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   hcMain(host);
-  const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応", loop: "未完了のやり取り候補", notify_review: "通知レベルの見直し"};
+  const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
+    .map(kind => [kind, itemKindLabel(kind)]));
   const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
   const filter = el("select");
   filter.append(new Option("すべて", ""));
