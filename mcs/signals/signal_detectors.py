@@ -327,9 +327,7 @@ def _posting_silence(db, now, th, sig_cfg):
                 for index in range(1, len(post_days))]
         if not gaps:
             continue
-        gaps.sort()
-        middle = len(gaps) // 2
-        ordinary_gap = gaps[middle] if len(gaps) % 2 else (gaps[middle - 1] + gaps[middle]) / 2
+        ordinary_gap = _median(gaps)
         silence_days = int((now - last) / DAY_S)
         needed = max(th["silence_min_days"], ordinary_gap * th["silence_ratio"])
         if silence_days < needed:
@@ -388,6 +386,18 @@ def _request_aging(db, now, th, sig_cfg):
                     "す（登録上の状態です）"}
 
 
+def _patient_period_ends(db):
+    """(pid, mid, period, end date) of the patient's own period expressions in
+    unarchived rooms, read lazily in the artifact order."""
+    archived = _archived_pids(db)
+    for pid, mid, content in med_period_artifacts(db):
+        if pid in archived:
+            continue
+        for p, end_d in iter_period_ends(content):
+            if _patient_period(db, pid, mid, p):
+                yield pid, mid, p, end_d
+
+
 def _rx_period_expiry(db, now, th, sig_cfg):
     """extract_v1 med_periods whose end date lands within the horizon.
     These are parsed surface expressions (e.g. '4/8-4/21'), not
@@ -395,28 +405,22 @@ def _rx_period_expiry(db, now, th, sig_cfg):
     horizon is relative to now, so no incremental watermark applies."""
     today = datetime.fromtimestamp(now, JST).date()
     seen = set()
-    archived = _archived_pids(db)
-    for pid, mid, content in med_period_artifacts(db):
-        if pid in archived:
+    for pid, mid, p, end_d in _patient_period_ends(db):
+        days = (end_d - today).days
+        if not (0 <= days <= th["expiry_ahead_days"]):
             continue
-        for p, end_d in iter_period_ends(content):
-            if not _patient_period(db, pid, mid, p):
-                continue
-            days = (end_d - today).days
-            if not (0 <= days <= th["expiry_ahead_days"]):
-                continue
-            anchor = f"{mid}:{p.get('raw') or p['end']}"
-            if (mid, p.get("raw")) in seen:
-                continue             # duplicate artifact copies
-            seen.add((mid, p.get("raw")))
-            yield _key("rx_period_expiry", pid, anchor), {
-                "type": "rx_period_expiry", "project_id": pid,
-                "evidence": {"message_id": mid, "raw": p.get("raw"),
-                             "start": p.get("start"), "end": p["end"]},
-                "context": {"days_left": days},
-                "note": f"記録上の期間表現の終了日まで{days}日です"
-                        "（抽出された表現であり、処方期間の確定では"
-                        "ありません）"}
+        anchor = f"{mid}:{p.get('raw') or p['end']}"
+        if (mid, p.get("raw")) in seen:
+            continue             # duplicate artifact copies
+        seen.add((mid, p.get("raw")))
+        yield _key("rx_period_expiry", pid, anchor), {
+            "type": "rx_period_expiry", "project_id": pid,
+            "evidence": {"message_id": mid, "raw": p.get("raw"),
+                         "start": p.get("start"), "end": p["end"]},
+            "context": {"days_left": days},
+            "note": f"記録上の期間表現の終了日まで{days}日です"
+                    "（抽出された表現であり、処方期間の確定では"
+                    "ありません）"}
 
 
 def _rx_period_lapsed(db, now, th, sig_cfg):
@@ -427,16 +431,10 @@ def _rx_period_lapsed(db, now, th, sig_cfg):
     record style rather than a fresh alert."""
     today = datetime.fromtimestamp(now, JST).date()
     latest = {}                    # pid -> (end_d, mid, raw)
-    archived = _archived_pids(db)
-    for pid, mid, content in med_period_artifacts(db):
-        if pid in archived:
-            continue
-        for p, end_d in iter_period_ends(content):
-            if not _patient_period(db, pid, mid, p):
-                continue
-            cur = latest.get(pid)
-            if cur is None or (end_d, mid) > (cur[0], cur[1]):
-                latest[pid] = (end_d, mid, p.get("raw"))
+    for pid, mid, p, end_d in _patient_period_ends(db):
+        cur = latest.get(pid)
+        if cur is None or (end_d, mid) > (cur[0], cur[1]):
+            latest[pid] = (end_d, mid, p.get("raw"))
     for pid, (end_d, mid, raw) in latest.items():
         days = (today - end_d).days
         if not (1 <= days <= th["rx_lapsed_days"]):
