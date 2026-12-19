@@ -203,11 +203,12 @@ def statistics(handler, query, *, period=False):
         import homecare_statistics
         import homecare_store
 
-        answer["coop_labels"] = homecare_statistics.COOP_LABELS
+        registry = handler.server.homecare_registry
+        answer["coop_labels"] = homecare_statistics.office_labels(registry)
         try:
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
                 db.execute("BEGIN")
-                answer["counts"].update(homecare_statistics.office_counts(db))
+                answer["counts"].update(homecare_statistics.office_counts(db, registry))
         except (OSError, sqlite3.Error, ValueError):
             pass
     if handler.server.tailnet_host and not handler._audit("view", "office_statistics", outcome="ok"):
