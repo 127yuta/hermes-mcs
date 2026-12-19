@@ -16,7 +16,8 @@ def _basis(expectation):
 
 def _row(patient_id, name, expectation):
     return {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
-            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", "")}
+            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
+            "pairs": expectation.get("pairs"), "basis": expectation.get("basis")}
 
 
 def _expectations(db):

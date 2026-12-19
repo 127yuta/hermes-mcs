@@ -22,25 +22,42 @@ def _period_end(row):
     return datetime.date.fromisoformat(started) + datetime.timedelta(days=days - 1)
 
 
-def _expected_after(lines, issued_on):
-    """The day after the longest counted dosing period of one prescription's lines ends, or None."""
+def _line_end(line, issued_on):
+    """One counted line's dosing end and how it is known: the entered end, start + days, or — when no start
+    is entered — the issue day standing in for it. The substitution is named, never silent."""
+    if line["ended_on"]:
+        return {"end": datetime.date.fromisoformat(line["ended_on"]), "derivation": "entered_end", "days": line["days"]}
+    end = _period_end({**dict(line), "issued_on": issued_on})
+    if end is None:
+        return None
+    return {"end": end, "derivation": "started_days" if line["started_on"] else "issue_day_substituted", "days": line["days"]}
+
+
+def _expected_after_detail(lines, issued_on):
+    """The day after the longest counted dosing period ends, with the derivation of that longest line."""
     ends = []
     for line in lines:
         if (line["line_kind"] or "") not in _COUNTED_KINDS:
             continue
-        if line["ended_on"]:
-            ends.append(datetime.date.fromisoformat(line["ended_on"]))
-            continue
-        end = _period_end({**dict(line), "issued_on": issued_on})
-        if end:
-            ends.append(end)
-    return max(ends) + datetime.timedelta(days=1) if ends else None
+        found = _line_end(line, issued_on)
+        if found:
+            ends.append(found)
+    if not ends:
+        return None, None
+    longest = max(ends, key=lambda item: item["end"])
+    return longest["end"] + datetime.timedelta(days=1), longest
+
+
+def _expected_after(lines, issued_on):
+    """The day after the longest counted dosing period of one prescription's lines ends, or None."""
+    expected, _detail = _expected_after_detail(lines, issued_on)
+    return expected
 
 
 def _effective(db, patient_id):
     """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
     prescriptions = [dict(row) for row in db.execute(
-        "SELECT prescription_id,issued_on FROM pharmacy_prescriptions "
+        "SELECT prescription_id,issued_on,institution FROM pharmacy_prescriptions "
         f"WHERE patient_id=? AND {_FORECAST} ORDER BY issued_on, prescription_id", (patient_id,))]
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
@@ -58,13 +75,25 @@ def expected_next(db, patient_id):
     return _next(_effective(db, patient_id))
 
 
-def _next(prescriptions):
+def _next_detail(prescriptions):
+    """The expectation and its provenance: which prescription and which derivation the day comes from."""
     if not prescriptions:
-        return None
-    latest_issued = prescriptions[-1]["issued_on"]
+        return None, None
+    latest = prescriptions[-1]
+    latest_issued = latest["issued_on"]
     latest_lines = [line for row in prescriptions if row["issued_on"] == latest_issued for line in row["lines"]]
-    expected = _expected_after(latest_lines, latest_issued)
-    return expected.isoformat() if expected else None
+    expected, longest = _expected_after_detail(latest_lines, latest_issued)
+    if expected is None:
+        return None, None
+    basis = {"prescription_id": latest["prescription_id"], "issued_on": latest["issued_on"],
+             "institution": latest.get("institution") or "", "end": longest["end"].isoformat(),
+             "derivation": longest["derivation"], "days": longest["days"]}
+    return expected.isoformat(), basis
+
+
+def _next(prescriptions):
+    expected, _basis = _next_detail(prescriptions)
+    return expected
 
 
 def variance(db, patient_id):
@@ -93,11 +122,11 @@ def _variance(prescriptions):
 def expected_with_width(db, patient_id):
     """The expected next date with the width from the patient's own history (#714)."""
     prescriptions = _effective(db, patient_id)  # read once for both
-    expected = _next(prescriptions)
+    expected, basis = _next_detail(prescriptions)
     if expected is None:
         return None
     stats = _variance(prescriptions)
-    result = {"expected": expected}
+    result = {"expected": expected, "basis": basis}
     if stats:
         day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
         result.update({"adjusted": day.isoformat(), "median_gap": stats["median_gap"], "pairs": stats["pairs"],
