@@ -61,7 +61,7 @@ hermes-mcs だけが持つのは、全投稿の台帳・抽出結果・操作の
 | 職員の識別 | カードの操作者はチャットの利用者（`notification_acknowledgements.actor`）、ケアボードの操作者は `homecare:<staff_id>`、MCS の投稿者・スタンプは MCS の利用者ID（`self_identity.own_sender_ids`・`message_reaction_actors`） | 3つの識別を結ぶ表がない。誰がどこで確認したかを1人の職員にまとめられない |
 | 確認の記録 | カードの確認 `notification_acknowledgements`（カードと表示内容の版に紐づく、`notify_actions._act_ack`）、カードの担当 `notification_triage`、MCS の既読は `thread_read_marks`・`messages.is_unread`（職員の閲覧記録ではない） | 投稿単位の確認の判定は緊急の再確認にだけある（`notify_urgent._confirmed`。確認したカードの表示に投稿が含まれ、表示内容の版が今と一致するか）。受信箱・締め・統計が共通で使う読取りがなく、ケアボードでの閲覧も残らない |
 | 依頼の宛先 | 抽出（`extract_llm`）の依頼欄は `to` を持つ。意味解析 v2 の `request_pending` は投影時に宛先を `不明` にし、宛先・依頼者・条件を持つ「依頼追従」の候補は段受領（PENDING）に留まる（`semantic_request_following.py` の `required_promotion_gates`）。通常の Loop 候補は `assignee_text` を持たず、段受領の候補（`request_details=True`）だけが未検証の値として持つ（`semantic_projection.project_v2_facts`） | 宛先が空なのは不具合ではなく、昇格ゲートを通っていないため。LLM に頼らない宛先の手がかりとして MCS のメンション（`message_metadata` の `mentions`、type は user・station・project）がある |
-| 自事業所宛ての判定 | 宛先文字列に「薬剤師」「薬局」「調剤」を含むか（`signal_detectors.PHARM_TARGET_SQL`）、設定 `signals.request_targets`、本人メンション（`views/message_metadata.mentions_self`）が別々にある。`self_organizations`・`self_professions` は宛先ではなく、応答した投稿が自事業所のものかを見分ける設定 | 宛先の判定が3か所に散り、職種を変えると全部直す必要がある |
+| 自事業所宛ての判定 | 宛先文字列に「薬剤師」「薬局」「調剤」を含むか（当時の `signal_detectors.PHARM_TARGET_SQL`。現行は `mcs/core/addressee.py` の `own_target_words`・`PROFESSION_TARGET_WORDS`）、設定 `signals.request_targets`、本人メンション（`views/message_metadata.mentions_self`）が別々にある。`self_organizations`・`self_professions` は宛先ではなく、応答した投稿が自事業所のものかを見分ける設定 | 宛先の判定が3か所に散り、職種を変えると全部直す必要がある |
 | 患者一覧 | ケアボードの一覧は60件ずつで、既定は最終投稿の新しい順。対応待ちあり・自分の担当・台帳未連携・まとめなし/古い・ステーションで絞り込め、対応待ちの多い順にも並べられる（`mcs/views/local_chat_view.py` の `patients`）。返信の確認は、1回の取得で新しく計算するのが12人分まで（計算済みの患者は枠を使わず再利用、未計算は「未計算」と表示）。経路は `mcs/ops/mcs_local_chat.py` の `response` | 台帳を入れていない事業所では担当での絞り込みがなく、未計算の範囲は確認が要る |
 | 日次一覧 | `notify_digest.build` が1関数（約230行）で、緊急・期限・アラート・自分宛て・処方期限・スタンプ・取得状況を組み立てる | 同じ集計を画面で使うと二重実装になる |
 | シグナル | 14種（`mcs_signals.DETECTORS`）。`comm_concentration` は、72時間の投稿数が固定の下限と患者ごとの平常との比をどちらも超える場合、または直前の記録になかった職種が2種類以上現れた場合に開く。72時間・10件・平常比較の窓と倍率は既定値で、承認済みの `signal_policy_v1` で変えられる（`signal_policy.THRESHOLDS`）。`posting_silence` は取得完了済みの患者の平常の投稿日間隔からの途絶えを見る。シグナルは `artifacts(kind='signal_v1')` の行 | シグナル量と優先度の調整は継続課題 |
@@ -200,7 +200,7 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 
 ### 訪問看護・クリニックへ広げるとき
 
-宛先文字列を薬局の語で見る判定（`signal_detectors.PHARM_TARGET_SQL` の部分）を職種の設定から作る形にしておけば（MP-05）、受信箱と通知レベルの「必ず通す」条件はそのまま使えます。
+宛先文字列を薬局の語で見る判定（当時の `signal_detectors.PHARM_TARGET_SQL` の部分。現行は `mcs/core/addressee.py` の `own_target_words`）を職種の設定から作る形にしておけば（MP-05）、受信箱と通知レベルの「必ず通す」条件はそのまま使えます。
 訪問看護では夜間1人体制（E10）に向けて締めの記録を夜勤の引継ぎに使う形と当番への振り分けが先、
 クリニックでは「自分が出した指示・処方変更に反応の記録がまだ無い」一覧が中心になります。
 

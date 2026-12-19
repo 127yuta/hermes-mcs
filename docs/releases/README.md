@@ -8,8 +8,16 @@
 
 | 版 | 記録 |
 |---|---|
+| 1.5.0 | [変更一覧](v1.5.0/changelog-1.5.0.md) · [リリースノート](v1.5.0/release-notes-1.5.0.md) · [説明図](v1.5.0/homecare-cooperation-v150.png) |
+| 1.4.3 | [変更一覧](v1.4.3/changelog-1.4.3.md) · [リリースノート](v1.4.3/release-notes-1.4.3.md) · [説明図](v1.4.3/morning-brief-v143.png) |
+| 1.4.2 | [変更一覧](v1.4.2/changelog-1.4.2.md) · [リリースノート](v1.4.2/release-notes-1.4.2.md) · [説明図](v1.4.2/fixes-overview-v142.png) |
+| 1.4.1 | [変更一覧](v1.4.1/changelog-1.4.1.md) · [説明図](v1.4.1/fixes-overview-v141.png) |
+| 1.4.0 | [変更一覧](v1.4.0/changelog-1.4.0.md) · [説明図](v1.4.0/notify-batch-assignment-v140.png) |
+| 1.3.6 | [変更一覧](v1.3.6/changelog-1.3.6.md) |
+| 1.3.5 | [変更一覧](v1.3.5/changelog-1.3.5.md) |
 | 1.3.4（候補） | [受入記録](v1.3.4/ACCEPTANCE_1.3.4.md) · [変更一覧](v1.3.4/changelog-1.3.4.md) · [変更記録の対応表](v1.3.4/change-map.json) · [説明図](v1.3.4/patient-context-flow-v134.png) |
 | 1.3.3（候補） | [受入記録](v1.3.3/ACCEPTANCE_1.3.3.md) · [変更一覧](v1.3.3/changelog-1.3.3.md) · [変更記録の対応表](v1.3.3/change-map.json) · [説明図](v1.3.3/request-ops-flow-v133.png) |
+| 1.3.2 | [受入記録](v1.3.2/ACCEPTANCE_1.3.2.md) · [変更一覧](v1.3.2/changelog-1.3.2.md) · [変更記録の対応表](v1.3.2/change-map.json) · [説明図](v1.3.2/rehold-order-v132.png) |
 | 1.3.1（候補） | [受入記録](v1.3.1/ACCEPTANCE_1.3.1.md) · [変更の要点](v1.3.1/release-summary-1.3.1.md) · [変更記録の対応表](v1.3.1/change-map.json) · [説明図](v1.3.1/notification-observation.png) |
 | 1.3.0（候補） | [受入・残条件](v1.3.0/ACCEPTANCE_1.3.0.md) · [変更の要点](v1.3.0/README.md) · [変更記録の対応表](v1.3.0/change-map.json) · [説明図](v1.3.0/homecare-drug-search-v130.png) |
 | 1.2.1（候補） | [受入・残条件](v1.2.1/ACCEPTANCE_1.2.1.md) · [変更の要点](v1.2.1/README.md) · [変更記録の対応表](v1.2.1/change-map.json) · [説明図](v1.2.1/notification-flow-v121.png) |
@@ -37,7 +45,7 @@
 | 1.0.12 | [受入](v1.0.12/ACCEPTANCE_1.0.12.md) |
 | 1.0.11 | [受入](v1.0.11/ACCEPTANCE_1.0.11.md) |
 
-1.0.10以前を含む版横断の開発・検証記録は [dev-records](../dev-records/README.md) にあります。ここは事故の再発防止を照合するCIの入力でもあるため、ファイル名と配置を維持しています。
+版をまたぐ事故の記録は [dev-records/](../dev-records/) に残しています。`ci/mine_gates.py` が事故の再発防止を照合する入力でもあるため、ファイル名と配置を維持しています。
 
 ## 配置の決め方
 

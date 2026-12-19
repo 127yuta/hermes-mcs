@@ -77,7 +77,7 @@
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
-| `mcs/ops/local_chat/` | ケアボードの機能別処理（在宅記録APIと職員セッション、依頼操作、スタンプ操作、巡回確認、1日の締め、送信結果不明の運用通知の取り下げ）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
+| `mcs/ops/local_chat/` | ケアボードの機能別処理（在宅記録APIと職員セッション、依頼操作、スタンプ操作、巡回確認、1日の締め、送信結果不明の運用通知の取り下げ、患者ファイルの受け渡し（`local_chat_files`）、パスキーの登録・認証と WebAuthn の検証（`local_chat_passkeys`・`local_chat_webauthn`）、システム状態（`local_chat_system`）、静的ファイルの配信（`local_chat_assets`）、Tailscale 経由の端末の識別と HTTPS 配信（`tailnet_client`・`tailnet_https`））。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
 | `mcs/ops/sdc/` | 状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込み。launchd・子プロセスがパスで起動する`sdc_tick`・`sdc_keychain`・`sdc_restart_credential`・`sdc_restart_transport`と、更新の所有者ファイル一覧にある`sdc_support_signatures`は直下に残す |
 | `mcs/medications/drug_info.py` | 公開医薬品情報の照会 |
 

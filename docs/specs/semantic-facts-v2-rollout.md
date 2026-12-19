@@ -262,7 +262,7 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
   request: the client may split the questions and drops answered ones
   on retry. When a target has no row under the new
   fingerprint and the newest row recorded for the same `jev_input` and
-  policy is complete and valid, `semantic_job_processor._carry_assessment`
+  policy is complete and valid, `semantic_job_assessment._carry_assessment`
   writes its verdicts under the new fingerprint with `jev_requests: 0`
   and `carried_fingerprint`, and no request is sent. A new or edited
   thread member changes the context and is asked again. Medication-detail
