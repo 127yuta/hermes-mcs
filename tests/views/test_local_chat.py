@@ -352,6 +352,42 @@ def test_chats_project_filter_narrows_within_the_scope(snapshot):
             chat.response(snapshot, None, "chats", query)
 
 
+FEED_TS = 1797559300
+
+
+def _feed_snapshot(root, posts, patients=(1, 2)):
+    """A published synthetic ledger from ``(message_id, project_id, parent_id, posted_at_ts, state)`` rows."""
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.executemany("INSERT INTO patients(project_id,patient_name) VALUES(?,?)",
+                                 [(pid, f"合成 患者{pid}") for pid in patients])
+            store.db.executemany(
+                "INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,body_text,"
+                "body_state,content_hash) VALUES(?,?,?,7,'合成 職員',?,?,?,?)",
+                [(mid, pid, parent, ts, f"合成本文 {mid}", state, f"{mid:064x}")
+                 for mid, pid, parent, ts, state in posts])
+        return ledger.publish_snapshot(str(path), str(root / "snapshots"))
+    finally:
+        store.close()
+
+
+def test_chats_access_record_names_rooms_shown_only_by_replies(tmp_path):
+    # Room 1 fills the roots page; room 2's old root is not on it, but its late reply is.
+    posts = [(mid, 1, None, FEED_TS + mid, "full") for mid in range(100, 160)]
+    posts += [(1, 2, None, FEED_TS - 100, "full"), (2, 2, 1, FEED_TS + 500, "full")]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    page = chat.response(snapshot, None, "chats", "")
+    assert {row["project_id"] for row in page["items"]} == {1}
+    assert [(row["project_id"], row["message_id"]) for row in page["replies"]] == [(2, 2)]
+    assert chat.read_subject("chats", "", page) == (None, [1, 2], False)
+    # A replies-only page shows no roots: its rooms still come from the replies.
+    only = {"items": [], "replies": page["replies"]}
+    assert chat.read_subject("chats", "", only) == (None, [2], False)
+
+
 def test_chats_is_a_snapshot_route_in_the_read_only_workspace():
     assert "chats" in chat.SNAPSHOT_ROUTES and "chats" in chat.SCOPED_VIEWS
 

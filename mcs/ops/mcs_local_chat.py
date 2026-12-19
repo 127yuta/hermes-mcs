@@ -544,7 +544,9 @@ def read_subject(route, query, result=None):
     if route == "digest":
         return None, list((result or {}).get("project_ids") or ()), False
     if route in ("search-all", "chats"):
-        projects = [row["project_id"] for row in (result or {}).get("items", ()) if row.get("project_id") is not None]
+        # A chats page also shows replies whose room has no root on it (or a replies-only page).
+        rows = [*(result or {}).get("items", ()), *(result or {}).get("replies", ())]
+        projects = [row["project_id"] for row in rows if row.get("project_id") is not None]
         return None, list(dict.fromkeys(projects)), searched
     if route in ("patients", "followups", "board", "people"):
         result = result or {}
