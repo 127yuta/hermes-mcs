@@ -114,6 +114,10 @@ def _read_holiday_prep(db, params, ctx):
     return {"prep": pharmacy_holiday_prep.due_during(db, start, end)}
 
 
+def _read_expected_overdue(db, params, ctx):
+    return {"overdue": pharmacy_holiday_prep.overdue(db, visits.site_today())}
+
+
 def _read_previsit_sheet(db, params, ctx):
     return {"sheet": previsit.sheet(db, _id(params.get("patient")))}
 
@@ -229,23 +233,40 @@ def _read_period_end(db, params, ctx):
     return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
 
 
+# The office lists show this many rows, newest prescription first; one more row is read to tell a cut list apart.
+OFFICE_LIST_LIMIT = 200
+
+
+def _office_list(rows):
+    rows = [dict(row) for row in rows]
+    return rows[:OFFICE_LIST_LIMIT], len(rows) > OFFICE_LIST_LIMIT
+
+
 def _read_missing_starts(db, params, ctx):
-    rows = db.execute("SELECT DISTINCT p.patient_id, p.prescription_id, p.issued_on FROM pharmacy_prescriptions p "
-                      "JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id "
-                      f"WHERE l.started_on IS NULL AND {prescriptions.EFFECTIVE} ORDER BY p.issued_on DESC LIMIT 200")
-    return {"items": [dict(row) for row in rows]}
+    items, truncated = _office_list(db.execute(
+        "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution FROM pharmacy_prescriptions p "
+        "JOIN patients pa ON pa.patient_id=p.patient_id "
+        f"WHERE {prescriptions.EFFECTIVE} AND EXISTS (SELECT 1 FROM pharmacy_prescription_lines l "
+        "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) "
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
+    return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
 def _read_usage_review(db, params, ctx):
     # Lines without a kind, read by the rules for a person to check; nothing is saved here.
+    lines, truncated = _office_list(db.execute(
+        "SELECT l.prescription_id, l.position, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
+        "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
+        "JOIN patients pa ON pa.patient_id=p.patient_id "
+        f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} "
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC, l.position LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
     rows = []
-    for line in db.execute("SELECT l.prescription_id, l.position, l.dose, l.usage, p.patient_id FROM pharmacy_prescription_lines l "
-                           "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-                           f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} ORDER BY l.prescription_id DESC LIMIT 200"):
+    for line in lines:
         read = usage_rules.read(line["dose"], line["usage"])
         rows.append({"prescription_id": line["prescription_id"], "position": line["position"], "patient_id": line["patient_id"],
+                     "name": line["name"], "issued_on": line["issued_on"], "institution": line["institution"],
                      "usage": line["usage"], "read": read, "readable": bool(read["line_kind"] or read["per_day"] or read["timings"])})
-    return {"items": rows}
+    return {"items": rows, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
 def _read_usage(db, params, ctx):
@@ -371,6 +392,7 @@ READS = {
     "coverage-on": homecare_registry.read(_read_coverage_on),
     "visit-candidates": homecare_registry.read(_read_visit_candidates),
     "holiday-prep": homecare_registry.read(_read_holiday_prep),
+    "expected-overdue": homecare_registry.read(_read_expected_overdue),
     "previsit-sheet": homecare_registry.read(_read_previsit_sheet),
     "expected-next": homecare_registry.read(_read_expected_next),
     "visit-records": homecare_registry.read(_read_visit_records),
