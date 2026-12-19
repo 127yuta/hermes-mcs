@@ -1454,11 +1454,15 @@ CHATS_LIMIT = 50
 CHATS_REPLIES_LIMIT = 30
 
 
-def chats(view, allowed, *, project=None, cursor=None):
+def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     """Newest-first feed of processed posts across the caller's scope, or one patient's rooms.
 
     The same per-post processing as the room timeline applies (summaries, stamps, urgency), so the
-    workspace renders these rows with the unchanged post cards."""
+    workspace renders these rows with the unchanged post cards. Roots and replies page separately:
+    ``cursor`` continues the roots only, ``replies_cursor`` the replies only (bound to the same scope,
+    room set and generation as the first page)."""
+    if cursor is not None and replies_cursor is not None:
+        raise ValueError("bad_arguments")
     if project is not None:
         require_project(project, allowed)
         projects = patient_channels.view_projects(view, allowed, project)
@@ -1476,19 +1480,21 @@ def chats(view, allowed, *, project=None, cursor=None):
             + ",".join("?" for _ in projects) + ")", tuple(projects))}
         projects = [pid for pid in projects if pid not in forbidden]
     if not projects:
-        return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False}
-    page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
-                          projects=tuple(projects), chat_page=True)
-    rows = page["items"]
+        return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
+                "replies_next_cursor": None}
+    rows, next_cursor = [], None
+    if replies_cursor is None:
+        page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
+                              projects=tuple(projects), chat_page=True)
+        rows, next_cursor = page["items"], page["next_cursor"]
     # Late answers to old roots never enter the roots-only feed, so the first page carries
-    # the scope's newest replies independently. They merge into the column by their own
-    # posted time; paging older roots does not re-read them.
-    reply_rows, replies_truncated = [], False
+    # the scope's newest replies independently and ``replies_next_cursor`` continues them.
+    # They merge into the column by their own posted time; paging older roots does not re-read them.
+    reply_rows, replies_next_cursor = [], None
     if cursor is None:
-        reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, None, None, None, None, None,
-                                    projects=tuple(projects), chat_page=True)
-        reply_rows = reply_page["items"]
-        replies_truncated = reply_page["next_cursor"] is not None
+        reply_page = view._messages("replies", projects[0], CHATS_REPLIES_LIMIT, replies_cursor, None, None, None,
+                                    None, projects=tuple(projects), chat_page=True)
+        reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     reads = {pid: _PageReads(view, pid, [row for row in both if row["project_id"] == pid])
              for pid in {row["project_id"] for row in both}}
@@ -1510,8 +1516,9 @@ def chats(view, allowed, *, project=None, cursor=None):
     excerpts = _reply_parent_excerpts(view.db, reply_rows)
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
-    return {"snapshot": view.meta, "items": messages, "next_cursor": page["next_cursor"],
-            "replies": replies, "replies_truncated": replies_truncated}
+    return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,
+            "replies": replies, "replies_truncated": replies_next_cursor is not None,
+            "replies_next_cursor": replies_next_cursor}
 
 
 def _reply_parent_excerpts(db, reply_rows):

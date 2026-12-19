@@ -374,6 +374,17 @@ def _feed_snapshot(root, posts, patients=(1, 2)):
         store.close()
 
 
+def _reply_pages(snapshot, allowed, query=""):
+    """Every reply page of one chats scope, following ``replies_next_cursor`` from the first page."""
+    page = chat.response(snapshot, allowed, "chats", query)
+    pages = [page]
+    while page["replies_next_cursor"]:
+        page = chat.response(snapshot, allowed, "chats",
+                             "&".join(filter(None, [query, "replies_cursor=" + page["replies_next_cursor"]])))
+        pages.append(page)
+    return pages
+
+
 def test_chats_access_record_names_rooms_shown_only_by_replies(tmp_path):
     # Room 1 fills the roots page; room 2's old root is not on it, but its late reply is.
     posts = [(mid, 1, None, FEED_TS + mid, "full") for mid in range(100, 160)]
@@ -386,6 +397,59 @@ def test_chats_access_record_names_rooms_shown_only_by_replies(tmp_path):
     # A replies-only page shows no roots: its rooms still come from the replies.
     only = {"items": [], "replies": page["replies"]}
     assert chat.read_subject("chats", "", only) == (None, [2], False)
+
+
+@pytest.mark.parametrize("count,same_time", [(0, False), (1, False), (29, False), (30, False), (31, False),
+                                             (51, False), (51, True)])
+def test_chats_reply_pages_reach_every_reply_once_in_order(tmp_path, count, same_time):
+    posts = [(1, 1, None, FEED_TS - 10_000, "full"), (2, 2, None, FEED_TS - 9_000, "full")]
+    posts += [(1000 + n, 1 + n % 2, 1 + n % 2, FEED_TS if same_time else FEED_TS + n, "full") for n in range(count)]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    pages = _reply_pages(snapshot, None)
+    first = pages[0]
+    assert first["replies_truncated"] is (count > 30)
+    assert [len(page["replies"]) for page in pages] == ([min(count, 30)] + ([count - 30] if count > 30 else []))
+    for page in pages[1:]:
+        # A continuation carries replies only: the roots stay on their own cursor.
+        assert page["items"] == [] and page["next_cursor"] is None
+        assert page["replies_truncated"] is (page["replies_next_cursor"] is not None)
+    assert pages[-1]["replies_next_cursor"] is None
+    seen = [(row["project_id"], row["parent_id"], row["message_id"]) for page in pages for row in page["replies"]]
+    expected = sorted(((1 + n % 2, 1 + n % 2, 1000 + n) for n in range(count)),
+                      key=lambda key: (FEED_TS if same_time else FEED_TS + key[2] - 1000, key[2]), reverse=True)
+    assert seen == expected
+    assert all(row["reply_card"]["parent_id"] == row["parent_id"] for page in pages for row in page["replies"])
+
+
+def test_chats_reply_cursor_is_bound_to_scope_kind_and_generation(tmp_path):
+    posts = [(1, 1, None, FEED_TS, "full"), (2, 2, None, FEED_TS, "full")]
+    posts += [(1000 + n, 1, 1, FEED_TS + n, "full") for n in range(35)]
+    posts += [(3000 + n, 1, None, FEED_TS - n - 1, "full") for n in range(55)]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    first = chat.response(snapshot, None, "chats", "")
+    replies_cursor, roots_cursor = first["replies_next_cursor"], first["next_cursor"]
+    assert replies_cursor and roots_cursor
+    for allowed, query in ((None, "replies_cursor=" + roots_cursor),             # a roots cursor is not a reply page
+                           ({1}, "replies_cursor=" + replies_cursor),            # another room set
+                           (None, "project=1&replies_cursor=" + replies_cursor),  # another column
+                           (None, "replies_cursor=" + replies_cursor[:-4])):     # a damaged cursor
+        with pytest.raises(ValueError, match="cursor_scope_or_generation_changed"):
+            chat.response(snapshot, allowed, "chats", query)
+    view = mcs_view.View(snapshot)
+    try:
+        view.meta["generation_id"] = "another-synthetic-generation"
+        with pytest.raises(ValueError, match="cursor_scope_or_generation_changed"):
+            local_chat_view.chats(view, None, replies_cursor=replies_cursor)
+    finally:
+        view.close()
+    for route, query in (("chats", f"cursor={roots_cursor}&replies_cursor={replies_cursor}"),
+                         ("chats", "replies_cursor="), ("timeline", f"project=1&replies_cursor={replies_cursor}")):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(snapshot, None, route, query)
+    # Paging older roots neither repeats the replies nor offers their continuation.
+    older = chat.response(snapshot, None, "chats", "cursor=" + roots_cursor)
+    assert older["replies"] == [] and older["replies_next_cursor"] is None
+    assert chat.response(snapshot, set(), "chats", "")["replies_next_cursor"] is None
 
 
 def test_chats_is_a_snapshot_route_in_the_read_only_workspace():

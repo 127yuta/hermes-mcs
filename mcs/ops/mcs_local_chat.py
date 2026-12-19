@@ -340,6 +340,10 @@ def single_flight(key, compute, deadline):
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
+    # Only the chats feed continues its replies separately; an empty value is never "the first page".
+    replies_cursor = hc.one_param(params, "replies_cursor")
+    if replies_cursor is not None and (route != "chats" or not replies_cursor or cursor):
+        raise ValueError("bad_arguments")
     text = hc.one_param(params, "q", "")
     if len(text) > local_chat_view.QUERY_LIMIT:
         raise ValueError("bad_query")
@@ -490,7 +494,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.digest(view, allowed, days=days)
         if route == "chats":
             return local_chat_view.chats(view, allowed, project=int(project) if project is not None else None,
-                                         cursor=cursor)
+                                         cursor=cursor, replies_cursor=replies_cursor)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":
