@@ -1257,7 +1257,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .hc-inline .hc-field select { width: auto; min-width: min(100%, 10em); max-width: 100%; }
 
 /* Prescription lines in the form */
-.rx-form { min-width: 0; max-width: 100%; width: 100%; overflow-wrap: anywhere; text-align: left; color: var(--ink); }
+.rx-form { min-width: 0; max-width: 100%; width: 100%; overflow-wrap: anywhere; text-align: left; color: var(--ink); container: rxform / inline-size; }
 .rx-form .hc-field, .rx-form .review-reason { display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; align-items: start; color: var(--ink-2); font-size: var(--fs-sm); }
 .rx-form :is(input:not([type=checkbox]), textarea, select) { font-size: var(--fs); min-height: 44px; min-width: 0; margin: 0; width: 100%; }
 /* Prescription entry: the reading order follows the work — receive, enter the lines, check the periods, save. */
@@ -1268,9 +1268,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-rail-block h4 { margin: 0 0 4px; font-size: var(--fs-sm); }
 .rx-rail-block p { margin: 0; font-size: var(--fs-sm); }
 .rx-rail-notes { margin: 0; padding-inline-start: 1.2em; font-size: var(--fs-sm); display: grid; gap: 4px; }
-@container (max-width: 899px) {
+@container rxform (max-width: 899px) {
   .rx-columns { grid-template-columns: minmax(0, 1fr); }
-  .rx-rail { position: static; grid-row: 1; }
+  .rx-rail { position: static; }
 }
 .rx-form .rx-main {
   min-width: 0; margin: 12px 0; display: grid; gap: 10px 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 0; padding: 0;
@@ -1352,14 +1352,28 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-period-status p { margin: 0; font-size: var(--fs-sm); }
 .rx-form .state-note[data-tone="done"] { color: var(--done-ink); }
 .rx-form .state-note[data-tone="warn"] { color: var(--warn-ink); }
+/* Narrow forms: the rail follows the entry fields, the row grid wraps, and the per-field labels return. */
+@container rxform (max-width: 899px) {
+  .rx-form .rx-main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rx-main .hc-field, .rx-main .rx-source-picker { grid-column: 1 / -1; }
+  .rx-line-detail .rx-structured { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rx-line-detail .rx-instructions { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+  .rx-line-detail .rx-instructions .hc-field { grid-column: 1 / -1; }
+}
+@container rxform (max-width: 759px) {
+  .rx-line-heads { display: none; }
+  .rx-line-main { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; padding-top: 2px; }
+  .rx-cell .hc-field > span {
+    position: static; width: auto; height: auto; overflow: visible; clip: auto; white-space: normal;
+  }
+  .rx-cell-drug, .rx-cell-usage, .rx-cell-end { grid-column: 1 / -1; }
+  .rx-cell-tools { grid-column: 1 / -1; justify-content: end; padding-bottom: 0; }
+  .rx-auto-end { position: static; display: inline-block; margin-inline-start: 6px; vertical-align: middle; }
+  .rx-cell-end { grid-template-columns: auto auto; align-items: center; justify-content: start; }
+  .rx-cell-end .hc-field { min-width: 8em; }
+}
 @media (max-width: 980px) {
-  .rx-form .rx-main, .rx-form .rx-line, .rx-form .rx-structured { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rx-main .hc-field, .rx-main .rx-source-picker, .rx-line > .hc-field, .rx-line > .hc-field:first-of-type,
-  .rx-line > .hc-field:nth-of-type(3), .rx-line > .rx-search, .rx-timings, .rx-structured > .hc-field:first-of-type { grid-column: 1 / -1; }
-  .rx-search > .text-button { justify-self: start; margin-top: -6px; }
-  .rx-instructions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rx-instructions .hc-field { grid-column: 1 / -1; }
-  .rx-form .rx-line { padding: 10px; gap: 8px; }
+  .rx-form .rx-line { padding: 10px; }
 }
 
 /* ---------- MCS 対応付けの一括確認 ---------- */
