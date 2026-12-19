@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import suppress
 from datetime import date
 import json
-import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -17,7 +15,7 @@ import drug_map  # noqa: E402
 from cli_args import JapaneseArgumentParser  # noqa: E402
 from mcs_util import HOME, canonical, load_config, loads_dict, valid_uuid  # noqa: E402
 from safe_io import fsync_dir  # noqa: E402  # noqa: E402
-from safe_io import publish_new_bytes  # noqa: E402
+from safe_io import make_private_dirs, publish_new_bytes  # noqa: E402
 from import_drug_master import BUNDLE, BUNDLED_ABSENT_DATES, load_bundled_master  # noqa: E402
 
 SNAPSHOT = Path(HOME) / "data" / "snapshots" / "ledger-snapshot.db"
@@ -176,25 +174,8 @@ def install_bundled(args, *, directory: Path = BUNDLE, home: str = HOME) -> dict
     if result.payload is None:
         return out
     folder = Path(home).resolve() / "data" / "drug-map"
-    if not folder.exists():
-        missing = []
-        new_dir = folder
-        while not new_dir.exists():
-            missing.append(new_dir)
-            new_dir = new_dir.parent
-        for new_dir in reversed(missing):
-            new_dir.mkdir(mode=0o700)
-            try:
-                # umask-independent: the next level's fsync opens this one
-                os.chmod(new_dir, 0o700)
-                fsync_dir(new_dir.parent)
-            except OSError:
-                # No dictionary has been published. Remove this empty entry
-                # so a retry must create and sync it again.
-                with suppress(OSError):
-                    new_dir.rmdir()
-                raise
-        os.chmod(folder, 0o700)   # umask-independent: write_private requires 0700
+    # No dictionary is published before this; write_private requires 0700.
+    make_private_dirs(folder, sync=fsync_dir)
     sha = report["output_sha256"]
     path = folder / f"mhlw-y-{importer.EDITION}-{sha[:12]}.json"
     if path.exists() or path.is_symlink():
@@ -228,8 +209,13 @@ def _build_dates(source, today: date):
     return as_of, boundary
 
 
-def bundled_status(cfg, *, directory: Path = BUNDLE, today: date | None = None) -> dict:
-    """Compare the bundled master with the config-pinned dictionary, read-only."""
+def bundled_status(cfg, *, directory: Path = BUNDLE, today: date | None = None,
+                   home: str | None = None) -> dict:
+    """Compare the bundled master with the config-pinned dictionary, read-only.
+
+    ``search_file`` reports the search-only file against the dictionary's edition
+    (the bundle's when no dictionary is readable); it never changes ``state``."""
+    import drug_search_file
     today = today or date.today()
     try:
         manifest, _ = load_bundled_master(directory)
@@ -257,7 +243,10 @@ def bundled_status(cfg, *, directory: Path = BUNDLE, today: date | None = None) 
              else "build_date_unknown" if as_of is None
              else "rebuild_due" if boundary is not None and today >= boundary
              else "bundled_approved" if dictionary.approved else "bundled_reference_only")
+    expected = (dictionary.dict_id if dictionary is not None
+                else bundled["dict_id"] if bundled else None)
     return {"state": state, "bundled": bundled, "configured": configured,
+            "search_file": drug_search_file.state(expected, drug_search_file.path(home)),
             "read_only": True, "explanation": STATUS_EXPLANATIONS[state]}
 
 
@@ -274,7 +263,20 @@ STATUS_EXPLANATIONS = {
 }
 
 
+SEARCH_FILE_STATES = {
+    "missing": "ありません。mcs drug build-search で作ると、薬価基準コード・長いカナでも探せ、後発の印が付きます。",
+    "invalid": "読めません（壊れているか権限が違います）。mcs drug build-search で作り直してください。検索は辞書だけで動きます。",
+    "stale": "{edition}版から作られていて、辞書の版と違います。作り直しを推奨します（mcs drug build-search。辞書が同梱版と違う場合は先に install-bundled で辞書を作り直します）。",
+    "active": "{edition}版（辞書と同じ版）を使っています。",
+}
+
+
 def _bundled_display(command, report):
+    if command == "build-search":
+        print(f"検索専用ファイルを作りました: {_line(report['path'])}")
+        print(f"同梱 {report['edition']}版 {report['rows']}行（後発の印が分かる行 {report['generic_known']}行）。"
+              "選べる薬は承認済みの辞書のままで、辞書と設定は変更していません。")
+        return
     print(_line(report.get("explanation") or ""))
     if command == "status":
         bundled, configured = report["bundled"], report["configured"]
@@ -288,6 +290,9 @@ def _bundled_display(command, report):
             known = configured["as_of"] and report["state"] != "build_date_unknown"
             print(f"作成基準日: {_line(configured['as_of'] or '記録なし')}"
                   f" / 次の見直し日: {_line(configured['next_boundary_on'] or ('なし' if known else '未確認'))}")
+        search = report["search_file"]
+        print("検索専用ファイル: " + SEARCH_FILE_STATES[search["state"]].format(
+            edition=_line(search["edition"] or "")))
         return
     print(f"同梱 {report['edition']}版 {report['rows']}行 → 辞書 {report['entries']}件"
           + ("（承認済み）" if report["approved"] else "（未承認・参考のみ）"))
@@ -496,6 +501,9 @@ def main(argv=None) -> int:
     command.add_argument("--json", action="store_true")
     command = sub.add_parser("status", help="同梱版と設定中の辞書の対応を確認する")
     command.add_argument("--json", action="store_true")
+    command = sub.add_parser("build-search",
+                             help="同梱の公式医薬品マスターから薬の検索専用ファイルを作る（辞書は変えない）")
+    command.add_argument("--json", action="store_true")
     for name, label in (("timeline", "薬剤の変更経緯を表示する"),
                         ("reconcile", "構造化した薬歴との照合候補を表示する")):
         command = sub.add_parser(name, help=label, description=label)
@@ -550,7 +558,7 @@ def main(argv=None) -> int:
     command = sub.add_parser("info-guideline", help="一般の疾患名でMindsの診療ガイドラインを検索する")
     command.add_argument("disease", help="一般の疾患名だけ（患者の文・氏名・日付は入れない）")
     sub.add_parser("info-master", help="公式医薬品マスターの公開一覧と同梱版を比べる")
-    command = sub.add_parser("formulary-add", help="採用薬の添付文書を改訂監視へ登録する")
+    command = sub.add_parser("formulary-add", help="添付文書の監視対象を登録する（改訂の監視）")
     command.add_argument("--list", type=Path, required=True, help="1行1品名のテキスト（マスターの名前）")
     command.add_argument("--limit", type=int, default=10, choices=range(1, 31),
                          metavar="件数", help="1〜30件（既定10件）")
@@ -594,11 +602,14 @@ def main(argv=None) -> int:
         return 0
     if args.command in ("timeline", "patients", "reconcile", "alias-propose", "alias-apply", "alias-rollback", "alias-receipt"):
         return _workflow(args)
-    if args.command in ("install-bundled", "status"):
+    if args.command in ("install-bundled", "status", "build-search"):
+        import drug_search_file
         import import_drug_master as importer
         try:
-            report = (bundled_status(load_config(), directory=BUNDLE)
+            report = (bundled_status(load_config(), directory=BUNDLE, home=HOME)
                       if args.command == "status"
+                      else drug_search_file.build(home=HOME, directory=BUNDLE)
+                      if args.command == "build-search"
                       else install_bundled(args, directory=BUNDLE, home=HOME))
         except (ValueError, TypeError, OSError, importer.MasterError) as error:
             code = error.code if isinstance(error, importer.MasterError) else (

@@ -16,6 +16,8 @@ TABLES = {
     "pharmacy_prescription_prep_members": Table(CHILD),
     "pharmacy_prescription_mixes": Table(CHILD),
     "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    # Removing keeps the row (#1084); adding again clears removed_at.
+    "pharmacy_adopted_drugs": Table(MUTABLE_ROOT, audit="audited as pharmacy.adopted-drug.*"),
     "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
                                         allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                         note=_PREDATES_TIMESTAMPS),
