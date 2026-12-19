@@ -49,20 +49,28 @@ def _process_probe_timeout(deadline) -> float | None:
     return timeout
 
 
+def _ps_field(pid: int, field: str, deadline) -> str | None:
+    """``ps -o <field> -p pid`` output under LC_ALL=C, or None when it failed or ran past ``deadline``."""
+    timeout = _process_probe_timeout(deadline)
+    if timeout is None:
+        return None
+    # Read-only ps needs a bounded observation, not a mutation lease's lost-reap hold.
+    r = lifecycle_io.run_bounded(["ps", "-o", field, "-p", str(pid)], timeout=timeout,
+             env={**os.environ, "LC_ALL": "C"})
+    if r.returncode != 0 or deadline is not None and time.monotonic() >= deadline:
+        return None
+    return getattr(r, "stdout", "") or ""
+
+
 def process_started_at(pid: int, *, deadline=None) -> float | None:
     """Local-time start of `pid` from `ps -o lstart=`, or None when unknown.
 
     LC_ALL=C keeps the stamp in the English format strptime parses
     (a ja_JP locale prints the weekday in kanji)."""
-    timeout = _process_probe_timeout(deadline)
-    if timeout is None:
+    out = _ps_field(pid, "lstart=", deadline)
+    if out is None:
         return None
-    # Read-only ps needs a bounded observation, not a mutation lease's lost-reap hold.
-    r = lifecycle_io.run_bounded(["ps", "-o", "lstart=", "-p", str(pid)], timeout=timeout,
-             env={**os.environ, "LC_ALL": "C"})
-    if r.returncode != 0 or deadline is not None and time.monotonic() >= deadline:
-        return None
-    stamp = re.sub(r"\s+", " ", (getattr(r, "stdout", "") or "").strip())
+    stamp = re.sub(r"\s+", " ", out.strip())
     try:
         return time.mktime(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
     except (ValueError, OverflowError):
@@ -71,14 +79,10 @@ def process_started_at(pid: int, *, deadline=None) -> float | None:
 
 def process_parent_pid(pid: int, *, deadline=None) -> int | None:
     """Live parent PID of `pid` from `ps -o ppid=`, or None when unknown."""
-    timeout = _process_probe_timeout(deadline)
-    if timeout is None:
+    out = _ps_field(pid, "ppid=", deadline)
+    if out is None:
         return None
-    r = lifecycle_io.run_bounded(["ps", "-o", "ppid=", "-p", str(pid)], timeout=timeout,
-             env={**os.environ, "LC_ALL": "C"})
-    if r.returncode != 0 or deadline is not None and time.monotonic() >= deadline:
-        return None
-    match = re.fullmatch(r"\s*(\d+)\s*", getattr(r, "stdout", "") or "")
+    match = re.fullmatch(r"\s*(\d+)\s*", out)
     return int(match.group(1)) if match and int(match.group(1)) > 0 else None
 
 
