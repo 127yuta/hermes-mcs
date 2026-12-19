@@ -637,7 +637,7 @@ function chatRepeatRefs(rows, label) {
   for (const row of rows) {
     const ref = el("button", label(row), "text-button chat-group-ref", {type: "button"});
     ref.dataset.room = String(row.project_id);
-    ref.onclick = () => openDetail(row);
+    ref.onclick = () => openDetail(row, {opener: ref});
     again.append(ref);
   }
   return again;
@@ -690,7 +690,7 @@ function renderChatPatientView(cs, fragment, items) {
           el("small", chatBriefRefLabel(newest, rooms), "chat-group-ref-meta"));
         jump.title = "根拠の投稿を開く";
         jump.dataset.room = String(newest.project_id);
-        jump.onclick = () => openDetail(newest);
+        jump.onclick = () => openDetail(newest, {opener: jump});
         line.append(jump);
         if (older.length) line.append(chatRepeatRefs(older, row => chatBriefRefLabel(row, rooms)));
         list.append(line);
@@ -780,7 +780,7 @@ function renderChatChangeView(cs, fragment, items) {
         el("time", postTime(item.row.posted_at_ts), "timestamp"));
       jump.title = "根拠の投稿を開く";
       jump.dataset.room = String(item.row.project_id);
-      jump.onclick = () => openDetail(item.row);
+      jump.onclick = () => openDetail(item.row, {opener: jump});
       line.append(jump);
       const older = rows.slice(1);
       if (older.length) line.append(chatRepeatRefs(older, row => [postTime(row.posted_at_ts), row.sender_name].filter(Boolean).join(" · ")));
@@ -1117,8 +1117,9 @@ async function chatPerformRead(cs, kind) {
     if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
     const before = cs.items.length && first ? cs.items[0] : null;
     const askedCursor = cs.cursor, askedRepliesCursor = cs.repliesCursor;
-    // A reader within 80px of the top is shown what arrived (renderChatPosts' top) when the new
-    // first page joins the window; a restarted window searches for the reader's post instead.
+    // A reader within 80px of the top is shown what arrived (renderChatPosts' top), whether the
+    // new first page joins the window or restarts it; further down, a restarted window searches
+    // for the reader's post.
     let showTop = false;
     let rows = replies ? data.replies || [] : data.items || [];
     if (first && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
@@ -1178,11 +1179,14 @@ async function chatPerformRead(cs, kind) {
       // A window whose next page was refused as moved (windowMoved) restarts too.
       const restart = cs.items.length > 0 && (regenerated || !rootsJoin || Boolean(cs.windowMoved));
       const hadWindow = cs.items.length > 0 && !restart;
-      showTop = hadWindow && cs.scrollTop <= 80;
+      if (hadWindow && cs.scrollTop <= 80) showTop = true;
       if (restart) {
-        cs.anchor = chatCaptureAnchor(cs) || cs.anchor;
         cs.repliesPaged = false;
-        if (cs.anchor && !rows.some(row => key(row) === cs.anchor.message)) cs.seek = {pages: 0};
+        if (cs.scrollTop <= 80) showTop = true;
+        else {
+          cs.anchor = chatCaptureAnchor(cs) || cs.anchor;
+          if (cs.anchor && !rows.some(row => key(row) === cs.anchor.message)) cs.seek = {pages: 0};
+        }
       }
       // Replies that no longer join the window's newest reply page from the new cursor again.
       if (!repliesJoin) cs.repliesPaged = false;
@@ -1235,6 +1239,7 @@ async function chatPerformRead(cs, kind) {
     // for the reader's post.
     if (!first && error?.code === "cursor_scope_or_generation_changed") {
       cs.cursor = null; cs.repliesCursor = null; cs.repliesPaged = false;
+      cs.seek = null;  // a search's page read stops here too; 「更新」 searches again
       cs.windowMoved = true;
       return;
     }

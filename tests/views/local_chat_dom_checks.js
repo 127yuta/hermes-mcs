@@ -3301,9 +3301,10 @@ async function checkChatColumnNavigation() {
     await open("#screen=chats&cols=101,102");
     await open("#screen=chats&cols=101");
     let posts = col("p101").querySelector(".chat-col-posts");
-    posts.scrollTop = 50;
+    // Below the top (more than 80px): a reader at the top is shown the newest posts instead (A1-7).
+    posts.scrollTop = 100;
     posts.listeners.scroll({});
-    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:4", "the anchor is the first post in view");
+    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:3", "the anchor is the first post in view");
     run('chatSavedPosts.set("101:5", chatSaveRef(chatColumnState.get("p101").items[0]))');
     const pagesOf = {"": [[9, 8, 7], "b1"], b1: [[6, 5], "b2"], b2: [[4, 3], null]};
     serve = values => {
@@ -3319,7 +3320,7 @@ async function checkChatColumnNavigation() {
       "the old cursor is dropped and the post is searched for page by page");
     assert.equal(run('chatColumnState.get("p101").items.map(row => row.message_id).join(",")'), "9,8,7,6,5,4,3");
     assert.equal(run('chatColumnState.get("p101").seek'), null, "the search ends where the post was found");
-    assert.equal(posts.scrollTop, 250, "the post is back at the same distance from the top");
+    assert.equal(posts.scrollTop, 300, "the post is back at the same distance from the top");
     assert.equal(posts.querySelector(".chat-restore-note"), null);
     assert.equal(run('chatColumnState.has("p102")'), false, "a new generation forgets closed columns");
     assert.equal(run("chatSavedPosts.size"), 1, "the saved references stay across a generation");
@@ -3348,8 +3349,9 @@ async function checkChatColumnNavigation() {
     assert.equal(posts.querySelector(".chat-restore-note"), null, "the reader's own move clears the note");
 
     // A manual scroll during the search stops it: the pending page is drawn, nothing more is read.
+    posts.scrollTop = 100;
     posts.listeners.scroll({});
-    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:20");
+    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:18");
     serve = values => {
       if (values.project !== 101) return plain(values);
       return values.cursor ? null : {items: [post(30), post(29)], next_cursor: "d1", replies: []};
@@ -4843,7 +4845,7 @@ async function checkChatA1PageAfterNewGeneration() {
     // 「更新」: the column restarts from its first page and looks for the post the reader was on.
     moved = false;
     firstPage = {items: [a1Post(5), a1Post(4), a1Post(3)], next_cursor: "c2", replies: []};
-    a1Run('chatColumnState.get("feed").anchor = {message: "101:1", delta: 0}');
+    a1Run('(function(){const cs = chatColumnState.get("feed"); cs.anchor = {message: "101:1", delta: 0}; cs.scrollTop = 300;})()');
     asked.length = 0;
     await a1Run("refreshChatDeck()");
     await a1Flush();
@@ -4980,7 +4982,9 @@ async function checkChatA1TopReaderSeesNews() {
   const saved = a1Saved();
   let page = [a1Post(3), a1Post(2), a1Post(1)];
   const original = Element.prototype.getBoundingClientRect;
+  const savedGeneration = a1Run("state.generation");
   try {
+    a1Run('state.generation = "g-a1-7a"; pendingSnapshot(null)');
     await a1Open(async kind => kind === "chats" ? {items: page, next_cursor: null, replies: []} : {items: [], next_cursor: null});
     // Layout stub: cards stack 100px apart inside the column's scroll port.
     Element.prototype.getBoundingClientRect = function () {
@@ -5007,7 +5011,21 @@ async function checkChatA1TopReaderSeesNews() {
     await a1Flush();
     assert.equal(posts().scrollTop, 450, "a reader further down stays on the same post");
     assert.match(content(a1Col("feed").querySelector(".chat-new-pill")), /新しい投稿 2件/, "and the pill names the news");
+    // News comes with a new snapshot generation: the window restarts, and a reader at the top
+    // is shown the newest posts there too instead of a search for the old first card.
+    a1Run('chatClearDiff(chatColumnState.get("feed")); syncChatNewPill(chatColumnState.get("feed"))');
+    posts().scrollTop = 0;
+    a1Run('chatColumnState.get("feed").scrollTop = 0');
+    page = [a1Post(9), a1Post(8), a1Post(7), a1Post(6), a1Post(5), a1Post(4), a1Post(3), a1Post(2), a1Post(1)];
+    a1Run('pendingSnapshot({generation_id: "g-a1-7b", generated_at: "2026-12-20T01:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").generation'), "g-a1-7b", "the column reads on the new generation");
+    assert.equal(posts().scrollTop, 0, "a reader at the top stays at the top across a new generation");
+    assert.equal(posts().querySelector(".post").dataset.message, "101:9", "and sees the newest post first");
+    assert.equal(a1Run('chatColumnState.get("feed").seek'), null, "no search for the old first card");
   } finally {
+    a1Run(`state.generation = ${JSON.stringify(savedGeneration)}; pendingSnapshot(null)`);
     if (original) Element.prototype.getBoundingClientRect = original;
     else delete Element.prototype.getBoundingClientRect;
     await a1Close(saved);
