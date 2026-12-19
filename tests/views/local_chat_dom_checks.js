@@ -6798,6 +6798,33 @@ async function checkChatC5FocusAddedYields() {
     await a1Flush();
     assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), true, "the later read adds the post");
     assert.equal(document.activeElement, document.body, "a cancelled read's request does not move focus on a later read");
+
+    // Moving within the same column (to its heading) before the answer is moving on too, for both continuations.
+    release = null;
+    await a1Open(api);
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    c5Head("feed").focus();
+    release();
+    await a1Flush();
+    assert.equal(document.activeElement, c5Head("feed"), "a reader who moved to the column's heading keeps their place");
+    let releaseReplies = null;
+    await a1Open(c5Api((kind, values) => {
+      if (kind !== "chats" || values?.project != null) return null;
+      if (values?.replies_cursor === "r1") return new Promise(resolve => {releaseReplies = () => resolve(
+        {items: [], next_cursor: null, replies: [a1Post(5, {parent_id: 2, posted_at_ts: a1Day + 25})], replies_next_cursor: null});});
+      return {items: [a1Post(3), a1Post(2)], next_cursor: null, replies: [], replies_truncated: true, replies_next_cursor: "r1"};
+    }));
+    const repliesMore = a1Col("feed").querySelector(".chat-replies-more");
+    repliesMore.focus();
+    repliesMore.onclick();
+    await a1Flush();
+    c5Head("feed").focus();
+    releaseReplies();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 5)'), true, "the older reply is read");
+    assert.equal(document.activeElement, c5Head("feed"), "the same holds after older replies");
   } finally {await a1Close(saved);}
 }
 
@@ -6914,6 +6941,12 @@ async function checkChatC5LinkDropsColumns() {
     await a1Flush();
     assert.equal(a1Run('chatColumnState.has("p1119")'), true, "the 20th column opens");
     assert.equal(a1Run('chatColumnState.has("p1120")'), false, "a column the limit leaves out is not kept");
+    // A patient named apart from a full link (project) is not opened past the limit, nor kept.
+    a1Run('chatColumn("p1121").name = "合成 上限の外"');
+    await a1Run("showChats({cols: " + JSON.stringify(Array.from({length: 20}, (_, at) => 1100 + at)) + ", project: 1121})");
+    await a1Flush();
+    assert.equal(a1Run('chatWorkspace.columns.includes("p1121")'), false, "the named patient past the limit does not open");
+    assert.equal(a1Run('chatColumnState.has("p1121")'), false, "a named patient the limit leaves out is not kept");
     sandbox.location.hash = "#screen=chats&cols=101";
     await a1Run("restoreScreenFromHash()");
     await a1Flush();
