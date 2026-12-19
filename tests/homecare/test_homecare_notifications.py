@@ -907,6 +907,22 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [m["message_id"] for m in brief["messages"]] == [src_msg["message_id"]]
 
 
+def test_bulk_completion_does_not_refuse_unfinished_steps_so_the_screen_must_confirm_them(db):
+    # The board's bulk completion asks for an explicit check because this server path completes a task
+    # whatever its checklist says (only the notification quick action refuses one with steps).
+    s1, s2, _s3, p1 = _setup_tenant(db)
+    task = homecare_tasks.create(db, {"title": "手順の残る合成タスク", "patient_id": p1,
+                                      "checklist": ["合成の手順1", "合成の手順2"]}, actor=s1)
+    plain = homecare_tasks.create(db, {"title": "手順のない合成タスク", "patient_id": p1}, actor=s1)
+    result = homecare_tasks.bulk_update(
+        db, [{"task_id": task["task_id"], "version": task["version"]},
+             {"task_id": plain["task_id"], "version": plain["version"]}], {"status": "done"}, actor=s2)
+    done = {row["task_id"]: row for row in result["records"]}
+    assert result["updated"] == 2
+    assert done[task["task_id"]]["status"] == "done" and done[task["task_id"]]["checklist_done"] == 0
+    assert done[task["task_id"]]["checklist_total"] == 2
+
+
 def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(db):
     author, me, other, pid = _setup_tenant(db)
     homecare_links.link(db, pid, 101, actor=author)

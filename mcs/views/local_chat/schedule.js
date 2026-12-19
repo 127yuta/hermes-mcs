@@ -750,20 +750,21 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
   const people = el("span", null, "chips day-staff", {role: "group", "aria-label": "この日の担当で絞り込む"});
   const entriesBox = el("div", null, "day-entries");
-  let who = "all";
   const staff = new Map([...data.items.map(visit => [visit.staff_id ?? "none", visit.staff_name || "未定"]),
     ...(roundsData?.items || []).map(round => [round.staff_id ?? "none", round.staff_name || "未定"]),
     ...events.map(event => [event.staff_id, event.staff_name])]);
+  let who = dayStaffStart(staff);
   const filters = new Map(), options = [["all", "全員"], ...staff];
   const selectStaff = key => {
     if (who === key) return;
     return leaveEditors(entriesBox, () => {
-      who = key; route.pick(key); draw();
+      who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
     });
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});
     for (const [key, name] of options) select.append(new Option(name, String(key)));
+    select.value = String(who);
     select.onchange = () => {
       const prev = String(who);
       Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
@@ -810,8 +811,16 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
     entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問と予定は登録されていません。" : "この日の訪問と職員の予定は登録されていません。", "empty")]));
   };
+  if (who !== "all") route.pick(who);
   draw();
   return board;
+}
+// The day's staff filter starts on the person last chosen by this operator (kept across days), or on the
+// operator when they have something that day. A chosen person absent that day shows everyone, keeping the choice.
+function dayStaffStart(staff) {
+  const chosen = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
+  if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
+  return hc.actor != null && staff.has(hc.actor) ? hc.actor : "all";
 }
 function routeCard(date) {
   if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービスが未設定です。設定すると住所や位置を送信して、訪問の順番を調べられます。", "hc-quiet")]), pick() {}};

@@ -1575,7 +1575,7 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
         period["prescription_id"], created["prescription_id"]]
 
 
-def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
+def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
     links.link(db, row["patient_id"], 11, actor=me["staff_id"])
@@ -1605,8 +1605,16 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
     listed = homecare_api.read(db, "pharmacy/prescriptions", {"patient": str(row["patient_id"])},
                                registry=REGISTRY, mcs_patients=scope)
     assert len(listed["items"]) == 1 and listed["more"] is False
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2026-11-20")
     first = homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
     assert len(first["items"]) == 50 and first["more"] is True
+    # The first page names the next plan from today on (the overdue 11-10 plan is not next), even on another day.
+    assert first["next_visit"] == {"visit_date": "2026-11-30", "start_time": None}
+    assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "on": "2026-11-01"}, registry=REGISTRY,
+                             mcs_patients=scope)["next_visit"]["visit_date"] == "2026-11-30"
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2028-01-01")
+    assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY,
+                             mcs_patients=scope)["next_visit"] is None
     rest = homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "50"}, registry=REGISTRY,
                              mcs_patients=scope)
     # The next page carries on where the first stopped: no gap, no repeat, however long the history.

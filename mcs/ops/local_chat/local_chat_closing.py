@@ -192,14 +192,7 @@ def carryover(handler, query):
                 ids = _stored_ids(json.loads(row["unconfirmed_json"] or "[]"))
             except (TypeError, ValueError, RecursionError):
                 ids = []
-        allowed = handler.server.allowed
-        # a closing saved before history was excluded may still name initial-import posts
-        rows = closing_view.without_initial_history(db, [dict(row) for row in db.execute(
-            "SELECT message_id,project_id,posted_at_ts FROM messages "
-            "WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id",
-            (json.dumps(sorted(ids)),))] if ids else [])
-        items = [{"message_id": row["message_id"], "project_id": row["project_id"]}
-                 for row in rows if allowed is None or row["project_id"] in allowed]
+        items = closing_view.carryover_rows(db, ids, handler.server.allowed)
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return

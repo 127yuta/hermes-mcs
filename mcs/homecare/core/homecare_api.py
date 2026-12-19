@@ -433,7 +433,13 @@ def _read_visits(db, params, ctx):
         return [{**row, "current_residency": residencies[row["visit_date"]],
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]
-    return records.page(_visit_page, params, size=50)
+    result = records.page(_visit_page, params, size=50)
+    if visit_id is None and str(params.get("offset", 0)) == "0":
+        # The first page carries the next planned visit, whatever day the list is narrowed to.
+        upcoming = visits.upcoming(db, patient_id, visits.site_today(), limit=1)
+        result["next_visit"] = ({"visit_date": upcoming[0]["visit_date"], "start_time": upcoming[0]["start_time"]}
+                                if upcoming else None)
+    return result
 
 
 def _ledger_scope(params):

@@ -435,24 +435,51 @@ function mountCollabFeed(container, section, patient = null) {
     syncBulkBar();
   };
 
-  async function runBulk(values, actionLabel, btn, snapshot = null) {
-    if (!isTask || !selectedIds.size || !canChange() || bulkRunning) return;
-    const targets = [...selectedIds]
-      .map(id => rows.get(id)?.item)
-      .filter(Boolean)
-      .map(item => ({task_id: item.task_id, version: item.version}));
-    if (!targets.length) return;
-    if (snapshot) {
-      // The operator confirmed the snapshot's contents; anything drifted since means the
-      // confirmation no longer covers what would be sent.
-      const before = new Map(snapshot.map(t => [t.task_id, t.version]));
-      const drifted = targets.length !== snapshot.length
-        || targets.some(t => before.get(t.task_id) !== t.version);
-      if (drifted) {
-        bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
-        return;
+  // Every bulk change is confirmed on a list of the tasks it covers. The confirmed versions travel with the
+  // request, so a task that changed after the confirmation stops the whole change instead of slipping through.
+  function bulkTargets() {
+    return [...selectedIds].map(id => rows.get(id)?.item).filter(Boolean);
+  }
+  // A task whose step counts did not come with the row is unknown, never "all steps done".
+  const stepsLeft = item => item.checklist_total == null || (item.checklist_total > 0 && item.checklist_done == null)
+    ? null : item.checklist_total - item.checklist_done;
+  async function confirmBulk(items, title, change, accept) {
+    const list = el("ul", null, "visit-review-list", {"aria-label": "対象のタスク"});
+    for (const item of items) {
+      const assignee = staffName(item.assignee_staff_id, item.assignee_name) || "未割当";
+      list.append(el("li", `${item.title || "件名なし"}　担当: ${assignee}`));
+    }
+    const fields = [["対象", `${items.length}件`], ...change];
+    const controls = [list];
+    if (title.done) {
+      const open = items.filter(item => stepsLeft(item) > 0).length;
+      const unknown = items.filter(item => stepsLeft(item) == null).length;
+      fields.push(["手順が未完了のタスク", `${open}件`]);
+      if (unknown) fields.push(["手順の状況を確認できないタスク", `${unknown}件`]);
+      if (open || unknown) {
+        // The server completes a task whatever its steps; this check is the only stop, as on a single task.
+        const box = el("input", null, "", {type: "checkbox", required: true});
+        controls.push(el("label", null, "review-batch-check", box,
+          el("span", "手順が終わっていないタスクも完了にすることを確認しました")));
       }
     }
+    return reviewAction({title: title.text, fields, controls, accept});
+  }
+
+  async function runBulk(values, actionLabel, btn, snapshot) {
+    if (!isTask || !canChange() || bulkRunning) return;
+    const order = [...rows.keys()];
+    const targets = bulkTargets().map(item => ({task_id: item.task_id, version: item.version}));
+    // The operator confirmed the snapshot's contents; anything drifted since (including a list read again
+    // while the review was open, which clears the selection) means the confirmation no longer covers it.
+    const before = new Map(snapshot.map(t => [t.task_id, t.version]));
+    const drifted = !targets.length || targets.length !== snapshot.length
+      || targets.some(t => before.get(t.task_id) !== t.version);
+    if (drifted) {
+      bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
+      return;
+    }
+    const done = new Set([...selectedIds]);
     bulkRunning = true;
     syncBulkBar();
     setButtonBusy(btn, true, "更新中…");
@@ -466,6 +493,7 @@ function mountCollabFeed(container, section, patient = null) {
       collabChanged();
       showNotice(`${targets.length}件のタスクを${actionLabel}しました。`, "info");
       await load({reset: true});
+      focusAfterBulk(order, done);
     } catch (err) {
       bulkStatus.textContent = err.message || `一括${actionLabel}できませんでした。最新の状態を確認してください。`;
     } finally {
@@ -474,29 +502,49 @@ function mountCollabFeed(container, section, patient = null) {
       syncBulkBar();
     }
   }
+  // After a bulk change the list is read again from the top. Focus goes back to the row after the last one
+  // changed (or the nearest one before it, or the changed row itself if it is still listed).
+  function focusAfterBulk(order, done) {
+    if (!active()) return;
+    const last = Math.max(...order.map((id, at) => done.has(id) ? at : -1));
+    const after = order.slice(last + 1).filter(id => !done.has(id));
+    const earlier = order.slice(0, last + 1).reverse();
+    const target = [...after, ...earlier].find(id => rows.has(id));
+    const row = target != null && rows.get(target);
+    if (row) {
+      row.button.focus({preventScroll: true});
+      row.button.scrollIntoView?.({block: "nearest"});
+    } else if (rows.size) {
+      rows.values().next().value.button.focus({preventScroll: true});
+    } else {
+      notice.tabIndex = -1;
+      notice.focus({preventScroll: true});
+    }
+  }
+  async function bulkConfirmed(values, actionLabel, btn, title, change, accept) {
+    if (!selectedIds.size || bulkRunning) return;
+    const items = bulkTargets();
+    const snapshot = items.map(item => ({task_id: item.task_id, version: item.version}));
+    const ok = await confirmBulk(items, title, change, accept);
+    if (!ok) return;
+    await runBulk(values, actionLabel, btn, snapshot);
+  }
   bulkAssignBtn.onclick = () => {
     if (!bulkAssignee.value) return;
+    // The value is the one chosen when the button was pressed, not whatever the menu shows after the review.
     const nextStaff = bulkAssignee.value === "none" ? null : Number(bulkAssignee.value);
-    runBulk({assignee_staff_id: nextStaff}, "担当変更", bulkAssignBtn);
+    const name = nextStaff == null ? "未割当" : [...bulkAssignee.options].find(option => option.value === bulkAssignee.value)?.textContent;
+    bulkConfirmed({assignee_staff_id: nextStaff}, "担当変更", bulkAssignBtn,
+      {text: `選択した ${selectedIds.size} 件のタスクの担当を変更しますか？`}, [["変更後の担当", name]], "担当を変更する");
   };
   bulkDueBtn.onclick = () => {
     if (!bulkDue.value) return;
-    runBulk({due_date: bulkDue.value}, "期限変更", bulkDueBtn);
+    const due = bulkDue.value;
+    bulkConfirmed({due_date: due}, "期限変更", bulkDueBtn,
+      {text: `選択した ${selectedIds.size} 件のタスクの期限を変更しますか？`}, [["変更後の期限", dayLabel(due)]], "期限を変更する");
   };
-  bulkDoneBtn.onclick = async () => {
-    if (!selectedIds.size || bulkRunning) return;
-    const snapshot = [...selectedIds]
-      .map(id => rows.get(id)?.item)
-      .filter(Boolean)
-      .map(item => ({task_id: item.task_id, version: item.version}));
-    const ok = await reviewAction({
-      title: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`,
-      fields: [],
-      accept: "まとめて完了にする",
-    });
-    if (!ok) return;
-    await runBulk({status: "done"}, "完了", bulkDoneBtn, snapshot);
-  };
+  bulkDoneBtn.onclick = () => bulkConfirmed({status: "done"}, "完了", bulkDoneBtn,
+    {text: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`, done: true}, [], "まとめて完了にする");
 
   function appendRow(item) {
     const id = itemId(item);

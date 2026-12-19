@@ -2045,6 +2045,12 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date=?", (close_date,)).fetchone()
         assert json.loads(stored["counts_json"])["confirmed"] == 1
         assert json.loads(stored["unconfirmed_json"]) == [101]
+        # The next day's list names the patient and the post time, never the post body.
+        db.db.execute("UPDATE patients SET patient_name='合成 花子' WHERE project_id=1")
+        assert closing_view.carryover_rows(db.db, [101]) == [
+            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600}]
+        assert closing_view.carryover_rows(db.db, [101], allowed={2}) == []
+        assert closing_view.carryover_rows(db.db, []) == []
         # A later confirmation does not rewrite the fixed closing record.
         db.db.execute(
             """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
@@ -2090,6 +2096,7 @@ def test_daily_close_leaves_initial_import_history_out_of_the_input_and_carryove
         db.db.commit()
         nxt = closing_view.closing_input(db.db, next_date, None, now=day_start + 86400 + 100)
         assert nxt["message_ids"] == [102]
+        assert [row["message_id"] for row in closing_view.carryover_rows(db.db, [100, 101, 102])] == [102]
     finally:
         db.close()
 
