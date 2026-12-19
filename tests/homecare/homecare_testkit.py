@@ -104,18 +104,30 @@ def load_posts_into_ledger(ledger_db, data):
     return grouped
 
 
-def apply_source_events(ledger_db, data):
-    """Replay the fixture's later observations through the ledger's own capture and fetch-failure paths.
+def _failed_room(event, data):
+    """The collector's patient block for a room whose fetch failed: no posts, the reason code kept."""
+    room_ref = event["room_ref"]
+    return mcs_contract.UnreadPatient(
+        project_id=room_project_id(room_ref, data),
+        project_type="group" if room_ref.startswith("facility_group:") else "medical",
+        patient_name="", disease="", station_name="合成施設", url="",
+        fetch_state="incomplete", fetch_reason=event["fetch_reason"])
 
-    A correction or retraction re-saves the same message with the observed body state; a fetch
-    failure records the collector's reason code on the room.  Call after ``load_posts_into_ledger``.
+
+def apply_source_events(ledger_db, data):
+    """Replay the fixture's later observations through the ledger's own capture paths.
+
+    A correction or retraction re-saves the same message with the observed body state.  A fetch
+    failure goes through ``save_patient`` with an incomplete patient block and the reason code,
+    as the unread collection stage stores a room it could not fully read.  Call after
+    ``load_posts_into_ledger``.
     """
     posts = {post["post_id"]: post for post in data["posts"]}
     for event in data["source_events"]:
         if event["kind"] == "fetch_failure":
-            project_id = room_project_id(event["room_ref"], data)
-            ledger_db.ensure_patient(project_id)
-            ledger_db.patient_fetch_failed(project_id, event["fetch_reason"])
+            # observed_on is a fixture label, not the ledger's observation time: no snapshot
+            # timestamp or notify intent is passed, so nothing is announced or acknowledged.
+            ledger_db.save_patient(_failed_room(event, data))
             continue
         message = _post_message(posts[event["post_id"]], data, body=event["body"], body_state=event["body_state"])
         ledger_db.save_messages([message], project_id=message.project_id)

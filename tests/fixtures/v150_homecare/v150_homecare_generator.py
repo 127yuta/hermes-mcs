@@ -199,7 +199,10 @@ def make_facility_dataset() -> dict:
         )
 
     # Later observations of the same rooms. body_state and fetch_reason use the ledger's own values
-    # (mcs_contract.Message.body_state, Ledger.patient_fetch_failed); the event kind is a fixture label.
+    # (mcs_contract.Message.body_state, and the MCSError kind the collector stores as
+    # UnreadPatient.fetch_reason through Ledger.save_patient); the event kind is a fixture label.
+    # observed_on is also only a fixture label for ordering the scenes: it is not the ledger's
+    # observation time, and the loader does not pass it to the ledger.
     add(85, day(9), "pharmacist", "検崎 十三号さんの合成薬F-01の服用時点を夕食後と連絡します。", ["R013"], "resident")
     add(86, day(9), "facility_care_day", "標田 十四号さんの午後の外出予定を連絡します。", ["R014"], "resident")
     source_events = [
