@@ -1660,10 +1660,13 @@ function chatColumnRooms(cs) {
 // card or line elsewhere that names one of them.
 function chatDetailIn(rooms, column = null) {
   if (!$("detail")?.classList.contains("open")) return false;
+  // A post's detail belongs to the room of the post it shows (recorded when it opened), not to its opener:
+  // the comparison's original goes with its patient's column, never with the column of the 「保存」 it came from.
+  if (state.detailProject != null) return rooms.has(Number(state.detailProject));
+  // Other item panels have no post of their own: their opener's column and room decide.
   const opener = state.detailOpener;
   if (!opener) return false;
-  // A detail opened from the comparison returns there (state.detailReturn): its opener's column is not its own.
-  if (!state.detailReturn && column?.contains(opener)) return true;
+  if (column?.contains(opener)) return true;
   const room = Number(opener.dataset?.room ?? opener.closest?.(".post")?.dataset?.message?.split(":")[0]);
   return Number.isSafeInteger(room) && rooms.has(room);
 }

@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, detailReturn: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, detailReturn: null, detailProject: null, onSelect: null, onSearch: null};
 const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
 function initialSnapshotPending() {
   const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
@@ -779,6 +779,7 @@ let detailReads = null;
 function resetDetail() {
   // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
   state.detailReturn = null;
+  state.detailProject = null;
   ++state.detailRequest;
   stopPostLookup();
   detailReads?.abort();
@@ -1889,6 +1890,8 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
   state.detailReturn = onReaderClose;
+  // The room of the post shown: what the detail belongs to, whoever opened it (a card, the comparison).
+  state.detailProject = project;
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
   const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
   const current = () => request === state.detailRequest && linked();
