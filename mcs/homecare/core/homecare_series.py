@@ -8,6 +8,7 @@ import homecare_settings
 import homecare_visit_batches as batches
 import homecare_visits as visits
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 RULES = {"weekly": "毎週", "biweekly": "隔週", "monthly": "月1"}
 
@@ -84,9 +85,9 @@ def _clean(values):
 
 def _check_references(db, registry, patient_id, kind, staff_id):
     """The patient, visit kind and (optional) staff member a series names must exist."""
-    if type(patient_id) is not int or not isinstance(kind, str) or kind not in registry.visit_kinds:
+    if not positive(patient_id) or not isinstance(kind, str) or kind not in registry.visit_kinds:
         raise records.InvalidFields(["patient_id", "kind"])
-    if staff_id is not None and type(staff_id) is not int:
+    if staff_id is not None and not positive(staff_id):
         raise records.InvalidFields(["staff_id"])
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")

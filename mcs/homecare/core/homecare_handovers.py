@@ -9,6 +9,7 @@ import homecare_recipient_schedules as recipient_schedules
 import homecare_store as store
 import homecare_visits as visits
 from homecare_store import transaction
+from mcs_util import positive
 
 METHODS = {"hand": "手渡し", "mail": "郵送", "fax": "FAX", "phone": "電話で伝えた", "board": "掲示"}
 
@@ -24,7 +25,7 @@ def _clean(values):
     if recipient_type not in recipient_schedules.FIELDS:
         bad.append("recipient_type")
     recipient_id = values.get("recipient_id")
-    if type(recipient_id) is not int:
+    if not positive(recipient_id):
         bad.append("recipient_id")
     month = values.get("month")
     if not records.calendar_month(month):

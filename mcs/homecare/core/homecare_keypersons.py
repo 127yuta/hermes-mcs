@@ -4,6 +4,7 @@ import time
 
 import homecare_store
 import homecare_records as records
+from mcs_util import positive
 
 # The role flags the owner fixed on 2026-12-07: what this person is the contact for. One person may carry several.
 KEYPERSON_ROLES = {"urgent": "急ぎの連絡先", "medication": "薬の受け取り・管理", "payment": "支払い",
@@ -29,7 +30,7 @@ def active_ordered(db, patient_id):
 
 def first_of(db, patient_ids):
     """``{patient_id: first active key person row}`` for a batch of patients, for cards and reports."""
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from homecare_records import InvalidFields, calendar_date, require_actor
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 KINDS = {"medical": "医療保険", "care": "介護保険"}
 CARE_LEVELS = ("", "要支援1", "要支援2", "要介護1", "要介護2", "要介護3", "要介護4", "要介護5")
@@ -14,7 +15,7 @@ def _clean(values):
     bad = []
     row = {}
     row["patient_id"] = values.get("patient_id")
-    if type(row["patient_id"]) is not int:
+    if not positive(row["patient_id"]):
         bad.append("patient_id")
     row["kind"] = values.get("kind")
     if not isinstance(row["kind"], str) or row["kind"] not in KINDS:

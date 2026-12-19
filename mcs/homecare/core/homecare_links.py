@@ -8,6 +8,7 @@ import time
 from homecare_records import get, require_actor
 from patient_name_search import patient_name_key
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 
 KINDS = ("patient_room", "facility_group")
@@ -126,7 +127,7 @@ def candidates(db, patient_id, mcs_patients):
 
 
 def _check(project_id, reason):
-    if type(project_id) is not int or project_id <= 0:
+    if not positive(project_id):
         raise ValueError("bad_project")
     if not isinstance(reason, str) or len(reason) > 200:
         raise ValueError("bad_reason")

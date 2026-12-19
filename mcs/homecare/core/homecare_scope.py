@@ -2,6 +2,7 @@
 import homecare_facilities as facilities
 import homecare_links
 import homecare_visits as visits
+from mcs_util import positive
 
 
 def ledger_version(db):
@@ -29,7 +30,7 @@ def scope_patients(db, scope, *, actor=None, today=None):
     kind, value = _parse(scope)
     today = today or visits.site_today()
     if kind == "mine":
-        if type(actor) is not int or actor <= 0:
+        if not positive(actor):
             raise ValueError("actor_required")
         return {r[0] for r in db.execute(
             "SELECT patient_id FROM care_team WHERE staff_id=? AND ended_at IS NULL", (actor,))}

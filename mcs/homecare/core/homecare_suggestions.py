@@ -7,6 +7,7 @@ import time
 
 import homecare_records as records
 from homecare_store import Conflict, audit
+from mcs_util import positive
 
 STATUSES = {"pending": "確認待ち", "adopted": "採用", "rejected": "不採用"}
 REJECT_REASONS = {"incorrect": "内容が違う", "duplicate": "重複している", "not_needed": "必要ない",
@@ -29,7 +30,7 @@ def propose_tx(db, kind, patient_id, payload, evidence, dedupe_key, *, mechanism
         raise RuntimeError("suggestion write outside transaction")
     if not isinstance(kind, str) or not 1 <= len(kind) <= 60:
         raise records.InvalidFields(["kind"])
-    if patient_id is not None and type(patient_id) is not int:
+    if patient_id is not None and not positive(patient_id):
         raise records.InvalidFields(["patient_id"])
     if not isinstance(dedupe_key, str) or not 8 <= len(dedupe_key) <= 200:
         raise records.InvalidFields(["dedupe_key"])

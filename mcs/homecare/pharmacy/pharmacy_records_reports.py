@@ -11,6 +11,7 @@ import homecare_records as records
 import homecare_visits
 from pharmacy_document import document
 from homecare_store import Conflict, audit
+from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
 # Each field's limit, matching the CHECKs of migration 0012; the order is the record's field order.
@@ -53,7 +54,7 @@ def _record(db, record_id):
 def _visit_version(db, visit_id, expected):
     if expected is None:  # callers without an interactive visit selection
         return
-    if type(expected) is not int or db.execute(
+    if not positive(expected) or db.execute(
             "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
         raise Conflict("version_conflict")
 
@@ -85,7 +86,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
     row = _clean_texts(values)
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
-    if type(visit_id) is not int or type(patient_id) is not int or db.execute(
+    if not positive(visit_id) or not positive(patient_id) or db.execute(
             "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])

@@ -9,6 +9,7 @@ from homecare_modules import CORE
 import homecare_records as records
 import homecare_visits as visits
 from homecare_store import Conflict, audit
+from mcs_util import positive
 
 LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
           "note": 500, "conveyed_note": 500, "decided_note": 500}
@@ -58,7 +59,7 @@ def _clean(db, registry, values):
             bad.append(field)
         row[field] = value
     org = values.get("caremanager_organization_id")
-    if org is not None and (type(org) is not int or not db.execute(
+    if org is not None and (not positive(org) or not db.execute(
             "SELECT 1 FROM organizations WHERE organization_id=?", (org,)).fetchone()):
         bad.append("caremanager_organization_id")
     row["caremanager_organization_id"] = org
@@ -68,7 +69,7 @@ def _clean(db, registry, values):
 
 
 def _attendees(db, staff_ids, held=()):
-    if not isinstance(staff_ids, list) or any(type(sid) is not int for sid in staff_ids) \
+    if not isinstance(staff_ids, list) or any(not positive(sid) for sid in staff_ids) \
             or len(set(staff_ids)) != len(staff_ids):
         raise records.InvalidFields(["staff_ids"])
     if any(sid not in held and not db.execute("SELECT 1 FROM staff WHERE staff_id=? AND active=1",

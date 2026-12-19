@@ -9,6 +9,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 JST = timezone(timedelta(hours=9))
 ENROLLMENT_FIELDS = ("patient_id", "status", "contracted", "contracted_on", "patient_explained", "professions_explained",
@@ -115,7 +116,7 @@ def _amount(values, bad, field, *, default=None):
 
 
 def _patient_exists(db, patient_id):
-    return type(patient_id) is int and db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is not None
+    return positive(patient_id) and db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is not None
 
 
 def _clean_enrollment(db, values):
@@ -165,7 +166,7 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     candidate = values.get("patient_id")
-    before = enrollment_of(db, candidate) if type(candidate) is int else None
+    before = enrollment_of(db, candidate) if positive(candidate) else None
     merged = values
     if before is not None:
         merged = {field: before[field] for field in ENROLLMENT_FIELDS if field in before} | values
@@ -437,7 +438,7 @@ def save_profile_tx(db, values, *, actor, expected_version=None):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     candidate = values.get("patient_id")
-    before = profile_of(db, candidate) if type(candidate) is int else None
+    before = profile_of(db, candidate) if positive(candidate) else None
     merged = values if before is None else {field: before[field] for field in PROFILE_FIELDS if field in before} | values
     row = _clean_profile(db, merged)
     now = time.time()

@@ -6,6 +6,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import site_today
+from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
@@ -151,7 +152,7 @@ def unack_tx(db, ack_id, *, actor):
     if not db.in_transaction:
         raise RuntimeError("notice write outside transaction")
     require_actor(db, actor)
-    if type(ack_id) is not int:
+    if not positive(ack_id):
         raise InvalidFields(["ack_id"])
     row = db.execute("SELECT * FROM notice_acks WHERE ack_id=?", (ack_id,)).fetchone()
     if row is None or row["unacked_at"] is not None:

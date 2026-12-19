@@ -8,6 +8,7 @@ import time
 from homecare_records import (InvalidFields, calendar_date, get, require_actor, require_same_version, text_field,
                               unknown_fields)
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 import pharmacy_sources as sources
 import pharmacy_staff
 
@@ -30,7 +31,7 @@ def _clean(db, values):
            "department": text_field(values, bad, "department", 60),
            "prescriber": text_field(values, bad, "prescriber", 60), "note": text_field(values, bad, "note", 500)}
     row["patient_id"] = values.get("patient_id")
-    if type(row["patient_id"]) is not int or db.execute(
+    if not positive(row["patient_id"]) or db.execute(
             "SELECT 1 FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone() is None:
         bad.append("patient_id")
     row["issued_on"] = values.get("issued_on")
@@ -171,7 +172,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     if copied_from is None and expected_source_version is not None:
         raise InvalidFields(["copied_from"])
     if copied_from is not None:
-        if type(copied_from) is not int:
+        if not positive(copied_from):
             raise InvalidFields(["copied_from"])
         origin = prescription(db, copied_from)
         require_same_version(origin, expected_source_version, optional=True)
@@ -260,7 +261,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     require_actor(db, actor)
     before = _unvoided(db, prescription_id, expected_version)
     if superseded_by is not None:
-        if type(superseded_by) is not int or superseded_by == prescription_id:
+        if not positive(superseded_by) or superseded_by == prescription_id:
             raise InvalidFields(["superseded_by"])
         other = prescription(db, superseded_by)
         if other["patient_id"] != before["patient_id"] or other["voided_at"] is not None:

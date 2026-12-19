@@ -4,6 +4,7 @@ import uuid
 
 import homecare_store
 import homecare_records as records
+from mcs_util import positive
 
 # Where a registration comes from; required so a registered name is never read as a diagnosis.
 SOURCES = {"prescription": "処方箋", "doctor_document": "医師の指示・情報提供の文書",
@@ -36,7 +37,7 @@ def primary(db, patient_id):
 
 def primary_of(db, patient_ids):
     """``{patient_id: primary condition name}`` for cards that show several patients."""
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
@@ -443,7 +444,7 @@ def record_none(db, patient_id, kind, confirmed_on, note="", *, actor, expected_
 
 def allergies_of(db, patient_ids):
     """``{patient_id: {"items": active rows, "none": markers}}`` for cards that show several patients."""
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)

@@ -7,6 +7,7 @@ import time
 
 from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
+from mcs_util import positive
 
 BODY_MAX = 4000
 _LISTED = "memo_id,visit_id,patient_id,body,written_by,written_at,supersedes"
@@ -34,7 +35,7 @@ def add_tx(db, visit_id, body, *, actor, expected_memo_id=None, expected_visit_v
     if not db.in_transaction:
         raise RuntimeError("visit memo outside transaction")
     require_actor(db, actor)
-    if type(visit_id) is not int or not isinstance(body, str):
+    if not positive(visit_id) or not isinstance(body, str):
         raise InvalidFields(["visit_id", "body"])
     text = body.strip()
     if not (1 <= len(text) <= BODY_MAX):

@@ -5,6 +5,7 @@ import time
 
 import homecare_devices as devices
 from homecare_store import audit, transaction
+from mcs_util import positive
 
 SESSION_TTL = 14 * 86400          # fixed, documented in LOCAL_CHAT.md
 ENROLLMENT_TTL = 1800             # single-use link, 30 minutes
@@ -32,7 +33,7 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, peer=N
         # it authorizes credential creation only, never a patient session.
         with transaction(db):
             policy = devices.policy(db, peer)
-            if (first_admin or type(staff_id) is not int or policy.mode == "new"
+            if (first_admin or not positive(staff_id) or policy.mode == "new"
                     or not policy.shared and staff_id != policy.staff_id
                     or not db.execute("SELECT 1 FROM staff WHERE active=1 AND staff_id=?", (staff_id,)).fetchone()):
                 raise ValueError("enrollment_staff_invalid")
@@ -42,7 +43,7 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, peer=N
             raise ValueError("enrollment_not_first")
     else:
         row = db.execute("SELECT tailscale_login, active FROM staff WHERE staff_id=?",
-                         (staff_id,)).fetchone() if type(staff_id) is int else None
+                         (staff_id,)).fetchone() if positive(staff_id) else None
         if row is None or not row["active"]:
             raise ValueError("enrollment_staff_invalid")
         login = row["tailscale_login"]
