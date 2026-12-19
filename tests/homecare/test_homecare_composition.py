@@ -460,7 +460,7 @@ def test_a_malformed_error_code_declaration_is_refused(codes):
 
 def test_the_catalog_registry_knows_every_shipped_module_even_when_one_is_enabled():
     registry = homecare_catalog.registry(["pharmacy"])
-    assert set(homecare_catalog.AVAILABLE.values()) <= set(registry.bundled)
+    assert all(module in registry.bundled for module in homecare_catalog.AVAILABLE.values())
 
 
 def test_a_setting_declared_without_label_type_and_default_is_refused():
