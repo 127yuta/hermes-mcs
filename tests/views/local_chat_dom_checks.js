@@ -43,6 +43,8 @@ class Element {
   }
   scrollIntoView(options) {this.scrollOptions = options;}
   select() {}
+  // The caret moves where the page puts it, as a text field does.
+  setSelectionRange(start, end) {this.selectionStart = start; this.selectionEnd = end;}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
   click() {this.onclick?.({preventDefault() {}});}
