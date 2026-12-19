@@ -48,16 +48,16 @@ function chatColumn(key) {
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       // Replies page separately from parents: their own cursor (null = none or the server
       // has no continuation) and whether the reader already paged them.
-      repliesCursor: null, repliesPaged: false, repliesTruncated: false, repliesContinuation: false,
+      repliesCursor: null, repliesPaged: false, repliesTruncated: false, repliesContinuation: false, repliesHead: null,
       loading: false, queued: false, controller: null, generation: null,
       readToken: 0, readScope: null, near: false, inView: false, stale: false,
       // Reading position by post: {message, delta} of the first visible card; a pending
       // search for it after a new generation ({pages}); whether the search gave up.
       anchor: null, seek: null, restoreFailed: false, rooms: "",
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
-      pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
+      pendingDiff: chatEmptyDiff(),
       feedView: "time", expandedGroups: new Set(), filter: null,
-      visitChanges: null, visitChangesOpen: false,
+      visitChanges: null, visitChangesOpen: false, visitPeriod: "visit",
       // This column's density over the deck-wide one (null follows the deck); the threads
       // opened inside cards (keys, and the read sections kept for re-renders).
       density: null, openReplies: new Set(), inlineThreads: new Map(),
@@ -802,44 +802,65 @@ async function chatPerformRead(cs, kind) {
       cs.items = mergeChatActivity(cs.items, rows);
       cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;
     } else {
-      // Diff the first page against everything the column knows. New posts and replies sit
-      // at the top, so they only count while the reader is scrolled away; late-arriving
-      // records and edits never move to the top, so they always count until acknowledged.
+      // The old window's newest post and newest reply are looked up in the new first page.
+      // Found (or the page holds everything), the counts below are exact and the window joins
+      // on. Not found while more lies beyond the page, more arrived than one page holds: the
+      // count is unknown (「更新あり」 without a number) and the window cannot join without a gap.
+      const key = item => `${item.project_id}:${item.message_id}`;
+      const oldRoot = first ? cs.items.find(item => !item.parent_id) : null;
+      // The newest reply is the one the last first page carried; replies paged in later are
+      // older by construction and never stand for the head.
+      const rootsJoin = !oldRoot || (data.items || []).some(row => key(row) === key(oldRoot)) || !data.next_cursor;
+      const repliesJoin = !first || !cs.repliesHead || (data.replies || []).some(row => key(row) === cs.repliesHead) ||
+        !(data.replies_truncated || typeof data.replies_next_cursor === "string");
+      // Diff the first page against everything the column knows, by kind: new posts and
+      // replies (they sit at the top, so they only count while the reader is scrolled away),
+      // records that arrived late, posts without a known time, edits, deletions and summaries
+      // made again (a re-analysis is never a new post). The last ones never move to the top,
+      // so they count until acknowledged.
       if (before && rows.length) {
-        const key = item => `${item.project_id}:${item.message_id}`;
         const oldByKey = new Map(cs.items.map(item => [key(item), item]));
-        const headTime = before.posted_at_ts ?? null;
+        const headTime = oldRoot?.posted_at_ts ?? null;
         const diff = cs.pendingDiff;
         for (const row of rows) {
           const old = oldByKey.get(key(row));
           if (!old) {
-            if (row.parent_id) diff.replies += 1;
-            else if (headTime != null && (row.posted_at_ts ?? headTime) < headTime) {diff.backfill += 1; diff.keys.add(key(row));}
+            if (row.posted_at_ts == null) {diff.untimed += 1; diff.keys.add(key(row));}
+            else if (row.parent_id) diff.replies += 1;
+            else if (headTime != null && row.posted_at_ts < headTime) {diff.backfill += 1; diff.keys.add(key(row));}
             else diff.posts += 1;
+          } else if (row.body_state === "deleted" && old.body_state !== "deleted") {
+            diff.deleted += 1;
+            diff.keys.add(key(row));
           } else if (row.body_text !== old.body_text || row.body_state !== old.body_state) {
             diff.edits += 1;
             diff.keys.add(key(row));
+          } else if (chatSummarySig(row) !== chatSummarySig(old)) {
+            diff.reanalyzed += 1;
+            diff.keys.add(key(row));
           }
         }
-        const visible = diff.posts || diff.replies;
-        if (visible && cs.scrollTop <= 80) {diff.posts = 0; diff.replies = 0;}
+        if (!rootsJoin || !repliesJoin) diff.unknown = true;
+        const visible = diff.posts || diff.replies || diff.unknown;
+        if (visible && cs.scrollTop <= 80) {diff.posts = 0; diff.replies = 0; diff.unknown = false;}
         if (!chatDiffCount(cs)) chatClearDiff(cs);
       }
       // A refresh re-reads the first page only. The reader may hold several pages of
-      // history: union instead of replacing, so the loaded window and the paging position
-      // at its end survive. The deep cursor keeps pointing past the loaded window; when
-      // more posts arrived than one first page holds, the rows between the new first page
-      // and the old window are not read by this refresh (telling that case apart is #1067).
-      // A window read on an older snapshot generation is not unioned: its cursors are void
-      // there, so the column restarts from this first page and searches for the post the
-      // reader was on (chatContinueSeek).
+      // history: when the old newest post is in the new page, union instead of replacing, so
+      // the loaded window and the paging position at its end survive. When it is not (more
+      // arrived than a page holds), or the window was read on an older snapshot generation
+      // (its cursors are void there), the column restarts from this first page and searches
+      // for the post the reader was on (chatContinueSeek) — never a window with a hole.
       const regenerated = cs.generation != null && state.generation != null && cs.generation !== state.generation;
-      const hadWindow = cs.items.length > 0 && !regenerated;
-      if (regenerated && cs.items.length) {
+      const restart = cs.items.length > 0 && (regenerated || !rootsJoin);
+      const hadWindow = cs.items.length > 0 && !restart;
+      if (restart) {
         cs.anchor = chatCaptureAnchor(cs) || cs.anchor;
         cs.repliesPaged = false;
-        if (cs.anchor && !rows.some(row => `${row.project_id}:${row.message_id}` === cs.anchor.message)) cs.seek = {pages: 0};
+        if (cs.anchor && !rows.some(row => key(row) === cs.anchor.message)) cs.seek = {pages: 0};
       }
+      // Replies that no longer join the window's newest reply page from the new cursor again.
+      if (!repliesJoin) cs.repliesPaged = false;
       const priorCursor = cs.cursor, priorExhausted = cs.exhausted;
       cs.items = hadWindow ? mergeChatActivity(rows, cs.items) : rows;
       if (hadWindow) {cs.cursor = priorCursor; cs.exhausted = priorExhausted;}
@@ -849,6 +870,8 @@ async function chatPerformRead(cs, kind) {
       // the key has no continuation at all (only the truncation note).
       cs.repliesTruncated = Boolean(data.replies_truncated);
       cs.repliesContinuation = "replies_next_cursor" in data;
+      const newest = (data.replies || []).reduce((top, row) => !top || (row.posted_at_ts ?? -1) > (top.posted_at_ts ?? -1) ? row : top, null);
+      cs.repliesHead = newest ? key(newest) : null;
       if (!hadWindow || !cs.repliesPaged) {
         cs.repliesCursor = typeof data.replies_next_cursor === "string" ? data.replies_next_cursor : null;
         cs.repliesPaged = false;
@@ -933,7 +956,7 @@ function chatStopVisitChanges(cs) {
 // Forget the loaded window and both continuation positions; the next read starts fresh.
 function chatResetWindow(cs) {
   cs.items = []; cs.cursor = null; cs.exhausted = false; cs.loaded = false; cs.scopeSig = null;
-  cs.repliesCursor = null; cs.repliesPaged = false; cs.repliesTruncated = false; cs.repliesContinuation = false;
+  cs.repliesCursor = null; cs.repliesPaged = false; cs.repliesTruncated = false; cs.repliesContinuation = false; cs.repliesHead = null;
   for (const entry of cs.inlineThreads.values()) entry.thread?.remove();
   cs.inlineThreads.clear();
   chatClearDiff(cs);
@@ -1163,12 +1186,20 @@ function chatFocusHead(cs) {
   cs?.headEls?.title.focus({preventScroll: true});
 }
 
+function chatEmptyDiff() {
+  return {posts: 0, replies: 0, edits: 0, backfill: 0, deleted: 0, reanalyzed: 0, untimed: 0, unknown: false, keys: new Set()};
+}
 function chatDiffCount(cs) {
   const diff = cs.pendingDiff;
-  return diff.posts + diff.replies + diff.edits + diff.backfill;
+  return diff.posts + diff.replies + diff.edits + diff.backfill + diff.deleted + diff.reanalyzed + diff.untimed + (diff.unknown ? 1 : 0);
 }
 function chatClearDiff(cs) {
-  cs.pendingDiff = {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()};
+  cs.pendingDiff = chatEmptyDiff();
+}
+// What a summary says, to tell a re-analysis from an edit of the text.
+function chatSummarySig(row) {
+  return JSON.stringify([row.summary_lines || [], (row.summary_zones || []).map(zone => (zone.items || []).map(item => item.text)),
+    row.summary_state ?? null]);
 }
 // The pill names what arrived by kind. Activating it jumps to the news: the top for new
 // posts, the first changed card when only edits or late records arrived.
@@ -1180,7 +1211,7 @@ function syncChatNewPill(cs) {
     pill = el("button", null, "chat-new-pill", {type: "button"});
     pill.onclick = () => {
       const diff = cs.pendingDiff;
-      const jumpKey = !diff.posts && !diff.replies && diff.keys.size ? [...diff.keys][0] : null;
+      const jumpKey = !diff.posts && !diff.replies && !diff.unknown && diff.keys.size ? [...diff.keys][0] : null;
       chatClearDiff(cs);
       const target = jumpKey && cs.postsEl?.querySelector(`[data-message="${jumpKey}"]`);
       if (target && cs.postsEl) {
@@ -1193,43 +1224,87 @@ function syncChatNewPill(cs) {
     cs.el.append(pill);
   }
   const diff = cs.pendingDiff, parts = [];
-  if (diff.posts) parts.push(`新しい投稿 ${diff.posts}件`);
-  if (diff.replies) parts.push(`返信 ${diff.replies}件`);
+  // More arrived than one page holds: no number is claimed.
+  if (diff.unknown) parts.push("更新あり（件数は確認できません）");
+  else {
+    if (diff.posts) parts.push(`新しい投稿 ${diff.posts}件`);
+    if (diff.replies) parts.push(`返信 ${diff.replies}件`);
+  }
   if (diff.backfill) parts.push(`あとから届いた記録 ${diff.backfill}件`);
+  if (diff.untimed) parts.push(`投稿日時が不明な記録 ${diff.untimed}件`);
   if (diff.edits) parts.push(`編集 ${diff.edits}件`);
+  if (diff.deleted) parts.push(`削除 ${diff.deleted}件`);
+  if (diff.reanalyzed) parts.push(`要約の更新 ${diff.reanalyzed}件`);
   pill.textContent = "↑ " + parts.join("・");
 }
 
 // ---------- changes since the last visit ----------
-const CHAT_VISIT_KINDS = {new_report: "新しい報告", retrospective: "あとから届いた記録", edited: "編集",
-  backfill_found: "過去の記録から見つかった情報", deleted: "削除"};
-async function readChatVisitChanges(cs) {
-  if (cs.visitChanges?.status === "reading") return;
+// 「前回の訪問から」 reads the visit sheet's brief (hc/sheet-brief), which resolves the ledger link
+// and the last visit itself; a chosen period reads the room's own panel route with that start.
+// Either way the change is judged by the collector's times (first seen, edit observed), so the
+// panel names its start and that rule. Later pages must come from the same generation and
+// start as the first page, or the panel says it could not continue.
+const CHAT_VISIT_PERIODS = [["visit", "前回の訪問から"], ["today", "本日"], ["day", "直近24時間"], ["week", "直近7日"]];
+function chatVisitSince(period) {
+  const now = Math.floor(Date.now() / 1000);
+  if (period === "today") return Math.floor((now + 9 * 3600) / 86400) * 86400 - 9 * 3600;  // 0:00 JST
+  return now - (period === "day" ? 86400 : 7 * 86400);
+}
+async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
+  if (cs.visitChanges?.status === "reading" && !turn) return;
   // The read is identified by its own entry: a stopped read's late answer never lands, also
   // where AbortController does not exist.
   const controller = globalThis.AbortController ? new AbortController() : null;
-  const entry = {status: "reading", controller};
+  const first = turn ? cs.visitChanges?.first : null;
+  const period = cs.visitPeriod || "visit";
+  const entry = {status: "reading", controller, period, first};
   cs.visitChanges = entry;
+  if (turn && cs.visitChangesOpen && cs.el) syncChatVisitChanges(cs);  // a page turn shows it is reading
   try {
-    const result = await api("hc/sheet-brief", scopeParams({project: cs.project, section: "changes", page: 0}),
-      {signal: controller?.signal});
-    if (cs.visitChanges !== entry) return;
-    if (!result?.data?.panel || result.mcs?.project_id == null) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
-    const group = result.mcs.kind === "facility_group";
-    cs.visitChanges = {status: "ready", panel: result.data.panel, group,
-      residents: result.mcs.residents || 0,
-      projectIds: result.data.project_ids || null,
-      generation: state.generation};
+    let panel, generation, base;
+    if (period === "visit") {
+      const result = await api("hc/sheet-brief", scopeParams({project: cs.project, section: "changes", page}),
+        {signal: controller?.signal});
+      if (cs.visitChanges !== entry) return;
+      if (!result?.data?.panel || result.mcs?.project_id == null) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
+      panel = result.data.panel;
+      generation = result.snapshot?.generation_id ?? result.data.snapshot?.generation_id ?? null;
+      base = {since: result.mcs.since ?? null, group: result.mcs.kind === "facility_group",
+        onHold: Boolean(result.mcs.on_hold), projectIds: result.data.project_ids || null};
+    } else {
+      // The panel route reads one room channel by the launch scope; it takes no scope argument.
+      const since = first?.since ?? chatVisitSince(period);
+      const result = await api("panel", {project: cs.project, section: "changes", page, since}, {signal: controller?.signal});
+      if (cs.visitChanges !== entry) return;
+      if (!result?.panel) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
+      panel = result.panel;
+      generation = result.snapshot?.generation_id ?? null;
+      base = {since, group: Boolean(chatPatientRow(cs.project)?.is_group), onHold: false, projectIds: result.project_ids || null};
+    }
+    // A later page belongs to the first page's generation and start, or it is not shown.
+    if (first && (first.generation !== generation || first.since !== base.since)) {
+      throw Object.assign(new Error("visit_changes_moved"), {code: "visit_changes_moved"});
+    }
+    cs.visitChanges = {status: "ready", period, panel, ...base, generation,
+      first: first || {generation, since: base.since}};
   } catch (error) {
     if (cs.visitChanges !== entry) return;
-    if (error?.code === "patient_not_linked" || error?.message === "patient_not_linked") {
-      // No ledger patient links this room: the section simply does not apply.
-      cs.visitChanges = {status: "unlinked"};
+    if (period === "visit" && (error?.code === "patient_not_linked" || error?.message === "patient_not_linked")) {
+      // No ledger patient links this room: the visit start does not apply; a period still does.
+      cs.visitChanges = {status: "unlinked", period};
     } else {
-      cs.visitChanges = {status: "error", error};
+      cs.visitChanges = {status: "error", error, period, moved: error?.code === "visit_changes_moved"};
     }
   }
   if (cs.visitChangesOpen) syncChatVisitChanges(cs);
+}
+// The start the panel counts from, in words, and how a change is judged.
+function chatVisitStartLine(visit) {
+  if (visit.period === "visit") {
+    return visit.since == null ? "起点: 訪問の記録がないため直近7日" : `起点: 前回の訪問（${postTime(visit.since)}）`;
+  }
+  const label = CHAT_VISIT_PERIODS.find(([key]) => key === visit.period)?.[1] || "";
+  return `起点: ${postTime(visit.since)}（${label}）`;
 }
 function syncChatVisitChanges(cs, box = null) {
   box = box || cs.el?.querySelector(".chat-visit");
@@ -1254,25 +1329,41 @@ function syncChatVisitChanges(cs, box = null) {
   close.setAttribute("aria-expanded", "true");
   close.onclick = () => {cs.visitChangesOpen = false; syncChatVisitChanges(cs, box);};
   wrap.append(close);
+  // The period: the last visit (the ledger's), or a fixed span read from the room itself.
+  const period = el("select", null, "chat-visit-period", {"aria-label": "変化を数える期間"});
+  for (const [key, label] of CHAT_VISIT_PERIODS) period.append(new Option(label, key));
+  period.value = cs.visitPeriod || "visit";
+  period.onchange = () => {
+    cs.visitPeriod = period.value;
+    chatStopVisitChanges(cs);
+    syncChatVisitChanges(cs, box);
+  };
+  wrap.append(period);
   if (!stateNow || stateNow.status === "reading") {
     wrap.append(el("p", "変化を読込んでいます…", "state-note"));
   } else if (stateNow.status === "unlinked") {
-    wrap.append(el("p", "この部屋は患者台帳と対応付いていないため、訪問を基準にした変化は表示できません。", "state-note"));
+    wrap.append(el("p", "この部屋は患者台帳と対応付いていないため、訪問を基準にした変化は表示できません。期間を選ぶと、その期間の変化を表示します。", "state-note"));
   } else if (stateNow.status === "error") {
-    const retry = el("button", "もう一度読み込む", "text-button", {type: "button"});
-    retry.onclick = () => {cs.visitChanges = null; syncChatVisitChanges(cs, box);};
-    wrap.append(readProblem("訪問後の変化を確認できませんでした。", stateNow.error, retry.onclick));
-  } else if (stateNow) {
+    const retry = () => {chatStopVisitChanges(cs); syncChatVisitChanges(cs, box);};
+    wrap.append(readProblem(stateNow.moved ? "表示中の内容が更新されたため、変化の続きを確認できませんでした。最初から読み直してください。"
+      : "訪問後の変化を確認できませんでした。", stateNow.moved ? null : stateNow.error, retry));
+  } else {
     const panel = stateNow.panel;
+    wrap.append(el("p", chatVisitStartLine(stateNow), "chat-visit-start"),
+      el("p", "変化は取得側の時刻（初めて取得した時刻・編集を観測した時刻）で判定しています。", "chat-visit-rule"));
+    if (stateNow.onHold) wrap.append(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します（対応付けは保留中です）。", "state-note chat-visit-hold"));
     if (stateNow.group) wrap.append(el("p",
-      `この部屋は施設グループで共有しています。ほかの入居者についての投稿も含まれます。`, "state-note"));
-    if (panel.head?.length) for (const line of panel.head) wrap.append(el("p", line, "panel-head"));
+      "この部屋は施設で共有しています。ほかの入居者についての投稿も含まれるため、この患者の変化の件数としては数えません。", "state-note"));
+    // A period read says 「前回の訪問: …」 in its own head; the start line above replaces it.
+    const head = (panel.head || []).filter(line => stateNow.period === "visit" || !/^前回の訪問/.test(line));
+    for (const line of head) wrap.append(el("p", line, "panel-head"));
     const single = !stateNow.projectIds || stateNow.projectIds.length <= 1;
     const items = panel.items || [];
     if (!items.length && panel.body == null) wrap.append(el("p", panel.empty || "変化はありません。", "state-note"));
-    let group = null;
+    else if (!stateNow.group && (panel.pages || 1) <= 1) wrap.append(el("p", `変化 ${items.length}件`, "chat-visit-count"));
+    let group = null, unlinked = 0;
     const list = el("div", null, "chat-visit-items");
-    for (const item of items.slice(0, 30)) {
+    for (const item of items) {
       if (item.group && item.group !== group) {group = item.group; list.append(el("h4", group, "chat-visit-group"));}
       const row = el("div", null, "chat-visit-item");
       if (item.quotes?.length) for (const quote of item.quotes) row.append(el("blockquote", quote));
@@ -1284,12 +1375,29 @@ function syncChatVisitChanges(cs, box = null) {
         const meta = el("div", null, "panel-item-meta");
         meta.append(jump);
         row.append(meta);
-      }
+      } else unlinked += 1;
       list.append(row);
     }
-    if (items.length > 30) list.append(el("p", `ほか${items.length - 30}件は患者の画面で確認できます。`, "state-note"));
     wrap.append(list);
+    if (unlinked) wrap.append(el("p", `根拠の投稿を特定できない項目が${unlinked}件あります。元の部屋の投稿から確かめてください。`, "state-note chat-visit-unlinked"));
     if (panel.notes?.length) wrap.append(panelNotes(panel.notes));
+    // Pages of eight: the same read with the next page, checked against the first page.
+    if ((panel.pages || 1) > 1) {
+      const pager = el("nav", null, "panel-pager chat-visit-pager", {"aria-label": "変化のページ"});
+      const page = panel.page || 0;
+      if (page > 0) {
+        const back = el("button", "前のページ", "text-button", {type: "button"});
+        back.onclick = () => void readChatVisitChanges(cs, {page: page - 1, turn: true});
+        pager.append(back);
+      }
+      pager.append(el("span", `${page + 1} / ${panel.pages}`));
+      if (page + 1 < panel.pages) {
+        const next = el("button", "次のページ", "text-button", {type: "button"});
+        next.onclick = () => void readChatVisitChanges(cs, {page: page + 1, turn: true});
+        pager.append(next);
+      }
+      wrap.append(pager);
+    }
   }
   box.replaceChildren(wrap);
 }
@@ -1463,8 +1571,8 @@ function mountChatColumn(deck, cs) {
     cs.scrollTop = posts.scrollTop;
     // The anchor follows the reader; a restore in progress keeps the one it is looking for.
     if (!cs.seek) cs.anchor = chatCaptureAnchor(cs) || cs.anchor;
-    if (!posts.scrollTop && (cs.pendingDiff.posts || cs.pendingDiff.replies)) {
-      cs.pendingDiff.posts = 0; cs.pendingDiff.replies = 0;
+    if (!posts.scrollTop && (cs.pendingDiff.posts || cs.pendingDiff.replies || cs.pendingDiff.unknown)) {
+      cs.pendingDiff.posts = 0; cs.pendingDiff.replies = 0; cs.pendingDiff.unknown = false;
       if (!chatDiffCount(cs)) chatClearDiff(cs);
       syncChatNewPill(cs);
     }

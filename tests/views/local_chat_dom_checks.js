@@ -3204,6 +3204,165 @@ async function checkChatColumnNavigation() {
   }
 }
 
+// Refresh differences and the visit-change panel (#1067). The pill counts by kind — new posts,
+// replies, late records, posts without a known time, edits, deletions, summaries made again —
+// and claims no number when the old newest post is no longer on the first page; that window
+// restarts instead of keeping a hole. The visit panel names its start and rule, pages through
+// the same generation, reads a chosen period through the room's panel route, and says what it
+// cannot link or count.
+async function checkChatChangeKinds() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const day = 1793491200;
+  const post = (id, ts = day + id, extra = {}) => ({project_id: 101, message_id: id, parent_id: null, patient_name: "合成 花子",
+    posted_at_ts: ts, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員",
+    summary_lines: [`要約 ${id}`], summary_zones: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: [], ...extra});
+  const reply = (id, ts) => ({...post(id, ts), parent_id: 1});
+  const range = (hi, lo) => Array.from({length: hi - lo + 1}, (_, i) => hi - i);
+  let page = null;
+  const calls = [];
+  sandbox.api = async (kind, values) => {
+    calls.push([kind, {...values}]);
+    if (kind === "chats") return typeof page === "function" ? page(values) : page;
+    if (kind === "hc/sheet-brief" || kind === "panel") return sandbox.visitAnswer(kind, values);
+    return {items: [], next_cursor: null};
+  };
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; state.chatCols = []');
+  sandbox.location.hash = "";
+  try {
+    // Fifty posts 100..51 and the newest reply 400; more lies beyond both.
+    page = {items: range(100, 51).map(id => post(id)), next_cursor: "c1", replies: [reply(400, day + 400)],
+      replies_truncated: true, replies_next_cursor: "r1"};
+    await run('setScreen("chats")');
+    await flush();
+    const feed = () => run('chatColumnState.get("feed")');
+    const pill = () => byId("timeline").querySelector(".chat-feed").querySelector(".chat-new-pill");
+    const ids = () => run('chatColumnState.get("feed").items.filter(row => !row.parent_id).map(row => row.message_id).join(",")');
+    assert.equal(feed().items.length, 51);
+    run('chatColumnState.get("feed").scrollTop = 500');  // the reader is down the column
+
+    // The old newest post is on the new page: exact counts, one per kind.
+    page = {items: [post(101), post(200, null), post(100), post(99, day + 99, {body_text: "合成 99 訂正"}),
+      post(98, day + 98, {body_state: "deleted", body_text: null}), post(97, day + 97, {summary_lines: ["要約 97 再解析"]}),
+      post(40), ...range(96, 54).map(id => post(id))], next_cursor: "c1", replies: [reply(401, day + 401), reply(400, day + 400)],
+      replies_truncated: true, replies_next_cursor: "r1"};
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(content(pill()).trim(),
+      "↑ 新しい投稿 1件・返信 1件・あとから届いた記録 1件・投稿日時が不明な記録 1件・編集 1件・削除 1件・要約の更新 1件",
+      "every kind is counted apart; a re-analysis and an unknown time are never new posts");
+    assert.equal(feed().cursor, "c1", "a joined window keeps paging from its end");
+    run("chatClearDiff(chatColumnState.get('feed')); syncChatNewPill(chatColumnState.get('feed'))");
+
+    // More than a page arrived: the old newest post is gone from the first page.
+    page = {items: range(300, 251).map(id => post(id)), next_cursor: "c9", replies: [reply(401, day + 401)],
+      replies_truncated: true, replies_next_cursor: "r1"};
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(content(pill()).trim(), "↑ 更新あり（件数は確認できません）", "no number is claimed when the old head is not found");
+    assert.equal(ids(), range(300, 251).join(","), "the window restarts from the new page instead of keeping a hole");
+    assert.equal(feed().cursor, "c9", "paging continues from the new page");
+    // At the top the reader sees the news; the uncertain mark clears like new posts do.
+    const postsEl = byId("timeline").querySelector(".chat-feed").querySelector(".chat-col-posts");
+    postsEl.scrollTop = 0;
+    postsEl.listeners.scroll({});
+    assert.equal(pill(), null, "reaching the top acknowledges the update");
+
+    // The newest reply page no longer holds the old newest reply: replies are unknown too.
+    run('chatColumnState.get("feed").scrollTop = 500');
+    page = {items: range(300, 251).map(id => post(id)), next_cursor: "c9", replies: range(460, 431).map(id => reply(id, day + id)),
+      replies_truncated: true, replies_next_cursor: "r7"};
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(content(pill()).trim(), "↑ 更新あり（件数は確認できません）", "more replies than a page: no number either");
+    assert.equal(feed().repliesCursor, "r7", "the replies continue from the new page's cursor");
+    run('setScreen("patients", {view: "mcs"})');
+
+    // The visit panel: start, rule, hold, pages of the same generation, unlinkable items.
+    const panelItems = (from, count, extra = {}) => Array.from({length: count}, (_, i) =>
+      ({text: `合成の変化 ${from + i}`, group: "新しい報告", message_id: from + i, ...extra}));
+    sandbox.visitAnswer = (kind, values) => {
+      if (kind === "panel") {
+        return {snapshot: {generation_id: "g-visit"}, section: "changes",
+          panel: {title: "変化", head: ["前回の訪問: 合成の見出し"], items: [{text: "合成の期間の変化", group: "新しい報告"}], notes: [], page: 0, pages: 1}};
+      }
+      const pageNo = Number(values.page);
+      return {patient_id: 55, snapshot: {generation_id: values.page === 1 && sandbox.visitMoved ? "g-other" : "g-visit"},
+        mcs: {project_id: 101, kind: "patient_room", since: day, on_hold: true},
+        data: {section: "changes", snapshot: {generation_id: "g-visit"},
+          panel: {title: "変化", head: [], items: pageNo ? panelItems(9, 2) : [...panelItems(1, 7), {text: "合成の出典なし", group: "編集"}],
+            notes: [], page: pageNo, pages: 2}}};
+    };
+    sandbox.location.hash = "#screen=chats&cols=101";
+    page = values => ({items: [post(1)], next_cursor: null, replies: []});
+    await run("restoreScreenFromHash()");
+    await flush();
+    const column = () => byId("timeline").querySelector('.chat-col[data-project="101"]');
+    const visit = () => column().querySelector(".chat-visit");
+    visit().querySelector(".chat-visit-toggle").onclick();
+    await flush();
+    assert.match(content(visit()), /起点: 前回の訪問（/, "the panel names its start");
+    assert.match(content(visit()), /取得側の時刻/, "and how a change is judged");
+    assert.match(content(visit()), /対応付けは保留中/, "a held link says so");
+    assert.match(content(visit()), /根拠の投稿を特定できない項目が1件/, "items without a post say where to look");
+    assert.match(content(visit().querySelector(".chat-visit-pager")), /1 \/ 2/, "the panel pages");
+    calls.length = 0;
+    visit().querySelector(".chat-visit-pager").querySelectorAll("button").find(node => node.textContent === "次のページ").onclick();
+    await flush();
+    assert.deepEqual(calls.map(([kind, values]) => [kind, values.page]), [["hc/sheet-brief", 1]], "the next page reads the same brief");
+    assert.match(content(visit()), /合成の変化 9/, "the ninth change is reachable");
+    assert.match(content(visit().querySelector(".chat-visit-pager")), /2 \/ 2/);
+    // A page from another generation is not mixed in.
+    sandbox.visitMoved = true;
+    visit().querySelector(".chat-visit-pager").querySelectorAll("button").find(node => node.textContent === "前のページ").onclick();
+    await flush();
+    sandbox.visitMoved = false;
+    assert.doesNotMatch(content(visit()), /続きを確認できませんでした/, "page 0 of the same generation is fine");
+    sandbox.visitAnswer = ((inner) => (kind, values) => {
+      const answer = inner(kind, values);
+      if (kind === "hc/sheet-brief" && Number(values.page) === 1) answer.snapshot.generation_id = "g-other";
+      return answer;
+    })(sandbox.visitAnswer);
+    visit().querySelector(".chat-visit-pager").querySelectorAll("button").find(node => node.textContent === "次のページ").onclick();
+    await flush();
+    assert.match(content(visit()), /変化の続きを確認できませんでした/, "a page of another generation is refused");
+    assert.doesNotMatch(content(visit()), /合成の変化 9/);
+
+    // A chosen period reads the room's panel route with that start and no scope argument.
+    calls.length = 0;
+    const select = visit().querySelector(".chat-visit-period");
+    select.value = "day";
+    select.onchange();
+    await flush();
+    const [kind, values] = calls.at(-1);
+    assert.equal(kind, "panel", "a period reads the panel route");
+    assert.equal(values.section, "changes");
+    assert.ok(Number.isSafeInteger(values.since) && Math.abs(values.since - (Math.floor(Date.now() / 1000) - 86400)) < 120, "since is the period's start");
+    assert.equal(values.scope, undefined, "the room route takes no scope argument");
+    assert.match(content(visit()), /起点: .*（直近24時間）/, "the start names the chosen period");
+    assert.doesNotMatch(content(visit()), /前回の訪問: 合成の見出し/, "the route's visit heading is not shown for a period");
+    assert.match(content(visit()), /変化 1件/, "a personal room counts its changes");
+
+    // A facility's shared room is not counted as the patient's changes.
+    sandbox.visitAnswer = () => ({patient_id: 55, snapshot: {generation_id: "g-visit"},
+      mcs: {project_id: 101, kind: "facility_group", since: null},
+      data: {section: "changes", panel: {title: "変化", head: [], items: [{text: "合成の共有室の変化", group: "新しい報告", message_id: 3}], notes: [], page: 0, pages: 1}}});
+    select.value = "visit";
+    select.onchange();
+    await flush();
+    assert.match(content(visit()), /起点: 訪問の記録がないため直近7日/, "no visit on record says the fallback");
+    assert.match(content(visit()), /件数としては数えません/, "a shared room is not counted as the patient's");
+    assert.doesNotMatch(content(visit()), /変化 1件/);
+  } finally {
+    sandbox.api = saved.api;
+    delete sandbox.visitAnswer; delete sandbox.visitMoved;
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatColumnWidth() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -10638,7 +10797,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

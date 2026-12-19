@@ -779,3 +779,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-tray-footer .chat-tray-compare { margin: 0; }
 .chat-compare-room { color: var(--muted); }
 .chat-compare-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 8px; }
+/* Visit changes (#1067): the period, its start and rule, pages of eight. */
+.chat-visit-period { margin: 6px 0; font-size: var(--fs-sm); }
+.chat-visit-start { margin: 4px 0 0; font-size: var(--fs-sm); font-weight: 700; }
+.chat-visit-rule, .chat-visit-count { margin: 2px 0 6px; font-size: var(--fs-xs); color: var(--muted); }
+.chat-visit-pager { display: flex; align-items: center; gap: 10px; margin-block-start: 6px; font-size: var(--fs-sm); }
