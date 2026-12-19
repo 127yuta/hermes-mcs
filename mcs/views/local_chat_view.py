@@ -552,12 +552,11 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
     if kind in ("timeline", "search", "thread", "senders", "evidence"):
         rows = [result["message"]] if kind == "evidence" else result["items"]
-        reads = {pid: _PageReads(view, pid, [row for row in rows if row["project_id"] == pid])
-                 for pid in {row["project_id"] for row in rows}}
+        reads = _PageReads(view, rows)
         messages = []
         for row in rows:
             pid = row["project_id"]
-            message = _message(view, row, reads[pid])
+            message = _message(view, row, reads)
             if len(projects) > 1:
                 message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
             messages.append(message)
@@ -653,30 +652,36 @@ SUMMARY_UNKNOWN_LABEL = "要約 " + PROCESSING_STATUS_LABELS["unknown"]
 
 
 class _PageReads:
-    """The per-post reads of one page done once for all its posts: senders, parents present, newest replies,
-    observed edits, who pressed each stamp, attachment OCR states and the settings the summary state reads."""
+    """The per-post reads of one page done once for all its posts, whichever rooms they come from: senders,
+    parents present, newest replies, observed edits, who pressed each stamp, attachment OCR states and the
+    settings the summary state reads. Parents and replies stay bound to the post's own room."""
 
-    def __init__(self, view, project, rows):
+    def __init__(self, view, rows):
         db = view.db
         ids = [row["message_id"] for row in rows]
         marks = ",".join("?" * len(ids))
+        projects = sorted({row["project_id"] for row in rows})
+        room_marks = ",".join("?" * len(projects))
         self.senders = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
             f"SELECT message_id,profession,organization,sender_id FROM messages WHERE message_id IN ({marks})", ids)}
         parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
-        self.parents = {r[0] for r in db.execute(
-            f"SELECT message_id FROM messages WHERE project_id=? AND message_id IN ({','.join('?' * len(parents))})",
-            [project, *parents])} if parents else set()
+        # (room, message) of each parent that is stored in that room
+        self.parents = {(r[0], r[1]) for r in db.execute(
+            f"SELECT project_id,message_id FROM messages WHERE project_id IN ({room_marks}) "
+            f"AND message_id IN ({','.join('?' * len(parents))})", [*projects, *parents])} if parents else set()
         roots = [row["message_id"] for row in rows if not row.get("parent_id")]
         root_marks = ",".join("?" * len(roots))
-        self.replies = {r["parent_id"]: r for r in db.execute(
-            "SELECT * FROM (SELECT parent_id,sender_id,sender_name,profession,organization,posted_at,posted_at_ts,"
-            "ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY posted_at_ts IS NULL,posted_at_ts DESC,"
-            f"message_id DESC) AS _n FROM messages WHERE project_id=? AND parent_id IN ({root_marks}) "
-            "AND body_state IS NOT 'deleted') WHERE _n=1", [project, *roots])} if roots else {}
-        self.undated = {r[0] for r in db.execute(
-            f"SELECT DISTINCT parent_id FROM messages WHERE project_id=? AND parent_id IN ({root_marks}) "
-            "AND posted_at_ts IS NULL", [project, *roots])} if roots else set()
-        self.revisions = (observed_revisions(db, project, message_ids=ids)
+        # (room, root) -> the root's newest stored reply in the same room
+        self.replies = {(r["project_id"], r["parent_id"]): r for r in db.execute(
+            "SELECT * FROM (SELECT project_id,parent_id,sender_id,sender_name,profession,organization,posted_at,"
+            "posted_at_ts,ROW_NUMBER() OVER (PARTITION BY parent_id,project_id ORDER BY posted_at_ts IS NULL,"
+            f"posted_at_ts DESC,message_id DESC) AS _n FROM messages WHERE project_id IN ({room_marks}) "
+            f"AND parent_id IN ({root_marks}) AND body_state IS NOT 'deleted') WHERE _n=1",
+            [*projects, *roots])} if roots else {}
+        self.undated = {(r[0], r[1]) for r in db.execute(
+            f"SELECT DISTINCT project_id,parent_id FROM messages WHERE project_id IN ({room_marks}) "
+            f"AND parent_id IN ({root_marks}) AND posted_at_ts IS NULL", [*projects, *roots])} if roots else set()
+        self.revisions = (observed_revisions(db, tuple(projects), message_ids=ids)
                           if ids and table_exists(db, "message_revisions") else {})
         # The same batched actor read supplies both the stamp display and confirmation evidence.
         self.actors = reaction_actor_summaries(db, ids, now=view.meta["generated_at"])
@@ -760,7 +765,7 @@ def _message(view, row, reads):
     result = {key: row.get(key) for key in keys}
     result["patient_context"] = [_context_item(item, item["category"])
                                  for item in row.get("patient_context") or []]
-    result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
+    result["parent_available"] = not row.get("parent_id") or (row["project_id"], row["parent_id"]) in reads.parents
     result["body_text"] = _post_text(db, row)
     result["summary_lines"], urgency, zones = reads.summaries.pop(mid, ([], None, ()))
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
@@ -876,10 +881,11 @@ def _urgency(details):
 
 def _last_reply(view, row, reads):
     """The newest stored reply of a root post, and whether every reply is stored and dated."""
-    reply = reads.replies.get(row["message_id"])
+    key = (row["project_id"], row["message_id"])
+    reply = reads.replies.get(key)
     if reply is None:
         return None
-    undated = row["message_id"] in reads.undated
+    undated = key in reads.undated
     total = row.get("reply_count")
     return {"sender_name": reply["sender_name"], "profession": reply["profession"],
             "organization": reply["organization"], "posted_at": reply["posted_at"],
@@ -1516,8 +1522,8 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
                                     None, projects=tuple(projects), chat_page=True)
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
-    reads = {pid: _PageReads(view, pid, [row for row in both if row["project_id"] == pid])
-             for pid in {row["project_id"] for row in both}}
+    # One read of the page's per-post details for every room on it, not one per room.
+    reads = _PageReads(view, both)
     ids = sorted({row["project_id"] for row in both})
     names = {row["project_id"]: row["patient_name"] for row in view.db.execute(
         f"SELECT project_id,patient_name FROM patients WHERE project_id IN ({','.join('?' * len(ids))})",
@@ -1525,7 +1531,7 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
 
     def build(row):
         pid = row["project_id"]
-        message = _message(view, row, reads[pid])
+        message = _message(view, row, reads)
         message["patient_name"] = names.get(pid)
         if project is not None and len(projects) > 1:
             message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]

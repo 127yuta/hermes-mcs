@@ -165,7 +165,7 @@ class View:
         # Only return the known project URL, never an upstream signed URL or guessed deep link.
         if row.get("source_url") != project_url(pid):
             row["source_url"] = None
-        replies, files, actors = page or (*self._page_counts(pid, [mid]), None)
+        replies, files, actors = page or (*self._page_counts({mid: pid}), None)
         row["stored_replies"] = replies.get(mid, 0)
         row["attachments"] = files.get(mid, [])
         row["body_complete"] = row["body_state"] == "full"
@@ -194,14 +194,18 @@ class View:
             if row["is_self_sender"] else None)
         return row
 
-    def _page_counts(self, pid, mids):
-        """({message_id: stored replies}, {message_id: [{state, count}] of its attachments}) for these posts."""
-        if not mids:
+    def _page_counts(self, rooms):
+        """({message_id: stored replies}, {message_id: [{state, count}] of its attachments}) for the posts of
+        ``rooms`` ({message_id: its room}), read once for every room on the page; a reply counts only in its
+        post's own room."""
+        if not rooms:
             return {}, {}
+        mids, projects = list(rooms), sorted(set(rooms.values()))
         marks = ",".join("?" * len(mids))
-        replies = dict(self.db.execute(
-            f"SELECT parent_id,count(*) FROM messages WHERE project_id=? AND parent_id IN ({marks}) "
-            "GROUP BY parent_id", [pid, *mids]).fetchall())
+        replies = {parent: count for parent, count, project in self.db.execute(
+            f"SELECT parent_id,count(*),project_id FROM messages WHERE project_id IN ({','.join('?' * len(projects))})"
+            f" AND parent_id IN ({marks}) GROUP BY parent_id,project_id", [*projects, *mids])
+            if rooms.get(parent) == project}
         files = {}
         for r in self.db.execute(f"SELECT message_id,state,count(*) AS count FROM attachments "
                                  f"WHERE message_id IN ({marks}) GROUP BY message_id,state "
@@ -257,8 +261,7 @@ class View:
         page = self._page(sql, params, [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
                           [kind, sources if len(sources) > 1 else pid, query, message_id, since, until], limit, cursor)
         page["scope"] = "roots_only" if kind == "timeline" else "stored_messages"
-        counts = {source: self._page_counts(source, [row["message_id"] for row in page["items"]
-                                                   if row["project_id"] == source]) for source in sources}
+        counts = self._page_counts({row["message_id"]: row["project_id"] for row in page["items"]})
         self_id = self._identity()[0]
         # who pressed each stamp on one's own posts, read for the page at once
         actors = reaction_actor_summaries(self.db, [
@@ -268,7 +271,7 @@ class View:
         artifacts = message_artifacts(self.db, (row for row in page["items"] if row["body_state"] in (None, "full")))
         for row in page["items"]:
             mid = row["message_id"]
-            self._evidence(row, (*counts[row["project_id"]], actors), capture=captures.get(mid),
+            self._evidence(row, (*counts, actors), capture=captures.get(mid),
                            art_rows=artifacts.get(mid, []))
             if kind == "candidates":
                 row["candidates"] = requests.candidates(self.db, row)

@@ -373,7 +373,7 @@ def test_last_reply_is_incomplete_while_replies_are_missing(snapshot):
     view = mcs_view.View(snapshot)
     try:
         row = view._message(1, 10)
-        reads = local_chat_view._PageReads(view, 1, [row])
+        reads = local_chat_view._PageReads(view, [row])
         row["reply_count"] = 5
         assert local_chat_view._last_reply(view, row, reads)["complete"] is False
         row["reply_count"] = None
@@ -739,7 +739,7 @@ def test_timeline_reads_each_post_detail_once_per_page(snapshot, monkeypatch):
     assert len(result["items"]) == 2
     once = ("FROM message_revisions r", "FROM message_reaction_actor_fetch WHERE message_id IN",
             "ROW_NUMBER() OVER (PARTITION BY parent_id", "SELECT message_id,profession,organization,sender_id FROM messages",
-            "SELECT parent_id,count(*) FROM messages", "SELECT message_id,state,count(*) AS count FROM attachments")
+            "SELECT parent_id,count(*),project_id FROM messages", "SELECT message_id,state,count(*) AS count FROM attachments")
     for text in once:
         if text == "FROM message_revisions r":
             # The page's observed-edit read is separate from the one batched
@@ -759,7 +759,7 @@ def test_page_actor_readings_are_the_stamp_reader_s_own(snapshot):
     view = mcs_view.View(snapshot)
     try:
         rows = [view._message(1, 10), view._message(1, 20)]
-        reads = local_chat_view._PageReads(view, 1, rows)
+        reads = local_chat_view._PageReads(view, rows)
         now = view.meta["generated_at"]
         assert reads.actors == {mid: reaction_actor_summary(view.db, mid, now=now) for mid in (10, 20)}
         assert reads.actors[10]["state"] == "complete" and reads.actors[20]["state"] == "not_fetched"
@@ -909,10 +909,10 @@ def test_a_single_post_reads_only_its_own_revisions(snapshot):
     statements = []
     view.db.set_trace_callback(statements.append)
     try:
-        assert local_chat_view._PageReads(view, 1, []).revisions == {}
+        assert local_chat_view._PageReads(view, []).revisions == {}
         assert not any("message_revisions r" in s for s in statements)
         row = view._message(1, 10)
-        reads = local_chat_view._PageReads(view, 1, [row])
+        reads = local_chat_view._PageReads(view, [row])
     finally:
         view.close()
     assert set(reads.revisions) == {10}
@@ -939,7 +939,7 @@ def test_a_multi_post_page_reads_only_its_own_revisions(snapshot):
     try:
         rows = [view._message(1, 10), view._message(1, 11)]
         view.db.set_trace_callback(statements.append)
-        reads = local_chat_view._PageReads(view, 1, rows)
+        reads = local_chat_view._PageReads(view, rows)
     finally:
         view.close()
     assert reads.revisions == {10: ("full", NOW + 10)}      # 12's deletion is not on this page
