@@ -206,6 +206,16 @@ def revoke_session(db, raw, *, staff_id=None, now=None) -> bool:
     return cur.rowcount > 0
 
 
+def mark_current(db, sessions, raw):
+    """Flag the requester's own row in a session list. Only a boolean leaves the server, never the hash."""
+    row = None
+    if isinstance(raw, str) and raw:
+        row = db.execute("SELECT rowid FROM staff_sessions WHERE session_hash=?", (_digest(raw),)).fetchone()
+    for item in sessions:
+        item["current"] = row is not None and item.get("session_id") == row[0]
+    return sessions
+
+
 def _invitation(db, digest, login, now, peer):
     row = db.execute("SELECT * FROM staff_enrollments WHERE token_hash=?", (digest,)).fetchone()
     if row is None or row["used_at"] is not None or row["revoked_at"] is not None:

@@ -233,6 +233,8 @@ const errorTexts = {
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
   config_unreadable: "設定を読み取れないため表示できません。",
   read_timeout: "読み込みに時間がかかっています。少し待ってから「更新」を押してください。",
+  project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
+  admin_required: "この操作は管理者だけができます。",
 };
 const warningLabels = {
   history_completeness_unverified: "MCS の履歴をすべて取得できたかは確認できていません。",

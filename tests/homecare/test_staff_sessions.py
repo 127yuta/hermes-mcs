@@ -134,6 +134,24 @@ def test_revoke_one_session_only(db):
     assert homecare_sessions.resolve(conn, other, "admin@example.invalid") is not None
 
 
+def test_mark_current_flags_only_the_requesters_own_session(db):
+    conn, registry = db
+    import homecare_devices as devices
+
+    _, (session, staff) = _first_admin(conn, registry)
+    other = homecare_sessions.create_session(conn, staff["staff_id"], "admin@example.invalid")
+    rows = devices.list_active_sessions(conn, staff_id=staff["staff_id"])
+    assert len(rows) == 2
+    homecare_sessions.mark_current(conn, rows, other)
+    assert [row["current"] for row in rows].count(True) == 1
+    current = next(row for row in rows if row["current"])
+    assert current["session_id"] == conn.execute(
+        "SELECT rowid FROM staff_sessions WHERE session_hash=?", (homecare_sessions._digest(other),)).fetchone()[0]
+    assert all("hash" not in key for row in rows for key in row)
+    for raw in (None, "", "unknown-synthetic-token"):
+        assert not any(row["current"] for row in homecare_sessions.mark_current(conn, rows, raw))
+
+
 def test_individual_revocation_refuses_sessions_past_their_validity(db):
     conn, registry = db
     import homecare_devices as devices

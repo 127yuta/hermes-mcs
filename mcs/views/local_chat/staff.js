@@ -72,7 +72,7 @@ function staffForm(person, refresh, first = false) {
       }
     }
     if (before && !before.active && values.active) changes.push("在籍に戻ります。終了していない外部IDと当番は再び有効になります。終了済みのものは無効のままなので、必要なら改めて登録してください。");
-    if (before && (!values.active || previous !== login)) changes.push("この職員の全端末がサインアウトされ、パスキーと未使用の登録コードも無効になります。");
+    if (before && (!values.active || previous !== login)) changes.push("この職員の全端末がログアウトし、パスキーと未使用の登録コードも無効になります。");
     const ok = await reviewAction({title: first ? "最初の管理者を確認" : before ? "職員情報の変更を確認" : "登録する職員を確認",
       fields, controls, description: changes.join(""), accept: first ? "管理者として登録" : before ? "職員情報を保存" : "職員を登録"});
     if (!ok) return false;
@@ -167,7 +167,7 @@ function renderStaffDirectory(root, task, refresh) {
   }
   if (hc.resident && hc.user) {
     tools.append(deviceGuideButton(hc.user, manage),
-      el("button", "サインアウト", "text-button", {type: "button", "aria-haspopup": "dialog", onclick: signOut}));
+      el("button", "ログアウト", "text-button", {type: "button", "aria-haspopup": "dialog", onclick: signOut}));
   }
   const count = el("p", null, "hc-quiet", {role: "status"});
   const list = el("div", null, "staff-rows");
@@ -252,18 +252,18 @@ function deviceBookmark() {
   if (location.protocol !== "https:") return null;
   const address = location.origin + "/";
   const value = el("code", address, "", {dir: "ltr"});
-  const copy = el("button", "固定URLをコピー", "button", {type: "button"});
+  const copy = el("button", "アドレスをコピー", "button", {type: "button"});
   const message = el("p", "", "hc-quiet", {role: "status"});
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(address);
-      message.textContent = "固定URLをコピーしました。";
+      message.textContent = "アドレスをコピーしました。";
     } catch {
-      message.textContent = "コピーできませんでした。上の固定URLを選んでコピーしてください。";
+      message.textContent = "コピーできませんでした。上のアドレスを選んでコピーしてください。";
     }
     message.scrollIntoView({block: "nearest"});
   };
-  return el("section", null, "device-bookmark", el("h3", "この事業所の固定URL"), value, copy, message);
+  return el("section", null, "device-bookmark", el("h3", "この事業所のいつも開くアドレス"), value, copy, message);
 }
 
 function deviceCommand(command) {
@@ -274,7 +274,7 @@ function deviceCommand(command) {
 function deviceSteps(person, {personal = false, manage = false}) {
   const steps = el("ol");
   if (hc.device && !personal) {
-    steps.append(el("li", "同じ事業所のTailscaleに接続します。管理者が配信元のMacで端末を承認します。"));
+    steps.append(el("li", "同じ事業所のTailscaleに接続します。管理者が事業所のMacで端末を承認します。"));
     if (manage && Number.isSafeInteger(person.staff_id) && person.staff_id > 0) {
       steps.append(el("li", "「端末名」をTailscaleの端末名に置き換え、用途に合う方だけを実行します。", "",
         el("strong", "共用PC"), deviceCommand("mcs setup remote-device --shared 端末名"),
@@ -284,18 +284,18 @@ function deviceSteps(person, {personal = false, manage = false}) {
     } else {
       steps.append(el("li", "管理者に職員IDと端末名を伝え、必要に応じて初回登録コードを受け取ります。"));
     }
-    steps.append(el("li", "固定URLを開きます。共用PCではご自身のスマホかセキュリティキーで本人確認をしてください。"));
+    steps.append(el("li", "いつも開くアドレスを開きます。共用PCではご自身のスマホかセキュリティキーで本人確認をしてください。"));
     return steps;
   }
-  steps.append(el("li", personal ? "追加する端末で、配信元のMacと同じTailscaleアカウントに接続します。"
+  steps.append(el("li", personal ? "追加する端末で、事業所のMacと同じTailscaleアカウントに接続します。"
     : "追加する端末で、本人のTailscaleアカウントに接続します。"));
   if (personal) {
-    steps.append(el("li", hc.device ? "初めて使う端末には、配信元のMacで登録コードを発行します。"
-      : "配信元のMacのターミナルで、ブラウザごとにコードを発行します。", "",
+    steps.append(el("li", hc.device ? "初めて使う端末には、事業所のMacで登録コードを発行します。"
+      : "事業所のMacのターミナルで、ブラウザごとにコードを発行します。", "",
       el("strong", "iPhoneでQRコードを読み取る"), deviceCommand("mcs setup remote-enroll --me --qr"),
       el("strong", "別のMacで登録リンクを開く"), deviceCommand("mcs setup remote-enroll --me")));
   } else if (manage && Number.isSafeInteger(person.staff_id) && person.staff_id > 0) {
-    steps.append(el("li", "管理者が配信元のMacで登録リンクを発行し、本人だけに渡します。", "",
+    steps.append(el("li", "管理者が事業所のMacで登録リンクを発行し、本人だけに渡します。", "",
       deviceCommand(`mcs setup remote-enroll --staff-id ${person.staff_id}`)));
   } else {
     steps.append(el("li", "管理者に上の職員IDを伝え、追加するブラウザ用の登録リンクを受け取ります。"));
@@ -307,10 +307,11 @@ function deviceSteps(person, {personal = false, manage = false}) {
 function loginSettings(close) {
   const registered = hc.device.has_passkey;
   const passkey = el("button", registered ? "パスキーを追加" : "パスキーを登録", "button button-primary", {type: "button"});
-  const exit = el("button", "サインアウト", "button", {type: "button", "aria-haspopup": "dialog"});
+  const exit = el("button", "ログアウト", "button", {type: "button", "aria-haspopup": "dialog"});
   passkey.onclick = () => {
     close();
-    leaveEditors(document.body, () => location.assign("./enroll#passkey"));
+    // The registration page brings this screen back afterwards (same member only).
+    leaveEditors(document.body, () => location.assign(enrollAddress("passkey")));
   };
   exit.onclick = () => {
     close();
@@ -339,11 +340,11 @@ function showDeviceGuide(person, options) {
   if (hc.device && options.manage) {
     const admin = el("details", null, "", el("summary", "管理者向けの端末操作"));
     if (options.personal) admin.append(deviceSteps(person, {manage: true}));
-    admin.append(el("p", "承認を解除するには、配信元のMacで端末IDを確認し、そのIDを指定します。", "",
+    admin.append(el("p", "承認を解除するには、事業所のMacで端末IDを確認し、そのIDを指定します。下の「承認済み端末」にも端末IDを表示しています。", "",
       deviceCommand("mcs setup remote-device --list"), deviceCommand("mcs setup remote-device --revoke 端末ID")));
     instructions.append(admin);
   }
-  const details = el("div", null, "review-details", {role: "region", "aria-label": "登録方法と固定URL"}, head, instructions);
+  const details = el("div", null, "review-details", {role: "region", "aria-label": "登録方法といつも開くアドレス"}, head, instructions);
   const dialog = el("dialog", null, "action-review device-guide", {"aria-labelledby": title.id}, details);
   close.onclick = () => dialog.close();
   dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
@@ -359,37 +360,40 @@ function staffSessions(person, reload) {
   const end = recordActions("端末の管理", reload);
   const self = hc.user && person.staff_id === hc.user.staff_id;
   if (hc.user && manage && person.active !== false && (person.tailscale_login || hc.device || !hc.staff.length)) {
-    const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
+    const revoke = el("button", "全端末のログアウトを確認", "button", {type: "button"});
     if (self || !hc.personalViewer || hc.device) end.controls.append(deviceGuideButton(person, true));
     end.controls.append(
-      el("p", "この職員の全端末をサインアウトし、パスキーと未使用の登録コードを無効にします。端末を紛失したときなどに使います。"), revoke);
+      el("p", "この職員の全端末をログアウトし、パスキーと未使用の登録コードを無効にします。端末を紛失したときなどに使います。"), revoke);
     revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
-      progress: "この職員のログインを終了しています…",
+      progress: "この職員の全端末をログアウトしています…",
       verify: data => Number.isSafeInteger(data.revoked) && data.revoked >= 0,
-      failure: error => error.code === "outcome_unknown" ? "全端末のサインアウトを確認できませんでした。最新の状態を確認してください。" : error.message,
-      review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login || "個人のログイン名なし"],
+      failure: error => error.code === "outcome_unknown" ? "全端末をログアウトできたか確認できませんでした。最新の状態を確認してください。" : error.message,
+      review: {title: "この職員の全端末をログアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login || "個人のログイン名なし"],
         ["対象", self ? "このブラウザを含む全端末" : "この職員の全端末"]],
-        description: "パスキーと未使用の登録コードも無効になります。再登録には新しいコードが必要です。", accept: "全端末をサインアウト"},
-      onResult: data => {
+        description: "パスキーと未使用の登録コードも無効になります。再登録には新しいコードが必要です。" +
+          (self ? "この操作で、いま使っている画面もログアウトします。" : ""), accept: "全端末をログアウト"},
+      onResult: async data => {
         end.controls.disabled = true;
         if (self) {closeResidentScreen("signed-out"); return;}
-        end.message.textContent = `${person.name}のセッションを${data.revoked}件終了しました。`;
+        // session.revoke_staff ends every login of the member and disables passkeys and unused codes in one go.
+        end.message.textContent = `${person.name}のログイン${data.revoked}件を終了し、パスキーと未使用の登録コードを無効にしました。`;
         end.message.focus();
+        await loadSecurity();
       }});
     wrap.append(end.box);
   }
-  const details = el("div", null, "staff-security-details", el("p", "端末・パスキー・セッションを読み込んでいます…", "hc-quiet", {role: "status"}));
+  const details = el("div", null, "staff-security-details", el("p", "端末・パスキー・ログイン中の端末を読み込んでいます…", "hc-quiet", {role: "status"}));
   wrap.append(details);
   async function loadSecurity() {
     const actorId = hc.actor || hc.user?.staff_id;
     if (!actorId) {
-      details.replaceChildren(el("p", "操作者を選ぶと端末・パスキー・セッションを確認できます。", "hc-quiet"));
+      details.replaceChildren(el("p", "操作者を選ぶと端末・パスキー・ログイン中の端末を確認できます。", "hc-quiet"));
       return;
     }
     const data = await api("hc/staff-security", {actor: actorId, staff_id: person.staff_id}).catch(() => null);
     if (!details.isConnected) return;
     if (!data || !Array.isArray(data.devices) || !Array.isArray(data.passkeys) || !Array.isArray(data.sessions)) {
-      details.replaceChildren(readProblem("端末・パスキー・セッション情報を読み込めませんでした。", null, loadSecurity));
+      details.replaceChildren(readProblem("端末・パスキー・ログイン中の端末を読み込めませんでした。", null, loadSecurity));
       return;
     }
     const deviceBlock = el("section", null, "staff-security-section", el("h4", `承認済み端末（${data.devices.length}台）`));
@@ -397,13 +401,18 @@ function staffSessions(person, reload) {
       deviceBlock.append(el("p", "承認済みの端末はありません。", "hc-quiet"));
     } else {
       const list = el("ul", null, "staff-assignments-list");
-      for (const dev of data.devices) {
+      // Devices unused the longest come first: they are the ones to review. Their ID is what
+      // `mcs setup remote-device --revoke` takes on the office Mac.
+      const unused = dev => dev.last_used_at ?? -Infinity;
+      for (const dev of [...data.devices].sort((a, b) => unused(a) - unused(b))) {
         const modeLabel = dev.mode === "shared" ? "共用PC" : "個人端末";
         const lastUsed = dev.last_used_at ? fmt(dev.last_used_at) : "利用記録なし";
+        const deviceId = String(dev.device_key || "").slice(0, 16);
         list.append(el("li", null, "",
-          el("strong", dev.label || dev.device_key.slice(0, 12)),
+          el("strong", dev.label || deviceId),
           chip(modeLabel, dev.mode === "shared" ? "warn" : "done"),
-          el("span", `最終利用: ${lastUsed}`, "hc-quiet")));
+          el("span", `最終利用: ${lastUsed}`, "hc-quiet"),
+          manage && deviceId ? el("span", null, "hc-quiet", "端末ID: ", el("code", deviceId, "", {dir: "ltr"})) : null));
       }
       deviceBlock.append(list);
     }
@@ -416,23 +425,25 @@ function staffSessions(person, reload) {
     } else {
       const list = el("ul", null, "staff-assignments-list");
       for (const pk of data.passkeys) {
+        const name = pk.label || `パスキー #${pk.passkey_id}`;
         const item = el("li", null, "",
-          el("strong", pk.label || `パスキー #${pk.passkey_id}`),
+          el("strong", name),
           el("span", `登録: ${fmt(pk.created_at)} ／ 最終利用: ${pk.last_used_at ? fmt(pk.last_used_at) : "未使用"}`, "hc-quiet"));
         const act = recordActions("パスキーの失効", loadSecurity);
-        const btn = el("button", "失効", "text-button", {type: "button", "aria-label": `${pk.label}を失効`});
+        const btn = el("button", "失効", "text-button", {type: "button", "aria-label": `${name}を失効`});
         btn.onclick = () => act.submit({
           op: "passkey.revoke",
           body: reason => ({id: pk.passkey_id, reason}),
           verify: res => res.revoked === true,
           review: {
             title: "このパスキーを失効しますか",
-            fields: [staffRef(person), ["パスキー", pk.label], ["登録日時", fmt(pk.created_at)]],
+            fields: [staffRef(person), ["パスキー", name], ["登録日時", fmt(pk.created_at)],
+              ["最終利用", pk.last_used_at ? fmt(pk.last_used_at) : "未使用"]],
             reason: {label: "失効の理由（必須）", limit: 200},
-            description: "このパスキーと、このパスキーでログイン中のセッションが無効になります。",
+            description: "このパスキーが無効になり、このパスキーでログインしている端末もログアウトします。",
             accept: "パスキーを失効",
           },
-          saved: `${pk.label}を失効しました。`,
+          saved: `${name}を失効しました。`,
         });
         act.controls.append(btn);
         item.append(act.box);
@@ -442,31 +453,34 @@ function staffSessions(person, reload) {
     }
 
     const sessionBlock = el("section", null, "staff-security-section",
-      el("h4", `有効なセッション（${data.sessions.length}件）`));
+      el("h4", `ログイン中の端末（${data.sessions.length}件）`));
     if (!data.sessions.length) {
-      sessionBlock.append(el("p", "有効なセッションはありません。", "hc-quiet"));
+      sessionBlock.append(el("p", "ログイン中の端末はありません。", "hc-quiet"));
     } else {
       const list = el("ul", null, "staff-assignments-list");
       for (const s of data.sessions) {
         const kindLabel = s.shared ? "共用PC" : "個人";
         const devName = s.device_label || s.tailscale_login || "端末名なし";
+        // The server marks the login of the screen that asked; ending it closes this screen too.
+        const here = s.current === true;
         const item = el("li", null, "",
-          el("strong", `${devName}（${kindLabel}）`),
-          el("span", `開始: ${fmt(s.created_at)} ／ 最終利用: ${s.last_used_at ? fmt(s.last_used_at) : "記録なし"}`, "hc-quiet"));
-        const act = recordActions("セッションの失効", loadSecurity);
-        const btn = el("button", "失効", "text-button", {type: "button", "aria-label": `${devName}のセッションを失効`});
+          el("strong", `${devName}（${kindLabel}）${here ? "（この端末）" : ""}`),
+          el("span", `ログイン: ${fmt(s.created_at)} ／ 最終利用: ${s.last_used_at ? fmt(s.last_used_at) : "記録なし"}`, "hc-quiet"));
+        const act = recordActions("端末のログアウト", loadSecurity);
+        const btn = el("button", "ログアウト", "text-button", {type: "button", "aria-label": `${devName}${here ? "（この端末）" : ""}をログアウト`});
         btn.onclick = () => act.submit({
           op: "session.revoke",
           body: reason => ({id: s.session_id, reason}),
           verify: res => res.revoked === true,
           review: {
-            title: "このセッションを失効しますか",
-            fields: [staffRef(person), ["端末", devName], ["種別", kindLabel], ["ログイン日時", fmt(s.created_at)]],
-            reason: {label: "失効の理由（必須）", limit: 200},
-            description: "このブラウザセッションだけを終了します。パスキーは残ります。",
-            accept: "セッションを失効",
+            title: here ? "この端末をログアウトしますか" : "この端末のログインを終了しますか",
+            fields: [staffRef(person), ["端末", here ? `${devName}（この端末）` : devName], ["種別", kindLabel], ["ログイン日時", fmt(s.created_at)]],
+            reason: {label: "ログアウトの理由（必須）", limit: 200},
+            description: "この端末のログインだけを終了します。パスキーは残ります。" +
+              (here ? "この操作で、いま使っている画面もログアウトします。" : ""),
+            accept: "ログアウト",
           },
-          saved: "セッションを失効しました。",
+          ...(here ? {onResult: () => closeResidentScreen("signed-out")} : {saved: "端末をログアウトしました。"}),
         });
         act.controls.append(btn);
         item.append(act.box);
@@ -738,29 +752,44 @@ function staffAvailability(person, manage, reload) {
   return panel;
 }
 
+function deviceModeLabel(mode) {
+  return mode === "shared" ? "共用PC" : mode === "personal" ? "個人端末" : mode === "revoked" ? "承認解除" : "その他";
+}
+
 function csvSafeCell(value) {
   const raw = String(value ?? "");
   const safe = /^[=+\-@\t\r]/.test(raw) ? "'" + raw : raw;
   return '"' + safe.replaceAll('"', '""') + '"';
 }
 
+// What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
+const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
+const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき"};
+const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
+const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧"};
+const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
+const auditWord = (words, value) => words[value] || "その他";
+
 function renderAuditLog(root, current) {
   if (!staffCanManage()) {
-    root.replaceChildren(el("p", "監査ログは管理者のみ閲覧できます。", "state-note"));
+    root.replaceChildren(el("p", "監査ログは管理者だけが見られます。", "state-note"));
     return;
   }
-  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [], loadSeq = 0, pinThrough = null;
+  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [], loadSeq = 0, pinThrough = null, lastQuery = null;
   const limit = 50;
   const tabBar = el("div", null, "audit-tab-bar");
   const kindSelect = pickList([["", "すべての種別"]]);
   kindSelect.setAttribute("aria-label", "イベント種別");
   const staffSelect = pickList([["", "すべての操作者"], ...hc.staff.map(s => [String(s.staff_id), `${s.name}（ID ${s.staff_id}）`])]);
   staffSelect.setAttribute("aria-label", "操作者で絞り込み");
-  const fromInput = el("input", null, "", {type: "date", "aria-label": "開始日"});
-  const toInput = el("input", null, "", {type: "date", "aria-label": "終了日"});
+  const fromInput = el("input", null, "", {type: "date", id: "audit-from"});
+  const toInput = el("input", null, "", {type: "date", id: "audit-to"});
+  const dateProblem = el("p", "", "state-note", {id: "audit-range-problem", role: "alert", hidden: true});
   const applyBtn = el("button", "絞り込み", "button button-primary", {type: "submit"});
-  const csvBtn = el("button", "CSV出力", "button", {type: "button", disabled: true});
-  const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect, fromInput, toInput, applyBtn, csvBtn);
+  const csvBtn = el("button", "表示中の記録をCSV出力", "button", {type: "button", disabled: true});
+  const filterForm = el("form", null, "staff-tools", kindSelect, staffSelect,
+    el("label", null, "", {htmlFor: fromInput.id}, "期間（開始）", fromInput),
+    el("label", null, "", {htmlFor: toInput.id}, "期間（終了）", toInput), applyBtn, csvBtn, dateProblem);
   const status = el("p", "", "hc-quiet", {role: "status"});
   const tableWrap = el("div", null, "audit-log-list");
   const prevBtn = el("button", "前へ", "button", {type: "button", disabled: true});
@@ -770,7 +799,7 @@ function renderAuditLog(root, current) {
 
   function renderTabs() {
     const strip = tabs(
-      [["audit", "監査イベント"], ["output", "出力履歴"], ["device", "端末イベント"]],
+      Object.entries(AUDIT_TABS),
       activeTab,
       next => {
         if (next === activeTab) return;
@@ -787,25 +816,45 @@ function renderAuditLog(root, current) {
     restoreTabs(strip);
   }
 
+  // Exports exactly the page on screen. Its first line and the file name state the conditions that page was read
+  // with (not the form's current values, which may have changed since).
   function exportCsv() {
-    if (!lastItems.length) return;
+    if (!lastItems.length || !lastQuery) return;
+    const {tab, kind, kindLabel, staff, staffLabel, from, to, first} = lastQuery;
     let headers, rows;
-    if (activeTab === "audit") {
+    if (tab === "audit") {
       headers = ["日時", "種別", "種別コード", "操作者", "対象ID", "内容"];
       rows = lastItems.map(r => [fmt(r.at), r.kind_label, r.kind, r.actor, r.entity_id ?? "", r.summary || ""]);
-    } else if (activeTab === "output") {
-      headers = ["日時", "操作者", "帳票", "形式", "項目セット", "件数", "範囲"];
-      rows = lastItems.map(r => [fmt(r.at), r.actor, r.report, r.format, r.fieldset, r.row_count, r.scope_json]);
+    } else if (tab === "output") {
+      headers = ["日時", "操作者", "帳票", "形式", "項目", "件数", "範囲"];
+      rows = lastItems.map(r => [fmt(r.at), r.actor, AUDIT_REPORTS[r.report] || r.report, auditWord(AUDIT_FORMATS, r.format),
+        auditWord(AUDIT_FIELDSETS, r.fieldset), r.row_count, r.scope_json]);
     } else {
-      headers = ["日時", "端末名", "端末キー", "モード", "職員", "経路"];
-      rows = lastItems.map(r => [fmt(r.at), r.device_label || "", r.device_key, r.mode, r.staff_name || "", r.source]);
+      headers = ["日時", "端末名", "端末ID", "種別", "職員", "経路"];
+      rows = lastItems.map(r => [fmt(r.at), r.device_label || "", String(r.device_key || "").slice(0, 16),
+        deviceModeLabel(r.mode), r.staff_name || "", auditWord(AUDIT_SOURCES, r.source)]);
     }
-    const csv = "\uFEFF" + [headers, ...rows].map(row => row.map(csvSafeCell).join(",")).join("\r\n");
-    downloadBlob(new Blob([csv], {type: "text/csv;charset=utf-8"}), `audit-${activeTab}-${siteToday()}.csv`);
+    const period = `${from || "最初"}〜${to || "最新"}`;
+    const conditions = [`${AUDIT_TABS[tab]}（表示中の${first}〜${first + lastItems.length - 1}件目）`,
+      tab === "audit" ? `種別: ${kind ? kindLabel : "すべて"}` : "", `操作者: ${staff ? staffLabel : "すべて"}`, `期間: ${period}`];
+    const head = [conditions.filter(Boolean).join(" ／ ")];
+    const csv = "\uFEFF" + [head, headers, ...rows].map(row => row.map(csvSafeCell).join(",")).join("\r\n");
+    const name = ["audit", tab, kind && kind.replace(/[^a-z0-9_.-]/gi, ""), staff && `staff${staff}`,
+      `${from || "start"}_${to || siteToday()}`, `${first}-${first + lastItems.length - 1}`].filter(Boolean).join("-");
+    downloadBlob(new Blob([csv], {type: "text/csv;charset=utf-8"}), `${name}.csv`);
   }
   csvBtn.onclick = exportCsv;
 
   async function load() {
+    // A period that ends before it starts reads nothing; say so next to the dates instead.
+    const reversed = fromInput.value && toInput.value && fromInput.value > toInput.value;
+    dateProblem.hidden = !reversed;
+    dateProblem.textContent = reversed ? "期間（開始）が期間（終了）より後の日付です。日付を確かめてください。" : "";
+    for (const input of [fromInput, toInput]) {
+      if (reversed) {input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", dateProblem.id);}
+      else {input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}
+    }
+    if (reversed) {fromInput.focus(); return;}
     const request = ++loadSeq;
     status.textContent = "監査ログを読み込んでいます…";
     csvBtn.disabled = true;
@@ -823,6 +872,9 @@ function renderAuditLog(root, current) {
       if (pinThrough) params.through = pinThrough;
     }
 
+    const query = {tab: activeTab, kind: params.kind || "", kindLabel: kindSelect.selectedOptions?.[0]?.textContent || params.kind || "",
+      staff: params.staff || "", staffLabel: staffSelect.selectedOptions?.[0]?.textContent || params.staff || "",
+      from: fromInput.value, to: toInput.value, first: offset + 1};
     const data = await api("hc/audit-log", params).catch(() => null);
     if (request !== loadSeq || !current() || !root.isConnected) return;
     if (!data || !Array.isArray(data.items)) {
@@ -835,11 +887,13 @@ function renderAuditLog(root, current) {
       const prev = kindSelect.value;
       lastKindOptions = data.kinds;
       kindSelect.replaceChildren(new Option("すべての種別", ""),
-        ...data.kinds.map(k => new Option(`${k.label}（${k.kind}）`, k.kind)));
+        ...data.kinds.map(k => new Option(k.label, k.kind)));
       kindSelect.value = prev;
     }
     lastItems = data.items;
+    lastQuery = query;
     csvBtn.disabled = !lastItems.length;
+    csvBtn.textContent = lastItems.length ? `表示中の${lastItems.length}件をCSV出力` : "表示中の記録をCSV出力";
     prevBtn.disabled = offset <= 0;
     nextBtn.disabled = !data.more;
     status.textContent = lastItems.length
@@ -858,13 +912,12 @@ function renderAuditLog(root, current) {
           row.summary ? el("p", row.summary, "hc-quiet") : null));
       } else if (activeTab === "output") {
         list.append(el("li", null, "audit-log-row",
-          el("strong", `${fmt(row.at)}　${row.report}（${row.format}）`),
-          el("span", `操作者: ${row.actor} ／ 件数: ${row.row_count}件 ／ 項目: ${row.fieldset}`, "hc-quiet")));
+          el("strong", `${fmt(row.at)}　${AUDIT_REPORTS[row.report] || "帳票"}（${auditWord(AUDIT_FORMATS, row.format)}）`),
+          el("span", `操作者: ${row.actor} ／ 件数: ${row.row_count}件 ／ 項目: ${auditWord(AUDIT_FIELDSETS, row.fieldset)}`, "hc-quiet")));
       } else {
-        const modeLabel = row.mode === "shared" ? "共用PC" : row.mode === "personal" ? "個人端末" : row.mode === "revoked" ? "承認解除" : row.mode;
         list.append(el("li", null, "audit-log-row",
-          el("strong", `${fmt(row.at)}　${row.device_label || row.device_key.slice(0, 12)}（${modeLabel}）`),
-          el("span", `職員: ${row.staff_name || "なし"} ／ 経路: ${row.source}`, "hc-quiet")));
+          el("strong", `${fmt(row.at)}　${row.device_label || String(row.device_key || "").slice(0, 16)}（${deviceModeLabel(row.mode)}）`),
+          el("span", `職員: ${row.staff_name || "なし"} ／ 経路: ${auditWord(AUDIT_SOURCES, row.source)}`, "hc-quiet")));
       }
     }
     tableWrap.replaceChildren(list);

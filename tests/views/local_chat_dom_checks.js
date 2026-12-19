@@ -6082,10 +6082,10 @@ async function checkSharedWorkstation() {
   function tab() {
     const body = new Element("body"), events = {};
     body.append("合成 投稿");
-    const doc = {body, documentElement: {}, cookie: "__Host-mcs_unlocked=one.proof",
+    const doc = {body, documentElement: new Element("html"), cookie: "__Host-mcs_unlocked=one.proof",
       addEventListener: (name, fn) => {events[name] = fn;}};
     const state = {resident: true, user: {staff_id: 1}, csrf: "synthetic", device: {mode: "shared", session: "one", idle_seconds: 300}};
-    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time}, AbortController,
+    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time}, AbortController, el: sandbox.el, URLSearchParams,
       location: {replace: path => visited.push(path)}, history: {replaceState() {}},
       setTimeout: (fn, ms) => {delays.set(fn, ms); return fn;}, clearTimeout: id => delays.delete(id),
       window: {removeEventListener() {}, addEventListener() {}}, guardPageLeave() {},
@@ -6105,6 +6105,37 @@ async function checkSharedWorkstation() {
     context.installDeviceButton = () => {};
     context.watchResidentSession();
     return {doc, events, context, channel: vm.runInContext("sessionChannel", context)};
+  }
+  {
+    // The lock warning shows a countdown to the eye but speaks only twice: at 30 and at 10 seconds.
+    const warned = tab(), start = time;
+    time = start + 275000;
+    warned.context.updateSharedWarn();
+    const banner = warned.doc.body.children[0];
+    assert.equal(banner.className, "shared-idle-warning");
+    assert.equal(banner.hidden, false);
+    const [text, count, voice] = banner.children;
+    assert.match(text.textContent, /まもなく画面をロックします。続けるには画面に触れてください/);
+    assert.equal(count.textContent, "あと25秒");
+    assert.equal(count.getAttribute("aria-hidden"), "true");
+    assert.match(voice.textContent, /まもなく画面をロック/);
+    voice.textContent = "heard";
+    for (const remain of [24000, 15000, 11000]) {
+      time = start + 300000 - remain;
+      warned.context.updateSharedWarn();
+      assert.equal(voice.textContent, "heard", "the countdown itself is not announced");
+    }
+    assert.equal(count.textContent, "あと11秒");
+    time = start + 291000;
+    warned.context.updateSharedWarn();
+    assert.match(voice.textContent, /あと10秒で画面をロック/);
+    voice.textContent = "heard";
+    time = start + 295000;
+    warned.context.updateSharedWarn();
+    assert.equal(voice.textContent, "heard");
+    warned.context.stopSharedClock();
+    assert.equal(banner.hidden, true);
+    time = start;
   }
   const other = tab(), active = tab();
   notify = data => other.channel.onmessage({data});
@@ -6172,6 +6203,14 @@ async function checkSharedWorkstation() {
   assert.equal(stalled.doc.cookie, "__Host-mcs_unlocked=one.proof", "no answer must not erase the unlock value");
   assert.equal(stalled.doc.documentElement.hidden, true);
   assert.equal(stalled.doc.body.children.length, 1);
+  // Body (the patient content) stays hidden; only a note outside body, without any patient text, is shown.
+  const waitRoot = stalled.doc.documentElement;
+  assert.equal(waitRoot.classList.contains("connection-waiting"), true);
+  const waitNote = waitRoot.children.find(node => node.className === "connection-wait");
+  assert.ok(waitNote, "the waiting shared PC tells the operator what is happening");
+  assert.match(content(waitNote), /サーバーとの接続を待っています。つながると自動で戻ります/);
+  assert.match(content(waitNote), /事業所のネットワークを確認/);
+  assert.doesNotMatch(content(waitNote), /合成/);
   assert.equal(stalled.doc.title, "接続を待っています | ケアボード");
   assert.deepEqual(visited, []);
   assert.equal(delays.get(stalled.context.verifySharedScreen), 5000, "the hidden screen asks again by itself");
@@ -6184,6 +6223,8 @@ async function checkSharedWorkstation() {
     staff_admin: false, personal_viewer: false, homecare: true, csrf: "after-restart"});
   await stalled.context.verifySharedScreen();
   assert.equal(stalled.doc.documentElement.hidden, false, "a valid login reappears after the restart");
+  assert.equal(waitRoot.classList.contains("connection-waiting"), false);
+  assert.equal(waitRoot.children.length, 0);
   assert.equal(stalled.doc.title, "合成 | ケアボード");
   assert.equal(stalled.context.hc.csrf, "after-restart");
   assert.equal(delays.get(stalled.context.verifySharedScreen), 300000);
@@ -6192,11 +6233,29 @@ async function checkSharedWorkstation() {
   ended.context.api = async () => {throw Error("offline");};
   await ended.context.verifySharedScreen();
   assert.equal(ended.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.equal(ended.doc.documentElement.classList.contains("connection-waiting"), true);
   ended.context.api = async () => ({authenticated: false, resident: true});
   await ended.context.verifySharedScreen();
   assert.match(ended.doc.cookie, /Max-Age=0/);
+  assert.equal(ended.doc.documentElement.classList.contains("connection-waiting"), false);
+  assert.equal(ended.doc.documentElement.children.length, 0);
   assert.equal(ended.doc.body.children.length, 0);
   assert.deepEqual(visited, ["./enroll#expired"]);
+  {
+    // An expired screen hands its position (screen keys only, no free text) and its member to the sign-in page.
+    const kept = tab();
+    kept.context.location.hash = "#screen=patients&patient=12&station=合成の地名&scope=unit:3&patient=13";
+    kept.context.api = async () => ({authenticated: false, resident: true});
+    visited.length = 0;
+    await kept.context.verifySharedScreen();
+    assert.deepEqual(visited, ["./enroll#expired&back=" + encodeURIComponent("#screen=patients&patient=12&scope=unit%3A3") + "&staff=1"]);
+    const left = tab();
+    left.context.location.hash = "#screen=patients&patient=12";
+    visited.length = 0;
+    await left.context.switchStaff();
+    assert.deepEqual(visited, ["./enroll#signed-out"], "a staff switch starts the next member from the first screen");
+    visited.length = 0;
+  }
   // The server answered, even without X-MCS-Session or with a reply that is not JSON: lock as before, after an
   // earlier unanswered check too. Only a proxy's 502/504 while the board is stopped, or the board's 503 while
   // its ledger is briefly unavailable, counts as no answer.
@@ -6282,13 +6341,13 @@ async function checkSignOutRecovery() {
         return {ok: true, status: 200, json: async () => data};
       };
       await signOut();
-      assert.deepEqual(visits, ["サインアウト", "sent", "状態を確認", "checked", "サインアウト"]);
+      assert.deepEqual(visits, ["ログアウト", "sent", "状態を確認", "checked", "ログアウト"]);
       assert.equal(button.disabled, false);
     }
     visits.length = 0; allow = 1;
     sandbox.fetch = async () => {visits.push("sent"); return {ok: true, status: 200, json: async () => ({revoked: true})};};
     await signOut();
-    assert.deepEqual(visits, ["サインアウト", "sent", "signed-out"]);
+    assert.deepEqual(visits, ["ログアウト", "sent", "signed-out"]);
   } finally {Object.assign(sandbox, saved);}
 }
 // An update restart: one band that waits and retries, a re-read once the server answers, and a reload offer for a newer build.
@@ -6316,6 +6375,7 @@ async function checkConnectionBand() {
     await assert.rejects(run('api("counts")'));
     assert.equal(band().hidden, false);
     assert.match(content(band()), /接続を待っています/);
+    assert.deepEqual(buttonTexts(band()), ["今すぐ再試行"]);
     assert.equal(timers.length, 1, "one retry timer for any number of failed reads");
     await runTimers();
     assert.equal(timers.length, 1, "still away: try again later");
@@ -6325,6 +6385,29 @@ async function checkConnectionBand() {
     await runTimers();
     assert.deepEqual(rereads, ["screen"], "the failed reads are repeated once the server answers");
     assert.equal(band().hidden, true);
+    // An offline browser is named, and the operator can ask at once instead of waiting for the timer.
+    const savedNavigator = sandbox.navigator;
+    try {
+      sandbox.navigator = {onLine: false};
+      sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+      await assert.rejects(run('api("timeline")'));
+      assert.match(content(band()), /この端末がオフラインです。電波やWi-Fiを確認してください/);
+      const retry = band().children.find(child => child.tagName === "button");
+      assert.equal(retry.textContent, "今すぐ再試行");
+      const attempt = retry.onclick();
+      assert.equal(retry.disabled, true, "one retry at a time");
+      await attempt;
+      assert.match(content(band()), /オフライン/, "still away: the band stays and offers the retry again");
+      sandbox.navigator = {onLine: true};
+      sandbox.fetch = session("b1");
+      await band().children.find(child => child.tagName === "button").onclick();
+      await runTimers();
+      assert.equal(band().hidden, true, "a retry that reaches the server needs no timer");
+      assert.deepEqual(rereads, ["screen", "screen"]);
+      rereads.splice(1);
+    } finally {
+      if (savedNavigator) sandbox.navigator = savedNavigator; else delete sandbox.navigator;
+    }
     // An open entry is never re-read behind the operator's back.
     sandbox.hasEditors = () => true;
     sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
@@ -10228,6 +10311,141 @@ async function checkRoundFailures() {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }
 }
+// The member's login list, the revoke-all result and the administrator's audit log, all on synthetic records.
+async function checkStaffSecurityScreens() {
+  const run = code => vm.runInContext(code, sandbox);
+  const workspace = run("hc");
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction, downloadBlob: sandbox.downloadBlob,
+    Blob: sandbox.Blob, closeResidentScreen: sandbox.closeResidentScreen, fetch: sandbox.fetch,
+    user: workspace.user, actor: workspace.actor, staff: workspace.staff, device: workspace.device};
+  const reviews = [], posts = [], reads = [], closed = [];
+  const plain = value => JSON.parse(JSON.stringify(value));
+  try {
+    const admin = {staff_id: 17, name: "合成 管理者", active: true, admin: true};
+    const member = {staff_id: 18, name: "合成 職員", active: true, admin: false, version: 2, tailscale_login: "member@example.invalid"};
+    Object.assign(workspace, {user: admin, actor: 17, staff: [admin, member], device: {mode: "personal"}});
+    const security = {
+      devices: [{device_key: "a".repeat(64), label: "合成 新しい端末", mode: "personal", last_used_at: 2000},
+        {device_key: "b".repeat(64), label: "合成 古い端末", mode: "shared", last_used_at: 1000},
+        {device_key: "c".repeat(64), label: null, mode: "personal", last_used_at: null}],
+      passkeys: [{passkey_id: 4, label: null, created_at: 1000, last_used_at: 1500}],
+      sessions: [{session_id: 9, device_label: "合成 手元", shared: false, created_at: 1000, last_used_at: 1200, current: true},
+        {session_id: 10, device_label: "合成 別端末", shared: false, created_at: 1100, last_used_at: null, current: false}]};
+    sandbox.api = async (kind, params) => {reads.push([kind, params]); return structuredClone(security);};
+    sandbox.reviewAction = async review => {reviews.push(review); return false;};
+    sandbox.closeResidentScreen = reason => closed.push(reason);
+    const panel = sandbox.staffSessions(admin, () => {});
+    await tick(); await tick();
+    const text = content(panel);
+    // The longest-unused device first, each with the ID the office Mac's --revoke takes.
+    const order = ["cccccccccccccccc", "合成 古い端末", "合成 新しい端末"].map(name => text.indexOf(name));
+    assert.ok(order.every(at => at >= 0) && order[0] < order[1] && order[1] < order[2], text);
+    assert.match(text, /端末ID: \n?bbbbbbbbbbbbbbbb/);
+    assert.match(text, /ログイン中の端末（2件）/);
+    assert.equal(text.match(/（この端末）/g).length, 1);
+    assert.match(text, /合成 手元（個人）（この端末）/);
+    assert.doesNotMatch(text, /セッション|null/);
+    const passkey = panel.querySelectorAll("button").find(node => node.textContent === "失効");
+    assert.equal(passkey.getAttribute("aria-label"), "パスキー #4を失効");
+    await passkey.onclick();
+    const keyReview = reviews.at(-1);
+    assert.deepEqual(plain(keyReview.fields.slice(1).map(([label]) => label)), ["パスキー", "登録日時", "最終利用"]);
+    assert.equal(keyReview.fields[1][1], "パスキー #4");
+    const logouts = panel.querySelectorAll("button").filter(node => node.textContent === "ログアウト");
+    assert.equal(logouts.length, 2);
+    await logouts[0].onclick();
+    assert.match(reviews.at(-1).title, /この端末をログアウトしますか/);
+    assert.match(reviews.at(-1).description, /この操作で、いま使っている画面もログアウトします/);
+    await logouts[1].onclick();
+    assert.doesNotMatch(reviews.at(-1).description, /いま使っている画面/);
+    // Ending this screen's own login closes the screen instead of waiting for the next refusal.
+    sandbox.reviewAction = async review => {reviews.push(review); return "合成の理由";};
+    sandbox.hcPost = async (op, body) => {posts.push([op, body]); return {revoked: true};};
+    await logouts[0].onclick();
+    assert.deepEqual(plain(posts.at(-1)), ["session.revoke", {id: 9, reason: "合成の理由"}]);
+    assert.deepEqual(closed, ["signed-out"]);
+
+    // Revoking every login of another member says what was ended and reads the list again.
+    sandbox.reviewAction = async review => {reviews.push(review); return true;};
+    sandbox.hcPost = async (op, body) => {posts.push([op, body]); return {revoked: 3};};
+    const other = sandbox.staffSessions(member, () => {});
+    await tick(); await tick();
+    reads.length = 0;
+    await button(other, "全端末のログアウトを確認").onclick();
+    await tick(); await tick();
+    assert.match(reviews.at(-1).title, /この職員の全端末をログアウトしますか/);
+    assert.doesNotMatch(reviews.at(-1).description, /いま使っている画面/);
+    assert.deepEqual(plain(posts.at(-1)), ["session.revoke_staff", {staff_id: 18, expected_version: 2}]);
+    assert.match(content(other), /合成 職員のログイン3件を終了し、パスキーと未使用の登録コードを無効にしました。/);
+    assert.deepEqual(reads.map(([kind]) => kind), ["hc/staff-security"], "the list is read again");
+
+    // The audit log: labelled period, a reversed period is caught, raw codes stay off the screen, CSV of this page.
+    const root = new Element("div");
+    const audit = {tab: "audit", items: [{at: 1000, kind: "session.revoke_staff", kind_label: "全端末ログアウト", actor: "合成 管理者",
+      entity_id: 18, summary: "終了したログイン: 3件"}], kinds: [{kind: "session.revoke_staff", label: "全端末ログアウト"}],
+      more: false, through: 5};
+    const device = {tab: "device", items: [{at: 1000, device_key: "d".repeat(64), device_label: null, mode: "shared",
+      staff_name: null, source: "local"}], more: false, through: 3};
+    const output = {tab: "output", items: [{at: 1000, actor: "合成 管理者", report: "daily-visits", format: "csv",
+      fieldset: "contact", row_count: 4, scope_json: "{}"}], more: false, through: 2};
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, params]);
+      return structuredClone(params.tab === "device" ? device : params.tab === "output" ? output : audit);
+    };
+    reads.length = 0;
+    sandbox.renderAuditLog(root, () => true);
+    await tick(); await tick();
+    const form = root.querySelector("form");
+    const labels = form.children.filter(node => node.tagName === "label");
+    assert.deepEqual(plain(labels.map(node => node.children.find(child => child.tagName === "#text")?.textContent || node.textContent.trim()),
+      ), ["期間（開始）", "期間（終了）"]);
+    const [from, to] = labels.map(node => node.children.find(child => child.tagName === "input"));
+    const kinds = form.children.find(node => node.tagName === "select");
+    assert.deepEqual(plain(kinds.children.map(option => option.textContent)), ["すべての種別", "全端末ログアウト"]);
+    const csv = form.children.find(node => node.tagName === "button" && /CSV/.test(node.textContent));
+    assert.equal(csv.textContent, "表示中の1件をCSV出力");
+    const files = [];
+    sandbox.Blob = class {constructor(parts) {this.parts = parts;}};
+    sandbox.downloadBlob = (blob, name) => files.push([blob.parts.join(""), name]);
+    from.value = "2026-12-01"; to.value = "2026-12-10";
+    await form.onsubmit({preventDefault() {}});
+    await tick();
+    from.value = "2026-12-31";
+    csv.onclick();
+    const [body, name] = files.at(-1);
+    const head = body.replace(/^\uFEFF/, "").split("\r\n")[0];
+    assert.match(head, /監査イベント（表示中の1〜1件目） ／ 種別: すべて ／ 操作者: すべて ／ 期間: 2026-12-01〜2026-12-10/,
+      "the conditions of the page on screen, not the edited form");
+    assert.match(name, /^audit-audit-2026-12-01_2026-12-10-1-1\.csv$/);
+    const before = reads.length;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(reads.length, before, "a reversed period reads nothing");
+    const problem = form.querySelector("#audit-range-problem") || form.children.find(node => node.id === "audit-range-problem");
+    assert.equal(problem.hidden, false);
+    assert.match(problem.textContent, /期間（開始）が期間（終了）より後の日付です/);
+    assert.equal(from.getAttribute("aria-invalid"), "true");
+    from.value = "";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(problem.hidden, true);
+    for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先つき/, /daily-visits|contact/]]) {
+      await root.querySelectorAll("button").find(node => node.textContent === label).onclick();
+      await tick(); await tick();
+      assert.match(content(root.children.find(node => node.className === "audit-log-list")), pattern);
+      assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
+    }
+
+    // A refused room read names the reason instead of the generic sentence.
+    sandbox.fetch = async () => ({ok: false, status: 403, headers: {get: () => null}, json: async () => ({error: "project_not_allowed"})});
+    sandbox.api = saved.api;
+    await assert.rejects(run('api("timeline", {project: 101})'),
+      {message: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。"});
+  } finally {
+    for (const key of ["api", "hcPost", "reviewAction", "downloadBlob", "Blob", "closeResidentScreen", "fetch"]) {
+      if (saved[key] === undefined) delete sandbox[key]; else sandbox[key] = saved[key];
+    }
+    Object.assign(workspace, {user: saved.user, actor: saved.actor, staff: saved.staff, device: saved.device});
+  }
+}
 async function checkDeviceGuide() {
   const person = {staff_id: 17, name: "合成 職員"};
   const guidance = options => content(sandbox.deviceSteps(person, options)).replaceAll("\n", "");
@@ -10249,7 +10467,7 @@ async function checkDeviceGuide() {
     const other = {staff_id: 18, name: "合成 管理者"};
     const panel = sandbox.staffSessions(other, () => {});
     assert.doesNotMatch(content(panel), /この職員の端末を追加/);
-    assert.match(content(panel), /全端末のサインアウトを確認/);
+    assert.match(content(panel), /全端末のログアウトを確認/);
     workspace.personalViewer = false;
     button(sandbox.staffSessions(other, () => {}), "この職員の端末を追加").click();
     assert.match(steps, /--staff-id 18/);
@@ -10552,7 +10770,7 @@ async function checkEnrollmentSession(source) {
     assert.deepEqual(pages, []);
     assert.doesNotMatch(fields.m.textContent, /example|合成職員/);
     if (issue === "no-cookie") {
-      assert.match(fields.m.textContent, /使用済み.*Cookie.*新しい/);
+      assert.match(fields.m.textContent, /使用済み.*データ保存.*新しい/);
       assert.equal(fields.t.readOnly, false);
       await submit();
       assert.equal(calls.length, 2);
@@ -10569,6 +10787,105 @@ async function checkEnrollmentSession(source) {
   }
 }
 
+// A screen that closed for an expired login (or left for passkey registration) passes its position in this
+// page's fragment. Only a checked position opens, only for the same member, and only through "/" again.
+async function checkEnrollmentReturn(source) {
+  const position = "#screen=patients&patient=12&section=info";
+  const back = (hash, staff = 5) => `&back=${encodeURIComponent(hash)}&staff=${staff}`;
+  const load = async ({device = "personal", hash, member = 5, signedIn = true, setup = null}) => {
+    const fields = {}, calls = [], visits = [];
+    const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
+    const location = {hash, search: "", pathname: "/"};
+    const history = enrollmentHistory(location, visits);
+    let loggedIn = signedIn, cancel = false;
+    const session = () => loggedIn ? {resident: true, user: {staff_id: member}, csrf: "synthetic",
+      device: {mode: device, ...(setup || {})}} : {resident: true, authenticated: false};
+    const fetch = async (path, options) => {
+      calls.push(path);
+      if (path === "api/session?resume") return {ok: true, json: async () => ({...session(), resume: loggedIn})};
+      if (path === "api/session") return {ok: true, json: async () => session()};
+      if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"}}})};
+      loggedIn = true;
+      return {ok: true, json: async () => JSON.parse(options.body).credential.attestationObject
+        ? {ok: true, registered: true} : {ok: true, user: {staff_id: member}}};
+    };
+    const answer = {type: "public-key", id: "test", authenticatorAttachment: "platform",
+      response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
+    const navigator = {credentials: {create: async () => answer, get: async () => {
+      if (cancel) throw Object.assign(Error("cancelled"), {name: "NotAllowedError"});
+      return answer;
+    }}};
+    vm.runInNewContext(source, {document, location, history, fetch, navigator, PublicKeyCredential: class {},
+      URLSearchParams, atob: value => Buffer.from(value, "base64").toString("binary"),
+      btoa: value => Buffer.from(value, "binary").toString("base64")});
+    await new Promise(setImmediate);
+    return {fields, calls, visits, cancel: on => {cancel = on;}};
+  };
+  {
+    const page = await load({hash: "#expired" + back(position)});
+    assert.deepEqual(page.visits, ["/" + position], "a still valid login returns to the closed screen");
+  }
+  for (const [label, options] of [
+    ["another member", {hash: "#expired" + back(position, 6)}],
+    ["free text kept out", {hash: "#expired" + back("#screen=patients&station=合成の地名")}],
+    ["unknown key", {hash: "#expired" + back("#screen=patients&name=x")}],
+    ["repeated key", {hash: "#expired" + back("#patient=12&patient=13")}],
+    ["not a position", {hash: "#expired" + back("#t=fixture")}],
+    ["absolute address", {hash: "#expired" + back("https://elsewhere.example/#screen=patients")}],
+    ["extra field", {hash: "#expired" + back(position) + "&next=1"}],
+    ["after a sign-out", {hash: "#signed-out" + back(position), signedIn: false}]]) {
+    const page = await load(options);
+    if (label === "after a sign-out") {
+      page.fields.passkey.onclick();
+      await new Promise(setImmediate);
+    }
+    assert.deepEqual(page.visits, ["/"], label);
+  }
+  {
+    // An expired login is said as such, and the passkey login returns to the screen.
+    const page = await load({hash: "#expired" + back(position), signedIn: false});
+    assert.equal(page.fields.notice.textContent, "ログインの有効期限が切れました。パスキーでもう一度ログインしてください。");
+    assert.equal(page.fields.destination.hidden, false);
+    page.cancel(true);
+    await page.fields.passkey.onclick();
+    assert.match(page.fields.m.textContent, /パスキーが未登録なら「登録コードを使う」を押してください/);
+    page.cancel(false);
+    await page.fields.passkey.onclick();
+    assert.deepEqual(page.visits, ["/" + position]);
+  }
+  {
+    const page = await load({device: "shared", hash: "#expired" + back(position), signedIn: false});
+    assert.match(page.fields.notice.textContent, /職員画面をロックしました/);
+    page.cancel(true);
+    await page.fields.passkey.onclick();
+    assert.match(page.fields.m.textContent, /パスキーが未登録なら「初めて使う方のパスキー登録」を押してください/);
+    page.cancel(false);
+    await page.fields.passkey.onclick();
+    assert.deepEqual(page.visits, ["/" + position], "the same member on a shared PC returns too");
+  }
+  {
+    // A screen address opened before sign-in opens after it; the workspace checks the scope.
+    const page = await load({hash: "#screen=visits&date=2026-12-01", signedIn: false});
+    assert.match(page.fields.destination.textContent, /閲覧範囲を確認してから、開こうとした画面を開きます/);
+    await page.fields.passkey.onclick();
+    assert.deepEqual(page.visits, ["/#screen=visits&date=2026-12-01"]);
+  }
+  {
+    // Passkey registration from the login settings returns to the screen it was opened from.
+    const page = await load({hash: "#passkey" + back(position), setup: {can_register: true, has_passkey: false}});
+    assert.equal(page.fields.heading.textContent, "パスキーを登録");
+    await page.fields.passkey.onclick();
+    assert.deepEqual(page.visits, ["/" + position]);
+    const late = await load({hash: "#passkey" + back(position), setup: {can_register: false}});
+    assert.equal(late.fields.alternate.textContent, "ケアボードに戻る");
+    late.fields.alternate.onclick();
+    assert.deepEqual(late.visits, ["/" + position]);
+    const other = await load({hash: "#passkey" + back(position, 6), setup: {can_register: false}});
+    other.fields.alternate.onclick();
+    assert.deepEqual(other.visits, ["/"]);
+  }
+}
+
 async function checkEnrollmentFromNotification() {
   const path = require("node:path"), directory = path.dirname(process.argv[2]);
   const source = fs.readFileSync(path.join(directory, "enroll.html"), "utf8").split("<script>")[1].split("</script>")[0];
@@ -10577,6 +10894,7 @@ async function checkEnrollmentFromNotification() {
   await checkEnrollmentSession(source);
   await checkPasskeyLogin(source, item);
   await checkLoginResume(source, item);
+  await checkEnrollmentReturn(source);
   {
     const fields = {}, listeners = {};
     const document = {getElementById: id => fields[id] ||= new Element("input")};
@@ -10629,7 +10947,9 @@ async function checkEnrollmentFromNotification() {
       return {ok, json: async () => ok ? {ok, user: {staff_id: 5}} : {ok, error: "enrollment_invalid"}};
     };
     vm.runInNewContext(source, {document, location, history, fetch, URLSearchParams});
-    assert.equal(fields.destination.hidden, fragment !== item);
+    // A checked screen address (here a room ID) is kept like a notification item; anything else is dropped.
+    const kept = fragment === item || fragment === "#project=9";
+    assert.equal(fields.destination.hidden, !kept);
     if (fragment.startsWith("#t=")) {
       assert.equal(location.hash, "");
       assert.match(fields.intro.textContent, /コードを読み込みました/);
@@ -10639,7 +10959,7 @@ async function checkEnrollmentFromNotification() {
     assert.deepEqual(navigations, []);
     await fields.f.onsubmit({preventDefault() {}});
     assert.deepEqual(attempts, Array(2).fill({token: "example", name: ""}));
-    assert.deepEqual(navigations, [fragment === item ? "/" + item : "/"]);
+    assert.deepEqual(navigations, [kept ? "/" + fragment : "/"]);
     assert.equal(fields.t.value, "");
   }
 }
@@ -12099,7 +12419,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
+async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

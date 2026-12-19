@@ -2272,3 +2272,22 @@ def test_a_seen_version_that_is_missing_or_not_an_integer_is_a_conflict():
     # The field-checked variant keeps answering with the field.
     with pytest.raises(records.InvalidFields):
         records.require_version(row, "1")
+
+
+def test_staff_security_marks_only_the_screen_that_asks(server):
+    server.tailnet_host = TAILNET
+    first, me = enroll_session(server)
+    second, _other = enroll_session(server)
+
+    def sessions(cookie):
+        status, raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}", cookie=cookie)
+        assert status == 200 and cookie.encode() not in raw
+        return json.loads(raw)["sessions"]
+
+    seen_first, seen_second = sessions(first), sessions(second)
+    assert len(seen_first) == 2 and [row["current"] for row in seen_first].count(True) == 1
+    assert {row["session_id"] for row in seen_first if row["current"]} != {
+        row["session_id"] for row in seen_second if row["current"]}
+    status, _raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}&current=1",
+                                    cookie=first)
+    assert status == 400, "the page cannot name another session as its own"

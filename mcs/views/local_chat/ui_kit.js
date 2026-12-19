@@ -609,12 +609,32 @@ function hideConnectionBand() {
   const band = $("connection-band");
   if (band && !connection.newer) band.hidden = true;
 }
+// The band says whose side lost the connection when the browser knows, and offers one try now.
+function waitingBand() {
+  if (connection.newer) return;
+  const offline = globalThis.navigator?.onLine === false;
+  const retry = el("button", "今すぐ再試行", "button", {type: "button"});
+  retry.onclick = () => retryConnection(retry);
+  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。つながると自動で読み直します。"
+    : "接続を待っています。つながると自動で読み直します。", retry);
+}
+async function retryConnection(button) {
+  if (!connection.lost || closingSession || button.disabled) return;
+  button.disabled = true;
+  clearTimeout(connection.timer);
+  connection.timer = null;
+  connection.delay = connectionRetryMs;
+  try {await reconnect();} finally {
+    button.disabled = false;
+    if (connection.lost && !connection.newer) waitingBand();
+  }
+}
 function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
   connection.delay = connectionRetryMs;
-  if (!connection.newer) connectionBand("接続を待っています。つながると自動で読み直します。");
+  waitingBand();
   scheduleReconnect();
 }
 async function reconnect() {
@@ -646,6 +666,16 @@ document.addEventListener?.("visibilitychange", () => {
     connection.delay = connectionRetryMs;
     reconnect();
   }
+});
+// The browser's own word on the network: say it at once and, when it is back, ask without waiting for the timer.
+globalThis.addEventListener?.("offline", () => {if (connection.lost) waitingBand();});
+globalThis.addEventListener?.("online", () => {
+  if (!connection.lost || closingSession || document.hidden) return;
+  waitingBand();
+  clearTimeout(connection.timer);
+  connection.timer = null;
+  connection.delay = connectionRetryMs;
+  reconnect();
 });
 function afterReconnect(missed) {
   if (connection.lost || closingSession) return;
