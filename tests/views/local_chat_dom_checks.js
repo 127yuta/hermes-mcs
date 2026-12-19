@@ -7889,8 +7889,8 @@ async function checkModuleCheckRules() {
   try {
     run('hc.meta = {...(hc.meta || {}), check_rules: {nursing_visit_frequency: "合成の回数の確認", pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）", pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"}}');
     assert.equal(run('checkLabel({rule: "nursing_visit_frequency", detail: {}})'), "合成の回数の確認", "a module's finding kind takes the declared label");
-    assert.deepEqual(Object.keys(run("CHECK_RULES")).filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
-    const labels = run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))');
+    assert.deepEqual([...Object.keys(run("CHECK_RULES"))].filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
+    const labels = [...run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))')];
     assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
     const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
     assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
