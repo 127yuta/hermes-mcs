@@ -7696,7 +7696,7 @@ async function checkPrescriptionEntry() {
     };
     const searches = [];
     sandbox.api = async (kind, params) => {
-      if (kind === "drugs") return new Promise(resolve => searches.push([params.q, resolve]));
+      if (kind === "drugs" || kind === "hc/pharmacy/drug-search") return new Promise(resolve => searches.push([params.q, resolve]));
       if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
       throw new Error(kind);
     };
@@ -13610,6 +13610,181 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+// #1084 group 4: the drug candidates come from the ledger-aware drug-search route, adopted first; Enter takes a
+// candidate and goes on to the dose, Tab leaves without choosing, and the adopted-drug screen keeps one green button.
+async function checkPrescriptionDrugSearch() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxLineRow") !== "function") return;
+  assert.equal(run("typeof adoptedDrugsPanel"), "function", "the adopted-drug screen is part of the pharmacy scripts");
+  const prior = {api: sandbox.api, csrfPost: sandbox.csrfPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout,
+    Event: sandbox.Event, AbortController: sandbox.AbortController, TextDecoder: sandbox.TextDecoder};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf, meta: model.meta};
+  const primaries = node => findAll(node, child => child.tagName === "button" && !child.hidden &&
+    String(child.className).split(" ").includes("button-primary"));
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", meta: {qualifications: {}, roles: {}, visit_kinds: {},
+      modules: [{name: "pharmacy"}]}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    sandbox.AbortController = AbortController;
+    sandbox.TextDecoder = TextDecoder;
+    const timers = new Map();
+    let serial = 0;
+    sandbox.setTimeout = callback => {timers.set(++serial, callback); return serial;};
+    sandbox.clearTimeout = id => {timers.delete(id);};
+    const fire = () => {const [id, callback] = [...timers.entries()].at(-1); timers.delete(id); return callback();};
+    const reads = [];
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/pharmacy/drug-search") return new Promise(resolve => reads.push([kind, params.q, resolve]));
+      throw new Error(kind);
+    };
+    const type = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    let prevented = 0;
+    const key = (input, name) => input.listeners.keydown({key: name, preventDefault() {prevented++;}, stopPropagation() {}, isComposing: false});
+    const items = [
+      {name: "見本錠J 5mg", generic_name: "見本ジピン", code: "6200000J1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "1", adopted: true, recent: false, generic: true},
+      {name: "見本錠S 5mg", generic_name: "見本エス", code: "6200000S1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "6", adopted: false, recent: true, generic: false},
+      {name: "ミホン錠5", generic_name: null, code: "6200000M1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "3", adopted: false, recent: false, generic: null}];
+
+    // ---- 1. The ledger-aware route, never api/drugs; marks, the second line and the count beyond the cut.
+    const row = run("rxLineRow")();
+    row.dispatchEvent = () => {};
+    const name = row.querySelector('[name="drug_name"]'), dose = row.querySelector('[name="dose"]');
+    name.dispatchEvent = () => {};
+    type(name, "見本 5");
+    await fire();
+    assert.deepEqual(reads.map(([kind, q]) => [kind, q]), [["hc/pharmacy/drug-search", "見本 5"]]);
+    reads[0][2]({status: "active", items, more: 25});
+    await settle();
+    const choices = row.querySelector(".rx-choices");
+    assert.equal(choices.children.length, 3, "only the candidates sit in the listbox");
+    assert.ok(choices.children.every(option => option.getAttribute("role") === "option"));
+    const first = content(choices.children[0]), second = content(choices.children[1]), third = content(choices.children[2]);
+    assert.match(first, /見本錠J 5mg/);
+    assert.match(first, /採用/);
+    assert.match(first, /後発/);
+    assert.match(first, /見本ジピン・内用・6200000J1/);
+    assert.match(second, /最近/);
+    assert.doesNotMatch(second, /採用|後発/);
+    assert.match(second, /見本エス・外用・6200000S1/);
+    assert.doesNotMatch(third, /採用|最近|後発/);
+    assert.match(third, /6200000M1/);
+    assert.doesNotMatch(third, /内用|外用|注射/, "a form code without a known name shows no form");
+    const status = row.querySelector(".rx-code").textContent;
+    assert.match(status, /候補3件、採用薬が先頭/);
+    assert.match(status, /ほかに 25 件。規格や剤形を足すと絞れます/);
+
+    // ---- 2. Enter takes the active candidate with its code and goes on to the dose.
+    key(name, "ArrowDown");
+    assert.equal(choices.children[0].getAttribute("aria-selected"), "true");
+    key(name, "Enter");
+    assert.equal(name.value, "見本錠J 5mg");
+    assert.equal(row.dataset.code, "6200000J1");
+    assert.equal(row.dataset.system, "mhlw_medicine");
+    assert.equal(document.activeElement, dose, "Enter moves on to the dose");
+    assert.equal(row.querySelector(".rx-choices").children.length, 0);
+    assert.match(row.querySelector(".rx-code").textContent, /マスターのコード　6200000J1・採用薬/);
+
+    // ---- 3. Tab leaves without choosing: the typed name stays, no code, the candidates close.
+    const other = run("rxLineRow")();
+    other.dispatchEvent = () => {};
+    const otherName = other.querySelector('[name="drug_name"]');
+    otherName.dispatchEvent = () => {};
+    type(otherName, "見本");
+    await fire();
+    reads.at(-1)[2]({status: "active", items, more: 0});
+    await settle();
+    assert.equal(other.querySelector(".rx-choices").children.length, 3);
+    assert.doesNotMatch(other.querySelector(".rx-code").textContent, /ほかに/);
+    prevented = 0;
+    key(otherName, "Tab");
+    assert.equal(prevented, 0, "Tab keeps its default move to the next field");
+    assert.equal(otherName.value, "見本");
+    assert.equal(other.dataset.code, "");
+    assert.equal(other.querySelector(".rx-choices").children.length, 0);
+
+    // ---- 4. The adopted-drug screen: one green button, removed rows on request, drugs gone from the master marked.
+    const listing = {items: [
+      {adopted_id: 1, code_system: "mhlw_medicine", drug_code: "6200000J1", name: "見本錠J 5mg", generic_name: "見本ジピン",
+        form_code: "1", generic: true, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: null, removed_by: null, version: 1},
+      {adopted_id: 2, code_system: "mhlw_medicine", drug_code: "6200000Q1", name: "見本錠Q 10mg", generic_name: null,
+        form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: null, removed_by: null, version: 1},
+      {adopted_id: 3, code_system: "mhlw_medicine", drug_code: "6200000L1", name: "見本軟膏L 0.1%", generic_name: null,
+        form_code: "6", generic: null, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: 1796100000, removed_by: 2, version: 2}],
+      catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
+    const panelReads = [];
+    sandbox.api = async (kind, params) => {
+      panelReads.push(kind);
+      if (kind === "hc/pharmacy/adopted-drugs") return listing;
+      throw new Error(kind);
+    };
+    const posts = [];
+    let answer = () => ({ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}});
+    sandbox.csrfPost = async (path, body) => {posts.push([path, JSON.parse(JSON.stringify(body))]); return answer(path, body);};
+    const panel = run("adoptedDrugsPanel")(() => true);
+    await settle();
+    assert.deepEqual(panelReads, ["hc/pharmacy/adopted-drugs"]);
+    let text = content(panel);
+    assert.match(text, /見本錠J 5mg/);
+    assert.match(text, /マスターから消えた/);
+    assert.doesNotMatch(text, /見本軟膏L/, "removed drugs stay hidden until asked for");
+    assert.match(text, /2026\/12\/03 版/);
+    assert.match(text, /作り直し/);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["＋ 薬を採用する"]);
+    const include = find(panel, node => node.tagName === "input" && node.name === "include_removed");
+    include.checked = true;
+    include.onchange();
+    text = content(panel);
+    assert.match(text, /見本軟膏L 0\.1%/);
+    assert.ok(button(panel, "もう一度採用する"), "a removed drug can be adopted again");
+    assert.equal(primaries(panel).length, 1);
+
+    // ---- 5. Removing goes through the write with its version.
+    await button(panel, "外す").onclick();
+    await settle();
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.remove", {id: 1, expected_version: 1, actor: 1}]);
+
+    // ---- 6. CSV: more than 500 lines is refused on the screen; a preview shows what will and will not be saved,
+    // and only "この内容で採用する" is green while it is shown.
+    const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
+    const choose = async (fileName, body) => {
+      const bytes = new TextEncoder().encode(body);
+      fileInput.files = [{name: fileName, size: bytes.length, arrayBuffer: async () => bytes.buffer}];
+      await fileInput.onchange();
+      await settle();
+    };
+    posts.length = 0;
+    await choose("多すぎる.csv", Array.from({length: 501}, (_, i) => `62000${String(i).padStart(4, "0")}`).join("\n"));
+    assert.equal(posts.length, 0, "an oversized list is never sent");
+    assert.match(content(panel), /500行まで/);
+    answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
+      digest: "d".repeat(64), resolved: [{line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"}],
+      ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"]}],
+      missing: [{line: 3, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
+    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "見本錠Z 1mg"], actor: 1}]);
+    text = content(panel);
+    assert.match(text, /まだ保存していません/);
+    assert.match(text, /規格が複数/);
+    assert.match(text, /見つかりません/);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],
+      "while the import is reviewed only its acceptance is green");
+    await button(panel, "この内容で採用する").onclick();
+    await settle();
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.import", {codes: ["6200000J1"], digest: "d".repeat(64), actor: 1}]);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["＋ 薬を採用する"], "the review closes after the import");
+    assert.equal(button(panel, "この内容で採用する"), null);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
 // The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
 // and is collected, the later checks still run, and main() fails the whole run at its end when
 // any was collected. The earlier checks keep their plain awaits.
@@ -13636,6 +13811,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
+  await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
