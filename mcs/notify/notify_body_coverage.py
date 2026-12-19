@@ -221,9 +221,7 @@ def _body_delivery_coverage(db, render, cache):
                 (render['card_id'], *scope)).fetchall():
             if _body_render_identity(old) is None:
                 continue
-            rows = [dict(row) for row in db.execute(
-                "SELECT * FROM notification_render_parts WHERE delivery_id=? AND kind='body_part'",
-                (old['delivery_id'],))]
+            rows = _body_part_rows(db, old['delivery_id'])
             for group, metadata in _body_groups_metadata(rows).items():
                 names = {entry[0] for entry in metadata}
                 targets = {(old['delivery_id'], row['part_id']) for row in rows
@@ -234,9 +232,7 @@ def _body_delivery_coverage(db, render, cache):
         cache[key] = old_groups
     if not cache[key]:
         return None, set()
-    rows = [dict(row) for row in db.execute(
-        "SELECT * FROM notification_render_parts WHERE delivery_id=? AND kind='body_part'",
-        (render['delivery_id'],))]
+    rows = _body_part_rows(db, render['delivery_id'])
     remotes = [row['remote_id'] for row in rows if row['state'] == 'delivered']
     if len(remotes) != len(set(remotes)):
         return None, set()
@@ -276,6 +272,13 @@ def _body_delivery_coverage(db, render, cache):
 def body_coverage_witness(db, delivery_id, cache):
     """Keep only hash-bound evidence of fully delivered split-body repairs."""
     return _body_delivery_coverage(db, render_row(db, delivery_id), cache)[0]
+
+
+def _body_part_rows(db, delivery_id):
+    """Read one delivery's body_part rows as dicts on borrowed db."""
+    return [dict(row) for row in db.execute(
+        "SELECT * FROM notification_render_parts WHERE delivery_id=? AND kind='body_part'",
+        (delivery_id,))]
 
 
 def _discord_group_proof(db, delivery_id, group, *, delivered=False):
