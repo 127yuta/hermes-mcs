@@ -142,3 +142,20 @@ def test_a_patients_relations_read_their_contacts_at_once(world):
     assert len(statements) == 2  # the relations, then every named contact together
     assert sorted((row["relation"], (row.get("contact") or {}).get("name")) for row in rows) == sorted(expected)
     assert "contact" not in next(row for row in rows if row["relation"] == "caremanager")
+
+
+def test_relations_naming_the_same_contact_get_separate_contact_rows(world):
+    db, actor, pid = world
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+    with homecare_store.transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": org["organization_id"], "name": "合成 医師"},
+                                               actor=actor)
+        for relation in ("physician", "nursing"):
+            organizations.link_tx(db, {"patient_id": pid, "organization_id": org["organization_id"],
+                                       "contact_id": contact["contact_id"], "relation": relation,
+                                       "started_on": "2026-01-01"}, actor=actor)
+    first, second = organizations.of_patient(db, pid)
+    assert first["contact"] == second["contact"] and first["contact"]["name"] == "合成 医師"
+    assert first["contact"] is not second["contact"]
+    first["contact"]["name"] = "変更"
+    assert second["contact"]["name"] == "合成 医師"

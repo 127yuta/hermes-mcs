@@ -187,7 +187,9 @@ def of_patient(db, patient_id):
     for row in rows:
         row["relation_label"] = RELATIONS.get(row["relation"], row["relation"])
         if row.get("contact_id"):
-            row["contact"] = contacts.get(row["contact_id"])
+            # Each relation gets its own copy, so changing one row's contact never changes another's.
+            contact = contacts.get(row["contact_id"])
+            row["contact"] = None if contact is None else dict(contact)
     return rows
 
 
