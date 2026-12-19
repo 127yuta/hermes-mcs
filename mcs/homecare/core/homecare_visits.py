@@ -11,7 +11,10 @@ import homecare_absences
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 
-FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id")
+# When a done visit actually started and ended, beside the planned start_time; NULL is "not recorded".
+ACTUAL_FIELDS = ("actual_start_time", "actual_end_time", "actual_end_next_day")
+FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id",
+          *ACTUAL_FIELDS)
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
@@ -31,9 +34,49 @@ def staff_allowed(db, staff_id, held_staff):
         (staff_id, held_staff)).fetchone() is not None
 
 
-def _clean(db, registry, values, held_kind=None, held_staff=None):
+def _given(requested, field):
+    """Whether the caller itself sent a value for ``field``; empty, null and an unset mark are no value."""
+    return requested.get(field) not in (None, "", 0)
+
+
+def _actual_times(values, status, bad, requested):
+    """The actual start, end and next-day mark a visit stores, all ``None`` unless it is done.
+
+    The times are the site's wall clock on ``visit_date``. An end needs its start; it is after the start on the
+    same day, or before it when the mark says the visit ended on the next day, so a visit lasts under 24 hours.
+    A visit that is not done carries no actual times: values kept from when it was done are cleared, while
+    times the caller sends for it are refused."""
+    if status != "done":
+        bad.extend(field for field in ACTUAL_FIELDS if _given(requested, field))
+        return None, None, None
+    start, end, next_day = (values.get(field) for field in ACTUAL_FIELDS)
+    start, end = (None if value == "" else value for value in (start, end))
+    for field, value in (("actual_start_time", start), ("actual_end_time", end)):
+        if value is not None and not clock_time(value):
+            bad.append(field)
+    if next_day in (None, ""):
+        next_day = None
+    elif type(next_day) is bool or type(next_day) is int and next_day in (0, 1):
+        next_day = int(next_day)
+    else:
+        bad.append("actual_end_next_day")
+    if end is None:
+        # Clearing the end clears its stored mark; a next-day mark sent without an end is refused.
+        if _given(requested, "actual_end_next_day"):
+            bad.append("actual_end_next_day")
+        return start, None, None
+    next_day = next_day or 0
+    if start is None:
+        bad.append("actual_end_time")
+    elif clock_time(start) and clock_time(end) and (end >= start if next_day else end <= start):
+        bad.append("actual_end_time")
+    return start, end, next_day
+
+
+def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None):
     """``held_kind`` and ``held_staff`` keep an existing visit's disabled kind or since-retired staff member
-    from being refused when they are left unchanged; a new choice must be enabled and active."""
+    from being refused when they are left unchanged; a new choice must be enabled and active. ``requested`` is
+    what the caller sent, apart from the stored values an edit starts from."""
     bad = unknown_fields(values, FIELDS)
     row = {"note": text_field(values, bad, "note", 500)}
     for field in ("patient_id", "staff_id", "round_id", "series_id"):
@@ -59,6 +102,8 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     elif row["status"] == "done" and row["staff_id"] is None:
         # A visit that happened names who made it.
         bad.append("staff_id")
+    actual = _actual_times(values, row["status"], bad, values if requested is None else requested)
+    row.update(zip(ACTUAL_FIELDS, actual))
     if "patient_id" not in bad and db.execute("SELECT 1 FROM patients WHERE patient_id=?",
                                               (row["patient_id"],)).fetchone() is None:
         bad.append("patient_id")
@@ -136,7 +181,7 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
-                 before["staff_id"])
+                 before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
     if not in_round and leaves_round(before, row):
         # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
