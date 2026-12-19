@@ -74,3 +74,38 @@ def test_backup_evidence_unique_ids_and_capacity(tmp_path, monkeypatch):
     with pytest.raises(BackupEvidenceError) as e:
         full()
     assert e.value.code == 'BACKUP_EVIDENCE_FULL'
+
+
+def test_backup_evidence_closes_descriptor_when_stream_setup_fails(tmp_path, monkeypatch):
+    import errno
+    import os
+    ev = make_evidence(tmp_path, monkeypatch)
+    opened = []
+    real_open = os.open
+
+    def recording_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if str(path).endswith('.json'):
+            opened.append(fd)
+        return fd
+
+    def failing_fdopen(*args, **kwargs):
+        raise MemoryError('synthetic stream setup failure')
+
+    monkeypatch.setattr(os, 'open', recording_open)
+    monkeypatch.setattr(os, 'fdopen', failing_fdopen)
+    try:
+        with pytest.raises(BackupEvidenceError) as failed:
+            ev()
+        assert failed.value.code == 'BACKUP_EVIDENCE_IO'
+        assert len(opened) == 1
+        with pytest.raises(OSError) as closed:
+            os.fstat(opened[0])
+        assert closed.value.errno == errno.EBADF
+        assert not list((tmp_path / 'evidence').glob('*.json'))
+    finally:
+        for fd in opened:
+            try:
+                os.close(fd)
+            except OSError:
+                pass

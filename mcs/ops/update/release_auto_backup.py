@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import backup_evidence
+from safe_io import fdopen_owned
 
 
 class BackupEvidenceError(RuntimeError):
@@ -62,7 +63,7 @@ class BackupEvidence:
             path = self._dir / (evidence_id + '.json')
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                with os.fdopen(fd, 'w') as f:
+                with fdopen_owned(fd, 'w') as f:
                     json.dump(record, f, separators=(',', ':'), sort_keys=True)
                     f.flush()
                     os.fsync(f.fileno())
