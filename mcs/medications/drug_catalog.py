@@ -203,6 +203,32 @@ def search_page(cfg, query, *, limit=20, preferred=None) -> dict:
             "more": more}
 
 
+def lookup_many(cfg, codes) -> dict:
+    """Products by official code, with the generic mark, for the codes the approved dictionary has.
+
+    One pass over the cached index instead of a ``lookup`` per code; {} without an approved dictionary."""
+    if isinstance(codes, (str, bytes)):
+        raise ValueError("drug_catalog_code")
+    wanted = set(codes)
+    if not all(isinstance(code, str) and code and len(code) <= 64 for code in wanted):
+        raise ValueError("drug_catalog_code")
+    dictionary, _ = _dictionary(cfg)
+    if dictionary is None or not wanted:
+        return {}
+    return {row.product.medicine: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
+            for row in _rows(dictionary) if row.product.medicine in wanted}
+
+
+def edition(cfg) -> dict:
+    """What a screen shows about the dictionary: its state, edition and digest, and the search file's state."""
+    import drug_search_file
+    dictionary, state = _dictionary(cfg)
+    if dictionary is None:
+        return {"status": state, "as_of": None, "sha256": None, "search_file": None}
+    return {"status": state, "as_of": dictionary.source.as_of, "sha256": dictionary.sha256,
+            "search_file": drug_search_file.state(dictionary.dict_id)["state"]}
+
+
 def lookup(cfg, code) -> dict | None:
     """One product by its official medicine code; None when unknown or no approved dictionary."""
     if not isinstance(code, str) or not code or len(code) > 64:

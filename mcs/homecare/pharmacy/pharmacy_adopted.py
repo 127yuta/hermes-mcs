@@ -1,0 +1,173 @@
+"""採用薬: 処方の入力で候補の先頭に出す薬の一覧。外しても行は消さず、追加・外す・再採用・取込みを監査に残す。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+
+from homecare_records import InvalidFields
+from homecare_store import Conflict, audit, transaction
+from mcs_util import positive, search_fold
+from pharmacy_staff import require_master_editor
+
+KIND_ADD = "pharmacy.adopted-drug.add"
+KIND_REMOVE = "pharmacy.adopted-drug.remove"
+# One CSV import: at most this many lines (one drug each), each at most this long (design 3.12).
+MAX_LINES = 500
+MAX_LINE = 100
+# A line naming several strengths shows at most this many of them.
+CANDIDATES_SHOWN = 5
+
+
+def _catalog():
+    import drug_catalog  # deferred: the medicine catalog is read only when a drug is looked up
+    return drug_catalog
+
+
+def get(db, adopted_id):
+    row = db.execute("SELECT * FROM pharmacy_adopted_drugs WHERE adopted_id=?", (adopted_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def _find(db, code_system, code):
+    row = db.execute("SELECT * FROM pharmacy_adopted_drugs WHERE code_system=? AND drug_code=?",
+                     (code_system, code)).fetchone()
+    return dict(row) if row else None
+
+
+def _adopt_tx(db, item, actor):
+    """Adopt one catalog product inside the caller's transaction: "added", "readopted" or "unchanged"."""
+    now = time.time()
+    before = _find(db, item["code_system"], item["code"])
+    if before is None:
+        adopted_id = db.execute(
+            "INSERT INTO pharmacy_adopted_drugs(code_system,drug_code,name,adopted_at,adopted_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?)", (item["code_system"], item["code"], item["name"][:MAX_LINE], now, actor, now, now)).lastrowid
+        audit(db, actor, KIND_ADD, adopted_id, None, get(db, adopted_id))
+        return "added", adopted_id
+    if before["removed_at"] is None:
+        return "unchanged", before["adopted_id"]
+    db.execute("UPDATE pharmacy_adopted_drugs SET name=?,adopted_at=?,adopted_by=?,removed_at=NULL,removed_by=NULL,"
+               "version=version+1,updated_at=? WHERE adopted_id=?",
+               (item["name"][:MAX_LINE], now, actor, now, before["adopted_id"]))
+    audit(db, actor, KIND_ADD, before["adopted_id"], before, get(db, before["adopted_id"]))
+    return "readopted", before["adopted_id"]
+
+
+def add(db, cfg, code, *, actor):
+    """Adopt one product of the approved dictionary by its official code; adding an adopted one changes nothing."""
+    with transaction(db):
+        require_master_editor(db, actor)
+        if not isinstance(code, str) or not code.strip() or len(code) > 64:
+            raise InvalidFields(["drug_code"])
+        item = _catalog().lookup_many(cfg, [code.strip()]).get(code.strip())
+        if item is None:
+            raise InvalidFields(["drug_code"])
+        _, adopted_id = _adopt_tx(db, item, actor)
+        return get(db, adopted_id)
+
+
+def remove(db, adopted_id, *, expected_version, actor):
+    """Stop putting one drug first; the row stays with who removed it and when."""
+    with transaction(db):
+        require_master_editor(db, actor)
+        if not positive(adopted_id) or type(expected_version) is not int:
+            raise InvalidFields(["expected_version" if positive(adopted_id) else "id"])
+        before = get(db, adopted_id)
+        if before["version"] != expected_version or before["removed_at"] is not None:
+            raise Conflict("version_conflict")
+        now = time.time()
+        db.execute("UPDATE pharmacy_adopted_drugs SET removed_at=?,removed_by=?,version=version+1,updated_at=? "
+                   "WHERE adopted_id=? AND version=?", (now, actor, now, adopted_id, expected_version))
+        after = get(db, adopted_id)
+        audit(db, actor, KIND_REMOVE, adopted_id, before, after)
+        return after
+
+
+def listing(db, cfg):
+    """Every adopted drug, removed ones included, with what the dictionary says of it now.
+
+    ``in_master`` is False for a drug the approved dictionary no longer has, None when there is no approved one."""
+    catalog = _catalog()
+    rows = [dict(row) for row in db.execute(
+        "SELECT a.*, s.name AS adopted_by_name FROM pharmacy_adopted_drugs a "
+        "LEFT JOIN staff s ON s.staff_id=a.adopted_by ORDER BY a.removed_at IS NOT NULL, a.name, a.adopted_id")]
+    state = catalog.edition(cfg)
+    known = catalog.lookup_many(cfg, {row["drug_code"] for row in rows if row["code_system"] == catalog.CODE_SYSTEM})
+    for row in rows:
+        item = known.get(row["drug_code"]) if row["code_system"] == catalog.CODE_SYSTEM else None
+        row["in_master"] = None if state["status"] != "active" else item is not None
+        row["generic_name"] = item["generic_name"] if item else None
+        row["form_code"] = item["form_code"] if item else None
+        row["generic"] = item["generic"] if item else None
+    return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file")}}
+
+
+def _strings(values, field, limit):
+    if not isinstance(values, list) or len(values) > MAX_LINES or any(
+            not isinstance(value, str) or len(value) > limit for value in values):
+        raise InvalidFields([field])
+    return values
+
+
+def _digest(sha256, codes):
+    """The summary a review and its import share: the resolved codes in order and the dictionary they came from."""
+    raw = json.dumps({"dictionary": sha256, "codes": codes}, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _resolve(catalog, cfg, text):
+    """One line's products: a code or a name matching one product exactly, else every product its words hit."""
+    try:
+        hits = catalog.search(cfg, text, limit=50)
+    except ValueError:
+        return []
+    key = search_fold(text)
+    exact = [item for item in hits if item["code"] == text or search_fold(item["name"]) == key]
+    return exact if len(exact) == 1 else hits
+
+
+def preview(cfg, lines):
+    """What an import of these lines would adopt, without saving: resolved, several strengths, not found."""
+    catalog = _catalog()
+    lines = _strings(lines, "lines", MAX_LINE)
+    state = catalog.edition(cfg)
+    resolved, ambiguous, missing, codes = [], [], [], []
+    for number, raw in enumerate(lines, start=1):
+        text = raw.strip()
+        if not text:
+            continue
+        hits = _resolve(catalog, cfg, text) if state["status"] == "active" else []
+        if len(hits) == 1:
+            resolved.append({"line": number, "text": text, "code": hits[0]["code"], "name": hits[0]["name"]})
+            if hits[0]["code"] not in codes:
+                codes.append(hits[0]["code"])
+        elif hits:
+            ambiguous.append({"line": number, "text": text,
+                              "candidates": [item["name"] for item in hits[:CANDIDATES_SHOWN]], "count": len(hits)})
+        else:
+            missing.append({"line": number, "text": text})
+    return {"status": state["status"], "resolved": resolved, "ambiguous": ambiguous, "missing": missing,
+            "codes": codes, "digest": _digest(state["sha256"], codes)}
+
+
+def import_codes(db, cfg, codes, digest, *, actor):
+    """Adopt the reviewed codes in one transaction, an audit row per drug; a changed list or dictionary is refused."""
+    catalog = _catalog()
+    with transaction(db):
+        require_master_editor(db, actor)
+        codes = _strings(codes, "codes", 64)
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise InvalidFields(["digest"])
+        state = catalog.edition(cfg)
+        known = catalog.lookup_many(cfg, codes) if codes else {}
+        if (state["status"] != "active" or len(set(codes)) != len(codes) or set(codes) - set(known)
+                or _digest(state["sha256"], codes) != digest):
+            raise Conflict("version_conflict")
+        result = {"added": 0, "readopted": 0, "unchanged": 0}
+        for code in codes:
+            outcome, _ = _adopt_tx(db, known[code], actor)
+            result[outcome] += 1
+        return result
