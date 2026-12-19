@@ -2465,6 +2465,12 @@ async function checkChatAlternationWithListAndBand() {
     }
     await flush();
     assert.equal(asked.length, reads, "ten mixed alternations read nothing again");
+    // The tenth alternation was the row of 33; the band of room 22 then moves the selection back.
+    assert.equal(rowOf(33).className, "patient selected");
+    assert.equal(rowOf(11).className, "patient open");
+    await band().onclick();
+    await flush();
+    assert.equal(asked.length, reads, "returning through the band reads nothing again");
     assert.equal(rowOf(11).className, "patient selected", "the chart's row shows the selection reached through its other room");
     assert.equal(rowOf(33).className, "patient open");
   } finally {
