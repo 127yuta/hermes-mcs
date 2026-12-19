@@ -13631,7 +13631,8 @@ async function checkPrescriptionDrugSearch() {
     let serial = 0;
     sandbox.setTimeout = callback => {timers.set(++serial, callback); return serial;};
     sandbox.clearTimeout = id => {timers.delete(id);};
-    const fire = () => {const [id, callback] = [...timers.entries()].at(-1); timers.delete(id); return callback();};
+    // Not awaited: the search it starts waits for the reply the check gives next.
+    const fire = () => {const [id, callback] = [...timers.entries()].at(-1); timers.delete(id); callback();};
     const reads = [];
     sandbox.api = async (kind, params) => {
       if (kind === "hc/pharmacy/drug-search") return new Promise(resolve => reads.push([kind, params.q, resolve]));
@@ -13654,7 +13655,7 @@ async function checkPrescriptionDrugSearch() {
     const name = row.querySelector('[name="drug_name"]'), dose = row.querySelector('[name="dose"]');
     name.dispatchEvent = () => {};
     type(name, "見本 5");
-    await fire();
+    fire();
     assert.deepEqual(reads.map(([kind, q]) => [kind, q]), [["hc/pharmacy/drug-search", "見本 5"]]);
     reads[0][2]({status: "active", items, more: 25});
     await settle();
@@ -13693,7 +13694,7 @@ async function checkPrescriptionDrugSearch() {
     const otherName = other.querySelector('[name="drug_name"]');
     otherName.dispatchEvent = () => {};
     type(otherName, "見本");
-    await fire();
+    fire();
     reads.at(-1)[2]({status: "active", items, more: 0});
     await settle();
     assert.equal(other.querySelector(".rx-choices").children.length, 3);

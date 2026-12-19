@@ -18,8 +18,9 @@ from medications_testkit import _source_document
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = date(2026, 12, 20)
-# Thirty products every "見本 5" hits, and two whose strength only contains a 5.
-PRODUCTS = [(f"9000006{n:02d}", f"見本錠{n:02d} 5mg") for n in range(30)] + [
+# Thirty products every "見本 5" hits, named in code order, and two whose strength only contains a 5.
+# A letter tag keeps the strength apart: folding drops spaces, so a digit tag would join the strength.
+PRODUCTS = [(f"9000006{n:02d}", f"見本錠{chr(97 + n // 26)}{chr(97 + n % 26)} 5mg") for n in range(30)] + [
     ("900000650", "見本錠 2.5mg"), ("900000651", "見本錠 50mg"), ("900000652", "ミホン散 5%")]
 
 
