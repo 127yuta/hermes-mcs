@@ -59,3 +59,15 @@ def test_unavailable_staff_not_proposed(world):
                                      expected_version=0, actor=actor)
     result = homecare_urgent.staffing(db, REGISTRY, today.isoformat(), 60)
     assert actor not in [p["staff_id"] for p in result["proposals"]]
+
+
+def test_each_proposal_counts_the_day_load_without_cancelled_visits(world):
+    import homecare_visits
+    db, actor, other, pid = world
+    monday = "2026-01-12"
+    for start, status in (("10:00", "planned"), ("11:00", "done"), ("12:00", "cancelled")):
+        homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "core.other",
+                                              "visit_date": monday, "start_time": start, "status": status}, actor=actor)
+    proposals = {item["staff_id"]: item for item in homecare_urgent.staffing(db, REGISTRY, monday, 30)["proposals"]}
+    assert (proposals[actor]["name"], proposals[actor]["visits_that_day"]) == ("合成 職員", 2)
+    assert (proposals[other]["name"], proposals[other]["visits_that_day"]) == ("合成 職員2", 0)
