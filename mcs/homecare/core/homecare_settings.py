@@ -8,6 +8,7 @@ from homecare_store import Conflict, audit
 
 DEFAULT_MAX_LENGTH = 500
 
+# 設定は各モジュールの宣言（``Module.settings``。core は下の CORE_SCHEMA）で、registry から引く。
 # 各 key の宣言: label(日本語名), description, type(bool/int/number/str/enum), default,
 # enum は許容値、min/max は数値の範囲、max_length は文字列の上限、format("date"等)、
 # nullable(None許容)、multiline(改行許容)、implemented(実動作へ接続済みか)、
@@ -75,69 +76,6 @@ CORE_SCHEMA = {
         "reload": False, "admin_only": True, "implemented": True,
     },
 }
-PHARMACY_SCHEMA = {
-    "pharmacy.spacing.six_days_for_all": {
-        "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
-        "security_sensitive": False, "resident_required": False, "admin_only": True,
-        "implemented": True,
-    },
-    "pharmacy.audit.allow_same_person_exception": {
-        "label": "同一者監査の例外運用を許す", "type": "bool", "default": False, "clinical": True,
-        "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
-    },
-    "pharmacy.audit.exception_reason_required": {
-        "label": "同一者例外で理由を必須にする", "type": "bool", "default": True, "clinical": True,
-        "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
-    },
-    "pharmacy.plan.require_before_first_visit": {
-        "label": "初回訪問の確定に計画・指示・同意を必須にする", "type": "bool", "default": True, "clinical": True,
-        "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
-    },
-    "pharmacy.plan.block_review_overdue": {
-        "label": "見直し期限切れで継続訪問の確定を止める", "type": "bool", "default": False, "clinical": True,
-        "description": "確定を止めるのは初回訪問の前だけのため、既定は警告のみです",
-        "security_sensitive": True, "resident_required": True, "admin_only": True,
-        "implemented": False,
-    },
-    "pharmacy.report.footer_note": {
-        "label": "報告書に出す事業所の固定文言", "type": "str", "default": "", "max_length": 500,
-        "multiline": True,
-        "description": "医師・ケアマネジャー向け報告書の末尾に出す固定文言（空欄なら非表示）",
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.filing.filed": {
-        "label": "訪問薬剤管理の届出済み", "type": "bool", "default": False,
-        "description": "届出の書類そのものは保存しない。事実だけを記録する",
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.filing.filed_on": {
-        "label": "届出の年月日", "type": "str", "default": "", "max_length": 10, "format": "date",
-        "description": "YYYY-MM-DD 形式で入力（未登録は空欄）",
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.filing.destination": {
-        "label": "届出先", "type": "str", "default": "", "max_length": 120,
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.filing.reviewed_on": {
-        "label": "届出の変更・更新を確かめた日", "type": "str", "default": "", "max_length": 10, "format": "date",
-        "description": "YYYY-MM-DD 形式で入力（未登録は空欄）",
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.cooperation.default_backup_pharmacy_name": {
-        "label": "既定の協力薬局名", "type": "str", "default": "", "max_length": 100,
-        "description": "在宅薬学総合体制の協力薬局として既定で用いる薬局名",
-        "admin_only": True, "implemented": True,
-    },
-    "pharmacy.delivery.default_confirmation_required": {
-        "label": "配達の受領確認を必須にする", "type": "bool", "default": True, "clinical": True,
-        "admin_only": True, "implemented": False,
-    },
-}
-SCHEMAS = {"core": CORE_SCHEMA, "pharmacy": PHARMACY_SCHEMA}
 
 
 def _meta(module_name, declaration):
@@ -168,11 +106,8 @@ def _meta(module_name, declaration):
 
 def schema_for(registry):
     """The declared keys of the enabled modules, each with its metadata; unknown keys are never read or written."""
-    out = {}
-    for module in registry.modules:
-        for key, declaration in SCHEMAS.get(module.name, {}).items():
-            out[key] = _meta(module.name, declaration)
-    return out
+    return {key: _meta(module.name, declaration)
+            for module in registry.modules for key, declaration in module.settings.items()}
 
 
 def _has_forbidden_control(text, *, multiline=False):
@@ -242,6 +177,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         raise ValueError("bad_request")
     declared = schema_for(registry)
     enabled = {m.name for m in registry.modules}
+    declarations = {key: declaration for module in registry.modules for key, declaration in module.settings.items()}
     now = time.time()
     results = []
     for change in changes:
@@ -250,15 +186,15 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         key = change["key"]
         meta = declared.get(key)
         if meta is None:
-            all_keys = {k for schema in SCHEMAS.values() for k in schema}
-            raise ValueError("module_disabled" if key in all_keys else "unknown_setting")
+            bundled = {k for module in registry.bundled for k in module.settings}
+            raise ValueError("module_disabled" if key in bundled else "unknown_setting")
         if meta["module"] not in enabled:
             raise ValueError("module_disabled")
         if meta["admin_only"] and not admin:
             raise ValueError("admin_required")
         if meta["resident_required"] and not resident:
             raise ValueError("resident_required")
-        declaration = SCHEMAS[meta["module"]][key]
+        declaration = declarations[key]
         if "value" not in change:
             raise ValueError("invalid_fields")
         value = change["value"]
@@ -291,9 +227,10 @@ def value(db, registry, key):
     return json.loads(row["value_json"]) if row else meta["default"]
 
 
-def stored_value(db, key):
-    """Read one declared key's stored or default value directly when a registry is unavailable."""
-    declaration = next((schema[key] for schema in SCHEMAS.values() if key in schema), None)
+def stored_value(db, settings, key):
+    """One key's stored or default value from ``settings`` (key -> declaration) when no registry is at hand;
+    a module passes its own declaration."""
+    declaration = settings.get(key)
     if declaration is None:
         return None
     row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
@@ -317,9 +254,10 @@ def office_coordinates(db, registry):
     return (lat, lon)
 
 
-def history(db, *, limit=50, offset=0):
-    """Settings change audit rows, newest first, with staff names and before/after values."""
-    labels = {key: decl["label"] for schema in SCHEMAS.values() for key, decl in schema.items()}
+def history(db, registry, *, limit=50, offset=0):
+    """Settings change audit rows, newest first, with staff names and before/after values; a disabled bundled
+    module's keys keep their labels."""
+    labels = {key: decl["label"] for module in registry.bundled for key, decl in module.settings.items()}
     rows = db.execute(
         "SELECT a.event_id,a.at,a.before_json,a.after_json,s.name AS actor_name "
         "FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "

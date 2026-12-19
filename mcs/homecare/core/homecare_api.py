@@ -147,7 +147,7 @@ def _read_settings_history(db, params, ctx):
         raise ValueError("bad_request") from None
     if limit > 100 or offset < 0:
         raise ValueError("bad_request")
-    return homecare_settings.history(db, limit=limit, offset=offset)
+    return homecare_settings.history(db, ctx.registry, limit=limit, offset=offset)
 
 
 def _read_recipient_schedule(db, params, ctx):

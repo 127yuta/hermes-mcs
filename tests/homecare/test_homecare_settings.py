@@ -10,6 +10,8 @@ import homecare_modules
 import homecare_records
 import homecare_settings
 import homecare_store
+import pharmacy_module
+import pharmacy_settings
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -80,7 +82,7 @@ def test_unknown_and_disabled_module_keys_are_refused_and_values_kept(db, staff)
     admin, _ = staff
     with pytest.raises(ValueError, match="unknown_setting"):
         _update(db, admin, [{"key": "core.nothing.real", "value": 1, "expected_version": 0}])
-    core_only = homecare_modules.Registry([])  # pharmacy disabled
+    core_only = homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values())  # pharmacy disabled
     with pytest.raises(ValueError, match="module_disabled"):
         with homecare_store.transaction(db):
             homecare_settings.update_tx(db, core_only, admin,
@@ -92,6 +94,25 @@ def test_unknown_and_disabled_module_keys_are_refused_and_values_kept(db, staff)
     assert json.loads(row["value_json"]) == "固定文言"
     assert homecare_settings.read(db, core_only)["settings"] == {} or \
         "pharmacy.report.footer_note" not in homecare_settings.read(db, core_only)["settings"]
+    # the disabled module's past change keeps its label in the history (#1017)
+    item = homecare_settings.history(db, core_only)["items"][0]
+    assert (item["key"], item["label"]) == ("pharmacy.report.footer_note", "報告書に出す事業所の固定文言")
+    # a module reads its own key without a registry, enabled or not
+    assert homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note") == "固定文言"
+    assert homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.filing.destination") == ""
+    assert homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "core.office.name") is None
+
+
+def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_names():
+    declared = homecare_settings.schema_for(REGISTRY)
+    pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
+    assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
+        "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
+        "pharmacy.audit.exception_reason_required", "pharmacy.plan.require_before_first_visit",
+        "pharmacy.plan.block_review_overdue", "pharmacy.report.footer_note", "pharmacy.filing.filed",
+        "pharmacy.filing.filed_on", "pharmacy.filing.destination", "pharmacy.filing.reviewed_on",
+        "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required"}
+    assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
 
 
 def test_type_range_and_enum_validation(db, staff):

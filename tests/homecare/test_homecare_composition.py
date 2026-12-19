@@ -14,6 +14,7 @@ import homecare_catalog
 import homecare_modules
 import homecare_records as records
 import homecare_schema_contract as contract
+import homecare_settings
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
@@ -57,6 +58,8 @@ def nursing_module(folder=None):
         event_kinds={"nursing.station_shift": "合成勤務"},
         meeting_kinds={"nursing.service_meeting": "合成の会議"},
         tables={"nursing_case_notes": contract.Table(contract.MUTABLE_ROOT, audit="audited as nursing.case_note.*")},
+        settings={"nursing.notes.max_per_visit": {"label": "合成の上限", "type": "int", "default": 3, "min": 1,
+                                                  "max": 9, "admin_only": True, "implemented": True}},
         api=api)
 
 
@@ -356,3 +359,65 @@ def test_the_configured_list_builds_the_same_composition(tmp_path, monkeypatch):
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='nursing'").fetchone() is not None
     finally:
         db.close()
+
+
+# --- settings come from each module's declaration (#1017 F2) ------------------------------------------------------------
+
+def test_a_second_modules_settings_are_read_written_and_labelled_beside_pharmacy(tmp_path):
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        admin = first_staff(db, registry, ("nursing.nurse",), "合成 管理")["staff_id"]
+        snapshot = homecare_settings.read(db, registry, module="nursing")["settings"]
+        assert list(snapshot) == ["nursing.notes.max_per_visit"]
+        assert snapshot["nursing.notes.max_per_visit"]["value"] == 3
+        assert snapshot["nursing.notes.max_per_visit"]["module"] == "nursing"
+        assert "pharmacy.report.footer_note" in homecare_settings.read(db, registry)["settings"]
+        with homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 0}],
+                reason="合成の決定", admin=True, resident=True)
+        assert homecare_settings.value(db, registry, "nursing.notes.max_per_visit") == 5
+        with pytest.raises(ValueError, match="invalid_fields"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 10, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        item = homecare_settings.history(db, registry)["items"][0]
+        assert (item["key"], item["label"], item["before"], item["after"]) == ("nursing.notes.max_per_visit",
+                                                                              "合成の上限", 3, 5)
+    finally:
+        db.close()
+
+
+def test_a_disabled_bundled_modules_keys_stay_known_and_labelled(tmp_path):
+    nursing = nursing_module(nursing_migrations(tmp_path))
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        admin = first_staff(db, registry, ("nursing.nurse",), "合成 管理")["staff_id"]
+        with homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 4, "expected_version": 0}],
+                reason="合成の決定", admin=True, resident=True)
+        pharmacy_only = homecare_modules.Registry([pharmacy_module.MODULE], bundled=[pharmacy_module.MODULE, nursing])
+        with pytest.raises(ValueError, match="module_disabled"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, pharmacy_only, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        assert "nursing.notes.max_per_visit" not in homecare_settings.read(db, pharmacy_only)["settings"]
+        assert homecare_settings.history(db, pharmacy_only)["items"][0]["label"] == "合成の上限"
+        # A registry given only the enabled modules knows nothing of the other module's keys.
+        unaware = homecare_modules.Registry([pharmacy_module.MODULE])
+        with pytest.raises(ValueError, match="unknown_setting"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, unaware, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        assert homecare_settings.history(db, unaware)["items"][0]["label"] == "nursing.notes.max_per_visit"
+    finally:
+        db.close()
+
+
+def test_a_setting_outside_the_modules_namespace_is_refused():
+    with pytest.raises(ValueError, match="outside its namespace"):
+        homecare_modules.Module("nursing", "合成職種", settings={"pharmacy.report.footer_note": {
+            "label": "合成", "type": "str", "default": ""}})

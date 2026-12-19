@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の設定を各モジュールの宣言から読むように整理",
+  "summary": "ケアボードの設定画面と設定の変更履歴の表示は変わりません。保存済みの設定値、設定のキー名、監査の記録の形もそのままです。内部では、薬局の設定12項目を薬局モジュールの宣言へ移し、共通部分は有効なモジュールの宣言を集めて使うようにしました。",
+  "upgrade": "追加操作は不要です。設定値・台帳・config.json の書換えはありません。",
+  "details": [
+    "モジュールの宣言に設定（settings）の口を追加した。設定のキーはモジュール名とピリオドで始まらないと登録時に拒む。",
+    "無効にしたモジュールの設定キーは従来どおり module_disabled で拒み、その過去の変更履歴には従来どおり日本語の項目名が出る（同梱の全モジュールの宣言を registry が持つ）。",
+    "共通部分は homecare_catalog を import しない。"
+  ],
+  "refs": [
+    "#1017",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/homecare_catalog.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/homecare/pharmacy/pharmacy_settings.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}

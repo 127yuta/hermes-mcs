@@ -1,10 +1,11 @@
-"""The pharmacy module's declaration: pharmacist qualification, roles, visit kinds, migrations and routes."""
+"""The pharmacy module's declaration: pharmacist qualification, roles, visit kinds, settings, migrations and routes."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
+import pharmacy_settings
 import pharmacy_tables
 
 MODULE = Module(
@@ -35,4 +36,5 @@ MODULE = Module(
                     "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online", "pharmacy.leftover_check")},
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
+    settings=pharmacy_settings.SETTINGS,
     api=pharmacy_api)
