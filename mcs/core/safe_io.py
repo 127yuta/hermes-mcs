@@ -149,6 +149,34 @@ def read_plist_nofollow(path, limit: int = 1024 * 1024):
         raise ValueError("plist_invalid") from error
 
 
+def make_private_dirs(folder, *, sync=None) -> None:
+    """Create each missing level of ``folder`` as 0700 and sync it into its parent.
+
+    A level whose parent sync fails is removed again, so a retry creates and
+    syncs it anew. An existing ``folder`` is left as it is. ``sync`` replaces
+    :func:`fsync_dir` (a caller passes its own module-level name)."""
+    sync = sync or fsync_dir
+    folder = Path(folder)
+    if folder.exists():
+        return
+    missing = []
+    new_dir = folder
+    while not new_dir.exists():
+        missing.append(new_dir)
+        new_dir = new_dir.parent
+    for new_dir in reversed(missing):
+        new_dir.mkdir(mode=0o700)
+        try:
+            # umask-independent: the next level's fsync opens this one
+            os.chmod(new_dir, 0o700)
+            sync(new_dir.parent)
+        except OSError:
+            with suppress(OSError):
+                new_dir.rmdir()
+            raise
+    os.chmod(folder, 0o700)
+
+
 def publish_new_bytes(path, raw):
     """Publish a fully synced private file without replacing an existing destination."""
     path = Path(path)

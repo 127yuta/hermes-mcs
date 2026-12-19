@@ -85,3 +85,94 @@ def test_no_approved_official_dictionary_returns_nothing(tmp_path, case):
 def test_arguments_are_strict(tmp_path, args):
     with pytest.raises(ValueError):
         drug_catalog.search({}, args[0], **({"limit": args[1]} if len(args) > 1 else {}))
+
+
+def _products_document(products):
+    """A /2 dictionary of bare product identities: [(code, name), ...]."""
+    document = _source_document()
+    document["entries"] = [{
+        "id": f"mhlw:medicine:{code}", "kind": "product", "display": name, "aliases": [],
+        "codes": {"medicine": code}, "forms": [],
+        "source_codes": [{"medicine": code, "drug_price": None, "general_name": None}],
+        "products": [{"medicine": code, "name": name, "unit": "錠", "form_code": "1"}]}
+        for code, name in products]
+    return document
+
+
+def _codes(items):
+    return [item["code"] for item in items]
+
+
+STRENGTHS = [("900000101", "見本錠2.5mg"), ("900000102", "見本錠5mg"),
+             ("900000103", "見本錠50mg"), ("900000104", "別物錠5mg")]
+
+
+def test_every_word_must_hit_and_a_number_is_a_strength_or_a_code_head(tmp_path):
+    cfg = _cfg(tmp_path, _products_document(STRENGTHS))
+    assert _codes(drug_catalog.search(cfg, "見本 5")) == ["900000102"]
+    assert _codes(drug_catalog.search(cfg, "見本　５")) == ["900000102"]   # full-width space and digit
+    assert sorted(_codes(drug_catalog.search(cfg, "5"))) == ["900000102", "900000104"]
+    assert _codes(drug_catalog.search(cfg, "2.5")) == ["900000101"]
+    assert _codes(drug_catalog.search(cfg, "見本 50")) == ["900000103"]
+    # a code is found by its head, never by a piece of its middle
+    assert len(drug_catalog.search(cfg, "9000001")) == 4
+    assert _codes(drug_catalog.search(cfg, "見本 900000103")) == ["900000103"]
+    assert drug_catalog.search(cfg, "0000010") == []
+    assert drug_catalog.search(cfg, "見本 別物") == []
+
+
+def test_hiragana_half_width_kana_and_full_width_letters_fold_alike(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([("900000201", "ミホンカプセル10mg"),
+                                             ("900000202", "ミホン錠OD20mg")]))
+    for query in ("みほん かぷせる", "ﾐﾎﾝ ｶﾌﾟｾﾙ", "ミホン １０"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000201"], query
+    assert _codes(drug_catalog.search(cfg, "ＯＤ")) == ["900000202"]
+    assert _codes(drug_catalog.search(cfg, "od ２０ＭＧ")) == ["900000202"]
+
+
+def test_the_default_order_stays_by_name_and_the_api_fields_are_unchanged(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([("900000301", "見本錠"), ("900000302", "別見本錠")]))
+    items = drug_catalog.search(cfg, "見本")
+    assert _codes(items) == ["900000302", "900000301"]      # 別 sorts before 見
+    assert set(items[0]) == {"code", "code_system", "name", "generic_name", "unit",
+                             "form_code", "source_edition"}
+    page = drug_catalog.search_page(cfg, "見本")
+    assert _codes(page["items"]) == _codes(items) and page["more"] == 0
+    assert not any(item["adopted"] or item["recent"] for item in page["items"])
+    # ranked (even with nothing adopted): a word at the head of the name first
+    ranked = drug_catalog.search_page(cfg, "見本", preferred={"adopted": set(), "recent": {}})
+    assert _codes(ranked["items"]) == ["900000301", "900000302"]
+
+
+def test_adopted_then_recent_by_count_lead_before_the_cut(tmp_path):
+    products = [(f"9000004{n:02d}", f"見本錠{n:02d}") for n in range(30)]
+    cfg = _cfg(tmp_path, _products_document(products))
+    last, few, many = "900000429", "900000425", "900000427"
+    page = drug_catalog.search_page(cfg, "見本", limit=20, preferred={
+        "adopted": {last}, "recent": {few: 1, many: 5}})
+    codes = _codes(page["items"])
+    assert codes[:3] == [last, many, few] and len(codes) == 20 and page["more"] == 10
+    assert codes[3:] == [code for code, _ in products if code not in (last, few, many)][:17]
+    first = page["items"][0]
+    assert first["adopted"] is True and first["recent"] is False and first["generic"] is None
+    assert page["items"][1]["recent"] is True
+    # a removed adopted drug is simply not passed: it falls back to the name order, past the cut
+    page = drug_catalog.search_page(cfg, "見本", limit=20, preferred={"adopted": set(), "recent": {}})
+    assert last not in _codes(page["items"]) and page["more"] == 10
+    # without preferred, search_page keeps the default order and counts the rest
+    assert _codes(drug_catalog.search_page(cfg, "見本", limit=20)["items"]) == \
+        [code for code, _ in products][:20]
+
+
+@pytest.mark.parametrize("preferred", [[], {"adopted": "900000101"}, {"other": set()},
+                                        {"recent": {"900000101": -1}}, {"recent": ["900000101"]}])
+def test_preferred_shape_is_strict(tmp_path, preferred):
+    cfg = _cfg(tmp_path, _products_document(STRENGTHS))
+    with pytest.raises(ValueError):
+        drug_catalog.search_page(cfg, "見本", preferred=preferred)
+
+
+def test_ranked_search_without_an_approved_dictionary_is_empty(tmp_path):
+    cfg = _cfg(tmp_path, _products_document(STRENGTHS), approved=False)
+    assert drug_catalog.search_page(cfg, "見本", preferred={"adopted": {"900000101"}}) == {
+        "items": [], "more": 0}

@@ -435,29 +435,55 @@ def catalog(path: Path, pin: dict[str, JSON]) -> dict:
     # reviewed layout; candidate conversion remains pinned to EDITION.
     expected, _, _, _, _, _ = _check_pin({**pin, "edition": EDITION,
         "member": f"y_{EDITION}.csv", "as_of": max(as_of, EDITION_DATE).isoformat()})
+    rows = {row[2]: {"medicine": row[2], "name": row[4], "unit": row[9],
+                     "form_code": row[27], "change": row[0],
+                     "abolished_on": row[30], "transition_until": row[33],
+                     "general_code": row[36], "general_name": row[37]}
+            for row in _checked_rows(path, pin["member"], expected)[0]}
+    return {"sha256": expected, "edition": edition, "layout": LAYOUT, "rows": rows,
+            "read_only": True, "candidate_only": True}
+
+
+def _checked_rows(path: Path, member: str, expected: str) -> tuple[list[list[str]], str]:
+    """Every checked row of a SHA-pinned master once, and the member CSV's SHA-256."""
     raw = read_master_input(path, MAX_INPUT_BYTES)
     if hashlib.sha256(raw).hexdigest() != expected:
         raise MasterError("source_hash_mismatch")
-    data = _master_csv(path, pin["member"], raw)
-    rows = {}
+    data = _master_csv(path, member, raw)
+    rows, seen = [], set()
     try:
         for row in csv.reader(io.StringIO(data.decode("cp932"), newline=""), strict=True):
             if len(rows) >= MAX_ROWS:
                 raise MasterError("row_bound")
             _check_master_row(row)
-            code = row[2]
-            if code in rows:
+            if row[2] in seen:
                 raise MasterError("duplicate_medicine_code")
-            rows[code] = {"medicine": code, "name": row[4], "unit": row[9],
-                          "form_code": row[27], "change": row[0],
-                          "abolished_on": row[30], "transition_until": row[33],
-                          "general_code": row[36], "general_name": row[37]}
+            seen.add(row[2])
+            rows.append(row)
     except (csv.Error, UnicodeDecodeError):
         raise MasterError("csv_parse_invalid") from None
     if not rows:
         raise MasterError("empty_master")
-    return {"sha256": expected, "edition": edition, "layout": LAYOUT, "rows": rows,
-            "read_only": True, "candidate_only": True}
+    return rows, hashlib.sha256(data).hexdigest()
+
+
+# R08rec1 medicine item 17 (後発品; R08rec3 p222 column 17): "0" not a generic,
+# "1" a generic counted for the fee-schedule additions; any other value is unknown.
+_GENERIC_FLAGS = {"0": False, "1": True}
+
+
+def search_fields(path: Path, manifest: dict) -> dict[str, dict[str, JSON]]:
+    """Search hints of every row of the bundled master, keyed by official medicine code.
+
+    Reads with the same checks as ``catalog`` and the manifest's archive/CSV SHA and
+    row count. Returns the drug-price code, the whole kana (the dictionary drops a kana
+    at the 20-character bound), the generic flag (None when unknown) and the form class."""
+    rows, csv_sha = _checked_rows(path, manifest["member"], manifest["archive_sha256"])
+    if csv_sha != manifest["csv_sha256"] or len(rows) != manifest["rows"]:
+        raise MasterError("bundle_csv_integrity")
+    return {row[2]: {"drug_price": row[31], "kana": row[6],
+                     "generic": _GENERIC_FLAGS.get(row[16]), "form_code": row[27]}
+            for row in rows}
 
 
 if __name__ == "__main__":
