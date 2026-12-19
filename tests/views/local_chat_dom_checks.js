@@ -5697,7 +5697,9 @@ async function checkDailyWorkUx() {
     reason: "合成の理由", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200});
   let carry = {items: [{project_id: 1, message_id: 100, patient_name: "合成 花子", posted_at_ts: 1793491200},
     {project_id: 3, message_id: 300, patient_name: "合成 太郎", posted_at_ts: 1793494800},
-    {project_id: 4, message_id: 400, patient_name: "合成 太郎", posted_at_ts: null}]};
+    {project_id: 4, message_id: 400, patient_name: "合成 次郎", posted_at_ts: null}]};
+  // A second 合成 太郎 (another room) arrives with the work items, after the carried posts are drawn.
+  const namesake = {...item("d"), project_id: 5, message_id: 500, patient_name: "合成 太郎"};
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
@@ -5707,7 +5709,7 @@ async function checkDailyWorkUx() {
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
-      : {items: [item("a")], next_cursor: "p2", not_counted: []};
+      : {items: [item("a"), namesake], next_cursor: "p2", not_counted: []};
     return {items: []};
   };
   try {
@@ -5717,9 +5719,10 @@ async function checkDailyWorkUx() {
     assert.equal(carried.length, 3);
     assert.match(carried[0], /^合成 花子　.+の投稿$/);
     assert.doesNotMatch(carried[0], /MCS ID|#/);
-    assert.match(carried[1], /^合成 太郎（MCS ID 3）　/, "two patients of one name are told apart by the room");
-    assert.equal(carried[2], "合成 太郎（MCS ID 4）　投稿日時未取得の投稿");
-    assert.doesNotMatch(content(page.querySelector(".today-items")), /MCS ID/);
+    assert.match(carried[1], /^合成 太郎（MCS ID 3）　/, "a line drawn before its namesake arrived is named again");
+    assert.equal(carried[2], "合成 次郎　投稿日時未取得の投稿");
+    assert.match(content(page.querySelector(".today-items")), /合成 太郎（MCS ID 5）/);
+    assert.doesNotMatch(content(page.querySelector(".today-items")), /MCS ID 1/);
     // Notices needing action are named above the list and lead to the notices.
     const band = page.querySelector(".today-notice-band");
     assert.equal(band.hidden, false);
@@ -5738,8 +5741,12 @@ async function checkDailyWorkUx() {
     await run("showToday()"); await tick();
     assert.deepEqual(reads.filter(([kind]) => kind === "followups").map(([, cursor]) => cursor), [null, "p2", "p3"]);
     const back = byId("panel-view").querySelectorAll(".work-item-head");
-    assert.equal(back.length, 3);
-    assert.equal(document.activeElement, back[2], "focus returns to the item that was opened");
+    assert.equal(back.length, 4);
+    assert.equal(document.activeElement, back[3], "focus returns to the item that was opened");
+    // The return is used once: a later redraw does not pull focus back to it.
+    document.activeElement = null;
+    await run("showToday()"); await tick();
+    assert.equal(document.activeElement, null);
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");

@@ -8,19 +8,30 @@ const recordError = code => requestErrors[code] || "対象と最新の記録を�
 
 // Patients are named by name. The room's MCS ID is a supplement only when two patients shown on
 // this screen share a name, or when the name is missing. Two rooms of one patient are one patient.
-const todayNames = new Map();
+const todayNames = new Map(), todayLabels = new Set();
 const todayName = row => (row.heading || row.patient_name || "").trim();
 const todayPerson = row => {
   const ids = channelIds(row);
   return ids.length ? Math.min(...ids) : row.project_id;
 };
+// Sections arrive in any order: when a later one brings a second patient of a shown name, the lines already drawn
+// are named again so that every one of them carries its room.
 function noteTodayNames(rows) {
+  let split = false;
   for (const row of rows) {
     const name = todayName(row);
     if (!name) continue;
     if (!todayNames.has(name)) todayNames.set(name, new Set());
-    todayNames.get(name).add(todayPerson(row));
+    const people = todayNames.get(name), before = people.size;
+    people.add(todayPerson(row));
+    split ||= people.size > 1 && people.size !== before;
   }
+  if (split) for (const label of todayLabels) if (label.node.isConnected) label.node.textContent = label.text();
+}
+function nameTodayLine(node, text) {
+  node.textContent = text();
+  todayLabels.add({node, text});
+  return node;
 }
 function todayPatient(row) {
   const name = todayName(row);
@@ -118,7 +129,8 @@ async function recordToday({kind, body, button, status, approve, applied, failur
 }
 
 function itemFields(item) {
-  return [["患者", todayPatient(item)], ["検出理由", item.reason]];
+  return [["患者", todayPatient(item)], ["検出", Number.isFinite(item.first_seen_at) ? postTime(item.first_seen_at) : "日時未取得"],
+    ["検出理由", item.reason]];
 }
 
 async function readablePost(item) {
@@ -742,7 +754,7 @@ async function adoptLoopCandidate(item, button, status) {
 
 async function showToday({focusRound = false, focusFilter = false} = {}) {
   shell.heading("今日の対応");
-  todayNames.clear();
+  todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
@@ -780,7 +792,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     const list = el("div", null, "card-actions");
     for (const item of items) {
       const when = Number.isFinite(item.posted_at_ts) ? `${postTime(item.posted_at_ts)}の投稿` : "投稿日時未取得の投稿";
-      const open = el("button", `${todayPatient(item)}　${when}`, "button");
+      const open = nameTodayLine(el("button", null, "button"), () => `${todayPatient(item)}　${when}`);
       open.type = "button";
       open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
       list.append(open);
@@ -911,6 +923,8 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
         place.opened = todayItemKey(item);
         if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
       });
+      const patientName = title.querySelector("strong");
+      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
       card.append(title);
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
@@ -919,7 +933,9 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
           const adopt = el("button", "このやり取りを依頼にする", "text-button", {type: "button"});
           adopt.onclick = event => {
             event.stopPropagation();
-            if (!adopt.disabled && !actions.inert) adoptLoopCandidate(item, adopt, status);
+            if (adopt.disabled || actions.inert) return;
+            place.opened = todayItemKey(item);
+            adoptLoopCandidate(item, adopt, status);
           };
           actions.append(adopt);
         }
@@ -1016,6 +1032,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   function showUncounted(rows) {
     uncounted.replaceChildren();
     if (!rows.length) return;
+    noteTodayNames(rows);
     uncounted.append(el("h3", `MCSの投稿に未取得がある部屋 ${rows.length}件`),
       el("p", "確認項目の集計に含まれていない投稿がある可能性があります。", "hc-quiet"));
     let drawn = 0;
@@ -1023,7 +1040,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
       if (!host.isConnected) return;
       const fragment = document.createDocumentFragment();
       for (const row of rows.slice(drawn, drawn + 48)) {
-        const title = el("button", todayPatient(row), "text-button");
+        const title = nameTodayLine(el("button", null, "text-button"), () => todayPatient(row));
         title.onclick = () => openLinkedPatient(row.project_id);
         fragment.append(el("article", null, "uncounted-patient", title, el("div", null, "chips", ...fetchChips(row))));
         drawn++;
@@ -1049,9 +1066,13 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();
   } else if (!focusRound && !focusFilter && place.opened && host.isConnected) {
-    // Back from an opened item: its line takes focus again. One that has since left the list hands focus to the first line.
+    // Back from an opened item: its line takes focus again, once. One that has since left the list hands focus to the
+    // first line. Focus the person moved into this screen, or into a field, while it loaded is left where it is.
+    const opened = place.opened, active = document.activeElement;
+    place.opened = null;
+    if (active && active !== document.body && (host.contains(active) || active.matches?.("input, textarea, select"))) return;
     const cards = [...list.querySelectorAll(".card")].filter(row => row.dataset.todayItem);
-    const card = cards.find(row => row.dataset.todayItem === place.opened) || cards[0];
+    const card = cards.find(row => row.dataset.todayItem === opened) || cards[0];
     const head = card?.querySelector(".work-item-head");
     if (head) {head.focus({preventScroll: true}); head.scrollIntoView?.({block: "center"});}
   }

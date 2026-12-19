@@ -1317,10 +1317,6 @@ async function notificationFeedback(item, button, status, {onApplied = null} = {
   kind.onchange = sync;
   sync();
   // The patient and the notification name the target; the server's preview already fixed the exact post.
-  if (item.project_id != null && options.project_id !== item.project_id) {
-    status.textContent = `操作の対象を確認できませんでした。${recordError("request_changed")}`;
-    return;
-  }
   const fields = [["患者", item.patient_name || `患者名未取得（MCS ID ${options.project_id}）`], ["通知", item.title],
     ["受信", notifTime(item.created_at)]];
   let draft = "";

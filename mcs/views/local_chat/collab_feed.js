@@ -467,14 +467,13 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function runBulk(values, actionLabel, btn, snapshot) {
-    if (!isTask || !selectedIds.size || !canChange() || bulkRunning) return;
+    if (!isTask || !canChange() || bulkRunning) return;
     const order = [...rows.keys()];
     const targets = bulkTargets().map(item => ({task_id: item.task_id, version: item.version}));
-    if (!targets.length) return;
-    // The operator confirmed the snapshot's contents; anything drifted since means the
-    // confirmation no longer covers what would be sent.
+    // The operator confirmed the snapshot's contents; anything drifted since (including a list read again
+    // while the review was open, which clears the selection) means the confirmation no longer covers it.
     const before = new Map(snapshot.map(t => [t.task_id, t.version]));
-    const drifted = targets.length !== snapshot.length
+    const drifted = !targets.length || targets.length !== snapshot.length
       || targets.some(t => before.get(t.task_id) !== t.version);
     if (drifted) {
       bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
