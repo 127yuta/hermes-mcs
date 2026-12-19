@@ -48,7 +48,8 @@ async function reviewPatientVisit(patient, values, record, form) {
   invalid.push(...visitActualProblems(actual));
   if (invalid.length) throw Object.assign(new Error(HC_ERRORS.invalid_fields), {code: "invalid_fields", fields: invalid});
   const moved = record && !sameMove(record, values);
-  if (record && !moved && record.kind === values.kind && record.status === values.status) return true;
+  // Only a note changes without a review; a correction of the actual times is reviewed like any other change.
+  if (record && !moved && record.kind === values.kind && record.status === values.status && sameVisitActual(record, actual)) return true;
   const fields = [patientRef(patient)];
   if (record) fields.push(["変更前", `${visitWhen(record)}　${visitDescription(record)}`]);
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
