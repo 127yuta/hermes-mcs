@@ -2,6 +2,7 @@
 scope before any output, the void mark is in every format, the audit record holds neither the patient name
 nor the copied text, and generation / device copy / provision stay separate facts — fully synthetic data."""
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -79,10 +80,12 @@ def test_review_names_patient_and_output_scope_before_output_in_every_format(db)
     assert len(_events(db)) == 3
 
     # the diff review names the comparison partner — identity only, never drug text or notes
+    changes_before = db.total_changes
     info = _review(db, key, "diff")
     assert info["comparison_state"] == "ok"
     assert info["previous"]["prescription_id"] == older["prescription_id"]
     assert set(info["previous"]) == {"prescription_id", "issued_on", "institution", "department", "version"}
+    assert db.total_changes == changes_before  # the review read itself writes nothing
 
     # a line outside the prescription cannot even be reviewed: the choice is validated before any output
     with pytest.raises(ValueError, match="not_found"):
@@ -149,6 +152,45 @@ def test_an_output_record_that_cannot_be_written_withholds_the_text(db):
     # once the record can be written again, the same review outputs the text — exactly one event for it
     assert _output(db, key, "full", _review(db, key, "full"), actor)["text"]
     assert len(_events(db)) == 1
+
+
+def test_the_server_refuses_a_copy_without_the_review_digest(db):
+    # Patient data leaving the ledger only ever follows the operator's own review: the API write
+    # route refuses a digestless copy as missing input, and a wrong digest is a conflict (#931).
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    rx = _rx(db, patient, actor)
+    with pytest.raises(records.InvalidFields):
+        pharmacy_api.write(db, "prescription.copy-text", {"id": rx["prescription_id"], "format": "full"},
+                           actor=actor, registry=REGISTRY)
+    with pytest.raises(records.InvalidFields):
+        pharmacy_api.write(db, "prescription.copy-text",
+                           {"id": rx["prescription_id"], "format": "full", "expected_digest": ""},
+                           actor=actor, registry=REGISTRY)
+    info = _review(db, rx["prescription_id"], "full")
+    with pytest.raises(homecare_store.Conflict):
+        pharmacy_api.write(db, "prescription.copy-text",
+                           {"id": rx["prescription_id"], "format": "full", "expected_digest": "0" * 64},
+                           actor=actor, registry=REGISTRY)
+    out = pharmacy_api.write(db, "prescription.copy-text",
+                             {"id": rx["prescription_id"], "format": "full", "expected_digest": info["digest"]},
+                             actor=actor, registry=REGISTRY)
+    assert out["record"]["text"].startswith("患者名 合成 写し花子\n")
+    assert len(_events(db)) == 1, "refusals write no output record; the reviewed copy writes exactly one"
+
+
+def test_the_review_answer_echoes_the_output_scope_it_binds(db):
+    # The review names the format and line position its digest binds, so the operator's scope
+    # is confirmed in the answer itself, not only in the client's own request parameters.
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成薬A"}, {"drug_name": "合成薬B"}])
+    full = _review(db, rx["prescription_id"], "full")
+    assert full["format"] == "full" and full["position"] is None
+    line = _review(db, rx["prescription_id"], "line", "2")
+    assert line["format"] == "line" and line["position"] == 2
+    diff = _review(db, rx["prescription_id"], "diff")
+    assert diff["format"] == "diff"
 
 
 def test_switching_or_renaming_the_patient_invalidates_the_reviewed_output(db):
@@ -275,3 +317,22 @@ def test_a_print_like_copy_output_never_counts_as_providing_the_report(db):
     assert saved["provided_method"] == "fax"
     assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='report.provided'").fetchone()[0] == 1
     assert len(_events(db)) == 3
+
+
+def test_the_copy_panels_guidance_and_clipboard_fallback_match_the_recorded_behavior():
+    # The device copy itself is DOM behavior outside pytest; this pins the panel's static contract
+    # (the same static-read pattern as test_homecare_modules) so drift in either direction is caught.
+    script = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/pharmacy_history.js").read_text(encoding="utf-8")
+    # the review read happens before the output write, the write carries the reviewed digest,
+    # and the pre-output confirmation names the patient and the output scope
+    assert 'api("hc/pharmacy/prescription-copy", params)' in script
+    assert "expected_digest: info.digest" in script
+    assert "patientRef(info.patient)" in script
+    # the guidance matches the implementation: every format carries the patient name, output is recorded
+    assert "どの書式にも患者名が入ります" in script
+    assert "出力したことは記録に残ります" in script
+    # a clipboard failure falls back to a selectable read-only field, and the message says the output
+    # is already recorded — no retraction and no second event, matching the server-side atomicity
+    assert "navigator.clipboard.writeText" in script
+    assert "クリップボードに入れられませんでした" in script and "出力は記録済みです" in script
+    assert "readOnly: true" in script and "field.select()" in script

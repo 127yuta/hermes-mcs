@@ -691,6 +691,10 @@ def _write_coverage_update(db, body, op, ctx):
 
 
 def _write_prescription_copy_text(db, body, op, ctx):
+    # Patient data leaving the ledger only ever follows the operator's own review of what will
+    # leave: the digest of that review is required input here, never optional (#931).
+    if body.get("expected_digest") in (None, ""):
+        raise InvalidFields(["expected_digest"])
     return {"record": copying.copy_text(db, *_copy_selection(body), actor=ctx.actor,
                                         expected_digest=body.get("expected_digest"))}
 

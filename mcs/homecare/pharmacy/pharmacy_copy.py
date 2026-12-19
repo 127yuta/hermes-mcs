@@ -303,6 +303,7 @@ def review(db, prescription_id, fmt, position=None):
     rx, patient, selection, digest = _selection(db, prescription_id, fmt, position)
     prior = reference(selection["previous"])
     return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
+            "format": fmt, "position": position if fmt == "line" else None,
             "previous": prior, "digest": digest, "comparison_state": selection["state"], "unchosen": selection["unchosen"]}
 
 
