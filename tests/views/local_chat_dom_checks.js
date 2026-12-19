@@ -3271,6 +3271,9 @@ async function checkChatColumnNavigation() {
     // An operator change forgets closed columns' state and the saved tray; open columns read again.
     await open("#screen=chats&cols=101");
     assert.equal(run('chatColumnState.has("p103")'), false, "a column the link leaves out is forgotten with it (A3-6)");
+    // A closed column's state the operator change must forget (a link no longer leaves one behind).
+    run('chatColumn("p103").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p103") && !chatWorkspace.columns.includes("p103")'), true);
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101).length;
     run("hc.actor = 7; chatCheckEpoch()");
@@ -3282,6 +3285,8 @@ async function checkChatColumnNavigation() {
     await open("#screen=chats&cols=101,102,103");
     await open("#screen=chats&cols=101,102");
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0]))');
+    run('chatColumn("p103").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p103") && !chatWorkspace.columns.includes("p103")'), true);
     opened = reads(101).length;
     const outside = reads(102).length;
     await run('applyScope("合成範囲")');
@@ -3526,6 +3531,8 @@ async function checkChatActorSelect() {
     await open("#screen=chats&cols=101,102");
     await open("#screen=chats&cols=101");
     assert.equal(run('chatColumnState.has("p102")'), false, "a column the link leaves out is forgotten with it (A3-6)");
+    run('chatColumn("p102").name = "合成 閉じた列"');
+    assert.equal(run('chatColumnState.has("p102") && !chatWorkspace.columns.includes("p102")'), true);
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101);
     select.value = "7";
@@ -6473,6 +6480,58 @@ async function checkChatC5CompareReturnsAfterDetail(route) {
   } finally {await a2Close(saved);}
 }
 
+// A2-18r (#1071): returning to the comparison reads and judges the pair again. A pair whose rooms a link
+// took away (their saves went with the column) does not come back; a pair the second judgment refuses comes
+// back as a comparison that says it cannot compare, never as two cards.
+async function checkChatC5CompareReturnRefused() {
+  const saved = a1Saved();
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301)];
+  let split = false;
+  try {
+    a2ForgetUnits();
+    const api = async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "evidence") {
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        const rooms = split && values.project === 301 ? [301] : [301, 302];
+        return {message: {...row, unit_id: 301, unit_project_ids: rooms, unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    };
+    const sheet = () => a1Run("chatCompareSheet");
+    const toOriginal = async () => {
+      for (const node of a1Col("feed").querySelectorAll(".chat-save")) if (node.getAttribute("aria-pressed") !== "true") node.onclick();
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      const tray = document.getElementById("chat-tray");
+      for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+      tray.querySelector(".chat-tray-compare").onclick();
+      await a1Flush();
+      assert.equal(sheet().querySelectorAll(".chat-compare-card").length, 2, "the two posts compare");
+      sheet().querySelectorAll(".chat-compare-card")[0].querySelector(".chat-compare-original").onclick();
+      await a1Flush();
+      assert.ok(document.getElementById("detail").classList.contains("open"), "the original opens");
+    };
+    await a1Open(api, {cols: [301]});
+    await toOriginal();
+    await a1Run("showChats({cols: []})");
+    await a1Flush();
+    assert.equal(a1Run("chatSavedPosts.size"), 0, "the column the link left out took its saves");
+    if (document.getElementById("detail").classList.contains("open")) document.getElementById("close-detail").onclick();
+    await a1Flush();
+    assert.equal(sheet(), null, "a pair that is no longer saved does not come back");
+
+    await a1Open(api);
+    await toOriginal();
+    split = true;
+    document.getElementById("close-detail").onclick();
+    await a1Flush();
+    assert.ok(sheet(), "the comparison comes back to be judged again");
+    assert.equal(sheet().querySelectorAll(".chat-compare-card").length, 0, "a refused pair is not shown side by side");
+    assert.match(content(sheet()), /確かめられないため(、)?比較できません/, "the comparison says it cannot compare");
+  } finally {await a2Close(saved);}
+}
+
 // A2-19 (#1071): the post detail offers 「あとで確認」 with the card's own control: the post and each reply
 // in the thread are saved as references only, and the card in the column shows the same state.
 async function checkChatC5DetailSave() {
@@ -6660,6 +6719,48 @@ async function checkChatC5FocusAtLimit() {
   }
 }
 
+// A3-2y (#1061): focus moves to the first post added only while it is still where the reader asked from
+// (the column, or nowhere): a reader who moved on before the answer keeps their place, and a read that was
+// cancelled leaves nothing behind that a later automatic read (the place search) would act on.
+async function checkChatC5FocusAddedYields() {
+  const saved = a1Saved();
+  let release = null;
+  const api = c5Api((kind, values) => {
+    if (kind !== "chats" || values?.project != null) return null;
+    if (values?.cursor === "c1") {
+      const answer = {items: [a1Post(1)], next_cursor: null, replies: []};
+      return release ? answer : new Promise(resolve => {release = () => resolve(answer);});
+    }
+    return {items: [a1Post(3), a1Post(2)], next_cursor: "c1", replies: []};
+  });
+  const search = document.getElementById("patient-search");
+  try {
+    await a1Open(api);
+    const more = () => a1Col("feed").querySelector(".chat-more");
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    search.focus();
+    release();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), true, "the older post is read");
+    assert.equal(document.activeElement, search, "a reader who moved on before the answer keeps their place");
+
+    release = null;
+    await a1Open(api);
+    more().focus();
+    more().onclick();
+    await a1Flush();
+    a1Run('chatCancelRead(chatColumnState.get("feed"))');
+    document.activeElement = document.body;
+    release = () => {};
+    await a1Run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), true, "the later read adds the post");
+    assert.equal(document.activeElement, document.body, "a cancelled read's request does not move focus on a later read");
+  } finally {await a1Close(saved);}
+}
+
 // A3-3 (#1062・#1063, presumed): on a phone, a column redrawn while hidden keeps its place (a hidden
 // scroll box reads 0 and takes no position), and shown again it is put back once.
 async function checkChatC5HiddenColumnKeepsPlace() {
@@ -6749,11 +6850,33 @@ async function checkChatC5LinkDropsColumns() {
   const saved = a1Saved();
   try {
     await a1Open(c5Api((kind, values) => kind === "hc/scope" ? {scope: values.scope, patients: [], projects: [101]} : null), {cols: [101, 102]});
+    a1Run('for (const key of ["p101", "p102"]) {const row = chatColumnState.get(key).items[0]; chatSavedPosts.set(chatSaveKey(row), chatSaveRef(row));} syncChatSaved()');
+    assert.equal(a1Run("chatSavedPosts.size"), 2);
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 102, name: "合成 102", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    const card = a1Col("p102").querySelector(".post");
+    sandbox.c5Opener = card;
+    await a1Run('openDetail(chatColumnState.get("p102").items[0], {opener: c5Opener})');
+    await a1Flush();
+    assert.ok(document.getElementById("detail").classList.contains("open"), "the post of the column to drop is open in the detail");
     sandbox.location.hash = "#screen=chats&cols=101";
     await a1Run("restoreScreenFromHash()");
     await a1Flush();
     assert.equal(a2Columns(), "feed,p101");
     assert.equal(a1Run('chatColumnState.has("p102")'), false, "a column the link leaves out is forgotten");
+    assert.equal(a1Run("[...chatSavedPosts.values()].map(ref => ref.project).join(\",\")"), "101",
+      "only the dropped column's saved posts go; the kept patient's stay");
+    assert.equal(a1Run("chatFlow"), null, "the visit flow on the dropped column ends");
+    assert.equal(document.getElementById("detail").classList.contains("open"), false, "the dropped patient's detail closes");
+    // A link past the column limit opens 20 and keeps nothing of the rest.
+    a1Run('chatColumn("p1120").name = "合成 上限の外"');
+    sandbox.location.hash = "#screen=chats&cols=" + Array.from({length: 21}, (_, at) => 1100 + at).join(",");
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.has("p1119")'), true, "the 20th column opens");
+    assert.equal(a1Run('chatColumnState.has("p1120")'), false, "a column the limit leaves out is not kept");
+    sandbox.location.hash = "#screen=chats&cols=101";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
     await a1Run('applyScope("合成範囲")');
     await a1Flush();
     sandbox.location.hash = "#screen=chats&cols=101,102,103";
@@ -15992,7 +16115,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A2-16r checkChatA2bReplyCompareByUnit separated", () => checkChatA2bReplyCompareByUnit("separated")); await collectCheck("A2-16q checkChatA2bReplyCompareByUnit same", () => checkChatA2bReplyCompareByUnit("same")); await collectCheck("A2-14m checkChatA2bFlowOriginPerStep mine", () => checkChatA2bFlowOriginPerStep("mine")); await collectCheck("A2-14t checkChatA2bFlowOriginPerStep today", () => checkChatA2bFlowOriginPerStep("today")); await collectCheck("A2-20f checkChatA2bCompareFailedSummary", checkChatA2bCompareFailedSummary); await collectCheck("A2-6v checkChatA2bSinceFieldRules", checkChatA2bSinceFieldRules); await collectCheck("A2-13r checkChatA2bMemoLandsAfterRetry retry", () => checkChatA2bMemoLandsAfterRetry("retry")); await collectCheck("A2-13m checkChatA2bMemoLandsAfterRetry missing", () => checkChatA2bMemoLandsAfterRetry("missing"));
   await collectCheck("A2-16t checkChatA2bReplyCompareByUnit split", () => checkChatA2bReplyCompareByUnit("split")); await collectCheck("A2-16x checkChatA2bReplyCompareByUnit other", () => checkChatA2bReplyCompareByUnit("other"));
   await collectCheck("A2-18 checkChatC5CompareReturnsAfterDetail button", () => checkChatC5CompareReturnsAfterDetail("button")); await collectCheck("A2-18e checkChatC5CompareReturnsAfterDetail escape", () => checkChatC5CompareReturnsAfterDetail("escape")); await collectCheck("A2-19 checkChatC5DetailSave", checkChatC5DetailSave); await collectCheck("A2-6j checkChatC5SinceJstBoundary", checkChatC5SinceJstBoundary);
-  await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
+  await collectCheck("A2-18r checkChatC5CompareReturnRefused", checkChatC5CompareReturnRefused); await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-2y checkChatC5FocusAddedYields", checkChatC5FocusAddedYields); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
