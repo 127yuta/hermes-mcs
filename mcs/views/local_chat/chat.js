@@ -2659,7 +2659,8 @@ function openChatCompare(a, b, opener = document.activeElement) {
 // scope allows. Nothing is written: choosing, opening and moving on only read. The scope is
 // checked when the candidates are made and again at every step; a visit that was cancelled,
 // moved to another patient or left the scope since ends the flow and asks to choose again.
-// One patient visited twice keeps one column; each step keeps its own visit ID.
+// One patient visited twice keeps one column; each step keeps its own visit ID, which stays
+// internal: the screen names a visit by its day and time, as the visit list does.
 const CHAT_FLOW_KINDS = [["today", "本日の訪問"], ["mine", "自分の担当"], ["facility", "施設の巡回"]];
 let chatFlow = null;        // {sig, date, steps: [{visitId, patientId, project, name, time, staff, kind, visitDate}], at}
 let chatFlowSheet = null;
@@ -2707,6 +2708,9 @@ async function chatFlowCandidates(date) {
     .map(visit => chatFlowStep({...visit, visit_date: round.round_date}, people,
       {place: [round.facility_name, round.unit_name].filter(Boolean).join(" / "), room: visit.room_label || null})));
   return {today: visits, mine: hc.actor == null ? null : visits.filter(visit => visit.staffId === hc.actor), facility};
+}
+function chatFlowWhen(step, date) {
+  return visitWhen({visit_date: step.visitDate || date, start_time: step.time});
 }
 function chatFlowLabel(step) {
   return [step.time || "時刻未定", step.name, `患者ID ${step.patientId}`].join("　");
@@ -2763,8 +2767,8 @@ function openChatFlow(opener = document.activeElement) {
       const problem = chatFlowProblem(step);
       const item = el("div", null, "chat-flow-row" + (problem ? " invalid" : ""));
       const text = el("span", null, "chat-flow-text", el("span", chatFlowLabel(step), "chat-flow-name"),
-        el("small", [step.room, step.staff ? `担当 ${step.staff}` : "担当未定", step.kind ? kindLabel(step.kind) : null,
-          `訪問番号 ${step.visitId}`].filter(Boolean).join("・"), "chat-flow-sub"));
+        el("small", [step.room, step.staff ? `担当 ${step.staff}` : "担当未定", step.kind ? kindLabel(step.kind) : null]
+          .filter(Boolean).join("・"), "chat-flow-sub"));
       if (step.absence) text.append(el("small", absentLabel(step.absence), "chat-flow-caution"));
       if (problem) {
         item.append(el("span", null, "chat-flow-order"), text, el("small", problem, "chat-flow-problem"));
@@ -2839,10 +2843,14 @@ function startChatFlow(steps, {sig, date}) {
 }
 // Every step checks again before it opens: same scope, the visit still on the day's schedule
 // for the same patient and not cancelled, the link still allowed. A failed check ends the flow.
-async function chatFlowGo(at) {
+// The step opens only where it was asked for: a reader who left the chat screen (or whose
+// button went) while the schedule was read is not pulled back; the flow stops and says why.
+async function chatFlowGo(at, {from = null} = {}) {
   const flow = chatFlow;
   if (!flow || !flow.steps[at]) return false;
   const step = flow.steps[at];
+  const mode = hc.mode, link = hc.linkRequest;
+  const left = () => (from && !from.isConnected) || hc.mode !== mode || hc.linkRequest !== link || hc.mode !== "chats";
   const end = message => {
     chatFlow = null;
     chatFlowEnded = message;
@@ -2862,12 +2870,12 @@ async function chatFlowGo(at) {
   }
   if (chatFlow !== flow) return false;
   if (chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
+  if (left()) return end("読み込み中に画面を移ったため、次の患者を開かずに訪問の流れを止めました。「訪問の順に開く」から選び直してください。");
   if (!current || current.patientId !== step.patientId || chatFlowProblem(current) || current.project == null) {
-    return end(`${step.name}（訪問番号 ${step.visitId}）の予定が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
+    return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の予定が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
   }
   flow.steps[at] = {...step, ...current, place: step.place, room: step.room};
   flow.at = at;
-  if (hc.mode !== "chats") await setScreen("chats");
   await openOrFocusChatColumn(current.project, {name: current.name});
   syncChatFlowBars();
   return true;
@@ -2912,14 +2920,14 @@ function syncChatFlowBars({focus = false} = {}) {
   if (!cs?.el) return;
   const bar = el("section", null, "chat-flow-bar", {"aria-label": "訪問の流れ"});
   bar.append(el("p", null, "chat-flow-where", el("strong", `訪問 ${chatFlow.at + 1}/${chatFlow.steps.length}`),
-    el("span", `${step.time || "時刻未定"}・訪問番号 ${step.visitId}`)));
+    el("span", chatFlowWhen(step, chatFlow.date))));
   const actions = el("div", null, "chat-flow-actions");
   const memo = el("button", "訪問メモを開く", "text-button chat-flow-memo", {type: "button"});
-  memo.title = `${step.name} の「訪問・業務」を開きます。訪問番号 ${step.visitId} の行でメモを書けます`;
+  memo.title = `${step.name} の「訪問・業務」を開きます。${chatFlowWhen(step, chatFlow.date)}の訪問の行でメモを書けます`;
   memo.onclick = () => {chatFlow.back = ".chat-flow-memo"; setScreen("patients", {patient: step.patientId, tab: "visits"});};
   actions.append(memo);
   if (typeof notifEnabled === "function" && notifEnabled()) {
-    const context = `訪問番号 ${step.visitId}${step.time ? `・${step.time}` : ""}`;
+    const context = `${chatFlowWhen(step, chatFlow.date)}の訪問`;
     const message = el("button", "事業所内に連絡", "text-button chat-flow-message", {type: "button"});
     message.title = "事業所内の連絡です。MCSには送りません。";
     message.onclick = () => openQuickMessageDialog({patientId: step.patientId, patientName: step.name, contextNote: context});
@@ -2934,7 +2942,7 @@ function syncChatFlowBars({focus = false} = {}) {
   if (nextStep) {
     const next = el("button", null, "button button-primary chat-flow-next", {type: "button"});
     next.append(el("span", "次の患者へ"), el("small", `${nextStep.name}（患者ID ${nextStep.patientId}）`));
-    next.onclick = () => chatFlowGo(chatFlow.at + 1);
+    next.onclick = () => chatFlowGo(chatFlow.at + 1, {from: next});
     moves.append(next);
   } else moves.append(el("span", "選んだ患者はこれで最後です。", "chat-flow-last"));
   const schedule = el("button", "訪問の予定へ", "text-button chat-flow-schedule", {type: "button"});
@@ -2960,10 +2968,13 @@ function chatOpenButton(patientId, name) {
   const note = el("small", null, "chat-open-note", {role: "status"});
   button.onclick = async () => {
     note.textContent = "";
+    // Moving on while the link is read keeps the reader where they went.
+    const mode = hc.mode, request = hc.linkRequest;
     try {
       const link = (await chatPeopleMap()).get(patientId) || {project: null, state: "missing"};
       const problem = chatFlowProblem({patientId, project: link.project, state: link.state});
       if (problem) {note.textContent = problem; return;}
+      if (!button.isConnected || hc.mode !== mode || hc.linkRequest !== request) return;
       await setScreen("chats", {project: link.project});
     } catch {
       note.textContent = "連携を確かめられませんでした。もう一度押してください。";
