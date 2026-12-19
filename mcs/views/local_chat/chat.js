@@ -20,6 +20,10 @@ const chatWorkspace = {
 };
 const chatColumnState = new Map();  // key -> column state, survives navigation within the session
 const chatMobile = globalThis.matchMedia?.("(max-width: 899px)");
+// The one place the deck asks for the phone layout (the DOM checks replace it to simulate one).
+function mobileColumns() {
+  return Boolean(chatMobile?.matches);
+}
 
 function chatScopeSig() {
   return `${typeof hc === "undefined" || !hc.enabled ? "all" : hc.scope}:${typeof hc === "undefined" ? "" : hc.actor ?? ""}`;
@@ -38,6 +42,7 @@ function chatColumn(key) {
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
       loading: false, queued: false, controller: null, generation: null,
+      readToken: 0, readScope: null, near: false, inView: false, stale: false,
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
       pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
       feedView: "time", expandedGroups: new Set(), filter: null,
@@ -83,29 +88,49 @@ function chatColumnName(cs) {
 }
 
 // ---------- concurrency-limited loader ----------
-let chatReadsActive = 0;
+// At most three reads run at once. Waiting reads start in priority order, decided when a
+// slot frees (so a re-selection moves a column up): the selected column first, then the
+// columns in view, then the ones just outside it (PC prefetch margin); FIFO within a rank.
+// A slot is held until its request settles — an aborted request frees it as soon as the
+// browser rejects it, one without AbortController only when the network answers.
+let chatReadsActive = 0, chatReadSeq = 0;
 const chatReadQueue = [];
+// Test-facing counters: API requests actually sent, and the highest concurrency reached.
+// Restoring ten columns is not ten requests; these keep the two apart.
+const chatReadStats = {requests: 0, peak: 0};
+function chatReadPriority(cs) {
+  if (cs.key === chatWorkspace.activeKey) return 0;
+  return cs.inView ? 1 : 2;
+}
 function chatPumpReads() {
   while (chatReadsActive < CHAT_READ_CONCURRENCY && chatReadQueue.length) {
-    const job = chatReadQueue.shift();
+    let best = 0;
+    for (let at = 1; at < chatReadQueue.length; at++) {
+      if (chatReadPriority(chatReadQueue[at].cs) < chatReadPriority(chatReadQueue[best].cs)) best = at;
+    }
+    const [job] = chatReadQueue.splice(best, 1);
     if (job.cs.queued !== job) continue;  // superseded or cancelled before it started
     job.cs.queued = false;
     chatReadsActive += 1;
+    chatReadStats.peak = Math.max(chatReadStats.peak, chatReadsActive);
     job.run().finally(() => {chatReadsActive -= 1; chatPumpReads();});
   }
 }
-function chatQueueRead(cs, run) {
+function chatQueueRead(cs, kind, run) {
   if (cs.queued) {
     // One queue entry per column: the newer request replaces the stale one.
     const at = chatReadQueue.indexOf(cs.queued);
     if (at >= 0) chatReadQueue.splice(at, 1);
   }
-  const job = {cs, run};
+  const job = {cs, kind, run};
   cs.queued = job;
   chatReadQueue.push(job);
   chatPumpReads();
 }
+// Cancelling also retires the read's token, so its answer is recognised as replaced even
+// where AbortController does not exist and the request runs to completion.
 function chatCancelRead(cs) {
+  cs.readToken = ++chatReadSeq;
   try {cs.controller?.abort();} catch {}
   cs.controller = null;
   cs.loading = false;
@@ -115,6 +140,42 @@ function chatCancelRead(cs) {
     if (at >= 0) chatReadQueue.splice(at, 1);
     cs.queued = false;
   }
+}
+// Whether a column is on screen for reading purposes — the one rule behind lazy first
+// reads, refreshes and selection. Mobile shows only the selected column; a maximized column
+// hides the rest; a PC without IntersectionObserver cannot tell, so every deck column counts.
+function chatColumnShown(cs) {
+  if (!cs.el || !chatWorkspace.columns.includes(cs.key)) return false;
+  if (chatWorkspace.maximized && cs.key !== chatWorkspace.maximized) return false;
+  if (mobileColumns()) return cs.key === chatWorkspace.activeKey;
+  if (!globalThis.IntersectionObserver) return true;
+  return cs.key === chatWorkspace.activeKey || Boolean(cs.near);
+}
+// A shown column reads what it is missing: its first page, or the refresh it skipped
+// while hidden. Columns already reading or waiting are left alone.
+function chatEnsureRead(cs) {
+  if (!chatColumnShown(cs) || cs.loading || cs.queued) return;
+  if (cs.stale) {
+    chatSetStale(cs, false);
+    chatReadColumn(cs, {restart: true});
+  } else if (!cs.loaded && !cs.error) chatReadColumn(cs, {});
+}
+// Waiting reads of columns that are no longer shown are dropped (they re-queue when shown
+// again); reads already on the wire finish and fill the column's cache.
+function chatDropHiddenReads() {
+  for (const key of chatWorkspace.columns) {
+    const cs = chatColumn(key);
+    if (!cs.queued || chatColumnShown(cs)) continue;
+    chatCancelRead(cs);
+    if (cs.loaded) chatSetStale(cs, true);
+  }
+}
+// A hidden column skips 「更新」 and only carries a mark; it reads when it is shown again.
+function chatSetStale(cs, on) {
+  cs.stale = on;
+  if (!cs.el) return;
+  if (on) cs.el.dataset.stale = "true";
+  else delete cs.el.dataset.stale;
 }
 
 // ---------- rendering ----------
@@ -532,21 +593,27 @@ function mergeChatActivity(roots, replies) {
 }
 
 // ---------- reads ----------
-// One read lifetime per column state. The answer is applied only when the column is still
-// mounted, still on the same snapshot generation, and the request was not superseded.
+// One read lifetime per column state, identified by a token. The answer is applied only
+// when the token is still the column's (not closed, cancelled or replaced — with or without
+// AbortController) and the scope it was asked in is still the screen's scope.
 async function chatPerformRead(cs, {page = false}) {
+  const token = ++chatReadSeq;
   const controller = globalThis.AbortController ? new AbortController() : null;
+  cs.readToken = token;
   cs.controller = controller;
   cs.loading = true;
-  // api() itself rejects a generation or scope change mid-read; what must not apply is an
-  // answer whose column was closed, superseded or thrown away while it was in flight.
-  const live = () => cs.controller === controller && !controller?.signal?.aborted &&
-    chatColumnState.get(cs.key) === cs;
+  // api() rejects an answer from another snapshot generation; a scope or operator switch
+  // is not visible to it, so the scope is captured here and compared on arrival.
+  const startScope = chatScopeSig();
+  cs.readScope = startScope;
+  const live = () => cs.readToken === token && chatColumnState.get(cs.key) === cs;
   try {
     const params = scopeParams({cursor: page ? cs.cursor : null});
     if (!cs.feed) params.project = cs.project;
+    chatReadStats.requests += 1;
     const data = await api("chats", params, {signal: controller?.signal});
     if (!live()) return;
+    if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
     const before = cs.items.length && !page ? cs.items[0] : null;
     let rows = data.items || [];
     if (!page && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
@@ -591,7 +658,7 @@ async function chatPerformRead(cs, {page = false}) {
     cs.loaded = true;
     cs.error = null;
     cs.generation = state.generation;
-    cs.scopeSig = chatScopeSig();
+    cs.scopeSig = startScope;
     if (!cs.feed && !cs.name) {
       const found = rows.find(item => item.patient_name)?.patient_name;
       if (found) {cs.name = found; syncChatColumnHead(cs);}
@@ -612,6 +679,7 @@ async function chatPerformRead(cs, {page = false}) {
   } catch (error) {
     if (!live()) return;
     if (error?.name === "AbortError") return;
+    if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
     // A cursor that outlived its snapshot or scope is not a failure of the reader:
     // drop it and start the column again from the newest page.
     if (page && error?.code === "cursor_scope_or_generation_changed") {
@@ -629,31 +697,40 @@ async function chatPerformRead(cs, {page = false}) {
       page ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
       error, () => chatReadColumn(cs, {page})));
   } finally {
-    if (live() || cs.controller === controller) {
+    if (cs.readToken === token) {
       cs.loading = false;
       cs.controller = null;
       if (cs.postsEl) cs.postsEl.removeAttribute("aria-busy");
     }
   }
 }
+// The scope or operator changed while a read was out: its rows belong to the old scope and
+// are never drawn. The column starts over in the new scope if it is still allowed and shown.
+function chatScopeMoved(cs) {
+  cs.items = []; cs.cursor = null; cs.exhausted = false; cs.loaded = false; cs.error = null; cs.scopeSig = null;
+  chatClearDiff(cs);
+  if (cs.postsEl) renderChatPosts(cs);
+  if (!cs.feed && !scopeAllowsProject(cs.project)) return;
+  if (chatColumnShown(cs)) chatReadColumn(cs, {restart: true});
+}
 
 function chatReadColumn(cs, {page = false, restart = false} = {}) {
   if (cs.loading || cs.queued) {
     if (!restart) return;  // an equivalent read is already in flight or queued
     chatCancelRead(cs);
-    cs.loading = false;
   }
   if (cs.postsEl) {
     cs.postsEl.setAttribute("aria-busy", "true");
     const status = cs.postsEl.querySelector(".empty");
     if (status && !cs.loaded && !page) {status.hidden = false; status.textContent = "投稿を読込中…";}
   }
-  chatQueueRead(cs, () => chatPerformRead(cs, {page}));
+  chatQueueRead(cs, page ? "page" : "first", () => chatPerformRead(cs, {page}));
 }
 
-// The chat screen refreshes in place: the generation advances, every open column re-reads
+// The chat screen refreshes in place: the generation advances, every shown column re-reads
 // its first page, and positions, expansions and the hash survive. What arrived shows in the
-// per-column pill by kind — a full reload would drop all of that context.
+// per-column pill by kind — a full reload would drop all of that context. Hidden columns
+// (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
 async function refreshChatDeck() {
   usePendingSnapshot();
   for (const key of chatWorkspace.columns) {
@@ -666,8 +743,14 @@ async function refreshChatDeck() {
       if (cs.visitChangesOpen) void readChatVisitChanges(cs);
       if (cs.el) syncChatVisitChanges(cs);
     }
-    if (!cs.loaded) continue;
-    chatReadColumn(cs, {restart: true});
+    // A column that never started reading still has its first read due when shown.
+    if (!cs.loaded && !cs.loading && !cs.queued) continue;
+    if (chatColumnShown(cs)) chatReadColumn(cs, {restart: true});
+    else {
+      // A read already out was asked on the previous generation; it would only fail.
+      if (cs.loading || cs.queued) chatCancelRead(cs);
+      chatSetStale(cs, true);
+    }
   }
 }
 
@@ -896,6 +979,7 @@ function mountChatColumn(deck, cs) {
   const section = el("section", null, cs.feed ? "chat-col chat-feed" : "chat-col");
   section.dataset.chatKey = cs.key;
   if (!cs.feed) section.dataset.project = String(cs.project);
+  if (cs.stale) section.dataset.stale = "true";
   section.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${chatColumnName(cs) || "MCS ID " + cs.project} の投稿`);
   const head = el("div", null, "chat-col-head");
   // On mobile the column name is the patient switcher; there is no horizontal travel. A real
@@ -904,7 +988,7 @@ function mountChatColumn(deck, cs) {
   const titleButton = el("button", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`,
     "chat-col-title-button", {type: "button"});
   titleButton.title = "表示を切り替える";
-  titleButton.onclick = () => {if (chatMobile?.matches) openChatSwitcher();}
+  titleButton.onclick = () => {if (mobileColumns()) openChatSwitcher();}
   title.append(titleButton);
   head.append(title);
   if (cs.feed) {
@@ -1020,33 +1104,47 @@ function mountChatColumn(deck, cs) {
   return section;
 }
 
-// Lazy initial reads: a column reads its first page when it becomes visible, and never
-// while it is hidden (mobile's inactive columns stay unloaded until selected).
-let chatObserver = null;
+// Lazy reads: a column reads its first page when it comes near the viewport, and never
+// while it is hidden (mobile's inactive columns stay unloaded until selected). Two watchers
+// stay attached for the column's lifetime: "near" (with the PC prefetch margin) decides
+// whether a column is shown, "in view" (no margin) only ranks waiting reads. Callbacks for
+// an element the column no longer owns (closed, remounted) are ignored.
+let chatObservers = null;
+function chatWatchers() {
+  if (!globalThis.IntersectionObserver) return null;
+  if (chatObservers) return chatObservers;
+  const watch = (field, rootMargin) => new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const cs = chatColumnState.get(entry.target.dataset.chatKey);
+      if (!cs || cs.el !== entry.target) continue;
+      cs[field] = Boolean(entry.isIntersecting);
+      if (field !== "near") continue;
+      if (cs.near) chatEnsureRead(cs);
+      else chatDropHiddenReads();
+    }
+    chatPumpReads();
+  }, {root: $("timeline"), rootMargin, threshold: 0.01});
+  chatObservers = {near: watch("near", "0px 240px 0px 240px"), view: watch("inView", "0px")};
+  return chatObservers;
+}
+function chatUnwatchAll() {
+  chatObservers?.near.disconnect();
+  chatObservers?.view.disconnect();
+  chatObservers = null;
+}
 function chatObserveColumn(cs) {
   if (!cs.el) return;
-  if (!globalThis.IntersectionObserver) {
-    if (!cs.loaded && !cs.loading && (cs.feed || chatWorkspace.activeKey === cs.key)) chatReadColumn(cs, {});
-    return;
+  const watchers = chatWatchers();
+  if (watchers) {
+    watchers.view.observe(cs.el);
+    watchers.near.observe(cs.el);
   }
-  if (!chatObserver) {
-    chatObserver = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const key = entry.target.dataset.chatKey;
-        const cs = chatColumnState.get(key);
-        if (cs && !cs.loaded && !cs.loading && !cs.error) chatReadColumn(cs, {});
-        chatObserver.unobserve(entry.target);
-      }
-    }, {root: $("timeline"), rootMargin: "0px 240px 0px 240px", threshold: 0.01});
-  }
-  chatObserver.observe(cs.el);
-  if (cs.loaded || cs.loading || cs.error) chatObserver.unobserve(cs.el);
+  chatEnsureRead(cs);
 }
 
 // Mobile visibility: only the active column is shown; hidden columns must not be focusable.
 function syncChatMobileVisibility() {
-  const mobile = chatMobile?.matches;
+  const mobile = mobileColumns();
   const deck = $("timeline");
   if (!deck || hc.mode !== "chats") return;
   for (const key of chatWorkspace.columns) {
@@ -1069,11 +1167,11 @@ function setActiveChatColumn(key, {scroll = false} = {}) {
   syncChatMobileVisibility();
   const cs = chatColumn(key);
   if (cs.el && scroll) cs.el.scrollIntoView({behavior: "smooth", block: "nearest", inline: "nearest"});
-  // An inactive column may never have loaded; becoming visible is its first read.
-  if (!cs.loaded && !cs.loading && !cs.error) chatReadColumn(cs, {});
-}
-function mobileColumns() {
-  return Boolean(chatMobile?.matches);
+  // An inactive column may never have loaded; becoming visible is its first read. A
+  // re-selection also re-ranks the waiting reads, and drops those no longer shown.
+  chatDropHiddenReads();
+  chatEnsureRead(cs);
+  chatPumpReads();
 }
 
 // ---------- column operations ----------
@@ -1100,7 +1198,7 @@ function openOrFocusChatColumn(project, {name = null, button = null} = {}) {
 function focusChatColumn(project) {
   const key = chatKey(project);
   const cs = chatColumn(key);
-  if (chatMobile?.matches) {
+  if (mobileColumns()) {
     setActiveChatColumn(key);
   } else {
     setActiveChatColumn(key, {scroll: true});
@@ -1118,6 +1216,8 @@ function closeChatColumn(project) {
   writeChatCols(chatColsOrder());
   const cs = chatColumn(key);
   chatCancelRead(cs);
+  if (cs.el) {chatObservers?.near.unobserve(cs.el); chatObservers?.view.unobserve(cs.el);}
+  cs.near = false; cs.inView = false;
   const focusNext = cs.el?.contains(document.activeElement);
   const neighborKey = chatWorkspace.columns[Math.max(0, at - 1)] || "feed";
   cs.el?.remove();
@@ -1204,6 +1304,7 @@ function openChatSwitcher() {
     const row = el("button", null, "chat-switcher-row" + (key === chatWorkspace.activeKey ? " active" : ""), {type: "button"});
     row.append(icon(cs.feed ? "chat" : "patients"), el("span", cs.feed ? "すべての患者" : chatColumnName(cs) || `MCS ID ${cs.project}`));
     if (key === chatWorkspace.activeKey) row.append(el("span", "表示中", "chat-switcher-current"));
+    else if (cs.stale) row.append(el("span", "表示すると更新", "chat-switcher-stale"));
     row.onclick = () => {
       closeChatSwitcher();
       setActiveChatColumn(key);
@@ -1371,7 +1472,7 @@ function openChatCompare(a, b) {
 
 function updateChatMobileBar() {
   // On mobile the column head doubles as the switcher affordance; nothing else is needed.
-  if (!chatMobile?.matches) closeChatSwitcher();
+  if (!mobileColumns()) closeChatSwitcher();
 }
 
 // ---------- heading ----------
@@ -1414,8 +1515,9 @@ async function showChats(options = {}) {
   const deck = $("timeline");
   deck.replaceChildren();
   // Unmount column elements without discarding their state: items, scroll position and
-  // expansions are reapplied as each column remounts.
-  for (const cs of chatColumnState.values()) {cs.el = null; cs.postsEl = null; cs.headEls = null;}
+  // expansions are reapplied as each column remounts. Visibility is re-learned per mount.
+  chatUnwatchAll();
+  for (const cs of chatColumnState.values()) {cs.el = null; cs.postsEl = null; cs.headEls = null; cs.near = false; cs.inView = false;}
   // Invalidate stale generations before mounting: a column mounted as "loaded" is unobserved
   // immediately, so a later invalidation would leave it empty with no read and no watcher.
   // The same applies to scope switches: cached rows belong to the scope that read them, and
@@ -1430,6 +1532,8 @@ async function showChats(options = {}) {
       if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = "feed";
       continue;
     }
+    // A read still out under the previous scope is cancelled; the column reads again once mounted.
+    if (cs.loading && cs.readScope && cs.readScope !== sig) chatCancelRead(cs);
     const staleScope = cs.loaded && cs.scopeSig && cs.scopeSig !== sig;
     const staleGeneration = cs.loaded && cs.generation && state.generation && cs.generation !== state.generation;
     if (staleScope || staleGeneration) {
@@ -1450,7 +1554,13 @@ async function showChats(options = {}) {
   setActiveChatColumn(chatWorkspace.activeKey);
 }
 
-chatMobile?.addEventListener?.("change", () => {if (hc.mode === "chats") syncChatMobileVisibility();});
+// Crossing the phone breakpoint changes which columns are shown, so it changes what reads.
+chatMobile?.addEventListener?.("change", () => {
+  if (hc.mode !== "chats") return;
+  syncChatMobileVisibility();
+  chatDropHiddenReads();
+  for (const key of chatWorkspace.columns) chatEnsureRead(chatColumn(key));
+});
 
 hcScreens.register("chats", {
   label: "チャット",

@@ -244,6 +244,7 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
 .chat-switcher-row span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-switcher-row.active { border-color: var(--accent); background: var(--accent-soft); }
 .chat-switcher-current { flex-shrink: 0; font-size: var(--fs-xs); font-weight: 650; color: var(--accent-ink); }
+.chat-switcher-stale { flex-shrink: 0; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
 .chat-switcher-hint { margin: 12px 0 10px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-switcher-close { align-self: stretch; }
 /* Short labels fit beside their value. A longer entry gets the full next line. */

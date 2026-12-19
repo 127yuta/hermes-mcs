@@ -74,15 +74,22 @@ const document = {body: Object.assign(new Element("body"), {dataset: {}}), activ
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
-// Columns read lazily when scrolled into view; the mock viewport intersects everything.
+// Columns read lazily when scrolled into view. By default the mock viewport intersects
+// everything at observe time; a check can set sandbox.ioIntersects(target, options) to make
+// only chosen columns intersect (options.rootMargin tells "near" from "in view") and use
+// ioFire() to deliver a later callback, as a scroll would.
+const ioInstances = new Set();
 class IntersectionObserverMock {
-  constructor(callback) {this.callback = callback;}
-  observe(target) {this.callback([{isIntersecting: true, target}], this);}
-  unobserve() {}
-  disconnect() {}
+  constructor(callback, options = {}) {this.callback = callback; this.options = options; this.targets = new Set(); ioInstances.add(this);}
+  observe(target) {this.targets.add(target); this.callback([{isIntersecting: Boolean(sandbox.ioIntersects(target, this.options)), target}], this);}
+  unobserve(target) {this.targets.delete(target);}
+  disconnect() {this.targets.clear(); ioInstances.delete(this);}
+}
+function ioFire(target, isIntersecting, test = () => true) {
+  for (const observer of [...ioInstances]) if (observer.targets.has(target) && test(observer.options)) observer.callback([{isIntersecting, target}], observer);
 }
 const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
-  IntersectionObserver: IntersectionObserverMock,
+  IntersectionObserver: IntersectionObserverMock, ioIntersects: () => true,
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
@@ -2388,6 +2395,196 @@ async function checkChatReadWindow() {
   assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), "6,5,4,3,2,1",
     "the stream stays whole and ordered");
   run('setScreen("patients", {view: "mcs"})');
+}
+
+// The column loader: at most three reads at once, waiting reads ranked selected → in view →
+// near, hidden columns never read, replaced or closed reads never drawn (the harness has no
+// AbortController, so only the read token can tell), failures retried without a stuck queue.
+async function checkChatLoader() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, mobileColumns: sandbox.mobileColumns, ioIntersects: sandbox.ioIntersects,
+    IntersectionObserver: sandbox.IntersectionObserver};
+  const flush = async () => {for (let i = 0; i < 30; i++) await tick();};
+  const day = 1793491200;
+  const post = (id, project) => ({project_id: project, message_id: id, patient_name: `合成 ${project}`,
+    posted_at_ts: day + id, body_state: "full", body_text: `合成 ${project}-${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  const pending = [];
+  const asked = [];
+  sandbox.api = (kind, values) => {
+    if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
+    asked.push(values?.project ?? "feed");
+    return new Promise((resolve, reject) => pending.push({project: values?.project ?? "feed", values: {...values}, resolve, reject}));
+  };
+  const answer = async (project, items = null, error = null) => {
+    const at = pending.findIndex(entry => entry.project === project);
+    assert.ok(at >= 0, `a read for ${project} is out`);
+    const [entry] = pending.splice(at, 1);
+    if (error) entry.reject(error);
+    else entry.resolve({items: items ?? [post(1, project === "feed" ? 101 : project)], next_cursor: null, replies: []});
+    await flush();
+  };
+  const drain = async () => {while (pending.length) await answer(pending[0].project);};
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const fresh = () => {
+    run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []; chatReadStats.requests = 0; chatReadStats.peak = 0');
+    asked.length = 0;
+  };
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  try {
+    // PC, ten restored patient columns: feed, 101, 102 and 104 are in view, 103 is only near
+    // (inside the prefetch margin), 105..110 are far away.
+    const inView = new Set(["feed", "p101", "p102", "p104"]), near = new Set([...inView, "p103"]);
+    sandbox.ioIntersects = (target, options) => (options.rootMargin === "0px" ? inView : near).has(target.dataset.chatKey);
+    fresh();
+    sandbox.location.hash = "#screen=chats&cols=" + Array.from({length: 10}, (_, i) => 101 + i).join(",");
+    await run("restoreScreenFromHash()");
+    await flush();
+    assert.equal(run("chatWorkspace.columns.length"), 11, "every restored column has its frame");
+    assert.deepEqual(asked, ["feed", 101, 102], "three reads start, in deck order");
+    assert.equal(run("chatReadStats.peak"), 3, "never more than three at once");
+    assert.equal(run("chatReadQueue.length"), 2, "the near and the in-view column wait");
+    // A free slot goes to the in-view column before the merely near one, although it queued later.
+    await answer("feed");
+    assert.deepEqual(asked.slice(3), [104], "in view outranks near");
+    // Selecting a far column puts it ahead of everything that waits.
+    run('setActiveChatColumn("p107")');
+    assert.equal(asked.length, 4, "a selection does not exceed the limit");
+    await answer(101);
+    assert.deepEqual(asked.slice(4), [107], "the selected column reads first");
+    await drain();
+    assert.deepEqual(asked.map(String).sort(), ["101", "102", "103", "104", "107", "feed"],
+      "far columns never read: restored frames are not requests");
+    assert.equal(run("chatReadStats.requests"), 6, "the counter matches the requests sent");
+    assert.equal(run("chatReadStats.peak"), 3);
+    assert.equal(run("chatReadsActive"), 0, "no slot is left taken");
+    // Scrolling a far column near reads it; a later callback for a replaced element is ignored.
+    const far = col("p108");
+    ioFire(far, true);
+    await flush();
+    assert.equal(asked.at(-1), 108, "a column coming near reads");
+    await answer(108);
+    assert.equal(run('chatColumnState.get("p108").loaded'), true);
+
+    // 「更新」: shown columns read again at once; a hidden one only takes a mark and reads when shown.
+    ioFire(far, false);
+    asked.length = 0;
+    await run("refreshChatDeck()");
+    await flush();
+    assert.ok(!asked.includes(108), "a hidden column does not re-read on refresh");
+    assert.ok(!asked.includes(109), "a never-read hidden column stays unread");
+    assert.equal(col("p108").dataset.stale, "true", "the hidden column carries the refresh mark");
+    assert.ok(asked.includes("feed") && asked.includes(101), "shown columns re-read");
+    await drain();
+    ioFire(col("p108"), true);
+    await flush();
+    assert.equal(asked.at(-1), 108, "the marked column reads when shown");
+    assert.equal(col("p108").dataset.stale, undefined, "the mark clears when the read starts");
+    await drain();
+
+    // A replaced read answering late is never drawn, even without AbortController.
+    assert.equal(run("globalThis.AbortController"), undefined, "the harness has no AbortController");
+    run('chatReadColumn(chatColumnState.get("p101"), {restart: true})');
+    run('chatReadColumn(chatColumnState.get("p101"), {restart: true})');
+    await flush();
+    const [older, newer] = pending.filter(entry => entry.project === 101);
+    assert.ok(older && newer, "both reads went out");
+    pending.splice(pending.indexOf(newer), 1);
+    newer.resolve({items: [post(9, 101)], next_cursor: null, replies: []});
+    await flush();
+    pending.splice(pending.indexOf(older), 1);
+    older.resolve({items: [post(5, 101)], next_cursor: null, replies: []});
+    await flush();
+    assert.ok(!run('chatColumnState.get("p101").items.some(row => row.message_id === 5)'), "the late, replaced answer is discarded");
+    assert.ok(run('chatColumnState.get("p101").items.some(row => row.message_id === 9)'), "the current answer stays");
+    assert.equal(run("chatReadsActive"), 0, "both slots came back");
+
+    // Closing a column mid-read: the answer never lands in its kept state.
+    run('chatReadColumn(chatColumnState.get("p102"), {restart: true})');
+    await flush();
+    run("closeChatColumn(102)");
+    await answer(102, [post(7, 102)]);
+    assert.ok(!run('chatColumnState.get("p102").items.some(row => row.message_id === 7)'), "a closed column's late answer is discarded");
+
+    // One column failing leaves the others and the queue alone; its retry reads again.
+    run('chatReadColumn(chatColumnState.get("p103"), {restart: true})');
+    run('chatReadColumn(chatColumnState.get("p104"), {restart: true})');
+    await flush();
+    await answer(103, null, Object.assign(new Error("合成 失敗"), {code: "read_timeout"}));
+    await answer(104, [post(8, 104)]);
+    assert.ok(run('chatColumnState.get("p104").items.some(row => row.message_id === 8)'), "the other column continues");
+    assert.equal(run("chatReadsActive"), 0, "a failure frees its slot");
+    const retry = find(col("p103"), node => node.tagName === "button" && /もう一度/.test(node.textContent));
+    assert.ok(retry, "the failed column offers a retry");
+    asked.length = 0;
+    retry.onclick();
+    await flush();
+    assert.deepEqual(asked, [103], "the retry reads the failed column again");
+    await answer(103, [post(6, 103)]);
+    assert.ok(run('chatColumnState.get("p103").items.some(row => row.message_id === 6)'), "the retry fills the column");
+
+    // A scope switch while a read is out: the old scope's rows are never drawn; the column
+    // reads again in the new scope.
+    run('chatReadColumn(chatColumnState.get("feed"), {restart: true})');
+    await flush();
+    asked.length = 0;
+    run("hc.actor = 7");
+    await answer("feed", [post(4, 199)]);
+    assert.ok(!run('chatColumnState.get("feed").items.some(row => row.project_id === 199)'), "an answer from the previous scope is not drawn");
+    assert.deepEqual(asked, ["feed"], "the column reads again in the new scope");
+    await drain();
+    run("hc.actor = null");
+    await drain();
+    await run('setScreen("patients", {view: "mcs"})');
+
+    // Mobile: only the selected column reads. Fast A → B → A never duplicates a read, and a
+    // waiting read for a column switched away from is dropped, not sent later.
+    sandbox.ioIntersects = () => true;
+    sandbox.mobileColumns = () => true;
+    fresh();
+    sandbox.location.hash = "#screen=chats&cols=201,202,203,204";
+    await run("restoreScreenFromHash()");
+    await flush();
+    assert.deepEqual(asked, ["feed"], "mobile restores frames and reads only the selected column");
+    run('setActiveChatColumn("p201")');
+    run('setActiveChatColumn("p202")');
+    run('setActiveChatColumn("p201")');
+    await flush();
+    assert.deepEqual(asked, ["feed", 201, 202], "A → B → A reads each column once");
+    run('setActiveChatColumn("p203")');
+    await flush();
+    assert.equal(asked.length, 3, "a fourth column waits for a slot");
+    run('setActiveChatColumn("p204")');
+    await flush();
+    assert.equal(run('Boolean(chatColumnState.get("p203").queued)'), false, "the column switched away from leaves the queue");
+    await answer("feed");
+    assert.deepEqual(asked.slice(3), [204], "the free slot goes to the selected column only");
+    await drain();
+    assert.ok(!asked.includes(203), "the dropped read is never sent");
+    run('setActiveChatColumn("p203")');
+    await flush();
+    assert.equal(asked.at(-1), 203, "selecting it again reads it");
+    await drain();
+    assert.ok(run("chatReadStats.peak") <= 3);
+    await run('setScreen("patients", {view: "mcs"})');
+
+    // A PC without IntersectionObserver reads the columns it shows, three at a time.
+    sandbox.mobileColumns = saved.mobileColumns;
+    sandbox.IntersectionObserver = undefined;
+    fresh();
+    sandbox.location.hash = "#screen=chats&cols=301,302,303";
+    await run("restoreScreenFromHash()");
+    await flush();
+    assert.deepEqual(asked, ["feed", 301, 302], "visible columns read without an observer");
+    await drain();
+    assert.deepEqual(asked, ["feed", 301, 302, 303], "every deck column reads in turn");
+    assert.equal(run("chatReadStats.peak"), 3);
+  } finally {
+    await drain();
+    Object.assign(sandbox, saved);
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
 }
 
 async function checkChatSavedTray() {
@@ -9740,7 +9937,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatSavedTray();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatSavedTray();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
