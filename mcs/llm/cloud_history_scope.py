@@ -156,9 +156,10 @@ def history_thread_allowed(db, project_id, message_id):
     return _history_thread_allowed(db, project_id, message_id, _history_scope(db, scope))
 
 
-def _history_thread_allowed(db, project_id, message_id, sources, bindings=None):
+def _history_thread_allowed(db, project_id, message_id, sources, bindings=None, root=None):
+    """``root`` is the (root id,) row the caller already read in this snapshot."""
     from inference_dependency_loss import UnbindableSource, source_binding
-    target = _thread_root(db, project_id, message_id)
+    target = root if root is not None else _thread_root(db, project_id, message_id)
     if target is None:
         return False
     members = db.execute("SELECT message_id FROM messages WHERE project_id=? "
@@ -231,7 +232,8 @@ def history_selection_check(db):
                 return 0
             key = (pid, target[0])
             if key not in thread_results:
-                thread_results[key] = _history_thread_allowed(db, pid, mid, sources)
+                # Positional: callers may wrap this function with *args only.
+                thread_results[key] = _history_thread_allowed(db, pid, mid, sources, None, target)
             return int(thread_results[key])
 
         yield check
