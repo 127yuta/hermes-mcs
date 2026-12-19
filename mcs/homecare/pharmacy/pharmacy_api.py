@@ -4,6 +4,8 @@ from __future__ import annotations
 import homecare_registry
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
 from homecare_store import Conflict, transaction
+import pharmacy_adopted as adopted
+import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
@@ -337,6 +339,15 @@ def _read_sources(db, params, ctx):
             "candidates": sources.candidates(db)}
 
 
+def _read_drug_search(db, params, ctx):
+    # A prescription line's candidates: adopted and recently used drugs first (#1084 design 3.12).
+    return drug_search.search(db, drug_search.config(), params.get("q"))
+
+
+def _read_adopted_drugs(db, params, ctx):
+    return adopted.listing(db, drug_search.config())
+
+
 def _copy_selection(params):
     position = params.get("position")
     return _id(params.get("id")), params.get("format"), None if position in (None, "") else _id(position)
@@ -471,6 +482,8 @@ READS = {
     "usage-review": homecare_registry.read(_read_usage_review),
     "usage": homecare_registry.read(_read_usage),
     "sources": homecare_registry.read(_read_sources),
+    "drug-search": homecare_registry.read(_read_drug_search),
+    "adopted-drugs": homecare_registry.read(_read_adopted_drugs),
     "cooperation/enrollment": homecare_registry.read(_read_cooperation_enrollment),
     "cooperation/enrollments": homecare_registry.read(_read_cooperation_enrollments),
     "cooperation/profile": homecare_registry.read(_read_cooperation_profile),
@@ -755,6 +768,25 @@ def _write_source_backfill(db, body, op, ctx):
     return {"record": sources.backfill(db, actor=actor)}
 
 
+def _write_adopted_drug_add(db, body, op, ctx):
+    return {"record": adopted.add(db, drug_search.config(), body.get("code"), actor=ctx.actor)}
+
+
+def _write_adopted_drug_remove(db, body, op, ctx):
+    return {"record": adopted.remove(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                     actor=ctx.actor)}
+
+
+def _adopted_drug_preview(db, body, op, ctx):
+    """What an import of the CSV lines would adopt; nothing is saved (the import repeats the check)."""
+    return adopted.preview(drug_search.config(), body.get("lines"))
+
+
+def _write_adopted_drug_import(db, body, op, ctx):
+    return {"record": adopted.import_codes(db, drug_search.config(), body.get("codes"), body.get("digest"),
+                                           actor=ctx.actor)}
+
+
 def _write_prescription_restore(db, body, op, ctx):
     actor = ctx.actor
     return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
@@ -847,6 +879,11 @@ WRITES = {
     "source.unmerge": homecare_registry.write(_write_source_unmerge),
     "source.backfill": homecare_registry.write(_write_source_backfill),
     "prescription.restore": homecare_registry.write(_write_prescription_restore),
+    "adopted-drug.add": homecare_registry.write(_write_adopted_drug_add),
+    "adopted-drug.remove": homecare_registry.write(_write_adopted_drug_remove),
+    "adopted-drug.preview": homecare_registry.write(_adopted_drug_preview, actor="none", transactional=False,
+                                                   idempotent=True),
+    "adopted-drug.import": homecare_registry.write(_write_adopted_drug_import),
 }
 
 
