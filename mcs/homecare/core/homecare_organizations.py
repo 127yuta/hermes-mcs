@@ -6,6 +6,7 @@ import time
 
 import homecare_records as records
 from homecare_store import Conflict, audit, in_values, transaction
+from mcs_util import positive
 
 KINDS = {"medical": "医療機関", "nursing": "訪問看護", "caremanager": "居宅介護支援", "pharmacy": "薬局", "other": "その他"}
 RELATIONS = {"physician": "主治医", "nursing": "訪問看護", "caremanager": "ケアマネジャー", "other": "その他"}
@@ -85,7 +86,7 @@ def add_contact_tx(db, values, *, actor):
         raise records.InvalidFields(["values"])
     bad = []
     organization_id = values.get("organization_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 60), ("role", 60), ("phone", 20), ("hours", 60), ("note", 200))}
@@ -110,15 +111,15 @@ def link_tx(db, values, *, actor):
         raise records.InvalidFields(["values"])
     bad = []
     patient_id, organization_id = values.get("patient_id"), values.get("organization_id")
-    if type(patient_id) is not int:
+    if not positive(patient_id):
         bad.append("patient_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
     relation = values.get("relation")
     if relation not in RELATIONS:
         bad.append("relation")
     contact_id = values.get("contact_id") or None
-    if contact_id is not None and type(contact_id) is not int:
+    if contact_id is not None and not positive(contact_id):
         bad.append("contact_id")
     started_on = values.get("started_on")
     if not records.calendar_date(started_on):

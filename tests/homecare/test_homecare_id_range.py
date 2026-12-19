@@ -5,6 +5,8 @@ import homecare_conditions
 import homecare_facilities
 import homecare_links
 import homecare_meetings
+import homecare_organizations
+import homecare_records
 import homecare_memos
 import homecare_notices
 import homecare_scope
@@ -79,3 +81,15 @@ def test_lookups_skip_an_id_beyond_sqlite_range(world):
     assert homecare_conditions.allergies_of(db, [TOO_LARGE]) == {}
     assert homecare_facilities.residencies_on(db, [TOO_LARGE], "2026-12-01") == {}
     assert pharmacy_cooperation._patient_exists(db, TOO_LARGE) is False
+
+
+def test_organization_link_rejects_ids_outside_the_sqlite_range(world):
+    db, actor, patient_id = world
+    for field, value in (("patient_id", TOO_LARGE), ("organization_id", TOO_LARGE), ("contact_id", TOO_LARGE),
+                         ("patient_id", 0)):
+        values = {"patient_id": patient_id, "organization_id": 1, "relation": "合成", "started_on": "2026-12-01",
+                  field: value}
+        with pytest.raises(homecare_records.InvalidFields) as rejected:
+            with homecare_store.transaction(db):
+                homecare_organizations.link_tx(db, values, actor=actor)
+        assert field in rejected.value.fields

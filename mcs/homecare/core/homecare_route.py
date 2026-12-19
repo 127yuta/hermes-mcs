@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 
-from mcs_util import NoRedirect, no_proxy_opener
+from mcs_util import NoRedirect, no_proxy_opener, positive
 from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
@@ -284,7 +284,7 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     if settings is None:
         raise ValueError("route_unavailable")
     require_actor(db, actor)
-    if staff_id is not None and type(staff_id) is not int:
+    if staff_id is not None and not positive(staff_id):
         raise ValueError("bad_request")
     patients = homecare_scope.visit_filter(db, patient_scope, actor=actor)
     day = [row for row in visits.for_day(db, visit_date)

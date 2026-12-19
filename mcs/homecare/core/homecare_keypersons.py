@@ -162,7 +162,7 @@ def reorder_tx(db, patient_id, keyperson_ids, *, actor, expected_contacts=None):
     active = active_ordered(db, patient_id)
     _check_contacts(db, patient_id, active, expected_contacts)
     # Integers only (True is not 1 here), and exactly this patient's active rows, each once.
-    if not isinstance(keyperson_ids, list) or any(type(item) is not int for item in keyperson_ids) \
+    if not isinstance(keyperson_ids, list) or any(not positive(item) for item in keyperson_ids) \
             or sorted(keyperson_ids) != sorted(row["keyperson_id"] for row in active):
         raise records.InvalidFields(["keypersons"])
     now = time.time()

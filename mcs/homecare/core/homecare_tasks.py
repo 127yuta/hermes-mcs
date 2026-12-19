@@ -8,6 +8,7 @@ import homecare_notifications as notifications
 import homecare_records as records
 from homecare_store import Conflict, audit, in_values, transaction
 from homecare_visits import site_today
+from mcs_util import positive
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
 PRIORITIES = ("low", "normal", "high", "urgent")
@@ -464,7 +465,7 @@ def update(db, task_id, values, *, actor, allowed_projects=None):
 def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
     """Toggle one checklist item of a task with optimistic version check."""
     records.require_write_target(db, actor, "task", task_id)
-    if type(item_id) is not int or type(done) is not bool or type(version) is not int:
+    if not positive(item_id) or type(done) is not bool or type(version) is not int:
         raise records.InvalidFields(["task_id"])
     before = _task_for_update(db, task_id, allowed_projects, version)
     checklist = _parse_checklist(before["checklist_json"])

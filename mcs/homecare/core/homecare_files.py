@@ -13,6 +13,7 @@ from homecare_records import InvalidFields, calendar_date, record_id, require_ac
 from homecare_store import audit
 from homecare_store import connect as connect_store
 from homecare_store import transaction
+from mcs_util import positive
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
@@ -261,7 +262,7 @@ def withdraw_tx(db, file_id, *, actor):
     if not db.in_transaction:
         raise RuntimeError("file write outside transaction")
     require_actor(db, actor)
-    if type(file_id) is not int:
+    if not positive(file_id):
         raise InvalidFields(["file_id"])
     row = db.execute("SELECT * FROM patient_files WHERE file_id=?", (file_id,)).fetchone()
     if row is None or row["withdrawn_at"] is not None:
