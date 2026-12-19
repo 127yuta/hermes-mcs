@@ -17,9 +17,10 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
   const section = registerSection(title, (box, refresh, first) => {
     read = refresh;
     const turn = ++generation;
-    const visit = pending;
-    pending = null;  // only the first drawing lands on the visit
-    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart, visit);
+    const visit = pending && date === pending.date ? pending : null;
+    // The visit stays the target until a drawing of its day lands (a failed read keeps it for the retry).
+    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart, visit)
+      .then(drawn => {if (drawn && pending === visit) pending = null;});
   }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async () => {
     await added();
     if (current()) await loadHcPatients();
@@ -150,13 +151,14 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       landing.open();
       landing.toggle.focus({preventScroll: true});
       landing.toggle.scrollIntoView({block: "center"});
-      return;
+      return true;
     }
     // Not in the day's records (moved or cancelled since): no other row stands in for it.
     const missing = el("p", "選んだ訪問がこの日の記録に見つかりませんでした。予定が変わっていないか確かめてください。", "state-note visit-target-missing", {role: "status", tabIndex: -1});
     tools.after(missing);
     missing.focus({preventScroll: true});
-    return;
+    return true;
   }
   if (!first) heading.focus({preventScroll: true});
+  return true;
 }
