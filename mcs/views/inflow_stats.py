@@ -40,6 +40,21 @@ def _rows(db, scope, start, end):
             FROM messages m WHERE m.posted_at_ts IS NOT NULL{w}""", p).fetchall()
 
 
+_METADATA_BATCH = 500   # message ids per IN list, below SQLite's bound-parameter limit
+
+
+def _capture_metadata(db, message_ids):
+    """``{message_id: (content, last_error)}`` of the capture metadata rows, read in IN-list batches."""
+    found = {}
+    for start in range(0, len(message_ids), _METADATA_BATCH):
+        chunk = message_ids[start:start + _METADATA_BATCH]
+        marks = ",".join("?" for _ in chunk)
+        found.update((row[0], {"content": row[1], "last_error": row[2]}) for row in db.execute(
+            "SELECT message_id,content,last_error FROM message_metadata "
+            f"WHERE message_id IN ({marks}) AND source='capture'", chunk))
+    return found
+
+
 def _jst_day(ts):
     return datetime.fromtimestamp(ts, JST).date()
 
@@ -284,8 +299,9 @@ def _st_inflow_impl(db, scope):
     metadata_unknown = set()
     metadata_confirmed = set()
     try:
+        captured = _capture_metadata(db, [row["message_id"] for row in countable])
         for row in countable:
-            meta = db.execute("SELECT content,last_error FROM message_metadata WHERE message_id=? AND source='capture'", (row["message_id"],)).fetchone()
+            meta = captured.get(row["message_id"])
             status = "not_fetched"
             if meta is not None and not meta["last_error"]:
                 try:
