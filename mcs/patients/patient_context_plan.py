@@ -185,6 +185,17 @@ def _known_groups(items, units):
     return known
 
 
+def _quoted_refs(refs, units):
+    """``refs`` without the space-only sentences at either end, as the restored quote is
+    stripped, so an answer naming a trailing line break still meets the known group."""
+    refs = list(refs)
+    while refs and not units[refs[0]].strip():
+        refs.pop(0)
+    while refs and not units[refs[-1]].strip():
+        refs.pop()
+    return refs
+
+
 def _restates(group, refs, units):
     """True when the known ``group`` (pairs, quoted offsets) quotes most of the non-space
     characters of the sentences ``refs`` names, so an answer of them restates it; a known quote
@@ -234,8 +245,9 @@ def scan_answer(answer, units, known_items):
             capped = capped or len(row["details"]) == _item_details
             pairs = _detail_pairs(item)
             key = json.dumps(item, ensure_ascii=False, sort_keys=True)
-            group = known.get((row["u"][0], row["u"][-1], item["category"], item["subject"]))
-            if group and pairs <= group[0] and _restates(group, row["u"], units) or key in seen:
+            refs = _quoted_refs(row["u"], units)
+            group = refs and known.get((refs[0], refs[-1], item["category"], item["subject"]))
+            if group and pairs <= group[0] and _restates(group, refs, units) or key in seen:
                 echo += 1
                 continue
             seen.add(key)

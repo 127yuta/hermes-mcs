@@ -167,6 +167,18 @@ def test_known_quote_range_ignores_spaces_around_the_quote():
     assert echo == 1 and quoted == {'patient_context': []}
 
 
+def test_answer_naming_a_trailing_space_only_sentence_still_restates_the_known_item():
+    body = '生活環境: 合成の住居は二階建て。\n'
+    units = plan.scan_units(body)
+    assert not units[-1].strip()
+    # The trailing line break is its own sentence; naming it restores the same stripped quote.
+    known = {'category': 'living', 'subject': 'patient', 'evidence': units[0], 'details': []}
+    for refs in ([0], [0, len(units) - 1]):
+        row = {'u': refs, 'category': 'living', 'subject': 'patient', 'details': []}
+        quoted, _, echo, _, _ = plan.scan_answer({'new': [row]}, units, [known])
+        assert echo == 1 and quoted == {'patient_context': []}
+
+
 def test_refused_item_is_named_by_its_index_in_the_models_answer():
     """A check of the answer index a refusal names; it also held before the echo matching changed."""
     body = '合成の管理者が服薬を支援。'
