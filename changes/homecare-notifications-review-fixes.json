@@ -25,7 +25,7 @@
     "tests/homecare/test_homecare_notifications.py",
     "tests/homecare/test_homecare_history.py",
     "tests/homecare/test_homecare_write_requests.py",
-    "tests/homecare/test_patient_channels.py",
+    "tests/homecare/test_patient_channel_scope.py",
     "tests/ops/test_local_chat_notification_feedback.py"
   ]
 }
