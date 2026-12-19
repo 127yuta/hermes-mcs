@@ -633,6 +633,23 @@ def test_policy_rejected_attachment_reaches_the_workspace(snapshot, monkeypatch)
                                "original_project_url": "https://mcs.invalid/projects/medical/1"}
 
 
+def test_a_group_room_attachment_carries_no_link_derived_from_its_id(snapshot, monkeypatch):
+    import attachment_ocr
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "missing"))
+    monkeypatch.setattr(attachment_ocr, "view", lambda db, attachment_id, project_id=None, include_text=False, *, cfg=None: {
+        "state": "rejected_by_policy", "page_count": 0, "artifact_id": 5, "reason": "output_schema_table_overlap",
+        "original_project_url": "https://mcs.invalid/projects/medical/1"})
+    real = local_chat_view._identity
+
+    def as_group(view, pid):
+        heading, identity = real(view, pid)
+        return heading, {**identity, "group": True}
+    monkeypatch.setattr(local_chat_view, "_identity", as_group)
+    files = chat.response(snapshot, {1}, "attachments", "project=1&message=10")["items"]
+    assert files and files[0]["mcs_url"] is None and "original_project_url" not in files[0]["ocr"]
+
+
 def test_unrecovered_tables_reach_the_workspace_detail_and_row(snapshot, monkeypatch):
     import attachment_ocr
     import mcs_util

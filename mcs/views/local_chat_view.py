@@ -570,6 +570,9 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
         room = None if _identity(view, project)[1]["group"] else project_url(project)
         for item in result["items"]:
             item["ocr"] = _ocr(item["ocr"])
+            if room is None:
+                # The OCR exclusion record builds its link from the ID too; a group room shows none.
+                item["ocr"].pop("original_project_url", None)
             item["mcs_url"] = room
     return result
 
