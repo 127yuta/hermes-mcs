@@ -688,7 +688,11 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
     clearNotifPollTimer();
     return;
   }
-  const bgBadgeOnly = Boolean(bgBadge && document.hidden && !canDeliverBackgroundOsAlert());
+  // A badge-only poll preserves the delivery cursor, so it must not run before the initial poll:
+  // it would mark the state initialized while latestId is still 0, and the next visible poll would
+  // read the whole backlog as new arrivals.
+  const bgBadgeOnly = Boolean(bgBadge && document.hidden && !canDeliverBackgroundOsAlert()
+    && notifState.initialized && notifState.actor === hc.actor);
   // Never consume server-side due snoozes from a hidden tab that cannot emit OS alerts.
   if (document.hidden && !canDeliverBackgroundOsAlert() && !bgBadgeOnly && !(force && !notifState.initialized)) {
     clearNotifPollTimer();
@@ -758,9 +762,16 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
     } catch {}
 
     if (alertItems.length) {
-      const dueSnoozeIds = alertItems.filter(item => item.snoozed_due).map(item => item.notification_id);
+      const dueSnoozeItems = alertItems.filter(item => item.snoozed_due);
+      const dueSnoozeIds = dueSnoozeItems.map(item => item.notification_id);
       if (dueSnoozeIds.length && (!document.hidden || canDeliverBackgroundOsAlert())) {
-        hcPost("notification.snooze-ack", {notification_ids: dueSnoozeIds}, {quiet: true}).catch(() => {});
+        // Echo the displayed generation: a re-snooze since then must not be consumed by this ack.
+        const generations = {};
+        for (const item of dueSnoozeItems) {
+          if (Number.isFinite(item.snoozed_until)) generations[item.notification_id] = item.snoozed_until;
+        }
+        hcPost("notification.snooze-ack", {notification_ids: dueSnoozeIds, snooze_generations: generations},
+          {quiet: true}).catch(() => {});
       }
       const urgentAlerts = alertItems.filter(item => item.severity === "urgent");
       const regularAlerts = alertItems.filter(item => item.severity !== "urgent");
@@ -1004,9 +1015,15 @@ function showDismissUndoToast(item, onUndone) {
 
 // Each view owns its first page. A poll, another view or an older page cannot
 // move the boundary forward while the operator is reading the current list.
-function notificationReadAllButton(refresh) {
+// ``narrowed`` tells whether the list is sorted or filtered beyond what read-all accepts:
+// up_to_id only matches the visible range in the unfiltered newest-first order.
+function notificationReadAllButton(refresh, narrowed = null) {
   const label = el("span", "すべて既読");
   const button = el("button", null, "text-button notif-bulk", {type: "button", disabled: true}, label);
+  // The collab screen builds its button without a getter; its list narrows with collabState instead.
+  const isNarrowed = () => narrowed ? narrowed() :
+    typeof collabState !== "undefined" && (collabState.notifSort !== "newest"
+      || Boolean(collabState.notifSeverity) || Boolean((collabState.notifQuery || "").trim()));
   let scope = null;
   button.dataset.action = "read-all";
   button.bindPage = (mode, category, data) => {
@@ -1016,10 +1033,13 @@ function notificationReadAllButton(refresh) {
       && (!category || item.category === category) && item.recipient_staff_id === hc.actor);
     const id = items.length ? Math.max(...items.map(item => item.notification_id)) : 0;
     const count = category ? data?.unread_by_category?.[category] : data?.unread_total;
-    scope = !button.hidden && count > 0 && id > 0 ? {actor: hc.actor, category, id} : null;
+    const narrowedNow = isNarrowed();
+    scope = !button.hidden && !narrowedNow && count > 0 && id > 0 ? {actor: hc.actor, category, id} : null;
     button.disabled = !scope || button.getAttribute("aria-busy") === "true";
     label.textContent = category ? "この種別を既読" : "すべて既読";
-    button.title = "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";
+    button.title = narrowedNow && !button.hidden
+      ? "並び替え・絞り込み中は対象が表示と一致しないため使えません。解除すると既読にできます。"
+      : "この一覧を開いた時点までの未読通知を既読にします。再通知待ちは残ります";
   };
   button.restrictTo = first => {
     if (!scope) return;
@@ -1646,7 +1666,8 @@ function renderNotifDrawer() {
     fBtn.dataset.filterKey = key;
     filterChips.append(fBtn);
   }
-  const readAllBtn = notificationReadAllButton(() => loadNotifDrawer());
+  const readAllBtn = notificationReadAllButton(() => loadNotifDrawer(),
+    () => notifState.sort !== "newest" || Boolean(notifState.severity) || Boolean(notifState.query.trim()));
   const searchInput = el("input", null, "notif-drawer-search", {
     type: "search", placeholder: "通知を検索…", value: notifState.query, "aria-label": "通知を検索",
   });

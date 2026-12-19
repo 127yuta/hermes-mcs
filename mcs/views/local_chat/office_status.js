@@ -137,7 +137,7 @@ function configSummaryCard(summary, notes) {
     el("summary", "運用構成を確認・変更するコマンド"),
     el("p", "収集や通知・クラウド費用上限などの運用構成は、配信元のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
     el("pre", [
-      "python3 mcs/ops/mcs_setup.py settings show",
+      "python3 mcs/ops/mcs_setup.py settings",
       "python3 mcs/ops/mcs_setup.py check",
       "python3 mcs/ops/mcs_setup.py cloud-llm budget",
     ].join("\n")));

@@ -778,7 +778,9 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     }
   }
   if (data.items.length || events.length || staff.size) bar.append(counts, people);
-  const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items) : null;
+  // A failed meetings read is null; a genuine empty day is an empty array and stays omitted.
+  const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items)
+    : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => showDay(date));
   list.append(bar, ...roundNote, tools.box, entriesBox, ...(meetingsSection ? [meetingsSection] : []));
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);

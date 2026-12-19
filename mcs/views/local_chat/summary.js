@@ -217,12 +217,12 @@ function summarySearchAllSection(current) {
   const body = el("div", null, "summary-tool-body", el("p", "閲覧範囲内の全患者のMCS投稿と添付OCRから検索します。", "hc-quiet"));
   let seq = 0;
   async function runSearch() {
+    const turn = ++seq;
     const q = input.value.trim();
     if (!q) {
       body.replaceChildren(el("p", "検索キーワードを入力してください。", "hc-quiet", {role: "status"}));
       return;
     }
-    const turn = ++seq;
     body.replaceChildren(el("p", "検索しています…", "hc-quiet", {role: "status"}));
     let data;
     try {data = await api("search-all", scopeParams({q}));} catch (error) {
@@ -258,12 +258,12 @@ function summaryDrugSearchSection(current) {
   const body = el("div", null, "summary-tool-body", el("p", "承認済みの薬剤辞書・同梱マスターから検索します。", "hc-quiet"));
   let seq = 0;
   async function runSearch() {
+    const turn = ++seq;
     const q = input.value.trim();
     if (!q) {
       body.replaceChildren(el("p", "検索する薬名を入力してください。", "hc-quiet", {role: "status"}));
       return;
     }
-    const turn = ++seq;
     body.replaceChildren(el("p", "薬剤を検索しています…", "hc-quiet", {role: "status"}));
     let data;
     try {data = await api("drug-search", {q});} catch (error) {
@@ -322,12 +322,15 @@ async function showSummaries() {
     drawModeBar();
   }
   function drawModeBar() {
-    modeBar.replaceChildren(tabs([
+    const strip = tabs([
       ["summaries", "まとめ配信"],
       ["digest", "横断新着集計（1〜7日）"],
       ["search", "全患者MCS検索"],
       ["drugs", "薬剤辞書検索"],
-    ], activeMode, switchMode, {label: "まとめ・横断機能の切替"}));
+    ], activeMode, switchMode, {label: "まとめ・横断機能の切替"});
+    const restoreTabs = captureTabStripFocus(modeBar);
+    modeBar.replaceChildren(strip);
+    restoreTabs(strip);
   }
   drawModeBar();
   hcMain(modeBar, summaryBox, digestSection.box, searchSection.box, drugSection.box);

@@ -461,6 +461,7 @@ function organizationEditForm(directory, org, saved) {
     ["active", "有効（外すと新規紐付けの候補から除外）", "checkbox", true],
   ];
   for (const item of spec) actions.controls.append(field(item, item[0] === "active" ? Boolean(org.active) : (org[item[0]] ?? ""), "organization-edit"));
+  form.append(problems.summary, actions.box);
   const input = key => form.querySelector(`[name="${key}"]`);
   input("name").required = input("kind").required = true;
   input("name").maxLength = input("kana").maxLength = 100;
@@ -468,7 +469,6 @@ function organizationEditForm(directory, org, saved) {
   input("address").maxLength = 200;
   input("note").maxLength = 500;
   actions.controls.append(el("button", "変更内容を確認", "button button-primary", {type: "submit"}));
-  form.append(problems.summary, actions.box);
   clearDraft();
   form.onsubmit = event => {
     event.preventDefault();
@@ -519,6 +519,7 @@ function organizationContactEditForm(org, contact, saved) {
     ["hours", "連絡できる時間帯"], ["note", "備考", "textarea"],
   ];
   for (const item of spec) actions.controls.append(field(item, contact[item[0]] ?? "", "organization-contact-edit"));
+  form.append(actions.box);
   const input = key => form.querySelector(`[name="${key}"]`);
   input("name").maxLength = input("role").maxLength = input("hours").maxLength = 60;
   input("phone").maxLength = 20;
@@ -529,7 +530,6 @@ function organizationContactEditForm(org, contact, saved) {
   form.addEventListener("input", checkAny);
   checkAny();
   actions.controls.append(el("button", "変更内容を確認", "button button-primary", {type: "submit"}));
-  form.append(actions.box);
   clearDraft();
   form.onsubmit = event => {
     event.preventDefault();

@@ -139,6 +139,9 @@ function renderMeasurementsTable(title, rows) {
   return registeredTable(title || "測定値", headers, cells, "measurements");
 }
 function renderPanel(view, onPage) {
+  // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
+  // earlier replacement, before construction begins.
+  disconnectRegisteredObservers(true);
   const box = el("div", null, "panel");
   box.append(el("h2", view.title || ""));
   if (view.head?.length) {
@@ -401,7 +404,7 @@ async function loadSearch(live = false) {
   search.namesPending = true;
   search.live = live;
   if (globalThis.AbortController) search.controller = new AbortController();
-  const readSignal = combineSignals(signal, search.controller?.signal);
+  const readSignal = combineSignals(signal, search.controller?.signal).signal;
   const current = () => request === state.mainRequest && project === state.project &&
     state.search === search && search.box.isConnected && !closingSession;
   showPanelStart();
@@ -550,6 +553,9 @@ function searchItem(item) {
 const registeredTones = {complete: "muted", empty: "muted", unknown: "warn", failed: "warn", stale: "warn"};
 function renderRegistered(data) {
   // MCS registered data is its own record, apart from chat: every dataset says whether it was obtained.
+  // Sweep orphaned table observers before the batch: cards are built detached, so a sweep once
+  // construction has begun would disconnect observers of siblings not yet inserted.
+  disconnectRegisteredObservers(true);
   const box = el("div", null, "panel registered");
   box.append(el("h2", "MCS登録データ"), el("p", "MCS の患者情報に登録されたデータです。チャットの投稿とは別の記録です。", "panel-head"));
   if (data.collection_enabled === false && data.collection_reason === "config_missing") box.append(el("p", "設定ファイルがないため、登録データは収集していません。表示は以前に取得した記録だけです。", "state-note"));
@@ -619,7 +625,9 @@ function disconnectRegisteredObservers(onlyDetached = false) {
   }
 }
 function registeredTable(label, headers, rows, type, dateHint = "") {
-  disconnectRegisteredObservers(true);
+  // The detached-observer sweep belongs to the batch builders (renderRegistered/renderPanel):
+  // sweeping here, mid-construction, would disconnect the observers of sibling tables that are
+  // already built but not yet inserted.
   const {table, body} = rowTable(headers, {label, className: type});
   const wide = type === "measurements" && headers.length > 3;
   if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}

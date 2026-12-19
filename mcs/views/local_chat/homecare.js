@@ -1307,10 +1307,15 @@ function readSheetBrief(patient, project, section, page) {
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.
-  const matches = result => result?.patient_id === patientId && result?.mcs && result.data &&
-    sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
-    sameChannel({project_id: link.project_id, project_ids: result.data.project_ids}, link) &&
-    channelIds(link).every(scopeAllowsProject);
+  const matches = result => {
+    if (!result?.data) return false;
+    // The render names its rooms only for a paired channel; an absent key is the single room.
+    const rendered = {project_id: link.project_id};
+    if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
+    return result.patient_id === patientId && result.mcs &&
+      sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
+      sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
+  };
   const result = await (pending?.project === link.project_id ? pending.result : readSheetBrief(patientId, link.project_id));
   if (!current() || !box.isConnected) return;
   const data = matches(result) ? result.data : null;
@@ -1699,7 +1704,13 @@ function currentScreenHash() {
     if (hc.patientView !== "mcs" && hc.patient != null) params.set("patient", String(hc.patient));
     if (hc.patientSection) params.set("section", hc.patientSection);
     if (hc.patientSection === "info" && hc.infoProject != null) params.set("project", String(hc.infoProject));
-    if (hc.patientView === "mcs" && state.project != null) params.set("project", String(state.project));
+    if (hc.patientView === "mcs" && state.project != null) {
+      // A room reached through a patient shortcut or its information screen keeps that origin in
+      // the link, so a reload verifies the room's association again instead of opening it on its own.
+      if (hc.patient != null) params.set("patient", String(hc.patient));
+      else if (hc.infoProject != null) {params.set("section", "info"); params.set("project", String(hc.infoProject));}
+      else params.set("project", String(state.project));
+    }
     const filter = $("patient-filter")?.value || "";
     const station = $("patient-station")?.value.trim() || "";
     if (filter) params.set("filter", filter);
@@ -2639,8 +2650,11 @@ async function restoreScreenFromHash({sameTab = false} = {}) {
   return setScreen(screen, options);
 }
 function openPatientRoom(patient, room, target = "") {
-  return openMcs(room.project_id, {patient, target, project_id: room.project_id, project_ids: room.project_ids,
-    kind: room.link_kind || room.kind});
+  // Mirror the server's omission: a single room carries no project_ids key at all, so channelIds
+  // can tell an omitted key apart from a corrupt one.
+  const linked = {patient, target, project_id: room.project_id, kind: room.link_kind || room.kind};
+  if (Object.hasOwn(room, "project_ids")) linked.project_ids = room.project_ids;
+  return openMcs(room.project_id, linked);
 }
 async function readPatientRoom(linked) {
   // This is a patient shortcut, not an independent MCS room selection. The link may have changed.

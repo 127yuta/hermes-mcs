@@ -194,6 +194,8 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     // A cancelled or dropped body is a lost connection, not an answer. Only a body that is not JSON is one.
     if (err?.name === "AbortError" || signal?.aborted) throw signal?.reason || err;
     if (err?.name !== "SyntaxError") {
+      // The header already reached reachServer as a success, so the band never starts retrying otherwise.
+      connectionFailed(true);
       throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
     }
     throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});
@@ -360,8 +362,10 @@ const patientTitle = patient => patient.is_group && !patient.group_name && patie
   ? patient.patient_name : patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
 // The first ID opens the channel. Every action still names the exact source of the post.
 function channelIds(patient) {
-  const ids = patient?.project_ids;
-  if (!ids) return patient?.project_id == null ? [] : [patient.project_id];
+  // The server omits the key for a single room. A key that is present carries the pair,
+  // so a falsy non-array value there is a corrupt answer, not an omitted one.
+  if (!patient || !Object.hasOwn(patient, "project_ids")) return patient?.project_id == null ? [] : [patient.project_id];
+  const ids = patient.project_ids;
   if (!Array.isArray(ids) || ids.length !== 2 || ids[0] !== patient.project_id || ids[0] === ids[1] ||
       !ids.every(id => Number.isSafeInteger(id) && id > 0)) return [];
   return ids;
@@ -384,7 +388,9 @@ function visibleChannel(row) {
 }
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
-  const channel = {project_id: data.project_id ?? project, project_ids: data.project_ids};
+  // Mirror the server's omission: an absent key is a single room, never an invalid pair.
+  const channel = {project_id: data.project_id ?? project};
+  if (Object.hasOwn(data, "project_ids")) channel.project_ids = data.project_ids;
   if (project !== state.project || !sameChannel(currentChannel(), channel) || !visibleChannel(channel)) {
     throw new Error("選んだ患者の部屋と一致しません。「更新」で一覧から読み直してください。");
   }
@@ -788,27 +794,38 @@ function startPatientReads({defer = true} = {}) {
     patientReads = {controller: new AbortController(), pending: 0, ready: interrupted ? selectionPause() : null};
   }
 }
+// Merging two signals registers a forwarding listener on each source. ``once`` drops a listener
+// only when that source aborts; a long-lived source (the selected patient's) would otherwise
+// collect one listener per finished read until it aborts. release() drops both registrations
+// while either abort still propagates to the merged signal during the read.
 function combineSignals(first, second) {
-  if (!first) return second || null;
-  if (!second || first === second) return first;
-  if (!globalThis.AbortController) return first;
+  const none = () => {};
+  if (!first) return {signal: second || null, release: none};
+  if (!second || first === second) return {signal: first, release: none};
+  if (!globalThis.AbortController) return {signal: first, release: none};
   const controller = new AbortController();
-  if (first.aborted) {controller.abort(first.reason); return controller.signal;}
-  if (second.aborted) {controller.abort(second.reason); return controller.signal;}
-  first.addEventListener?.("abort", () => controller.abort(first.reason), {once: true});
-  second.addEventListener?.("abort", () => controller.abort(second.reason), {once: true});
-  return controller.signal;
+  if (first.aborted) {controller.abort(first.reason); return {signal: controller.signal, release: none};}
+  if (second.aborted) {controller.abort(second.reason); return {signal: controller.signal, release: none};}
+  const forwardFirst = () => controller.abort(first.reason);
+  const forwardSecond = () => controller.abort(second.reason);
+  first.addEventListener?.("abort", forwardFirst, {once: true});
+  second.addEventListener?.("abort", forwardSecond, {once: true});
+  return {signal: controller.signal, release: () => {
+    first.removeEventListener?.("abort", forwardFirst);
+    second.removeEventListener?.("abort", forwardSecond);
+  }};
 }
 async function patientApi(kind, values, signal = null) {
   const reads = patientReads;
   const merged = combineSignals(reads?.controller.signal, signal);
-  if (!reads) return api(kind, values, {signal: merged});
+  if (!reads) return api(kind, values, {signal: merged.signal});
   ++reads.pending;
   try {
     if (reads.ready) await reads.ready;
-    if (merged?.aborted || closingSession) throw merged?.reason || new DOMException("Patient changed", "AbortError");
-    return await api(kind, values, {signal: merged});
+    if (merged.signal?.aborted || closingSession) throw merged.signal?.reason || new DOMException("Patient changed", "AbortError");
+    return await api(kind, values, {signal: merged.signal});
   } finally {
+    merged.release();
     --reads.pending;
   }
 }
@@ -864,7 +881,11 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
     actions.push(requestsButton);
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, mcsIds(patient));
-  writeScreenHash({project: patient.project_id});
+  // A patient-origin shortcut must re-verify the room's link on reload, so its hash leads back
+  // to the patient information that checks it. Only a directly opened room restores as a room.
+  writeScreenHash(linked ? {patient: linked.patient, project: null}
+    : info ? {section: "info", project: info.project_id}
+    : {project: patient.project_id});
   state.panelPage = 0; closeDetail();
   if (button) selectPatientRow(button);
   else if (!shared) patientList();

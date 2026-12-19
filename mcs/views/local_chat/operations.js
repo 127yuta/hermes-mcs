@@ -187,7 +187,8 @@ function opsRequestsAllCard(current) {
     try {data = await operationsGet(`api/ops/requests-all?${params}`);}
     catch (error) {
       if (turn !== now || !current() || !box.isConnected) return;
-      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", error, load));
+      // operationsGet errors carry internal codes as their message; show the reader-facing text.
+      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
       return;
     }
     if (turn !== now || !current() || !box.isConnected) return;

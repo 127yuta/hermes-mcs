@@ -392,6 +392,13 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   };
   return strip;
 }
+// Redrawing a tab strip discards the button that held keyboard focus. Capture whether focus is
+// inside the strip before the swap; the returned function puts it on the replacement's selected
+// tab, so manual-activation arrow keys keep working (WAI-ARIA). The first draw holds nothing.
+function captureTabStripFocus(container) {
+  const held = Boolean(container?.querySelector(".tabs")?.contains(document.activeElement));
+  return strip => {if (held) strip?.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});};
+}
 // Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
 let panelSequence = 0;
 function tabbedPanels(items, initial, {label = "表示の切替", onSelect = null} = {}) {

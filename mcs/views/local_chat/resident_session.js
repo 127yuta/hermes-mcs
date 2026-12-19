@@ -72,6 +72,9 @@ async function checkResidentSession({fresh = false} = {}) {
         if (!armSharedClock(hc.device.idle_seconds, sent)) return false;
         if (!document.hidden && !switchingStaff) {
           document.documentElement.hidden = false;
+          // armSharedClock ran while the screen was still hidden, so its warning update was
+          // cancelled by the hidden guard. Re-arm it now that the screen is visible again.
+          updateSharedWarn();
           if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
         }
       }

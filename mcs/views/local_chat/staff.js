@@ -71,7 +71,7 @@ function staffForm(person, refresh, first = false) {
         fields.push(["退職前の残存状況", "確認できませんでした"]);
       }
     }
-    if (before && !before.active && values.active) changes.push("在籍に戻り、この職員に結び付いた外部IDと当番が再び有効になります。");
+    if (before && !before.active && values.active) changes.push("在籍に戻ります。終了していない外部IDと当番は再び有効になります。終了済みのものは無効のままなので、必要なら改めて登録してください。");
     if (before && (!values.active || previous !== login)) changes.push("この職員の全端末がサインアウトされ、パスキーと未使用の登録コードも無効になります。");
     const ok = await reviewAction({title: first ? "最初の管理者を確認" : before ? "職員情報の変更を確認" : "登録する職員を確認",
       fields, controls, description: changes.join(""), accept: first ? "管理者として登録" : before ? "職員情報を保存" : "職員を登録"});
@@ -138,7 +138,9 @@ function renderStaffWorkspace(root, view, task, refresh, current) {
     if (next === activeView) return;
     leaveEditors(content, () => renderStaffWorkspace(root, next, "profile", refresh, current));
   }, {label: "テナント管理の切替", controls: content.id});
+  const restoreTabs = captureTabStripFocus(root);
   root.replaceChildren(strip, content);
+  restoreTabs(strip);
   if (activeView === "organizations") {
     renderOrganizationDirectory(content, current);
   } else if (activeView === "audit") {
@@ -747,7 +749,7 @@ function renderAuditLog(root, current) {
     root.replaceChildren(el("p", "監査ログは管理者のみ閲覧できます。", "state-note"));
     return;
   }
-  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [];
+  let activeTab = "audit", offset = 0, lastItems = [], lastKindOptions = [], loadSeq = 0, pinThrough = null;
   const limit = 50;
   const tabBar = el("div", null, "audit-tab-bar");
   const kindSelect = pickList([["", "すべての種別"]]);
@@ -767,7 +769,7 @@ function renderAuditLog(root, current) {
   root.replaceChildren(tabBar, filterForm, status, tableWrap, pager);
 
   function renderTabs() {
-    tabBar.replaceChildren(tabs(
+    const strip = tabs(
       [["audit", "監査イベント"], ["output", "出力履歴"], ["device", "端末イベント"]],
       activeTab,
       next => {
@@ -779,7 +781,10 @@ function renderAuditLog(root, current) {
         load();
       },
       {label: "監査ログの種類"},
-    ));
+    );
+    const restoreTabs = captureTabStripFocus(tabBar);
+    tabBar.replaceChildren(strip);
+    restoreTabs(strip);
   }
 
   function exportCsv() {
@@ -801,6 +806,7 @@ function renderAuditLog(root, current) {
   csvBtn.onclick = exportCsv;
 
   async function load() {
+    const request = ++loadSeq;
     status.textContent = "監査ログを読み込んでいます…";
     csvBtn.disabled = true;
     prevBtn.disabled = nextBtn.disabled = true;
@@ -810,15 +816,21 @@ function renderAuditLog(root, current) {
     if (activeTab === "audit" && kindSelect.value) params.kind = kindSelect.value;
     if (staffSelect.value) params.staff = staffSelect.value;
     if (fromInput.value || toInput.value) params.range = `${fromInput.value || ""}..${toInput.value || ""}`;
-    if (offset > 0) params.offset = offset;
+    if (offset > 0) {
+      params.offset = offset;
+      // Pages after the first pin the boundary the first page was read at: rows appended while
+      // the reader pages down never shift what page 2 means. The pin is server-side (through).
+      if (pinThrough) params.through = pinThrough;
+    }
 
     const data = await api("hc/audit-log", params).catch(() => null);
-    if (!current() || !root.isConnected) return;
+    if (request !== loadSeq || !current() || !root.isConnected) return;
     if (!data || !Array.isArray(data.items)) {
       status.textContent = "";
       tableWrap.replaceChildren(readProblem("監査ログを読み込めませんでした。", null, load));
       return;
     }
+    if (offset === 0) pinThrough = data.through || null;
     if (activeTab === "audit" && Array.isArray(data.kinds) && data.kinds.length !== lastKindOptions.length) {
       const prev = kindSelect.value;
       lastKindOptions = data.kinds;
