@@ -1563,8 +1563,9 @@ const chatSavedPosts = new Map();  // "project:message" -> {project, message, pa
 // registered, so one click syncs them all. Disconnected buttons drop out of the registry.
 const chatSaveButtons = new Set();
 function chatSaveKey(row) {return `${row.project_id}:${row.message_id}`;}
-// The server's unit of the row (unit_id, unit_kind) is kept with the reference: a fresh read of one post
-// does not carry it, and the comparison is decided by it (#1071). An older server's row has none.
+// The server's unit of the row (unit_id, unit_kind) is kept with the reference: the comparison requires
+// the posts read again (evidence, which names the unit at that read) to name this same unit (#1071). An
+// older server's row has none.
 function chatSaveRef(row) {
   return {project: row.project_id, message: row.message_id, parent: row.parent_id ?? null,
     generation: state.generation ?? null, changedAt: row.change_observed_at ?? null, savedAt: Date.now(),
@@ -1669,9 +1670,9 @@ async function chatResolveAllSaved(refs) {
   return results;
 }
 // Two posts compare only inside one patient's own chat (#1071, D-11). The pairing of the reads made just
-// now decides, never the one the posts were saved in: each post read again (evidence) names its unit as
-// the server pairs the rooms at this moment, and that must be the unit it was saved in, the same for
-// both, of kind "patient", with no room the ledger links as a facility's shared room (ledgerShared, from
+// now decides, never the one the posts were saved in: each post read again (evidence) names its unit and
+// the unit's rooms as the server pairs them at that read, and that must be the unit it was saved in, the
+// same for both with both rooms in one room set, of kind "patient", with no room the ledger links as a facility's shared room (ledgerShared, from
 // chatReadLedgerShared; null when the ledger's links could not be read). Anything that cannot confirm the
 // patient (no unit in the answer, rooms separated or joined since saving, a unit of unknown kind, the
 // ledger unread) is "unknown"; everything else that cannot compare is "other". References saved from an
@@ -1685,6 +1686,12 @@ function chatSavedCompareProblem(a, b, ledgerShared) {
     const now = [a.row.unit_id, b.row.unit_id];
     if (!now.every(Number.isSafeInteger) || now[0] !== a.ref.unit || now[1] !== b.ref.unit) return "unknown";
     if (now[0] !== now[1]) return "other";
+    // Each read names its unit's rooms at that read (unit_project_ids): both must hold both posts' rooms
+    // and be one set. A separation between the two reads leaves one unit id with two room sets.
+    const sets = [a.row.unit_project_ids, b.row.unit_project_ids];
+    if (!sets.every(ids => Array.isArray(ids) && ids.includes(a.ref.project) && ids.includes(b.ref.project))) return "unknown";
+    const sig = ids => [...ids].sort((x, y) => x - y).join(",");
+    if (sig(sets[0]) !== sig(sets[1])) return "unknown";
     if (linked(now[0]) || linked(a.ref.project) || linked(b.ref.project)) return "other";
     const kinds = [a.row.unit_kind ?? null, b.row.unit_kind ?? null];
     if (kinds.includes(null)) return "unknown";
@@ -2327,7 +2334,8 @@ function mountChatColumn(deck, cs) {
     const close = el("button", null, "chat-col-close", {type: "button"});
     close.append(icon("close"), el("span", "列を閉じる", "sr-only"));
     close.setAttribute("aria-label", `${chatColumnName(cs) || "この患者"} の列を閉じる`);
-    close.onclick = () => closeChatColumn(cs.project);
+    // The column's own key: a room's key (chatKey) can name another column while this one is stale.
+    close.onclick = () => chatCloseKey(cs.key);
     head.append(chatDensityControl(cs), full, close, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
@@ -2554,8 +2562,12 @@ function closeChatColumn(project) {
 function chatCloseKey(key) {
   const at = chatWorkspace.columns.indexOf(key);
   if (at < 0) return Promise.resolve();
-  // Whether the visit flow is on this column, asked while the column still answers for its rooms.
-  const flowHere = Boolean(chatFlow && chatKey(chatFlow.steps[chatFlow.at]?.project) === key);
+  // Whether the visit flow is on this column: its step's room is one of the rooms the column read (or,
+  // before an answer names them, the room the column was opened for).
+  const closing = chatColumnState.get(key);
+  const stepRoom = chatFlow?.steps[chatFlow.at]?.project;
+  const flowHere = Boolean(chatFlow && closing && stepRoom != null &&
+    (closing.unit?.length ? closing.unit.includes(stepRoom) : closing.project === stepRoom));
   chatWorkspace.columns.splice(at, 1);
   writeChatCols(chatColsOrder());
   const cs = chatColumn(key);
@@ -2637,8 +2649,9 @@ function chatAdoptUnit(cs, unit) {
   if (key === cs.key) return true;
   const other = chatWorkspace.columns.includes(key) ? chatColumnState.get(key) : null;
   const focused = column => Boolean(column?.el?.contains?.(document.activeElement));
-  // A column that has read keeps its window; one whose last read failed gives way to this answer.
-  if (other?.loaded && !other.error) {
+  // A column that holds a read window keeps it, even when a later read (a refresh, a next page) failed;
+  // only one whose first read failed, holding nothing, gives way to this answer.
+  if (other?.loaded && !(other.error && !other.items.length)) {
     const refocus = focused(cs);
     if (chatWorkspace.activeKey === cs.key) chatWorkspace.activeKey = key;
     if (chatWorkspace.maximized === cs.key) chatWorkspace.maximized = key;

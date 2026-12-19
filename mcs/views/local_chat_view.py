@@ -582,6 +582,8 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
             # comparison of saved posts is decided by the pairing of this read, not the one they were saved in.
             message, = messages
             message["unit_id"] = projects[0]
+            # Every room of the unit at this read: two posts read apart compare only when each read holds both.
+            message["unit_project_ids"] = list(projects)
             message["unit_kind"] = unit_kind(next((row for row in rooms if row["project_id"] == message["project_id"]), None))
             result["message"] = message
         else:
