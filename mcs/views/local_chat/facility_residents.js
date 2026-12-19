@@ -109,6 +109,7 @@ function residentsPanel(facility, patients, reload) {
     const item = el("li", null, "resident-entry", info);
     const edit = adder("入居の変更", () => residencyForm(facility, patients, stay, reload));
     const actions = el("div", null, "resident-actions", edit.button);
+    if (!future && typeof chatOpenButton === "function" && chatFlowAvailable()) actions.append(chatOpenButton(stay.patient_id, names(stay)));
     item.append(actions, edit.area);
     if (!stay.ended_on) {
       const leave = adder("退去の記録", () => departureForm(facility, stay, reload));

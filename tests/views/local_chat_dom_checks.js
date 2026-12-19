@@ -3666,6 +3666,130 @@ async function checkChatArrangement() {
   }
 }
 
+async function checkChatVisitFlow() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, actor: run("hc.actor"), readOnly: run("hc.readOnly")};
+  const date = run("siteToday()");
+  const visit = (id, patient, name, time, staff, extra = {}) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: time,
+    staff_id: staff, staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, ...extra});
+  let visits = [visit(11, 1, "合成 一郎", "09:00", 7), visit(12, 2, "合成 次郎", "10:00", 8), visit(13, 3, "合成 三郎", "11:00", 7),
+    visit(14, 1, "合成 一郎", "15:00", 7), visit(15, 2, "合成 次郎", "16:00", 8, {status: "cancelled"})];
+  const people = [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}, {patient_id: 2, project_id: 202, mcs_state: "in_scope"},
+    {patient_id: 3, project_id: null, mcs_state: "on_hold"}, {patient_id: 4, project_id: null, mcs_state: "missing"}];
+  const asked = [];
+  let writes = 0;
+  sandbox.hcPost = async () => {writes += 1; return {};};
+  sandbox.api = async (kind, values) => {
+    asked.push(kind);
+    if (kind === "people") return {items: people};
+    if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+    if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "1階", round_date: date,
+      visits: [visit(21, 4, "合成 四郎", null, 7, {room_label: "101号"})]}]};
+    if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+    return {items: [], next_cursor: null};
+  };
+  run('hc.enabled = true; hc.routes = false; hc.resident = false; hc.readOnly = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = 7; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.notice = null; state.chatCols = []; chatFlow = null; chatPeopleCache = null');
+  sandbox.location.hash = "";
+  const sheet = () => document.body.querySelector(".chat-flow");
+  const picks = () => sheet().querySelectorAll(".chat-flow-pick");
+  const pick = id => picks().find(node => node.dataset.visit === String(id));
+  const kindButton = key => sheet().querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === key);
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const bar = () => byId("timeline").querySelectorAll(".chat-flow-bar");
+  try {
+    await run('setScreen("chats")');
+    await flush();
+    const opener = byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open");
+    assert.ok(opener, "the feed offers the visit flow");
+    opener.onclick();
+    await flush();
+    // Today's visits in schedule order; unopenable ones stay listed with the reason and next step.
+    assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "12", "14"], "only openable visits can be chosen");
+    const invalid = sheet().querySelectorAll(".chat-flow-row").filter(row => row.className.includes("invalid"));
+    assert.equal(invalid.length, 2);
+    assert.match(content(invalid[0]), /合成 三郎[\s\S]*連携を保留/, "a held link says so");
+    assert.match(content(invalid[1]), /中止の訪問/, "a cancelled visit says so");
+    kindButton("mine").onclick();
+    assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "14"], "自分の担当 keeps the operator's visits");
+    kindButton("facility").onclick();
+    assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 施設 \/ 1階[\s\S]*合成 四郎[\s\S]*101号[\s\S]*連携していません/,
+      "rounds list by facility, with the room and the reason");
+    kindButton("today").onclick();
+    // The order is the order chosen.
+    pick(14).onclick();
+    pick(12).onclick();
+    assert.equal(pick(14).querySelector(".chat-flow-order").textContent, "1");
+    assert.equal(pick(12).querySelector(".chat-flow-order").textContent, "2");
+    const start = sheet().querySelector(".chat-flow-start");
+    assert.equal(start.textContent, "選んだ2人を順に開く");
+    start.onclick();
+    await flush();
+    assert.equal(sheet(), null);
+    assert.equal(run("chatWorkspace.activeKey"), "p201", "the first chosen patient opens");
+    assert.equal(bar().length, 1, "one flow bar, in the current column");
+    assert.ok(col("p201").querySelector(".chat-flow-bar"));
+    assert.match(content(bar()[0]), /訪問 1\/2[\s\S]*15:00・訪問番号 14/, "the bar names the step and the visit ID");
+    assert.match(content(bar()[0].querySelector(".chat-flow-next")), /次の患者へ[\s\S]*合成 次郎（患者ID 2）/, "the next patient by name and ID");
+    assert.match(bar()[0].querySelector(".chat-flow-memo").title, /訪問番号 14/);
+    assert.ok(bar()[0].querySelector(".chat-flow-message"), "a message inside the office");
+    assert.ok(bar()[0].querySelector(".chat-flow-task"));
+    assert.match(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").textContent, /訪問の順 1\/2/);
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p202");
+    assert.ok(col("p202").querySelector(".chat-flow-bar"), "the bar moves with the flow");
+    assert.equal(col("p201").querySelector(".chat-flow-bar"), null);
+    assert.match(content(bar()[0]), /選んだ患者はこれで最後です/);
+    bar()[0].querySelector(".chat-flow-end").onclick();
+    assert.equal(run("chatFlow"), null);
+    assert.equal(bar().length, 0);
+
+    // One patient visited twice: one column, each step keeps its own visit ID.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 14, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    assert.match(content(bar()[0]), /訪問番号 11/);
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    assert.equal(byId("timeline").querySelectorAll(".chat-col").filter(node => node.dataset.chatKey === "p201").length, 1, "the column is reused");
+    assert.match(content(bar()[0]), /2\/2[\s\S]*訪問番号 14/, "the second visit keeps its own ID");
+
+    // A visit cancelled since it was chosen ends the flow and asks to choose again.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    visits = visits.map(row => row.visit_id === 12 ? {...row, status: "cancelled"} : row);
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    assert.equal(run("chatFlow"), null, "a changed visit ends the flow");
+    assert.match(content(byId("timeline").querySelector(".chat-feed")), /合成 次郎（訪問番号 12）の予定が変わった[\s\S]*選び直して/);
+    // A scope or operator change ends it too.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    run('chatForgetState("scope")');
+    assert.equal(run("chatFlow"), null, "a scope change ends the flow");
+
+    // From the schedule's screens: a linked patient opens the chat, an unlinked one says why.
+    const held = run('chatOpenButton(3, "合成 三郎")');
+    await held.querySelector(".chat-open-chat").onclick();
+    assert.match(held.querySelector(".chat-open-note").textContent, /連携を保留/);
+    const linked = run('chatOpenButton(2, "合成 次郎")');
+    await run('setScreen("patients", {view: "mcs"})');
+    await linked.querySelector(".chat-open-chat").onclick();
+    await flush();
+    assert.equal(run("hc.mode"), "chats");
+    assert.equal(run("chatWorkspace.activeKey"), "p202", "the schedule opens the patient's column");
+    assert.equal(writes, 0, "the flow writes nothing");
+    assert.ok(asked.every(kind => ["people", "hc/schedule", "hc/rounds", "chats", "hc/sheet-brief", "patients", "hc/days", "hc/meetings-on"].includes(kind) || !/post|write/.test(kind)));
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.hcPost = saved.hcPost;
+    run(`chatFlow = null; closeChatFlow({restore: false}); chatPeopleCache = null; chatWorkspace.notice = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}`);
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatColumnWidth() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -11100,7 +11224,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

@@ -307,6 +307,7 @@ function roundCard(round) {
     link.onclick = () => openPatient(visit.patient_id);
     item.append(link);
     if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: round.round_date}));
+    if (typeof chatOpenButton === "function" && chatFlowAvailable()) item.append(chatOpenButton(visit.patient_id, visit.patient_name));
     rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
@@ -624,6 +625,7 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const tools = el("div", null, "schedule-buttons");
   // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
   if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
+  if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
   const movable = allowMove && visit.status === "planned" && !hc.readOnly;
   if (!movable) {
     if (tools.children.length) wrap.append(tools);
