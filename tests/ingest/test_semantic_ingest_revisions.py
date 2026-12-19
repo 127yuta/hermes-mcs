@@ -239,7 +239,7 @@ def test_thread_generation_keeps_member_and_attachment_contract_with_constant_qu
         db.db.set_trace_callback(None)
         assert actual == digest
         assert db.db.total_changes == changes and tuple(db.db.iterdump()) == before
-        assert sum(sql.lstrip().upper().startswith("SELECT") for sql in queries) == 3
+        assert sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in queries) == 2
     finally:
         db.close()
 
@@ -251,6 +251,6 @@ def test_empty_thread_generation_needs_no_attachment_query(tmp_path):
         db.db.set_trace_callback(queries.append)
         assert db._semantic_source_generation(1, 999) == hashlib.sha256(b"[]").hexdigest()
         db.db.set_trace_callback(None)
-        assert sum(sql.lstrip().upper().startswith("SELECT") for sql in queries) == 1
+        assert sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in queries) == 1
     finally:
         db.close()

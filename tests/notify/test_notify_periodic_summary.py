@@ -516,7 +516,7 @@ def test_an_archived_patients_counted_only_posts_leave_the_counts_too(led, monke
     text = notify_flush._format_event(led, ev)[0]
     assert "新着 3件" in text and "その他 1" in text and "アーカイブした患者の1件は省きました" in text
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
-    text = notify_flush._format_event(led, ev)[0]
+    text = notify_flush._format_event(led, _events(led)[0])[0]
     assert "新着 1件" in text and "その他" not in text and "添付のみ" not in text
     assert "アーカイブした患者の3件は省きました" in text and "合成薬Aの残薬確認" in text
 

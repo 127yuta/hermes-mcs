@@ -34,11 +34,20 @@ def test_timeline_reuses_selected_occurrence_fence(corpus, monkeypatch):
     actual, actual_queries, extra_reads = _report(corpus)
     assert extra_reads == 0, (actual_queries, extra_reads)
 
-    # Restore the old binding lookup on the same fixture without duplicating
-    # timeline logic. The selected message/revision still supplies the new path.
+    # Restore the old two-read binding lookup on the same fixture without
+    # duplicating timeline logic. The selected message/revision still supplies the new path.
+    def legacy_binding(row):
+        fields = corpus.db.execute(
+            "SELECT " + ",".join(loss._SOURCE_FIELDS)
+            + " FROM messages WHERE project_id=? AND message_id=?",
+            (row["project_id"], row["message_id"])).fetchone()
+        revision = corpus.db.execute(
+            "SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?",
+            (row["message_id"],)).fetchone()[0]
+        return loss._source_digest(list(fields), revision)
+
     with monkeypatch.context() as patch:
-        patch.setattr(loss, "source_binding_from_row", lambda row:
-                      loss.source_binding(corpus.db, row["project_id"], row["message_id"]))
+        patch.setattr(loss, "source_binding_from_row", legacy_binding)
         expected, old_queries, old_extra_reads = _report(corpus)
     assert actual == expected
     assert old_extra_reads == 64

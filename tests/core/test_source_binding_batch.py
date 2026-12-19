@@ -260,6 +260,7 @@ def test_single_binding_cannot_mix_old_body_with_new_revision(ledger, borrowed, 
 
     reader = sqlite3.connect(path, timeout=0, cached_statements=0)
     try:
+        reader.execute('SELECT message_id FROM messages WHERE message_id=1').fetchone()
         if small_expressions:
             reader.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 4)
         if borrowed:

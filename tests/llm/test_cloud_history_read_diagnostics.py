@@ -258,14 +258,14 @@ def test_busy_retry_cannot_adopt_an_answer_read_after_the_deadline(paid, monkeyp
         reads = []
         now = time.monotonic()
 
-        def delayed_read(owner, **kwargs):
+        def delayed_read(led, **kwargs):
             nonlocal now
-            reads.append(owner)
+            reads.append(led)
             if len(reads) == 1:
                 busy = sqlite3.OperationalError(_SECRET)
                 busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
                 raise busy
-            saved = recover(owner, **kwargs)
+            saved = recover(led, **kwargs)
             assert saved is not None
             now = provider.deadline + 1
             return saved

@@ -67,7 +67,7 @@ REVIEWED = {
              # Generation 5: known attributes include their grounded values.
              5: 'e33cf79c9ef8ce8a77e10973daceac275aababa13e6d0ecdf236a815bd91071e'},
     # Summary reports keep the same 12400-character budget as their own value.
-    'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
+    'summary': {1: '0a72ca59acf2aef19d68ceacdfd066bc3010c46c3025e42f1b9893f1062bd79a'},
 }
 
 
