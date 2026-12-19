@@ -823,12 +823,12 @@ def test_plan_surfaces_validation_rejects_malformed_records(tmp_path):
                 {'text': 'yes', 'card': False}, {'text': False, 'card': False}):
         damaged = deepcopy(state)
         damaged['plan']['surfaces'] = bad
-        damaged['plan_hash'] = setup._hash(damaged['plan'])
+        damaged['plan_hash'] = setup.payload_hash(damaged['plan'])
         with pytest.raises(ValueError):
             setup.save(tmp_path, damaged)
     legacy = deepcopy(state)
     legacy['plan'].pop('surfaces')
-    legacy['plan_hash'] = setup._hash(legacy['plan'])
+    legacy['plan_hash'] = setup.payload_hash(legacy['plan'])
     setup.save(tmp_path, legacy)
     assert setup.read(tmp_path)['roles']['patient']['state'] == 'verified'
 
@@ -839,7 +839,7 @@ def test_v1_plan_without_surfaces_keeps_card_postphase(tmp_path):
     consume(tmp_path, client, cfg)
     state = setup.read(tmp_path)
     state['plan'].pop('surfaces', None)
-    state['plan_hash'] = setup._hash(state['plan'])
+    state['plan_hash'] = setup.payload_hash(state['plan'])
     setup.save(tmp_path, state)
     assert setup.surfaces_card(state) is True
 
@@ -862,7 +862,7 @@ def test_v1_pending_plan_resumes_and_changed_request_is_refused(tmp_path):
     cfg, client = config(), Client()
     state = setup.prepare(tmp_path, cfg)
     state['plan'].pop('surfaces')
-    state['plan_hash'] = setup._hash(state['plan'])
+    state['plan_hash'] = setup.payload_hash(state['plan'])
     setup.save(tmp_path, state)
     resumed = setup.prepare(tmp_path, cfg)
     assert resumed['request_id'] == state['request_id']
@@ -896,7 +896,7 @@ def test_v1_plan_resumes_when_same_config_already_has_text_target(tmp_path):
     state = setup.prepare(tmp_path, cfg)
     assert state['plan']['surfaces'] == {'text': True, 'card': True}
     state['plan'].pop('surfaces')
-    state['plan_hash'] = setup._hash(state['plan'])
+    state['plan_hash'] = setup.payload_hash(state['plan'])
     setup.save(tmp_path, state)
     resumed = setup.prepare(tmp_path, cfg)
     assert resumed['request_id'] == state['request_id']
@@ -1181,8 +1181,8 @@ def test_scope_blocked_intent_rebases_to_drifted_config_and_resumes(tmp_path, mo
     resumed = setup.prepare(tmp_path, drifted)
     assert resumed['roles'] == before['roles']
     assert resumed['rebase'] == [{'plan_hash': old_hash, 'base_hash': old_base}]
-    assert resumed['plan'] == {**before['plan'], 'base_hash': setup._hash(drifted)}
-    assert resumed['plan_hash'] == setup._hash(resumed['plan'])
+    assert resumed['plan'] == {**before['plan'], 'base_hash': setup.payload_hash(drifted)}
+    assert resumed['plan_hash'] == setup.payload_hash(resumed['plan'])
 
     # The consumer alone still cannot retry the scope-blocked record.
     attempts = list(client.created)
