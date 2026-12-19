@@ -4,7 +4,11 @@
   "summary": "通知の送信内容・送信順序・再試行・受領記録・設定項目は変わりません。Hermes の Slack・Discord カード処理と LINE WORKS アダプターで、同じ手順を繰り返していた箇所を共通の関数にまとめました。",
   "upgrade": "設定変更や追加操作は不要です。Hermes plugin の整理は gateway の再起動後に読み込まれますが、動作は同じです。",
   "details": [
-    "Hermes の Slack・Discord カード処理で、停止理由のログと診断用の記録、起動の記録を共通の関数にまとめました。記録する理由の文字列と順序は同じです。"
+    "Hermes の Slack・Discord カード処理で、停止理由のログと診断用の記録、起動の記録を共通の関数にまとめました。記録する理由の文字列と順序は同じです。",
+    "LINE WORKS の本文・添付の分割送信で、送信ロックと429の待機を伴う呼出しを1つの関数にまとめました。待機の条件と回数は同じです。"
   ],
-  "refs": ["hermes_plugin/card_workers.py"]
+  "refs": [
+    "hermes_plugin/card_workers.py",
+    "adapters/lineworks/delivery.py"
+  ]
 }
