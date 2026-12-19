@@ -151,7 +151,7 @@ function holidayPrepCard(current, options = {}) {
         rows.body.append(line);
       }
       done(expectedTable(rows, prep.patients.length, prep.uncomputable, "この期間に見込み日が来る患者はいません。",
-        "見込み日を計算できた患者の中には、この期間に見込み日が来る患者はいません。", 3));
+        "この期間に見込み日が来る患者はいません。ただし", 3));
     } catch (error) {
       if (turn !== now || !current() || !box.isConnected) return;
       done(readProblem("休日準備を読み込めませんでした。", error, load));

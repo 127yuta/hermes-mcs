@@ -9222,7 +9222,7 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /見込み日を計算できない患者が 1 人います。この表には含まれていません。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
-    assert.match(content(section("休日準備")), /見込み日を計算できた患者の中には、この期間に見込み日が来る患者はいません。見込み日を計算できない患者が 1 人います/);
+    assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
     assert.match(content(section("休日準備")), /見込み日を計算できない患者（1人）/);
     assert.doesNotMatch(screen, /処方ID/);
     assert.match(content(section("服用開始の未入力")), /11\/2[\s\S]*合成医院[\s\S]*医療機関の登録なし/);
