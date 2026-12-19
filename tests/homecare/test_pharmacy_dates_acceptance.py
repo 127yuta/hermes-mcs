@@ -59,8 +59,7 @@ def test_acceptance_start_unknown_cannot_be_confirmed(world):
     db, actor, pid = world
     rx = _rx(db, actor, pid, "2026-01-01", [_line("合成薬", 7, "")])
     assert rx["period_confirmed_at"] is None
-    import homecare_records as records
-    with pytest.raises(records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields):
         prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=rx["version"],
                                       actor=actor, registry=REGISTRY)
 
@@ -107,6 +106,24 @@ def test_acceptance_explicit_ended_on_is_the_period_end(world):
     db, actor, pid = world
     _rx(db, actor, pid, "2026-01-01", [_line("合成薬", 14, "2026-01-01", ended_on="2026-01-05")])
     assert expected.expected_next(db, pid) == "2026-01-06"
+
+
+def test_acceptance_prn_and_topical_lines_do_not_set_expectation(world):
+    """頓用・外用だけの処方は見込み日を立てない（毎日飲む供給ではないため）。"""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-01-01", [_line("合成頓服薬", 10, "2026-01-01", line_kind="prn")])
+    _rx(db, actor, pid, "2026-01-01", [_line("合成外用薬", 14, "2026-01-01", line_kind="topical")])
+    assert expected.expected_next(db, pid) is None
+
+
+def test_acceptance_long_prn_line_does_not_extend_the_regular_expectation(world):
+    """長い頓用行が同居しても見込み日は内服の行だけで決まる。
+
+    頓用・外用・注射は使い切る供給ではないので、短い内服行の確認日が長い頓用行に隠れないことを固定する。"""
+    db, actor, pid = world
+    _rx(db, actor, pid, "2026-01-01", [_line("合成薬7日", 7, "2026-01-01"),
+                                       _line("合成頓服薬28回", 28, "2026-01-01", line_kind="prn")])
+    assert expected.expected_next(db, pid) == "2026-01-08"
 
 
 # --- 画面間の一貫性（一覧・訪問前・予定候補で同じ根拠を読むか） ---
