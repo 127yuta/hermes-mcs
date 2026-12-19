@@ -2249,3 +2249,22 @@ def test_output_route_returns_csv_bytes_with_a_download_header(server):
                                                 "scope": {"date": "2026-06-15"}}, op="output")
     assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
     assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)
+
+
+def test_staff_security_marks_only_the_screen_that_asks(server):
+    server.tailnet_host = TAILNET
+    first, me = enroll_session(server)
+    second, _other = enroll_session(server)
+
+    def sessions(cookie):
+        status, raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}", cookie=cookie)
+        assert status == 200 and cookie.encode() not in raw
+        return json.loads(raw)["sessions"]
+
+    seen_first, seen_second = sessions(first), sessions(second)
+    assert len(seen_first) == 2 and [row["current"] for row in seen_first].count(True) == 1
+    assert {row["session_id"] for row in seen_first if row["current"]} != {
+        row["session_id"] for row in seen_second if row["current"]}
+    status, _raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}&current=1",
+                                    cookie=first)
+    assert status == 400, "the page cannot name another session as its own"

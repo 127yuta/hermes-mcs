@@ -188,3 +188,12 @@ def test_output_and_device_tabs_pin_the_same_through_boundary(db, world):
             db, tab=tab, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
         second_ids = [item[key] for item in second["items"]]
         assert second_ids and not set(first_ids) & set(second_ids), tab
+
+
+def test_audit_kind_labels_never_show_the_internal_code():
+    assert homecare_history.kind_label("session.revoke_staff") == "全端末ログアウト"
+    assert homecare_history.kind_label("allergy.create") == "アレルギーの登録"
+    assert homecare_history.kind_label("import.mcs_patient.create") == "MCSの患者の登録"
+    assert homecare_history.kind_label("pharmacy.prescription.void") == "薬局の記録の取消し"
+    for unknown in ("synthetic.unheard_of", "nodot", "", None):
+        assert homecare_history.kind_label(unknown) == "その他の操作"

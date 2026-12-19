@@ -1275,6 +1275,10 @@ def handle(handler, method, route, query=None, body=None):
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
                         record_access=record_access)
+        if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
+            # The list names which login is this very screen, so ending it can say so first.
+            with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
+                homecare_sessions.mark_current(db, result["sessions"], session_cookie(handler._cookie_header()))
     except AccessLogError:
         handler._error(503, "access_log_unavailable")
     except homecare_store.Conflict as exc:
