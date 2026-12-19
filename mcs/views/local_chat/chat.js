@@ -200,6 +200,12 @@ function chatQueueSideRead(cs, run, live = () => true) {
     chatPumpReads();
   });
 }
+// A column leaving the deck takes its card reads with it: queued or waiting, they settle as aborted.
+function chatDropSideReads(cs) {
+  const mine = chatReadQueue.filter(job => job.side && job.cs === cs);
+  for (const job of mine) chatReadQueue.splice(chatReadQueue.indexOf(job), 1);
+  for (const job of [...mine, ...cs.sideWaiting.splice(0)]) job.drop();
+}
 // Cancelling also retires the read's token, so its answer is recognised as replaced even
 // where AbortController does not exist and the request runs to completion.
 function chatCancelRead(cs) {
@@ -1421,6 +1427,7 @@ function chatForgetState(reason) {
     if (cs.el && hc.mode === "chats") syncChatVisitChanges(cs);
     if (!chatWorkspace.columns.includes(key)) {
       chatCancelRead(cs);
+      chatDropSideReads(cs);
       chatColumnState.delete(key);
       continue;
     }
@@ -2522,6 +2529,7 @@ function chatCloseKey(key) {
   writeChatCols(chatColsOrder());
   const cs = chatColumn(key);
   chatCancelRead(cs);
+  chatDropSideReads(cs);
   chatStopVisitChanges(cs);
   if (cs.el) {chatObservers?.near.unobserve(cs.el); chatObservers?.view.unobserve(cs.el);}
   // The detail of this patient's post and the switcher listing the column close with it.
@@ -2627,6 +2635,7 @@ function chatDropColumn(cs) {
   const at = chatWorkspace.columns.indexOf(cs.key);
   if (at >= 0) chatWorkspace.columns.splice(at, 1);
   chatCancelRead(cs);
+  chatDropSideReads(cs);
   chatStopVisitChanges(cs);
   if (cs.el) {chatObservers?.near.unobserve(cs.el); chatObservers?.view.unobserve(cs.el);}
   cs.el?.remove();
@@ -2642,6 +2651,7 @@ function chatColumnsMoved() {
   syncChatArrangement();
   syncChatOpenList();
   syncChatRowMarks();
+  syncChatFlowBars();
 }
 
 // An older server (chatServerUnits !== true) keys columns by the patients list, which pages in lazily: a column opened by a
