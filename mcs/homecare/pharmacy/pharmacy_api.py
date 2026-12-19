@@ -5,6 +5,7 @@ import homecare_registry
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
 from homecare_store import Conflict, transaction
 import pharmacy_prescriptions as prescriptions
+import pharmacy_supply
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
 import pharmacy_copy as copying
@@ -706,6 +707,18 @@ def _write_prescription_confirm_periods(db, body, op, ctx):
                                                     actor=actor, registry=ctx.registry)}
 
 
+def _write_supply_adjust(db, body, op, ctx):
+    return {"record": pharmacy_supply.adjust(db, {"patient_id": _id(body.get("patient")),
+                                                  "kind": body.get("kind"), "adjusted_on": body.get("date"),
+                                                  "reason": body.get("reason"),
+                                                  "basis_prescription_id": _id(body.get("basis_prescription"))},
+                                             actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_supply_clear(db, body, op, ctx):
+    return {"record": pharmacy_supply.clear(db, _id(body.get("id")), actor=ctx.actor, registry=ctx.registry)}
+
+
 def _write_source_merge(db, body, op, ctx):
     actor = ctx.actor
     return {"record": sources.merge(db, _id(body.get("from")), _id(body.get("into")), body.get("note", ""),
@@ -810,6 +823,8 @@ WRITES = {
     "coverage.update": homecare_registry.write(_write_coverage_update),
     "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods),
+    "supply.adjust": homecare_registry.write(_write_supply_adjust),
+    "supply.clear": homecare_registry.write(_write_supply_clear),
     "source.merge": homecare_registry.write(_write_source_merge),
     "source.unmerge": homecare_registry.write(_write_source_unmerge),
     "source.backfill": homecare_registry.write(_write_source_backfill),

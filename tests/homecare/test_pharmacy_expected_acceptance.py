@@ -1,0 +1,276 @@
+"""#624 の受入試験: 最初に切れ得る薬・問い合わせ数の患者数非比例・出典と計算法 — 完全合成。"""
+import pytest
+
+import homecare_catalog
+import homecare_records
+import homecare_store
+import pharmacy_expected as expected
+import pharmacy_holiday_prep as prep
+import pharmacy_prescriptions as prescriptions
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=REGISTRY)["staff_id"]
+    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    yield db, actor, pid
+    db.close()
+
+
+def _line(drug, days, start, kind="", ended=""):
+    return {"drug_name": drug, "dose": "", "usage": "", "days": days, "started_on": start,
+            "ended_on": ended, "timings": [], "line_kind": kind}
+
+
+def test_seven_and_twentyeight_days_mixed_keep_the_first_runout_visible(world):
+    """同月1日開始の7日分と28日分と頓用: 終了は7日と28日。次回の見込みは29日だが、
+    最初に切れ得る薬は8日——短期の行が最長の日数に埋もれない。"""
+    db, actor, pid = world
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                              "lines": [_line("合成薬7日", 7, "2026-01-01"),
+                                        _line("合成薬28日", 28, "2026-01-01"),
+                                        _line("合成頓用10回", 10, "2026-01-01", kind="prn")]},
+                         actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29", "the next-prescription expectation still follows the longest line"
+    runout = reading["first_runout"]
+    assert runout is not None and runout["date"] == "2026-01-08", "the shortage candidate from the 8th never disappears"
+    assert runout["end"] == "2026-01-07" and runout["drug_name"] == "合成薬7日"
+    # 頓用は不足候補に入らない（10回分は毎日の服用ではない）
+    assert runout["drug_name"] != "合成頓用10回"
+
+
+def test_a_line_without_days_is_never_counted_as_run_out(world):
+    """日数の記録がない処方は「切れた」と出ない: 見込みも不足候補も計算不能のまま。"""
+    db, actor, pid = world
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                              "lines": [_line("合成薬日数なし", None, "2026-01-01")]},
+                         actor=actor)
+    assert expected.expected_next(db, pid) is None
+    assert expected.expected_with_width(db, pid) is None
+    # 日数ありの行が同居すればそちらだけで計算し、日数なしの行は数え方の印に残る
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成医院",
+                              "lines": [_line("合成薬日数なし", None, "2026-01-15"),
+                                        _line("合成薬14日", 14, "2026-01-15")]},
+                         actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29"
+    assert reading["basis"]["counted_without_days"] == 1, "the no-days line stays visible as a counting caveat"
+    assert reading["first_runout"]["drug_name"] == "合成薬14日"
+
+
+def test_provenance_travels_with_both_readings(world):
+    """交付日と開始日が異なる場合、次回の目安と薬切れの両方に出典と計算法がある。"""
+    db, actor, pid = world
+    # 1日交付・5日開始の7日分 → 終了は11日（5+6）、切れるのは12日
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                              "lines": [_line("合成薬7日", 7, "2026-01-05")]},
+                         actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-12"
+    for source in (reading["basis"], reading["first_runout"]):
+        assert source["derivation"] == "started_days", "the counting method is named"
+    assert reading["basis"]["end"] == "2026-01-11" and reading["first_runout"]["end"] == "2026-01-11"
+    assert reading["basis"]["prescription_id"] and reading["basis"]["issued_on"] == "2026-01-01"
+    # 開始日が空なら交付日の代用であることが名前つきで分かる
+    db2_pid = homecare_records.create(db, "patient", {"name": "合成 患者2", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    prescriptions.create(db, {"patient_id": db2_pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                              "lines": [_line("合成薬7日", 7, "")]},
+                         actor=actor)
+    reading2 = expected.expected_with_width(db, db2_pid)
+    assert reading2["basis"]["derivation"] == "issue_day_substituted"
+    assert reading2["first_runout"]["derivation"] == "issue_day_substituted"
+    # 確定状態の印: 未確定は False、確定すれば True
+    assert reading2["basis"]["period_confirmed"] is False
+
+
+def test_per_source_readings_split_institutions(world):
+    """処方元ごとの見込み日: 2つの病院の処方が混ざっても、それぞれの系列で読める。"""
+    db, actor, pid = world
+    for issued, institution, days in [("2026-01-01", "合成A院", 7), ("2026-01-01", "合成B院", 28)]:
+        prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": institution,
+                                  "lines": [_line("合成薬", days, issued)]},
+                             actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    by_institution = {item["institution"]: item for item in reading["by_source"]}
+    assert by_institution["合成A院"]["expected"] == "2026-01-08"
+    assert by_institution["合成B院"]["expected"] == "2026-01-29"
+    assert all(item["linked"] for item in reading["by_source"]), "entered prescriptions link their sources"
+
+
+def _count_queries(db, fn):
+    statements = []
+    def tracer(sql):
+        statements.append(sql)
+    db.set_trace_callback(tracer)
+    try:
+        fn()
+    finally:
+        db.set_trace_callback(None)
+    return len(statements)
+
+
+def test_the_listings_query_count_does_not_grow_with_patient_count(tmp_path):
+    """患者50人と300人で、一覧読取りの問い合わせ回数は同じ（set_trace_callback で数える）。"""
+    def build(path, count):
+        db = homecare_store.connect(path, REGISTRY.modules)
+        actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=REGISTRY)["staff_id"]
+        for number in range(count):
+            pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
+                                          actor=actor, registry=REGISTRY)["patient_id"]
+            prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-03-01", "institution": "合成医院",
+                                      "lines": [_line("合成薬", 28, "2026-03-01")]},
+                                 actor=actor)
+        return db
+
+    small = build(tmp_path / "small.db", 50)
+    large = build(tmp_path / "large.db", 300)
+    try:
+        small_overdue = _count_queries(small, lambda: prep.overdue(small, "2026-04-01"))
+        large_overdue = _count_queries(large, lambda: prep.overdue(large, "2026-04-01"))
+        assert small_overdue == large_overdue, f"overdue queries {small_overdue} at 50 vs {large_overdue} at 300"
+        small_due = _count_queries(small, lambda: prep.due_during(small, "2026-03-20", "2026-04-15"))
+        large_due = _count_queries(large, lambda: prep.due_during(large, "2026-03-20", "2026-04-15"))
+        assert small_due == large_due, f"due_during queries {small_due} at 50 vs {large_due} at 300"
+    finally:
+        small.close()
+        large.close()
+
+
+def test_a_pharmacists_adjustment_overrides_with_the_calculation_kept_visible(world):
+    """人が直した値: 次回の見込みを薬剤師が直すと、その日が出る。計算した値は calculated として残り、
+    数え方は人が直したと分かる。傾向の補正は計算に掛かるものなので、人の値には掛からない。"""
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    # 幅が出るように履歴を作る
+    for issued in ("2025-12-01", "2025-12-13", "2025-12-25"):
+        prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": "合成医院",
+                                  "lines": [_line("合成薬", 14, issued)]}, actor=actor)
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-06", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-06")]}, actor=actor)
+    before = expected.expected_with_width(db, pid)
+    assert before.get("adjusted"), "history gives a trend-adjusted day before the correction"
+    record = supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-22",
+                                "reason": "入院のため2日分少なく調剤", "basis_prescription_id": rx["prescription_id"]},
+                           actor=actor, registry=REGISTRY)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-22"
+    assert reading["human_adjustment"]["calculated"] == before["expected"]
+    assert reading["human_adjustment"]["adjustment_id"] == record["adjustment_id"]
+    assert "入院のため" in reading["human_adjustment"]["reason"]
+    assert "adjusted" not in reading, "the trend never bends the pharmacist's own word"
+    # 監査は adjust の種類で残る
+    kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
+    assert kinds == ["pharmacy.supply.adjust"]
+
+
+def test_the_runout_kind_overrides_only_the_runout(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬7日", 7, "2026-01-01"),
+                                             _line("合成薬28日", 28, "2026-01-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-01-10",
+                       "reason": "残薬を確認し2日分多い", "basis_prescription_id": rx["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["first_runout"]["date"] == "2026-01-10"
+    assert reading["first_runout"]["human_adjustment"]["calculated"] == "2026-01-08"
+    assert reading["expected"] == "2026-01-29", "the next-prescription expectation is untouched"
+
+
+def test_a_newer_prescription_detaches_the_adjustment_at_read_time(world):
+    """新しい処方が入ると直した値は外れる: 行は残るが読取りには出ない。取消しの行も残る。"""
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    adjustment = supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                                    "reason": "合成の事情", "basis_prescription_id": rx["prescription_id"]},
+                               actor=actor, registry=REGISTRY)
+    assert expected.expected_with_width(db, pid)["expected"] == "2026-01-20"
+    # 同じ処方元の新しい処方が入る → 外れる（行は消えない）
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成医院",
+                              "lines": [_line("合成薬", 14, "2026-01-15")]}, actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29" and "human_adjustment" not in reading
+    row = db.execute("SELECT * FROM pharmacy_supply_adjustments WHERE adjustment_id=?",
+                     (adjustment["adjustment_id"],)).fetchone()
+    assert row is not None and row["cancelled_at"] is None, "detachment rewrites nothing — the row stays as written"
+    # 別の処方元の新しい処方では外れない
+    other_pid = homecare_records.create(db, "patient", {"name": "合成 患者2", "phone": "0"},
+                                        actor=actor, registry=REGISTRY)["patient_id"]
+    rx2 = prescriptions.create(db, {"patient_id": other_pid, "issued_on": "2026-01-01", "institution": "合成A院",
+                                    "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": other_pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "合成の事情", "basis_prescription_id": rx2["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    prescriptions.create(db, {"patient_id": other_pid, "issued_on": "2026-01-10", "institution": "合成B院",
+                              "lines": [_line("合成薬", 14, "2026-01-10")]}, actor=actor)
+    assert expected.expected_with_width(db, other_pid)["expected"] == "2026-01-20", \
+        "a different source's new prescription never detaches this source's correction"
+
+
+def test_clearing_keeps_the_row_and_reverts_the_reading(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    adjustment = supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                                    "reason": "合成の事情", "basis_prescription_id": rx["prescription_id"]},
+                               actor=actor, registry=REGISTRY)
+    cleared = supply.clear(db, adjustment["adjustment_id"], actor=actor, registry=REGISTRY)
+    assert cleared["cancelled_at"] is not None and cleared["cancelled_by"] == actor
+    assert expected.expected_with_width(db, pid)["expected"] == "2026-01-15"
+    kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
+    assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.clear"]
+    with pytest.raises(homecare_store.Conflict):
+        supply.clear(db, adjustment["adjustment_id"], actor=actor, registry=REGISTRY)
+
+
+def test_a_second_active_adjustment_of_the_same_kind_is_refused(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "合成の事情", "basis_prescription_id": rx["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="supply_adjustment_exists"):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-21",
+                           "reason": "直しの直し", "basis_prescription_id": rx["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+    # 種類が違えば両立する
+    supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-01-19",
+                       "reason": "別の種類", "basis_prescription_id": rx["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+
+
+def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    office = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
+                                     actor=actor, registry=REGISTRY)["staff_id"]
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                           "reason": "合成", "basis_prescription_id": rx["prescription_id"]},
+                      actor=office, registry=REGISTRY)
+    for broken in ({"kind": "bogus"}, {"adjusted_on": "not-a-date"}, {"reason": "  "}, {"reason": ""}):
+        values = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                  "reason": "合成", "basis_prescription_id": rx["prescription_id"]} | broken
+        with pytest.raises(homecare_records.InvalidFields):
+            supply.adjust(db, values, actor=actor, registry=REGISTRY)
+    # 他の患者の処方を根拠にはできない
+    other_pid = homecare_records.create(db, "patient", {"name": "合成 患者2", "phone": "0"},
+                                        actor=actor, registry=REGISTRY)["patient_id"]
+    with pytest.raises(homecare_records.InvalidFields):
+        supply.adjust(db, {"patient_id": other_pid, "kind": "next", "adjusted_on": "2026-01-20",
+                           "reason": "合成", "basis_prescription_id": rx["prescription_id"]},
+                      actor=actor, registry=REGISTRY)

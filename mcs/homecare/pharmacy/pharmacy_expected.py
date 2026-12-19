@@ -35,13 +35,7 @@ def _line_end(line, issued_on):
 
 def _expected_after_detail(lines, issued_on):
     """The day after the longest counted dosing period ends, with the derivation of that longest line."""
-    ends = []
-    for line in lines:
-        if (line["line_kind"] or "") not in _COUNTED_KINDS:
-            continue
-        found = _line_end(line, issued_on)
-        if found:
-            ends.append(found)
+    ends = _counted_ends(lines, issued_on)
     if not ends:
         return None, None
     longest = max(ends, key=lambda item: item["end"])
@@ -54,17 +48,62 @@ def _expected_after(lines, issued_on):
     return expected
 
 
-def _effective(db, patient_id):
-    """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
+def _counted_ends(lines, issued_on):
+    """Every counted line's end with its derivation; uncountable lines (no period) are absent, never zero."""
+    ends = []
+    for line in lines:
+        if (line["line_kind"] or "") not in _COUNTED_KINDS:
+            continue
+        found = _line_end(line, issued_on)
+        if found:
+            ends.append({**found, "drug_name": line.get("drug_name") or "", "position": line.get("position")})
+    return ends
+
+
+def _first_runout(lines, issued_on):
+    """The first day any counted line's supply can be out: a short line must not sink under the longest one.
+
+    The date is the day after the earliest end, same reading as the next-prescription expectation, but it is a
+    physical supply fact — the patient's pickup trend never adjusts it."""
+    ends = _counted_ends(lines, issued_on)
+    if not ends:
+        return None
+    first = min(ends, key=lambda item: item["end"])
+    return {"date": (first["end"] + datetime.timedelta(days=1)).isoformat(), "end": first["end"].isoformat(),
+            "derivation": first["derivation"], "drug_name": first["drug_name"], "position": first["position"]}
+
+
+def _effective_many(db, patient_ids):
+    """The forecasting history of many patients in a constant number of reads: one of prescriptions, one of
+    their lines, however many patients are asked for. A temporary issue is not a refill."""
+    ids = sorted({int(patient_id) for patient_id in patient_ids})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
     prescriptions = [dict(row) for row in db.execute(
-        "SELECT prescription_id,issued_on,institution FROM pharmacy_prescriptions "
-        f"WHERE patient_id=? AND {_FORECAST} ORDER BY issued_on, prescription_id", (patient_id,))]
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by "
+        f"FROM pharmacy_prescriptions WHERE patient_id IN ({marks}) AND {_FORECAST} "
+        "ORDER BY patient_id, issued_on, prescription_id", ids)]
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
-            "SELECT l.prescription_id,l.started_on,l.days,l.ended_on,l.line_kind FROM pharmacy_prescription_lines l "
-            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id=? AND {_FORECAST}", (patient_id,)):
-        lines[line["prescription_id"]].append(line)
-    return [{**row, "lines": lines[row["prescription_id"]]} for row in prescriptions]
+            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind "
+            "FROM pharmacy_prescription_lines l "
+            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id IN ({marks}) AND {_FORECAST}", ids):
+        lines[line["prescription_id"]].append(dict(line))
+    # Source merges resolve once for every patient: the grouping key follows one hop like key_of does.
+    merges = {row["source_id"]: row["merged_into"] for row in db.execute(
+        "SELECT source_id,merged_into FROM pharmacy_rx_sources WHERE merged_into IS NOT NULL")}
+    by_patient = {patient_id: [] for patient_id in ids}
+    for row in prescriptions:
+        source_id = row["source_id"]
+        resolved = merges.get(source_id) or source_id if source_id is not None else None
+        by_patient[row["patient_id"]].append({**row, "lines": lines[row["prescription_id"]], "_source_key": resolved})
+    return by_patient
+
+
+def _effective(db, patient_id):
+    """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
+    return _effective_many(db, [patient_id]).get(patient_id, [])
 
 
 def expected_next(db, patient_id):
@@ -76,19 +115,51 @@ def expected_next(db, patient_id):
 
 
 def _next_detail(prescriptions):
-    """The expectation and its provenance: which prescription and which derivation the day comes from."""
+    """The expectation and its provenance: which prescription and which derivation the day comes from.
+
+    The meta items answer how the number was counted and how much it can be leaned on: the derivation, whether
+    a pharmacist confirmed the periods, and how many counted lines carry no days at all."""
     if not prescriptions:
         return None, None
     latest = prescriptions[-1]
     latest_issued = latest["issued_on"]
-    latest_lines = [line for row in prescriptions if row["issued_on"] == latest_issued for line in row["lines"]]
+    latest_rows = [row for row in prescriptions if row["issued_on"] == latest_issued]
+    latest_lines = [line for row in latest_rows for line in row["lines"]]
     expected, longest = _expected_after_detail(latest_lines, latest_issued)
     if expected is None:
         return None, None
+    counted_without_days = sum(1 for line in latest_lines
+                               if (line["line_kind"] or "") in _COUNTED_KINDS
+                               and not line["ended_on"] and type(line["days"]) is not int)
     basis = {"prescription_id": latest["prescription_id"], "issued_on": latest["issued_on"],
              "institution": latest.get("institution") or "", "end": longest["end"].isoformat(),
-             "derivation": longest["derivation"], "days": longest["days"]}
+             "derivation": longest["derivation"], "days": longest["days"],
+             "period_confirmed": latest.get("period_confirmed_by") is not None,
+             "counted_without_days": counted_without_days,
+             "first_runout": _first_runout(latest_lines, latest_issued)}
     return expected.isoformat(), basis
+
+
+def _by_source(prescriptions):
+    """The same readings grouped by prescription source: each source's own next expectation and first runout.
+
+    The key is the merge-resolved source record; rows whose source was never linked group under their entered
+    spelling, marked so the reader can tell a confirmed link from a bare text."""
+    groups = {}
+    for row in prescriptions:
+        if row["_source_key"] is not None:
+            key, linked = f"source:{row['_source_key']}", True
+        else:
+            key, linked = f"text:{row['institution']}|{row.get('department') or ''}", False
+        groups.setdefault((key, linked), []).append(row)
+    out = []
+    for (key, linked), rows in sorted(groups.items()):
+        expected, basis = _next_detail(rows)
+        if expected is None:
+            continue
+        out.append({"key": key, "linked": linked, "institution": rows[-1].get("institution") or "",
+                    "expected": expected, "basis": basis})
+    return out
 
 
 def _next(prescriptions):
@@ -119,16 +190,79 @@ def _variance(prescriptions):
             "label": "早く来ることが多い" if median < -1 else "遅く来ることが多い" if median > 1 else "だいたい見込みどおり"}
 
 
-def expected_with_width(db, patient_id):
-    """The expected next date with the width from the patient's own history (#714)."""
-    prescriptions = _effective(db, patient_id)  # read once for both
+def _source_group_key(row):
+    return f"source:{row['_source_key']}" if row["_source_key"] is not None         else f"text:{row['institution']}|{row.get('department') or ''}"
+
+
+def _live_adjustments(adjustment_rows, prescriptions):
+    """The adjustments that still apply: the basis prescription is the newest effective, non-temporary one of
+    its source. A newer prescription does not rewrite anything — the row simply stops applying at read time."""
+    by_id = {row["prescription_id"]: row for row in prescriptions}
+    newest = {}
+    for row in prescriptions:  # ordered ascending — the last of each group is its newest
+        newest[_source_group_key(row)] = row["prescription_id"]
+    live = []
+    for adjustment in adjustment_rows:
+        basis = by_id.get(adjustment["basis_prescription_id"])
+        if basis is not None and newest.get(_source_group_key(basis)) == adjustment["basis_prescription_id"]:
+            live.append(adjustment)
+    return live
+
+
+def _apply_adjustments(result, adjustments):
+    """A pharmacist's correction leads the patient's reading while it is live.
+
+    Live means its basis prescription is still the newest of its own source — a correction about one hospital's
+    supply never detaches because another hospital's prescription arrived, and always detaches when its own
+    source moves on. Of several live corrections of a kind the earliest date leads, because that is the first
+    need the office must act on. The calculation it replaces stays visible next to it — the human's date never
+    pretends to be a calculation, and the pickup trend never bends the pharmacist's own word."""
+    if not adjustments or result is None:
+        return result
+    for kind, apply in (("next", True), ("runout", bool(result.get("first_runout")))):
+        live = sorted((a for a in adjustments if a["kind"] == kind), key=lambda a: a["adjusted_on"])
+        if not live or not apply:
+            continue
+        adjustment = live[0]
+        correction = {"adjustment_id": adjustment["adjustment_id"], "kind": adjustment["kind"],
+                      "reason": adjustment["reason"], "basis_prescription_id": adjustment["basis_prescription_id"]}
+        if kind == "next":
+            correction["calculated"] = result["expected"]
+            result["expected"] = adjustment["adjusted_on"]
+            result["human_adjustment"] = correction
+            for key in ("adjusted", "median_gap", "pairs", "label"):
+                result.pop(key, None)
+        else:
+            correction["calculated"] = result["first_runout"]["date"]
+            result["first_runout"] = {**result["first_runout"], "date": adjustment["adjusted_on"],
+                                      "human_adjustment": correction}
+    return result
+
+
+def _with_width(prescriptions, adjustments=()):
+    """The width-adjusted expectation of one already-read history; None when nothing is computable."""
     expected, basis = _next_detail(prescriptions)
     if expected is None:
         return None
     stats = _variance(prescriptions)
-    result = {"expected": expected, "basis": basis}
+    result = {"expected": expected, "basis": basis, "first_runout": basis["first_runout"],
+              "by_source": _by_source(prescriptions)}
     if stats:
         day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
         result.update({"adjusted": day.isoformat(), "median_gap": stats["median_gap"], "pairs": stats["pairs"],
                        "label": stats["label"]})
-    return result
+    return _apply_adjustments(result, _live_adjustments(adjustments, prescriptions))
+
+
+def expected_with_width(db, patient_id):
+    """The expected next date with the width from the patient's own history (#714)."""
+    return expected_with_width_many(db, [patient_id]).get(patient_id)
+
+
+def expected_with_width_many(db, patient_ids):
+    """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
+    import pharmacy_supply  # deferred: supply does not depend on this module
+    histories = _effective_many(db, patient_ids)
+    adjustments = pharmacy_supply.uncancelled(db, patient_ids)
+    return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))
+            for patient_id, rows in histories.items()}

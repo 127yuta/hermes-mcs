@@ -17,19 +17,24 @@ def _basis(expectation):
 def _row(patient_id, name, expectation):
     return {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
             "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
-            "pairs": expectation.get("pairs"), "basis": expectation.get("basis")}
+            "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
+            "first_runout": expectation.get("first_runout")}
 
 
 def _expectations(db):
     """Active patients with an effective prescription, split into (computed rows, uncomputable patients).
 
-    A patient without any effective prescription has nothing to expect and is in neither list."""
+    The expectations are read for every patient in a constant number of queries: asking over 300 patients
+    costs no more queries than asking over 50 (#624). A patient without any effective prescription has
+    nothing to expect and is in neither list."""
     with_rx = {row[0] for row in db.execute(f"SELECT DISTINCT patient_id FROM pharmacy_prescriptions WHERE {EFFECTIVE}")}
+    active = [(row["patient_id"], row["name"]) for row in db.execute(
+        "SELECT patient_id,name FROM patients WHERE status='active' ORDER BY patient_id")
+        if row["patient_id"] in with_rx]
+    expectations = expected.expected_with_width_many(db, [patient_id for patient_id, _name in active])
     computed, uncomputable = [], []
-    for patient_id, name in db.execute("SELECT patient_id,name FROM patients WHERE status='active' ORDER BY patient_id"):
-        if patient_id not in with_rx:
-            continue
-        expectation = expected.expected_with_width(db, patient_id)
+    for patient_id, name in active:
+        expectation = expectations.get(patient_id)
         if expectation is None:
             uncomputable.append({"patient_id": patient_id, "name": name})
         else:
@@ -44,13 +49,20 @@ def due_during(db, start, end):
     so the office can ask for the prescription early and finish the delivery before the holiday. Patients whose
     prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently."""
     computed, uncomputable = _expectations(db)
-    out = []
-    for row in computed:
-        if start <= _basis(row) <= end:
-            visits = [dict(visit) for visit in db.execute(
-                "SELECT visit_id,visit_date,start_time,status FROM visits WHERE patient_id=? AND visit_date>=? "
-                "AND visit_date<=? AND status='planned'", (row["patient_id"], start, end))]
-            out.append({**row, "visits_in_period": visits})
+    inside = [row for row in computed if start <= _basis(row) <= end]
+    # The planned visits of every listed patient in one read, however many patients are listed (#624):
+    # grouping in Python keeps the query count independent of the patient count.
+    visits_by_patient = {row["patient_id"]: [] for row in inside}
+    if inside:
+        marks = ",".join("?" * len(inside))
+        for visit in db.execute(
+                f"SELECT visit_id,patient_id,visit_date,start_time,status FROM visits WHERE patient_id IN ({marks}) "
+                "AND visit_date>=? AND visit_date<=? AND status='planned' ORDER BY visit_date, start_time",
+                (*visits_by_patient.keys(), start, end)):
+            visits_by_patient[visit["patient_id"]].append(
+                {"visit_id": visit["visit_id"], "visit_date": visit["visit_date"],
+                 "start_time": visit["start_time"], "status": visit["status"]})
+    out = [{**row, "visits_in_period": visits_by_patient[row["patient_id"]]} for row in inside]
     out.sort(key=_basis)
     return {"start": start, "end": end, "patients": out, "uncomputable": uncomputable}
 
