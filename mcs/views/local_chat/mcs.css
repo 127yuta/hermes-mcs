@@ -834,6 +834,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 /* Patient grouping (#1068): what was summed, what a group is, and every report of a line. */
 .chat-group-scope { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-group-kind { padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-xs); color: var(--muted); }
+/* Same-named people read apart: the MCS ids and place under the group's name. */
+.chat-group-sub { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
 .chat-group-warn { color: var(--warn-ink); font-weight: 700; }
 .chat-group-ref-meta { display: block; color: var(--muted); font-size: var(--fs-xs); }
 .chat-group-refs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); }
