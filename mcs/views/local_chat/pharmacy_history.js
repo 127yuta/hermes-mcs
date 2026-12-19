@@ -450,7 +450,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       }
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
-      box.replaceChildren(list, more, rxSourceManagement(readPart));
+      box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry());
     } catch (error) {
       if (!current()) return;
       if (!initial && box.querySelector(".rx-history")) throw error;

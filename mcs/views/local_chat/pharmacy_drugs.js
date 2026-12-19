@@ -1,0 +1,242 @@
+"use strict";
+// #1084 group 4: one drug candidate row, and the adopted-drug screen whose drugs come first among the candidates.
+// Form codes 3 and 8 have no meaning recorded in the repository, so only these three are named (design 3.8).
+const RX_FORM_NAMES = {1: "内用", 4: "注射", 6: "外用"};
+const RX_ADOPTED_CSV_BYTES = 64 * 1024;
+const RX_ADOPTED_CSV_LINES = 500;
+const RX_ADOPTED_PROBLEMS_SHOWN = 20;
+const RX_CATALOG_STATES = {active: "承認済みの辞書", unapproved: "未承認の辞書（候補は出ません）",
+  unconfigured: "未設定（候補は出ません）", invalid: "読めません（候補は出ません）"};
+const RX_ADOPTED_EDITORS = "採用薬を変えられるのは管理者・薬剤師・事務です。";
+
+function rxDrugDetail(item) {
+  return [item.generic_name, RX_FORM_NAMES[item.form_code], item.code].filter(Boolean).join("・");
+}
+function rxDrugMarks(item) {
+  const marks = el("span", null, "chips rx-choice-marks");
+  if (item.adopted) marks.append(chip("採用", "done"));
+  if (item.recent) marks.append(chip("最近", "info"));
+  if (item.generic === true) marks.append(chip("後発", "muted"));
+  return marks;
+}
+// A listbox option: the name and its marks, then the generic name, form and code on a second line.
+function rxDrugChoice(item, id) {
+  return el("button", null, "text-button rx-choice", {type: "button", role: "option", tabIndex: -1, "aria-selected": "false", id},
+    el("span", item.name, "rx-choice-name"), rxDrugMarks(item), el("span", rxDrugDetail(item), "rx-choice-sub"));
+}
+// What the status line reads out for a candidate list: the count, adopted first, and how many were cut.
+function rxDrugCount(data) {
+  const lead = data.items[0]?.adopted ? "、採用薬が先頭" : "";
+  const more = data.more ? `ほかに ${data.more} 件。規格や剤形を足すと絞れます。` : "";
+  return `候補${data.items.length}件${lead}。${more}上下キーで選び、Enterで決めます。`;
+}
+function rxAdoptedState(code, adopted) {
+  return code ? `マスターのコード　${code}${adopted === "1" ? "・採用薬" : adopted === "0" ? "・未採用" : ""}` : "";
+}
+
+function rxAdoptedEntry() {
+  return el("p", null, "rx-adopted-entry",
+    el("button", "採用薬を開く", "text-button", {type: "button", onclick: () => setScreen("pharmacy.adopted")}));
+}
+
+// Reading a CSV in the browser: UTF-8 first, else Shift_JIS. Each line names one drug by code or name (its first cell).
+function rxDecodeCsv(buffer) {
+  try {return new TextDecoder("utf-8", {fatal: true}).decode(buffer).replace(/^\uFEFF/, "");} catch {
+    return new TextDecoder("shift_jis").decode(buffer);
+  }
+}
+function rxCsvLines(text) {
+  return text.split(/\r?\n/).map(line => {
+    const cell = line.trim();
+    const quoted = cell.match(/^"((?:[^"]|"")*)"/);
+    return (quoted ? quoted[1].replace(/""/g, '"') : cell.split(/[,\t]/)[0]).trim();
+  }).filter(Boolean);
+}
+
+function adoptedDrugsPanel(current, readPart = api) {
+  const box = el("div", null, "rx-adopted");
+  const message = el("p", "", "rx-adopted-message", {role: "status"});
+  const query = el("input", null, "", {type: "search", name: "adopted_query", autocomplete: "off"});
+  const include = el("input", null, "", {type: "checkbox", name: "include_removed"});
+  const file = el("input", null, "rx-adopted-file", {type: "file", accept: ".csv,.txt,text/csv,text/plain", hidden: true});
+  const add = el("button", "＋ 薬を採用する", "button button-primary", {type: "button", "aria-expanded": "false"});
+  const csv = el("button", "一覧から取り込む（CSV）", "button", {type: "button", onclick: () => file.click()});
+  const tools = el("div", null, "rx-adopted-tools",
+    el("label", null, "hc-field rx-adopted-query", el("span", "採用薬を探す（名前・一般名・コードの一部）"), query),
+    el("label", null, "rx-timing", include, el("span", "外した薬も表示")), el("span", null, "rx-adopted-actions", csv, add));
+  const adder = el("section", null, "rx-adopted-add", {"aria-label": "薬を採用する"});
+  const review = el("section", null, "rx-adopted-review", {"aria-label": "取り込みの確認"});
+  const list = el("div", null, "rx-adopted-list");
+  const footer = el("p", "", "hc-quiet rx-adopted-status");
+  adder.hidden = true; review.hidden = true;
+  box.append(el("p", "処方を入力するとき、ここに入れた薬を候補の先頭に出します。採用していない薬も処方には登録できます。", "hc-quiet"),
+    tools, file, message, adder, review, list, footer);
+  let data = null, filter = "", searched = "";
+  // One green button: the import's acceptance while it is reviewed, else adding a drug.
+  const primary = () => {add.className = review.hidden ? "button button-primary" : "button";};
+
+  const failure = error => error.code === "not_qualified" ? RX_ADOPTED_EDITORS :
+    error.code === "version_conflict" ? "確認の後にマスターか採用薬が変わりました。変更は保存していません。もう一度お試しください。" :
+      error.code === "invalid_fields" ? "内容を確認できませんでした。ファイルや選んだ薬を確かめてください。" : error.message;
+  const write = async (op, body, done) => {
+    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; return null;}
+    try {
+      const result = await hcPost(op, body, {quiet: true});
+      if (!box.isConnected || !current()) return null;
+      message.textContent = done(result.record);
+      await load();
+      return result;
+    } catch (error) {
+      if (box.isConnected) message.textContent = failure(error);
+      return null;
+    }
+  };
+
+  const render = () => {
+    const key = directoryKey(filter);
+    const rows = data.items.filter(row => (include.checked || !row.removed_at) &&
+      (!key || [row.name, row.generic_name, row.drug_code].some(text => directoryKey(text).includes(key))));
+    const table = rowTable(["薬剤名", "一般名・剤形", "コード", "後発", "入れた人・日", ""], {label: "採用薬の一覧", className: "hc-table rx-adopted-rows"});
+    if (!rows.length) {
+      table.body.append(emptyRow(data.items.length ? "条件に合う採用薬はありません。" : "採用薬はまだありません。「＋ 薬を採用する」から入れられます。", 6));
+    }
+    for (const row of rows) {
+      const name = el("div", null, "rx-adopted-name", el("strong", row.name));
+      if (row.in_master === false) name.append(chip("マスターから消えた", "warn"));
+      if (row.removed_at) name.append(chip("外した", "muted"));
+      if (row.in_master === false) name.append(el("small", "今の医薬品マスターに無い薬です。外すか、後継の薬を採用してください。", "rx-adopted-gone"));
+      const action = row.removed_at ?
+        el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${row.name}をもう一度採用する`,
+          onclick: () => write("pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${row.name}をもう一度採用しました。`)}) :
+        el("button", "外す", "text-button", {type: "button", "aria-label": `${row.name}を外す`,
+          onclick: () => write("pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
+            () => `${row.name}を外しました。処方の候補では先頭に出なくなります。`)});
+      table.body.append(plainRow([name, [row.generic_name, RX_FORM_NAMES[row.form_code]].filter(Boolean).join("・"), row.drug_code,
+        row.generic === true ? chip("後発", "muted") : "", `${row.adopted_by_name || `職員ID ${row.adopted_by}`}・${fmt(row.adopted_at, {year: "numeric", month: "2-digit", day: "2-digit"})}`,
+        action]));
+    }
+    const active = data.items.filter(row => !row.removed_at).length;
+    list.replaceChildren(el("p", `採用中 ${active}件${data.items.length > active ? `・外した薬 ${data.items.length - active}件` : ""}`, "hc-quiet"), table.table);
+    const catalog = data.catalog || {};
+    const edition = catalog.as_of ? `${catalog.as_of.replaceAll("-", "/")} 版・` : "";
+    const rebuild = catalog.status === "active" && catalog.search_file && catalog.search_file !== "active" ?
+      "検索用のファイルの作り直しを推奨します（運用者が mcs drug build-search で作ります）。" : "";
+    footer.textContent = `医薬品マスター: ${edition}${RX_CATALOG_STATES[catalog.status] || "状態を確認できません"}。${rebuild}` +
+      `変更は監査の記録に残ります。${RX_ADOPTED_EDITORS}`;
+  };
+  const load = async () => {
+    try {
+      const next = await readPart("hc/pharmacy/adopted-drugs");
+      if (!box.isConnected || !current()) return;
+      data = next;
+      render();
+    } catch (error) {
+      if (box.isConnected && current()) list.replaceChildren(readProblem("採用薬を読み込めませんでした。", error, load));
+    }
+  };
+  bindDebouncedSearch(query, () => filter, next => {filter = next; if (data) render();}, {delay: 150});
+  include.onchange = () => {if (data) render();};
+
+  // Adding one drug: search the approved dictionary and adopt a candidate.
+  const term = el("input", null, "", {type: "search", name: "adopt_query", autocomplete: "off"});
+  const found = el("div", null, "rx-choices rx-adopted-found", {role: "list", "aria-label": "採用できる薬"});
+  const note = el("p", "", "hc-quiet", {role: "status"});
+  adder.append(el("h3", "薬を採用する"), el("label", null, "hc-field", el("span", "薬剤名・一般名・コードの一部（規格の数字も使えます）"), term),
+    note, found, el("button", "閉じる", "text-button", {type: "button", onclick: () => toggleAdder(false)}));
+  let searchTurn = 0;
+  const lookup = async text => {
+    const turn = ++searchTurn;
+    found.replaceChildren();
+    if (!text) {note.textContent = ""; return;}
+    note.textContent = "医薬品マスターを検索しています…";
+    try {
+      const result = await readPart("hc/pharmacy/drug-search", {q: text});
+      if (turn !== searchTurn || !box.isConnected) return;
+      for (const item of result.items) {
+        const choice = rxDrugChoice(item, "");
+        choice.setAttribute("role", "listitem");
+        choice.tabIndex = 0;
+        choice.disabled = Boolean(item.adopted);
+        choice.onclick = () => write("pharmacy/adopted-drug.add", {code: item.code}, () => `${item.name}を採用しました。`);
+        found.append(choice);
+      }
+      note.textContent = result.items.length ? `候補${result.items.length}件。${result.more ? `ほかに ${result.more} 件。規格や剤形を足すと絞れます。` : ""}押すと採用します。` :
+        result.status === "active" ? "一致する薬がありません。" : "医薬品マスターが使えないため、採用薬を追加できません。";
+    } catch {
+      if (turn === searchTurn) note.textContent = "医薬品マスターを検索できませんでした。";
+    }
+  };
+  bindDebouncedSearch(term, () => searched, next => {searched = next; return lookup(next);}, {delay: 300});
+  const toggleAdder = open => {
+    adder.hidden = !open;
+    add.setAttribute("aria-expanded", String(open));
+    if (open) term.focus(); else add.focus();
+  };
+  add.onclick = () => toggleAdder(adder.hidden);
+
+  // CSV: read on the screen, checked by the server without saving, then adopted as reviewed in one write.
+  const closeReview = () => {review.hidden = true; review.replaceChildren(); primary();};
+  const showReview = (fileName, count, preview) => {
+    const items = el("ul", null, "rx-adopted-review-list");
+    const duplicates = preview.resolved.length - preview.codes.length;
+    items.append(el("li", `${preview.resolved.length}行はマスターの薬と1つに決まりました${duplicates ? `（重複を除くと${preview.codes.length}件）` : ""}。`));
+    const problems = [
+      ...preview.ambiguous.map(row => `${row.line}行目「${row.text}」は規格が複数あります（${row.candidates.join("／")}${row.count > row.candidates.length ? " ほか" : ""}）。入れません。規格を足した名前かコードで書いてください。`),
+      ...preview.missing.map(row => `${row.line}行目「${row.text}」はマスターに見つかりません。入れません。`)];
+    for (const text of problems.slice(0, RX_ADOPTED_PROBLEMS_SHOWN)) items.append(el("li", text));
+    if (problems.length > RX_ADOPTED_PROBLEMS_SHOWN) items.append(el("li", `ほか ${problems.length - RX_ADOPTED_PROBLEMS_SHOWN} 行も入れません。`));
+    const accept = el("button", "この内容で採用する", "button button-primary", {type: "button"});
+    accept.disabled = !preview.codes.length;
+    accept.onclick = async () => {
+      accept.disabled = true;
+      const result = await write("pharmacy/adopted-drug.import", {codes: preview.codes, digest: preview.digest},
+        record => `${record.added + record.readopted}件を採用しました${record.unchanged ? `（${record.unchanged}件はすでに採用中）` : ""}。`);
+      if (result) closeReview(); else if (box.isConnected) accept.disabled = false;
+    };
+    review.replaceChildren(el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"), items,
+      el("div", null, "rx-adopted-review-actions", el("button", "やめる", "button", {type: "button", onclick: closeReview}), accept));
+    review.hidden = false;
+    primary();
+    accept.focus();
+  };
+  file.onchange = async () => {
+    const chosen = file.files?.[0];
+    file.value = "";
+    if (!chosen) return;
+    closeReview();
+    if (chosen.size > RX_ADOPTED_CSV_BYTES) {message.textContent = "ファイルが大きすぎます。64KBまでにしてください。"; return;}
+    let lines;
+    try {lines = rxCsvLines(rxDecodeCsv(await chosen.arrayBuffer()));} catch {
+      message.textContent = "ファイルを読めませんでした。UTF-8 か Shift_JIS の文字のファイルを選んでください。"; return;
+    }
+    if (lines.length > RX_ADOPTED_CSV_LINES) {
+      message.textContent = `1回に取り込めるのは500行までです（このファイルは${lines.length}行）。ファイルを分けてください。`; return;
+    }
+    if (!lines.length) {message.textContent = "取り込める行がありません。1行に1つ、コードか薬剤名を書いてください。"; return;}
+    message.textContent = "ファイルの内容を確認しています…";
+    try {
+      const preview = await hcPost("pharmacy/adopted-drug.preview", {lines}, {quiet: true});
+      if (!box.isConnected || !current()) return;
+      if (preview.status !== "active") {message.textContent = "医薬品マスターが使えないため、取り込めません。"; return;}
+      message.textContent = "";
+      showReview(chosen.name, lines.length, preview);
+    } catch (error) {
+      if (box.isConnected) message.textContent = error.code === "invalid_fields" ?
+        "1行が長すぎるか、行が多すぎます。1行に1つ、100字までで書いてください。" : failure(error);
+    }
+  };
+
+  load();
+  return box;
+}
+
+function showAdoptedDrugsScreen() {
+  const current = hcScreen(); markPatient(null);
+  shell.heading("採用薬", "事業所全体");
+  hcMain(adoptedDrugsPanel(current));
+}
+hcScreens.register("pharmacy.adopted", {
+  label: "採用薬", order: 68, nav: true,
+  available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
+  listKind: "none", show: () => showAdoptedDrugsScreen()
+});
