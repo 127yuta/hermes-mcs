@@ -304,3 +304,31 @@ def test_record_writes_check_visit_then_version_then_status(world):
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         with homecare_store.transaction(db):
             calls["correct"](expected_version=confirmed["version"])
+
+
+def test_record_writes_take_only_an_integer_version(world):
+    """JSON の true や 2.0 は版として通さず、監査記録にも小数の版を残さない。"""
+    db, pharmacist, clerical, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成"},
+                                        actor=clerical)
+    calls = (
+        lambda version: records_reports.update_tx(db, rec["record_id"], {"patient_specific": "合成"},
+                                                  expected_version=version, actor=clerical),
+        lambda version: records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=version,
+                                                   actor=pharmacist),
+    )
+    for call in calls:
+        for version in (True, 1.0, None, "1"):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                with homecare_store.transaction(db):
+                    call(version)
+    with homecare_store.transaction(db):
+        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+    for version in (True, float(confirmed["version"])):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                records_reports.correct_tx(db, rec["record_id"], {"patient_specific": "合成"}, reason="合成",
+                                           expected_version=version, actor=clerical)
+    assert records_reports.revisions(db, rec["record_id"]) == []
+    assert records_reports.of_patient(db, pid)[0]["version"] == confirmed["version"]

@@ -62,8 +62,7 @@ def _record_for_write(db, record_id, expected_version, expected_visit_version, s
     """The record checked against the visit and record versions the operator saw, then against its status."""
     row = _record(db, record_id)
     _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version)
     if row["status"] != status:
         raise Conflict(wrong_status)
     return row
