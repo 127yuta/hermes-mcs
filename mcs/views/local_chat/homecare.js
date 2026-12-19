@@ -1630,14 +1630,15 @@ function patientFilter() {
   return hc.enabled && hc.scope !== "all" ? {patient_scope: hc.scope} : {};
 }
 function scopeLabel() {
-  return hc.enabled && hc.scope !== "all" ? $("scope-name").textContent : "全体";
+  if (!hc.enabled || hc.scope === "all") return "全体";
+  return [...$("hc-scope").options].find(option => option.value === hc.scope)?.textContent || "範囲を選択";
 }
 // ---------- Screen registry and hash navigation ----------
 const hcScreens = {
   items: {},
   register(key, definition) {
     if (this.items[key]) throw new Error(`duplicate screen: ${key}`);
-    this.items[key] = {nav: true, available: () => true, listKind: "none", usesPatientSheet: false, ...definition, key};
+    this.items[key] = {nav: true, available: () => true, listKind: "none", ...definition, key};
   },
   definition(key) {
     const definition = this.items[key];
@@ -1675,10 +1676,10 @@ async function openLinkedMessage(projectId, messageId, fromPatient = null) {
 const pickList = pairs => {const select = el("select"); for (const [value, text] of pairs) {const option = el("option", text); option.value = String(value); select.append(option);} return select;};
 
 hcScreens.register("patients", {label: "患者", order: 40, show: options => showPatientsScreen(options), available: () => true,
-  listKind: () => hc.enabled ? "unified" : "mcs", usesPatientSheet: true});
+  listKind: () => hc.enabled ? "unified" : "mcs"});
 hcScreens.register("facilities", {label: "施設", order: 60, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50, show: options => showDay(options.date || hc.day || siteToday()),
-  available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
+  available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
@@ -1865,13 +1866,20 @@ function updateAccountMenu() {
   }
 }
 
+function openMenuScreen(key, options) {
+  const shown = setScreen(key, options);
+  Promise.resolve(shown).then(() => {
+    if (hc.mode === key) $("patient-name").focus({preventScroll: true});
+  });
+  return shown;
+}
 function installAccountMenu() {
   const account = $("hc-account");
   if (!account || account.dataset.wired) return updateAccountMenu();
   account.dataset.wired = "1";
   const close = () => {account.open = false;};
-  $("account-settings").onclick = () => {close(); return setScreen("office", {section: "settings"});};
-  $("account-system").onclick = () => {close(); return setScreen("office", {section: "system"});};
+  $("account-settings").onclick = () => {close(); return openMenuScreen("office", {section: "settings"});};
+  $("account-system").onclick = () => {close(); return openMenuScreen("office", {section: "system"});};
   $("account-logout").onclick = event => {close(); return signOut(event);};
   updateAccountMenu();
 }
@@ -1967,6 +1975,18 @@ function scopeChoices(facilities) {
   }
   return options;
 }
+function syncScopeName(scope) {
+  const select = $("hc-scope"), bar = $("hc-scope-bar"), choice = bar.querySelector(".scope-choice");
+  const label = [...select.options].find(option => option.value === scope)?.textContent || (scope === "all" ? "全体" : "範囲を選択");
+  $("scope-name").textContent = label.replace(/^(施設|ユニット): /, "");
+  const title = `患者の範囲: ${label}`;
+  select.title = title;
+  if (choice) choice.title = title;
+  const use = bar.querySelector(".scope-icon use");
+  const kind = scope === "mine" ? "user" : /^(facility|unit):/.test(scope) ? "facilities" : "patients";
+  use?.setAttribute("href", `#i-${kind}`);
+  bar.dataset.filtered = scope && scope !== "all" ? "true" : "false";
+}
 async function loadScopeBar(facilities = null) {
   const select = $("hc-scope"), params = hashParams();
   const requested = params.getAll("scope").length > 1 ? "" : params.get("scope") ?? "all";
@@ -1975,13 +1995,13 @@ async function loadScopeBar(facilities = null) {
   const unavailable = hc.enabled && !facilities;
   const options = scopeChoices(facilities?.items || []);
   select.replaceChildren(...options);
-  $("scope-name").textContent = options.find(option => option.value === requested)?.textContent || "範囲を選択";
+  syncScopeName(options.some(option => option.value === requested) ? requested : "");
   if (!options.some(option => option.value === requested) || !await applyScope(requested)) {
     // A missing option (including an unavailable ledger or staff session) must not
     // turn a narrowed deep link into an all-patient view.
     const missing = new Option("範囲を選択", ""); missing.disabled = true;
     select.prepend(missing); select.value = "";
-    $("scope-name").textContent = missing.textContent;
+    syncScopeName("");
     shell.setMode("scope"); document.body.dataset.listKind = "none";
     select.onchange = () => {
       if (!select.value) return;
@@ -1990,6 +2010,9 @@ async function loadScopeBar(facilities = null) {
       location.reload();
     };
     scopeNote();
+    $("hc-tools").hidden = false;
+    renderScreenNav();
+    installAccountMenu();
     shell.heading("範囲を選んでください");
     hcMain(el("p", "リンクの範囲を確認できませんでした。「更新」で読み直すか、表示する患者の範囲を選び直してください。", "state-note"));
     return false;
@@ -2030,7 +2053,7 @@ async function applyScope(scope) {
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;
-  $("scope-name").textContent = [...select.options].find(option => option.value === scope)?.textContent || "全体";
+  syncScopeName(scope);
   if (hc.patient != null && !scopeAllowsPatient(hc.patient)) hc.patient = null;
   if (state.lastProject != null && !scopeAllowsProject(state.lastProject)) state.lastProject = null;
   hc.patients = []; hc.people = [];
@@ -2633,7 +2656,6 @@ function setScreen(key, options = {}) {
   search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
     kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");
-  document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
   if (hc.enabled || hc.summary) renderScreenNav();
   if (options.item && hc.scope === "all") writeHashParams(new URLSearchParams({item: options.item}));
   // A reload must not turn an unverified patient shortcut into an independent room link.

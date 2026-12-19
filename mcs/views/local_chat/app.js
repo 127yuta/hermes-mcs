@@ -123,6 +123,13 @@ $("sidebar").addEventListener("focusin", () => fitPatientViewport(true));
 $("sidebar").addEventListener("focusout", event => {
   if (!document.body.classList.contains("list-open") && !$("sidebar").contains(event.relatedTarget)) fitPatientViewport(false);
 });
+document.addEventListener("pointerdown", event => {
+  if (!document.body.classList.contains("list-open")) return;
+  if ($("sidebar").contains(event.target) || event.target.closest?.("#patients-toggle")) return;
+  event.preventDefault?.();
+  event.stopPropagation?.();
+  shell.openList(false);
+}, true);
 // Only scroll the pane around the field. A document-wide scrollIntoView can
 // otherwise move the chart behind the drawer as the keyboard changes height.
 function revealPatientInput() {

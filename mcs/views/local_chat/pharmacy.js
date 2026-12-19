@@ -29,7 +29,7 @@ const EPISODE_TAB = {
 hcScreens.register(EPISODE_TAB.key, {
   label: EPISODE_TAB.label, order: 65, nav: true,
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
-  listKind: "hc", usesPatientSheet: true,
+  listKind: "hc",
   show(options) {
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者の指定を読み取れません。一覧から選び直してください。");
     const patientId = options.patient ?? options.id ?? hc.patient;

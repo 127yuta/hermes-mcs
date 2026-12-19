@@ -33,7 +33,7 @@ async function showFacilities(selected = null, section = "") {
       if (options.some(option => option.value === hc.scope)) {
         select.replaceChildren(...options);
         select.value = hc.scope;
-        $("scope-name").textContent = options.find(option => option.value === hc.scope).textContent;
+        syncScopeName(hc.scope);
       }
       if (selected && hc.scope !== "all" && !await applyScope(hc.scope)) {
         if (host.isConnected) host.replaceChildren(readProblem("変更後の患者の範囲を確認できませんでした。", null, reload));

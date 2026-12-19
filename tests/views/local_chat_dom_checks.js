@@ -768,6 +768,12 @@ async function checkReviewFixes() {
   assert.equal(byId("sidebar").role, "dialog");
   assert.equal(byId("sidebar")["aria-modal"], "true");
   byId("patient-search").focus();
+  assert.ok(listeners.pointerdown?.length, "the drawer listens for an outside press");
+  listeners.pointerdown.forEach(handler => handler({target: byId("workspace")}));
+  assert.equal(document.body.classList.contains("list-open"), false, "an outside press closes the drawer");
+  assert.equal(document.activeElement, byId("close-detail"), "the outside press restores the drawer's opener");
+  run("shell.openList(true)");
+  byId("patient-search").focus();
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(document.body.classList.contains("list-open"), false); assert.equal(byId("workspace").inert, false);
   assert.equal(byId("site-header").inert, false);
@@ -2264,6 +2270,13 @@ async function checkChatChannelIdentity() {
   assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11", "the second room focuses the same column");
   await run("openOrFocusChatColumn(11)");
   assert.equal(run('chatWorkspace.columns.length'), 2, "no duplicate column for the same chart");
+
+  run("shell.openList(true)");
+  const listFocus = document.activeElement;
+  await run("focusChatColumn(11)");
+  assert.equal(document.body.classList.contains("list-open"), true, "a wide drawer stays open for adding more columns");
+  assert.equal(document.activeElement, listFocus, "focus stays in the open drawer");
+  run("shell.openList(false)");
 
   // The migrated column closes and reopens through either id without ever duplicating.
   await run("closeChatColumn(11)");
@@ -4503,6 +4516,17 @@ async function checkScreenRegistryAndHash() {
   await run("initHomecare()");
   assert.equal(byId("hc-tools").hidden, true);
   assert.equal(byId("hc-modes").children.length, 0);
+
+  sandbox.location.hash = "#screen=patients&scope=facility%3A999";
+  byId("hc-tools").hidden = true;
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.user = null; hc.actor = null; hc.navLoaded = true');
+  assert.equal(await run("loadScopeBar({items: []})"), false);
+  assert.equal(byId("hc-tools").hidden, false, "scope recovery keeps the global controls visible");
+  assert.equal(byId("hc-scope-bar").hidden, false);
+  assert.equal(byId("hc-scope").value, "");
+  assert.equal(byId("scope-name").textContent, "範囲を選択");
+  assert.ok(byId("hc-modes").children.length > 0, "scope recovery still offers the main screens");
+  assert.match(content(byId("panel-view")), /選び直してください/);
   const beforeSession = [];
   let answer, finishMeta;
   sandbox.api = async kind => {
@@ -7629,6 +7653,14 @@ async function checkPatientScope() {
   release({scope: "home", projects: [12], patients: [2]});
   assert.equal(await late, false);
   assert.equal(byId("scope-name").textContent, "担当");
+  select.replaceChildren(new Option("全体", "all"), new Option("施設: さくらホーム", "facility:1"), new Option("ユニット: さくらホーム 東棟", "unit:2"));
+  run('syncScopeName("facility:1")');
+  assert.equal(byId("scope-name").textContent, "さくらホーム", "the compact label spends its width on the facility name");
+  assert.equal(byId("hc-scope").title, "患者の範囲: 施設: さくらホーム");
+  run('syncScopeName("unit:2")');
+  assert.equal(byId("scope-name").textContent, "さくらホーム 東棟");
+  select.replaceChildren(new Option("全体", "all"), new Option("担当", "mine"), new Option("個人宅", "home"));
+  run('syncScopeName("mine")');
   run('hc.mode = "patients"');
   await run("refreshNavBadges()");
   assert.deepEqual(badgeReads, [["mine", "counts", 8]], "outside totals share the scoped navigation read");

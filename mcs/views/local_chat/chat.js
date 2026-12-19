@@ -2172,16 +2172,18 @@ function openOrFocusChatColumn(project, {name = null, button = null} = {}) {
     if (invite) deck.append(invite);
     syncChatRows();
   }
-  if (button) shell.openList(false);
+  const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");
+  if (!keepListOpen) shell.openList(false);
   chatWorkspace.notice = null;
   setActiveChatColumn(key, {scroll: true});
   syncChatArrangement();
   updateChatHeading();
-  chatFocusHead(cs);
+  if (!keepListOpen) chatFocusHead(cs);
   return Promise.resolve(cs.el);
 }
 // Re-selecting an open patient moves to its column (keeping its vertical position) and puts
 // focus on the column's heading button, so keyboard and screen-reader users land there too.
+// A wide drawer stays open for adding another column; the small-screen drawer closes first.
 function focusChatColumn(project) {
   const key = chatKey(project);
   const cs = chatColumn(key);
@@ -2190,8 +2192,11 @@ function focusChatColumn(project) {
   } else {
     setActiveChatColumn(key, {scroll: true});
   }
-  shell.openList(false);
-  chatFocusHead(cs);
+  const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");
+  if (!keepListOpen) {
+    shell.openList(false);
+    chatFocusHead(cs);
+  }
   return Promise.resolve(cs.el);
 }
 // Only the close control removes a column, and closing forgets it: its reads (posts and
@@ -2999,8 +3004,8 @@ function updateChatHeading() {
 // The invite at the deck's end: the empty width is where patient columns open.
 function chatDeckInvite(deck) {
   const invite = el("div", null, "chat-invite");
-  const text = el("p", "左の患者一覧か、投稿の患者帯を押すと、その患者の列がここに並びます。");
-  const open = el("button", "患者一覧へ", "text-button", {type: "button"});
+  const text = el("p", "「一覧」ボタンか、投稿の患者帯を押すと、その患者の列がここに並びます。");
+  const open = el("button", "一覧を開く", "text-button", {type: "button"});
   open.prepend(icon("patients"));
   open.onclick = () => {
     shell.openList(true);

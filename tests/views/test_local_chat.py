@@ -1327,10 +1327,14 @@ def test_patient_list_is_one_space_efficient_drawer_on_every_screen():
 
 
 def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu():
-    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    js = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
     assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
     assert "nav-extra" not in js
     assert "for (const definition of extras) list.append(navButton(definition));" in js
+    narrow = re.search(r"@media \(max-width: 899px\) {\s*body:has\(#hc-tools[\s\S]+?\.hc-modes \{ position: fixed", css)
+    assert narrow, "small tablets use the same bottom navigation as phones instead of squeezing the patient header"
 
 
 def test_scope_control_joins_the_main_menu_at_every_width():
@@ -1345,7 +1349,50 @@ def test_scope_control_joins_the_main_menu_at_every_width():
     assert html.index('id="hc-scope-bar"') < html.index('id="scope-outside"')
     assert "const dock = wideBoard.matches;" not in js
     assert '.app-bar .hc-scope-bar' in css
-    assert '.app-bar .scope-choice { min-width: 6rem; max-width: 8rem; }' in css
+    assert '.app-bar .scope-choice { flex: 0 1 auto; min-width: 6rem; max-width: 12rem; }' in css
+
+
+def test_scope_recovery_keeps_navigation_controls_available():
+    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    recovery = re.search(r'if \(!options\.some\(option => option\.value === requested\)[\s\S]+?return false;', js)
+    assert recovery
+    assert recovery.group(0).index('$("hc-tools").hidden = false;') < recovery.group(0).index('shell.heading("範囲を選んでください");')
+    assert "renderScreenNav();" in recovery.group(0)
+    assert "installAccountMenu();" in recovery.group(0)
+
+
+def test_scope_compact_label_keeps_the_full_scope_discoverable():
+    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    assert "label.replace(/^(施設|ユニット): /, \"\")" in js
+    assert 'const title = `患者の範囲: ${label}`;' in js
+    assert 'syncScopeName(scope);' in js
+
+
+def test_patient_drawer_outside_press_and_chat_column_flow():
+    root = Path(__file__).resolve().parents[2]
+    app = (root / "mcs/views/local_chat/app.js").read_text(encoding="utf-8")
+    chat_js = (root / "mcs/views/local_chat/chat.js").read_text(encoding="utf-8")
+    assert 'document.addEventListener("pointerdown"' in app
+    assert 'shell.openList(false);' in app
+    assert 'const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");' in chat_js
+    assert '「一覧」ボタンか、投稿の患者帯を押すと' in chat_js
+
+
+def test_account_menu_actions_restore_keyboard_focus():
+    root = Path(__file__).resolve().parents[2]
+    homecare = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    resident = (root / "mcs/views/local_chat/resident_session.js").read_text(encoding="utf-8")
+    assert "function openMenuScreen" in homecare and '$("patient-name").focus({preventScroll: true});' in homecare
+    assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
+
+
+def test_stale_patient_sheet_layout_hooks_are_removed():
+    root = Path(__file__).resolve().parents[2]
+    sources = "".join((root / name).read_text(encoding="utf-8") for name in (
+        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
+    assert "usesPatientSheet" not in sources
+    assert "patientSheet" not in sources
+    assert "#viewer-tools { display: grid" not in sources
 
 
 def test_chat_columns_use_available_width_before_scrolling_horizontally():

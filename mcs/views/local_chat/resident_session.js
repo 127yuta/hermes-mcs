@@ -155,9 +155,10 @@ async function signOut(event) {
   if (isSharedPC()) return switchStaff();
   const button = event.currentTarget || event.target;
   if (button.disabled || !hc.user) return;
+  const restore = button.closest(".hc-account, .viewer-account")?.querySelector("summary") || button;
   let step = "confirm";
   while (!closingSession) {
-    button.focus({preventScroll: true});
+    restore.focus({preventScroll: true});
     if (!await reviewSignOut(step) || button.disabled || closingSession) return;
     button.disabled = true;
     try {
