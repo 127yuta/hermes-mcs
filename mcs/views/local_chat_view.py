@@ -1605,10 +1605,6 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     if project is not None:
         require_project(project, allowed)
         projects, rooms = _channel(view, allowed, project)
-        if not rooms:
-            # The snapshot has no such room: nothing to read, said apart from a closed one.
-            return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
-                    "replies_next_cursor": None, "project_ids": [], "column_state": "unknown_room"}
     elif allowed is not None:
         projects = sorted(allowed)
     else:
@@ -1625,8 +1621,10 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
             (project, *projects))}
         projects = [pid for pid in projects if pid not in excluded]
     if project is not None:
-        # The column names the rooms it reads; empty only when every room was closed to it.
-        column = {"project_ids": list(projects), "column_state": "ok" if projects else "no_access"}
+        # The column names the rooms it reads; empty only when every room was closed to it. A room the
+        # snapshot's patients do not list is read as before and said apart from a closed one.
+        column = {"project_ids": list(projects),
+                  "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None, **column}

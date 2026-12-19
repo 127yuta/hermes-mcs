@@ -713,7 +713,7 @@ class PatientChannelsTest(unittest.TestCase):
         # A room the snapshot does not know is told apart from a closed one; the open room says so too.
         missing = server.response(snapshot, None, "chats", "project=999")
         self.assertEqual((missing["items"], missing["replies"], missing["project_ids"], missing["column_state"]),
-                         ([], [], [], "unknown_room"))
+                         ([], [], [999], "unknown_room"))
         opened = server.response(snapshot, None, "chats", "project=11")
         self.assertEqual((opened["project_ids"], opened["column_state"]), ([11], "ok"))
         # Outside the scope stays a refusal that names nothing, known room or not.
