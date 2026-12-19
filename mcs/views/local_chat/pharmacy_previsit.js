@@ -44,7 +44,6 @@ function previsitReview(patientId, current, readPart = api) {
     const states = {none: "比較できる処方の記録がありません。", first: "前回の処方がないため、まだ比較できません。",
       no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
       unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
-      temporary: "臨時の処方は前回の処方と比べていません。",
       no_change: "薬剤名・用量・用法・日数に違いはありません。"};
     if (diff.evidence.length === 2) change.append(el("p", "同じ処方元の前回の処方と比べています。処方元の違う処方とは比べていません。", "hc-quiet"));
     if (states[diff.state]) change.append(el("p", states[diff.state], "hc-quiet"));

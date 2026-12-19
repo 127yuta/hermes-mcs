@@ -220,7 +220,12 @@ def _read_care_plan_review(db, params, ctx):
         base = care_plans.get(db, plan_id)
     patient_id = base["patient_id"]
     current = copying.newest_comparable(db, patient_id)
-    diff = copying.comparison(db, current) if current else {"prescription_diff": "処方は未登録です。"}
+    if current is not None:
+        diff = copying.comparison(db, current)
+    elif prescriptions.for_patient(db, patient_id, limit=1):
+        diff = {"prescription_diff": "比較できる定期の処方がありません。"}
+    else:
+        diff = {"prescription_diff": "処方は未登録です。"}
     since = base["updated_at"]
     highlights = []
     for row in records_reports.of_patient(db, patient_id):

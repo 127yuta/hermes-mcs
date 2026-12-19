@@ -118,7 +118,7 @@ def test_sheet_stops_comparing_when_the_same_source_predecessor_is_voided(world)
     assert [row["prescription_id"] for row in diff["evidence"]] == [a2["prescription_id"]]
 
 
-def test_sheet_states_for_first_unlinked_and_temporary(world):
+def test_sheet_states_for_first_and_unlinked(world):
     db, actor, pid = world
     first = _rx(db, pid, actor, "2026-01-01", "合成A院")
     assert previsit.sheet(db, pid)["prescription_diff"]["state"] == "first"
