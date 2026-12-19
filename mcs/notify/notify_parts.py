@@ -8,7 +8,7 @@ import os
 import re
 from functools import partial
 
-from adapters.common.card_budget import MAX_PARTS as MAX_PARTS
+from notify_card_budget import MAX_PARTS as MAX_PARTS
 from mcs_util import canonical, positive
 from mcs_util import text_sha256, valid_hash
 from local_chat_vocabulary import ACQUISITION_STATES

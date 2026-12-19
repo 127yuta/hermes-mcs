@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from adapters.common.card_budget import (
+from notify_card_budget import (
     MAX_TOTAL_TEXT as PARTS_TEXT_BUDGET,
     SECTION_RULE as SECTION_RULE,
     blocks_cost as _blocks_len,

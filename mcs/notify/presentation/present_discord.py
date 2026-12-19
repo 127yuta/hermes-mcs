@@ -5,7 +5,7 @@ adapters/discord/cards.py. Shared safety stays in notify_cards/adapters.
 """
 from __future__ import annotations
 
-from adapters.common.card_budget import (
+from notify_card_budget import (
     MAX_TOTAL_TEXT as FACE_TEXT_MAX,
     blocks_cost,
     divider_cost,

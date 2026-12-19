@@ -9,7 +9,7 @@ here is deterministic over the ledger so content fingerprints (source_fp
 """
 from __future__ import annotations
 
-from adapters.common import card_budget
+import notify_card_budget as card_budget
 from notify_render_layout import (
     MENTION_TOKEN_PATTERN as MENTION_TOKEN_PATTERN,
     PAGE_TEXT_BUDGET as PAGE_TEXT_BUDGET,
