@@ -12470,7 +12470,8 @@ async function checkMemoEditor() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
   // The leave guard is shared by the page: a form an earlier check left edited would keep it.
-  assert.deepEqual(run("[...changedEditors.values(), ...pageDrafts.values()]"), [], "no earlier check leaves an editor dirty");
+  const dirtyEditors = () => JSON.parse(JSON.stringify(run("[...changedEditors.values(), ...pageDrafts.values()]")));
+  assert.deepEqual(dirtyEditors(), [], "no earlier check leaves an editor dirty");
   const added = new Set();
   sandbox.window = {addEventListener: (type, handler) => added.add(handler), removeEventListener: (type, handler) => added.delete(handler)};
   let reloaded = 0;
@@ -12501,6 +12502,7 @@ async function checkMemoEditor() {
   assert.match(content(first), /保存済み/);
   assert.equal(added.size, 1, "the other editor is still dirty");
   await button(second, "メモを保存").onclick();
+  assert.deepEqual(dirtyEditors(), [], "both memos are saved and nothing else became dirty meanwhile");
   assert.equal(added.size, 0, "no editor is dirty: no leave prompt");
   assert.equal(reloaded, 2);
   // A late response confirms only the submitted text. Later input is a separate unsaved draft.
