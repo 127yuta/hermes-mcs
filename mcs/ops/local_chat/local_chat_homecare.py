@@ -143,18 +143,28 @@ class PatientImport:
             with closing(homecare_store.connect(server.homecare, registry.modules)) as db:
                 # A busy ledger must not make a listener unresponsive. Retry on the next pass.
                 db.execute("PRAGMA busy_timeout=250")
-                counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation,
-                                                  allowed=server.allowed)
-            # An atomic publication during import must not associate the new data with the old file.
-            if signature != _snapshot_signature(server.snapshot, server.allowed):
-                raise sqlite3.OperationalError("publication_changed")
+                with homecare_store.transaction(db):
+                    counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation,
+                                                      allowed=server.allowed)
+                    # An atomic publication during import must not associate the new data with the
+                    # old file. Inside the same write transaction, a publication that overtook this
+                    # import rolls the registration back instead of committing patients the newer
+                    # generation may already make ambiguous.
+                    if signature != _snapshot_signature(server.snapshot, server.allowed):
+                        raise sqlite3.OperationalError("publication_changed")
             _remember_patients(signature, rows)
             self.signature = signature
             self.state = {"state": "ready", **counts}
+            recorder = getattr(server, "record_import_outcome", None)
+            if callable(recorder):
+                recorder(True)
         except (OSError, sqlite3.Error, ValueError, RuntimeError):
             # Never expose an exception, source path, chart ID or patient in service logs.
             self.signature = None
             self.state = {"state": "unavailable"}
+            recorder = getattr(server, "record_import_outcome", None)
+            if callable(recorder):
+                recorder(False)
             # The local register also operates before the first MCS publication.
             # Never combine a newer, readable snapshot with an older association.
             if on_request and published:
@@ -1004,7 +1014,7 @@ _READ_FIELDS = {
         "limit", "before", "overview", "assignee", "priority", "due_bucket", "sort", "scope",
     }),
     "task": frozenset({"actor", "id"}),
-    "audit-log": frozenset({"actor", "tab", "kind", "staff", "range", "from", "to", "limit", "offset"}),
+    "audit-log": frozenset({"actor", "tab", "kind", "staff", "range", "from", "to", "limit", "offset", "through"}),
     "staff-security": frozenset({"actor", "staff_id"}),
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),

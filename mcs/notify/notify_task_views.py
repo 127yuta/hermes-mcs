@@ -309,6 +309,26 @@ SOURCE_SCOPE_UNAVAILABLE = _SCOPE_CLOSED + "原資料を表示していません
 OCR_SEARCH_SETTINGS_UNREADABLE = "設定を読み取れないため、添付OCRの文字記録を検索できるか確認できません。"
 
 
+# A widened search reads both rooms of the channel: the pair labels of patient_channel_view.
+_CHANNEL_ROOM_LABELS = {"medical": "医療者側", "patient": "患者側"}
+
+
+def _coverage_notes(db, project_id, channel_projects) -> list:
+    """The history note of the searched scope. A channel search covers every room it reads:
+    the primary room's completion record never stands in for a secondary room's, so each room
+    is labeled like the paired views (両室とも when both rooms share the exact same state)."""
+    if len(channel_projects or ()) < 2:
+        return [_coverage_line(db, project_id)]
+    lines = []
+    for pid in channel_projects:
+        row = db.execute("SELECT project_type FROM patients WHERE project_id=?", (pid,)).fetchone()
+        label = _CHANNEL_ROOM_LABELS.get(row["project_type"] if row else None, f"room {pid}")
+        lines.append((label, _coverage_line(db, pid)))
+    if all(line == lines[0][1] for _, line in lines):
+        return ["両室とも　" + lines[0][1]]
+    return [f"{label}　{line}" for label, line in lines]
+
+
 def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_message_id=False,
                         room_link=True, settings_unreadable=False, channel_projects=()) -> dict:
     """Search all terms across patient originals with resumable, source-bound pages.
@@ -362,7 +382,7 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
                     + ("（新しい投稿から順に確認）" if question[1] else ""))
     elif question:
         head.insert(0, "質問を検索語に置き換えられませんでした。調べたい語（例: 残薬）を入力してください")
-    notes = [_coverage_line(db, project_id)]
+    notes = _coverage_notes(db, project_id, channel_projects)
     if result['next_cursor']:
         notes.append('まだ調べていない範囲があります。「続きを検索」で進めます。')
     if result['pending']:

@@ -212,7 +212,10 @@ def mcs_attachment(handler, query):
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    if row is None or row["body_state"] == "deleted":
+    # Only a currently downloaded original is served. A row pruned when its retention
+    # expired can keep local_path because the file deletion failed; serving it anyway
+    # would outlive the retention the prune already recorded.
+    if row is None or row["body_state"] == "deleted" or row["state"] != "downloaded":
         handler._error(404, "not_found")
         return
     project_id = row["project_id"]

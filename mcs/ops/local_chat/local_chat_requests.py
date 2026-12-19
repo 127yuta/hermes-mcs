@@ -456,7 +456,12 @@ def read_all(handler, query):
     if handler.user is None:
         handler._send(403)
         return
-    parts = parse_qs(query, keep_blank_values=True, max_num_fields=10)
+    try:
+        parts = parse_qs(query, keep_blank_values=True, max_num_fields=10)
+    except ValueError:
+        # More fields than the ceiling aborts parsing before any answer was sent.
+        handler._error(400, "bad_request")
+        return
     if set(parts) - _READ_ALL_KEYS:
         handler._error(400, "bad_request")
         return
@@ -513,7 +518,9 @@ def read_all(handler, query):
             if not assignee:
                 sql += " LIMIT ?"
                 params.append(limit + 1)
-            rows = view.db.execute(sql, params).fetchall()
+            # No SQL LIMIT with an assignee filter: iterate the cursor so the first
+            # limit + 1 matches suffice instead of materializing every row in scope.
+            rows = view.db.execute(sql, params)
             items = []
             truncated = False
             for row in rows:

@@ -125,6 +125,10 @@ STANDALONE_WATCHED_JOBS = ("extract-0", "extract-2", "extract-night", "lineworks
 LOCAL_CHAT_STATUS_REL = os.path.join("data", "local_chat_status.json")
 LOCAL_CHAT_IMPORT_FAIL_STREAK = 3
 LOCAL_CHAT_IMPORT_FAIL_SPAN_S = 300
+# heartbeat_at is rewritten every 30 s while the resident screen serves (STATUS_INTERVAL_S in
+# mcs_local_chat). The first certificate issuance of a launch can hold the start for ~90 s, so
+# anything under 180 s still counts as a live screen; past it the file is a stopped screen's.
+LOCAL_CHAT_HEARTBEAT_STALE_S = 180
 
 
 from stats_math import finite_number  # noqa: E402 - one shared rule
@@ -630,8 +634,15 @@ def _apply_attachment_ocr(obs: dict, home: str, now: float, cfg: dict) -> None:
         obs["state_reasons"] = reasons
 
 
-def _apply_local_chat(obs: dict, home: str, now: float) -> None:
-    """Detect TLS renewal failure or sustained PatientImport failure when local_chat_status.json exists."""
+def _apply_local_chat(obs: dict, home: str, now: float, cfg: dict = None) -> None:
+    """Detect TLS renewal failure or sustained PatientImport failure when local_chat_status.json exists.
+
+    Only a fresh heartbeat makes the file's states current. After the resident screen is stopped
+    (mcs setup remote --off saves an empty remote_access block) the file is never updated again,
+    so its last states must not keep alerting. With the workspace still configured, a stale
+    heartbeat instead means the screen that should be running is not writing — a degradation of
+    its own. Whether it crashed or hangs cannot be told from the file, and the pid is not re-read:
+    launchd restarts either way, so a persisting stale heartbeat is what needs the operator."""
     path = os.path.join(home, LOCAL_CHAT_STATUS_REL)
     if not os.path.lexists(path):
         return
@@ -644,23 +655,32 @@ def _apply_local_chat(obs: dict, home: str, now: float) -> None:
     detected = []
     tls = data.get("tls")
     tls_state = tls.get("state") if isinstance(tls, dict) else None
-    if tls_state == "renewal_failed":
-        detected.append("local_chat_tls_renewal_failed")
     imp = data.get("patient_import")
     imp_state = imp.get("state") if isinstance(imp, dict) else None
-    if imp_state == "unavailable":
-        failures = imp.get("consecutive_failures")
-        since = imp.get("failing_since")
-        sustained_count = _count(failures) and failures >= LOCAL_CHAT_IMPORT_FAIL_STREAK
-        sustained_span = (finite_number(since) and 0 <= since <= now + STANDALONE_CLOCK_SKEW_S
-                          and now - since >= LOCAL_CHAT_IMPORT_FAIL_SPAN_S)
-        if sustained_count or sustained_span:
-            detected.append("local_chat_patient_import_failed")
+    heartbeat = data.get("heartbeat_at")
+    fresh = (finite_number(heartbeat) and heartbeat <= now + STANDALONE_CLOCK_SKEW_S
+             and now - heartbeat < LOCAL_CHAT_HEARTBEAT_STALE_S)
+    if not fresh:
+        import mcs_config
+        if mcs_config.remote_access(cfg) is not None:
+            detected.append("local_chat_heartbeat_stale")
+    else:
+        if tls_state == "renewal_failed":
+            detected.append("local_chat_tls_renewal_failed")
+        if imp_state == "unavailable":
+            failures = imp.get("consecutive_failures")
+            since = imp.get("failing_since")
+            sustained_count = _count(failures) and failures >= LOCAL_CHAT_IMPORT_FAIL_STREAK
+            sustained_span = (finite_number(since) and 0 <= since <= now + STANDALONE_CLOCK_SKEW_S
+                              and now - since >= LOCAL_CHAT_IMPORT_FAIL_SPAN_S)
+            if sustained_count or sustained_span:
+                detected.append("local_chat_patient_import_failed")
     if not detected:
         return
     obs["local_chat"] = {
         "tls_state": tls_state if _is_code(tls_state) else None,
         "patient_import_state": imp_state if _is_code(imp_state) else None,
+        "heartbeat_age_s": round(now - heartbeat) if finite_number(heartbeat) else None,
         "reasons": list(detected),
     }
     reasons = list(obs.get("state_reasons") or [])
@@ -1090,7 +1110,7 @@ def _observe(home: str, now: float, cfg: dict, deadline: int) -> dict:
         _apply_standalone(obs, home, now, cfg)
     _apply_collection_lock(obs, home, now)
     _apply_attachment_ocr(obs, home, now, cfg)
-    _apply_local_chat(obs, home, now)
+    _apply_local_chat(obs, home, now, cfg)
     return obs
 
 

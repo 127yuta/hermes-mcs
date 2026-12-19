@@ -206,7 +206,10 @@ def current_device(cli, host):
     if not cli:
         return None
     status = response(run(cli, "status", "--json", timeout=5))
-    if status is None or status.get("BackendState") in STARTING_STATES:
+    # A malformed state (missing, or not a string) proves nothing either way: unconfirmed,
+    # never a confirmed change — and never a TypeError escaping into the caller's maintenance.
+    backend = status.get("BackendState") if status is not None else None
+    if not isinstance(backend, str) or backend in STARTING_STATES:
         raise Unconfirmed("status_unavailable")
     login = owner_login(status, host)
     if not login:

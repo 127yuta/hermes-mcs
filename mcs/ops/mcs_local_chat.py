@@ -224,7 +224,10 @@ def _load_resident_csrf_key(socket_path, scope):
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 os.fchmod(fd, 0o600)
-                os.write(fd, secrets.token_bytes(CSRF_KEY_BYTES))
+                # A short write must never reach the fixed name: readers reject a truncated
+                # key forever and the publisher never replaces an existing one.
+                if os.write(fd, secrets.token_bytes(CSRF_KEY_BYTES)) != CSRF_KEY_BYTES:
+                    raise OSError("incomplete_csrf_key_write")
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -649,7 +652,6 @@ class ChatServer(ThreadingHTTPServer):
         self._next_status_at = 0.0
         self._import_failures = 0
         self._import_failing_since = None
-        self._last_import_state = None
         self._http_5xx = 0
         self._handler_errors = 0
         self.snapshot = Path(snapshot)
@@ -687,18 +689,19 @@ class ChatServer(ThreadingHTTPServer):
         with self._status_lock:
             self._http_5xx += 1
 
-    def _update_import_tracking(self, now):
-        state_name = (self.patient_import.state or {}).get("state", "waiting")
-        if state_name == "unavailable" and not hc.snapshot_unpublished(self.snapshot):
-            self._import_failures += 1
-            if self._import_failing_since is None:
-                self._import_failing_since = now
-        elif state_name == "ready":
-            self._import_failures = 0
-            self._import_failing_since = None
-        changed = state_name != self._last_import_state
-        self._last_import_state = state_name
-        return state_name, changed
+    def record_import_outcome(self, ok, now=None):
+        """Count one decided patient-import attempt. A status write itself decides nothing,
+        so a certificate renewal or a heartbeat never counts the same failure twice."""
+        now = time.time() if now is None else now
+        with self._status_lock:
+            if ok:
+                self._import_failures = 0
+                self._import_failing_since = None
+            elif not hc.snapshot_unpublished(self.snapshot):
+                # Before the first publication there is nothing to import: not a failure.
+                self._import_failures += 1
+                if self._import_failing_since is None:
+                    self._import_failing_since = now
 
     def status_snapshot(self, now=None):
         """Non-PHI operational status for local_chat_status.json (codes, timestamps and counts only)."""
@@ -708,7 +711,7 @@ class ChatServer(ThreadingHTTPServer):
             "state": "disabled", "not_after": None, "last_renew_at": None,
             "last_error": None, "consecutive_failures": 0}
         with self._status_lock:
-            state_name, _ = self._update_import_tracking(now)
+            state_name = (self.patient_import.state or {}).get("state", "waiting")
             return {
                 "version": 1,
                 "pid": os.getpid(),
@@ -867,7 +870,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
+        # RFC 9110 §8.6: a 304 carries no Content-Length unless it equals the 200
+        # answer's length. An empty body never does, so the header is omitted.
+        if status != 304:
+            self.send_header("Content-Length", str(len(data)))
         if getattr(self, "close_connection", True):
             self.send_header("Connection", "close")
         for name, value in headers:
@@ -974,11 +980,31 @@ class ChatHandler(BaseHTTPRequestHandler):
             return logins[0].strip().lower() or None
         return None
 
+    def _conflicting_content_length(self):
+        """RFC 9112 §6.3: duplicated lengths are one framing only when every decimal value agrees."""
+        values = set()
+        for header in self.headers.get_all("Content-Length") or []:
+            for part in header.split(","):
+                part = part.strip()
+                if part:
+                    # Compared as normalized digit strings: int() would raise past the
+                    # conversion digit limit on a hostile length, and a length of leading
+                    # zeros is still one decimal value.
+                    if part.isascii() and part.isdigit():
+                        part = part.lstrip("0") or "0"
+                    values.add(part)
+        return len(values) > 1
+
     def _route(self, *, write=False):
         """The route after the capability prefix, or None once a refusal was sent.
 
         A resident request needs a verified transport and, outside the login exchange, an active
         staff session. On approved shared PCs these are intentionally separate identities."""
+        if self._conflicting_content_length():
+            # A mis-framed request is rejected before dispatch and the connection closed;
+            # reading it as either length could desynchronize every request after it.
+            self._send(400)
+            return None
         local, resident = f"127.0.0.1:{self.server.server_port}", self.server.tailnet_host
         identity = getattr(self.server, "https_identity", None)
         authority = remote_authority(resident, identity if self.verified_peer else None) if resident else local
@@ -1395,19 +1421,49 @@ HTTPS_START_CODES = frozenset({"unavailable_personal_https", "certificate_unavai
 
 @contextmanager
 def _install_sigterm(on_sigterm):
-    """Register a graceful SIGTERM handler on the main thread and restore the prior handler on exit."""
+    """Register a graceful SIGTERM handler on the main thread and restore the prior handler on exit.
+
+    The handler itself only writes one byte to a non-blocking pipe. A Python signal handler runs
+    in the main thread between bytecodes — possibly while that very thread holds a non-reentrant
+    lock, such as the condition lock inside Event.wait(). Calling Event.set() or Thread.start()
+    there would wait on a lock the interrupted execution itself holds and deadlock the shutdown.
+    A daemon reader performs ``on_sigterm`` in its own ordinary thread context instead."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(write_fd, False)
 
     def _handle(_signum, _frame):
-        on_sigterm()
+        try:
+            os.write(write_fd, b"\x00")
+        except OSError:
+            # A full pipe means the stop was already requested; a closed one means it finished.
+            pass
 
+    def _pump():
+        try:
+            while os.read(read_fd, 4096):
+                try:
+                    on_sigterm()
+                except Exception:
+                    # A failed translation must not kill the reader: the next signal retries.
+                    pass
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=_pump, daemon=True)
+    reader.start()
     previous = signal.signal(signal.SIGTERM, _handle)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+        # Closing the write side ends the reader's blocking read with EOF. Joining before the
+        # read side closes keeps the fd valid for the whole of the reader's lifetime.
+        os.close(write_fd)
+        reader.join(timeout=5)
+        os.close(read_fd)
 
 
 def exit_record(reason):

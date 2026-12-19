@@ -661,6 +661,8 @@ def test_health_watch_local_chat_status_integration(tmp_path):
     status_file = data_dir / "local_chat_status.json"
     status_file.write_text(json.dumps({
         "version": 1,
+        # Only a fresh heartbeat makes the recorded states current evidence.
+        "heartbeat_at": 995.0,
         "tls": {"state": "renewal_failed", "last_error": "certificate_unavailable"},
         "patient_import": {"state": "unavailable", "consecutive_failures": 3, "failing_since": 600.0},
     }))
