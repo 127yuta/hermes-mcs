@@ -7882,6 +7882,29 @@ async function checkGroupLinkScreens() {
   sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
   run("hc.enabled = false; state.project = null");
 }
+// #1025 F5-3: a finding kind's label comes from the module's declaration in the meta, its wording from the module script.
+async function checkModuleCheckRules() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = run("hc.meta");
+  try {
+    run('hc.meta = {...(hc.meta || {}), check_rules: {nursing_visit_frequency: "合成の回数の確認", pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）", pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"}}');
+    assert.equal(run('checkLabel({rule: "nursing_visit_frequency", detail: {}})'), "合成の回数の確認", "a module's finding kind takes the declared label");
+    assert.deepEqual(Object.keys(run("CHECK_RULES")).filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
+    const labels = run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))');
+    assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
+    const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
+    assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
+    assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
+    assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
+    assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");
+    assert.equal(explain("pharmacy_spacing_care_six_days"), "6日以上の間隔が目安です。");
+    assert.equal(explain("pharmacy_spacing_six_days"), "6日以上の間隔が目安です。");
+    assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
+    assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
+  } finally {
+    run("hc").meta = saved;
+  }
+}
 
 function checkVocabularyFallbacks() {
   // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
@@ -13111,6 +13134,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
+  await checkModuleCheckRules();
   await checkMcsProfessionals();
   await checkStaleSnapshotBand();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
