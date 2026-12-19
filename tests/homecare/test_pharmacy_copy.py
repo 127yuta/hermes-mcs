@@ -1,4 +1,4 @@
-"""Copying prescriptions: fixed-format text with its output record, drafts from any row, wrong-patient re-entry."""
+"""Copying prescriptions: fixed-format text with its output record, drafts from any row of the same patient only."""
 import pytest
 
 import homecare_catalog
@@ -96,8 +96,10 @@ def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
         with pytest.raises(homecare_store.Conflict):
             pharmacy_api.write(db, "prescription.create", args | change, actor=actor, registry=REGISTRY)
     assert not prescriptions.for_patient(db, target)
-    created = pharmacy_api.write(db, "prescription.create", args, actor=actor, registry=REGISTRY)["record"]
-    assert created["patient_id"] == target and created["copied_from"] == rx["prescription_id"]
+    # even a prescription voided as given to the wrong patient is entered again, never copied across (#1084)
+    with pytest.raises(ValueError, match="copy_not_allowed"):
+        pharmacy_api.write(db, "prescription.create", args, actor=actor, registry=REGISTRY)
+    assert not prescriptions.for_patient(db, target)
 
 
 def test_preceding_comparison_follows_one_source_merge_and_checks_a_split(db):
@@ -293,7 +295,7 @@ def test_voided_prescriptions_say_so_and_copies_dont_change_records(db):
         copying.copy_text(db, rx["prescription_id"], "unknown", actor=actor)
 
 
-def test_drafts_from_any_row_and_the_wrong_patient_gate(db):
+def test_drafts_from_any_row_and_never_across_patients(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     other = _patient(db, actor, "合成 次郎")
@@ -302,7 +304,7 @@ def test_drafts_from_any_row_and_the_wrong_patient_gate(db):
     draft = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
                                       "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
     assert draft["copied_from"] == rx["prescription_id"]
-    # across patients only a wrong-patient void allows the re-entry
+    # never across patients, whatever the source's state (#1084: a wrong-patient void is entered again)
     with pytest.raises(ValueError, match="copy_not_allowed"):
         prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
                                   "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
@@ -310,14 +312,15 @@ def test_drafts_from_any_row_and_the_wrong_patient_gate(db):
     with pytest.raises(ValueError, match="copy_not_allowed"):
         prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
                                   "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
-    # restore then void as wrong_patient: the gate opens
+    # restore then void as wrong_patient: the gate stays shut
     current = prescriptions.prescription(db, rx["prescription_id"])
     prescriptions.restore(db, rx["prescription_id"], "間違いだった", expected_version=current["version"], actor=actor)
     current = prescriptions.prescription(db, rx["prescription_id"])
     prescriptions.void(db, rx["prescription_id"], "wrong_patient", "別の患者に入れた", expected_version=current["version"], actor=actor)
-    reentered = prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
-                                          "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
-    assert reentered["patient_id"] == other and reentered["copied_from"] == rx["prescription_id"]
+    with pytest.raises(ValueError, match="copy_not_allowed"):
+        prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
+                                  "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+    assert not prescriptions.for_patient(db, other)
 
 
 def test_lines_of_the_same_drug_stay_apart(db):
