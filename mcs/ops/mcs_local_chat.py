@@ -105,7 +105,7 @@ ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "c
 
 # The read-only workspace exposes the snapshot, plus the two staff session operations.
 # New features must opt in explicitly. Never infer write permission from a staff role.
-SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
+SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board", "facility-board",
                                  "sections", "drugs", "drug-search", "search-all", "digest", "generation",
                                  "chats"}
 
@@ -264,7 +264,7 @@ def resident_csrf_key(socket_path, scope):
 # otherwise spin as fast as the redirect round-trips. Server memory only; a restart simply
 # allows one reopen, which the next bounce throttles again.
 RESUME_GAP_SECONDS = 60.0
-SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people", "search-all", "digest",
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "facility-board", "people", "search-all", "digest",
                           "chats"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
@@ -386,6 +386,10 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         search_limit = int(limit_raw)
     else:
         search_limit = 50
+    facility = hc.one_param(params, "facility")
+    if facility is not None and (route != "facility-board" or not facility.isascii() or not facility.isdigit()
+                                 or len(facility) > 19 or not 0 < int(facility) < 2**63):
+        raise ValueError("bad_arguments")
     focus = hc.one_param(params, "focus")
     if focus is not None:
         if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
@@ -398,7 +402,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if (scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all"
             or item_id is not None and route != "item"):
         raise ValueError("bad_arguments")
-    if scope != "all" and route in ("board", "people") and patient_ids is None:
+    if scope != "all" and route in ("board", "facility-board", "people") and patient_ids is None:
         raise ValueError("bad_scope")
     if badge and scope != "all" and (launch_scope is _NO_LAUNCH_SCOPE or patient_ids is None or allowed is None):
         raise ValueError("bad_scope")
@@ -417,7 +421,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         return _generation_meta(snapshot)
-    if route in ("summaries", "followups", "board", "digest"):
+    if route in ("summaries", "followups", "board", "facility-board", "digest"):
         if project is not None or message is not None or text or (route == "digest" and cursor):
             raise ValueError("bad_arguments")
     elif route in ("search-all", "drug-search"):
@@ -460,8 +464,15 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                                                     partial_id=partial_id == "1", deadline=deadline)
 
             return single_flight(key, read_patients, deadline)
-        if route in ("people", "board"):
+        if route in ("people", "board", "facility-board"):
             with hc.directory_snapshot(homecare_path) as db:
+                if route == "facility-board":
+                    if db is None:
+                        raise ValueError("bad_request")
+                    import facility_board
+                    if facility is None:
+                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids)
+                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids)
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
@@ -546,7 +557,7 @@ def read_subject(route, query, result=None):
     if route in ("search-all", "chats"):
         projects = [row["project_id"] for row in (result or {}).get("items", ()) if row.get("project_id") is not None]
         return None, list(dict.fromkeys(projects)), searched
-    if route in ("patients", "followups", "board", "people"):
+    if route in ("patients", "followups", "board", "facility-board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         if route == "patients" and result.get("focused"):
