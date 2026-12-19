@@ -59,12 +59,17 @@ function rxDoseAmount(dose) {
 const rxNumber = value => String(value ?? "").trim() === "" ? null : Number(value);
 // A value changed by the screen tells the form it changed, as typing would (dirty tracking and problems listen).
 // The event is marked: the field's own listeners tell it from typing, so a filled value is not taken for a hand one.
-function rxNotify(node) {
+// ``byStaff`` is a value the staff chose from a list (a drug, a usage, a source): the field still tells it from typing,
+// but the form counts it as the staff's own edit, unlike a value the screen derived.
+function rxNotify(node, {byStaff = false} = {}) {
   if (!node.dispatchEvent) return;
   const event = new Event("input", {bubbles: true});
   event.rxFilled = true;
+  if (byStaff) event.rxByStaff = true;
   node.dispatchEvent(event);
 }
+// An input the staff made: typed, or chosen from a list.
+const rxByStaff = event => !event?.rxFilled || event.rxByStaff === true;
 const rxInput = (row, key) => row.querySelector(`[name="${key}"]`);
 function rxControl(name, value, label, attrs = {}) {
   const input = el("input", null, "", {name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
@@ -124,7 +129,7 @@ function drugPicker(row, name, line) {
           if (!fresh()) return;
           name.value = item.name;
           select(item);
-          rxNotify(name);
+          rxNotify(name, {byStaff: true});
           // A chosen drug goes on to its dose.
           (rxInput(row, "dose") || name).focus();
         };

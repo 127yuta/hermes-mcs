@@ -43,7 +43,7 @@ function rxSourcePicker(form, patientId) {
         if (!row) return;
         const department = rxInput(form, "department");
         institution.value = row.name; department.value = row.department || "";
-        rxNotify(institution); rxNotify(department);
+        rxNotify(institution, {byStaff: true}); rxNotify(department, {byStaff: true});
         select.value = ""; button.disabled = true; institution.focus();
       };
       area.append(reviewField("過去の処方元", select), button);
@@ -160,7 +160,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const usedSources = new Set(options.used || []);
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, changed: () => changed(), leave: () => note.focus(),
+  const grid = rxGrid(record, {patientId, changed: () => changed(), edited: () => {edits++;}, leave: () => note.focus(),
     message: text => {message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
@@ -216,7 +216,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (current) after.append(rxConfirmation(patientId, current, onSaved, form));
 
   const reset = guardForm(form, "処方");
-  if (copiedFrom || options.origin) trackEditor(form, true, "作成中の処方");
+  // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
+  // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
+  let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
+  const snapshot = () => JSON.stringify(values());
+  const markUnsaved = () => {
+    if (!ready) return;
+    const label = draft ? "作成中の処方" : baseline !== null && snapshot() !== baseline ? "処方" : "";
+    if (!label) return;
+    trackEditor(form, true, label);
+    form.dataset.unsaved = "true";
+  };
+  const saved = () => {draft = false; reset(); baseline = snapshot();};
+  for (const type of ["input", "change"]) form.addEventListener(type, markUnsaved);
   let busy = false, blocked = false;
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
@@ -238,24 +250,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const box = el("p", null, "rx-review-note", el("span", `要確認　${reason}`), keep);
       const done = () => {row.review.done = true; box.remove(); row.refreshMarks(); refreshNext();};
       keep.onclick = done;
-      for (const input of Object.values(row.inputs)) input.addEventListener("input", event => {if (!event?.rxFilled && !row.review.done) done();});
+      for (const input of Object.values(row.inputs)) input.addEventListener("input", event => {if (rxByStaff(event) && !row.review.done) done();});
       row.querySelector(".rx-c-name").append(box);
       row.refreshMarks();
     });
   };
   if (options.origin) markReviews();
 
-  // ---- The start of every rp left empty (design 3.6).
-  let lastStart = "";
+  // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
   const applyStart = () => {
     const value = startAll.value;
     for (const rp of grid.rps()) {
       const input = rp.inputs.started_on;
-      if (!value || input.validity?.badInput || (input.value && input.value !== lastStart)) continue;
+      if (!value || input.validity?.badInput || (input.value && !rp.startFromBand)) continue;
       input.value = value;
+      rp.startFromBand = true;
       rp.refreshPeriod();
     }
-    lastStart = value;
   };
   startAll.addEventListener("input", applyStart);
   startAll.addEventListener("change", applyStart);
@@ -288,6 +299,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("p", "前回との違いを計算できませんでした。入力を続けると計算し直します。", "state-note"));
   function changed() {
     if (!ready) return;
+    reset.compare();
+    markUnsaved();
     refreshNext();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
@@ -295,10 +308,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (previewTimer) clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
   }
-  // Every edit counts, so an answer read for an older state of the form is not laid over a newer one.
-  let edits = 0;
+  // Every edit by the staff counts (typed, chosen from a list, or a row operation), so an answer read for an older state
+  // of the form is not laid over a newer one.
   form.addEventListener("input", event => {
-    if (!event?.rxFilled) edits++;
+    if (rxByStaff(event)) edits++;
     const target = event?.target;
     if (target?.name === "drug_name" && target.value.trim() && target.closest?.(".rx-new-rp")) {
       grid.promote();
@@ -320,11 +333,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!form.isConnected) return;
       for (const item of data.items || []) if (item.patient_id === patientId) records.set(item.prescription_id, item);
       sources = (data.previous || []).filter(source => source.patient_id === patientId);
-      const open = sources.filter(source => !usedSources.has(source.prescription_id));
-      doButton.disabled = !open.length;
-      doButton.lastChild.textContent = !open.length ? "前回の処方はありません" : open.length === 1 ? doLabel(open[0]) :
-        `処方元 ${open.length}か所から選ぶ`;
-      doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : "前回Do（前回の処方はありません）");
+      showSources();
       if (options.doFrom) {
         const start = sources.find(source => source.prescription_id === options.doFrom.prescription_id);
         if (start) await doFrom(start);
@@ -332,6 +341,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch {
       if (form.isConnected) doButton.lastChild.textContent = "前回の処方を読み込めませんでした";
     }
+  };
+  // The sources not yet used in this sitting; once all are used, none is offered again.
+  const showSources = () => {
+    const open = sources.filter(source => !usedSources.has(source.prescription_id));
+    const none = !sources.length ? "前回の処方はありません" : "前回の処方はすべて写しました";
+    doButton.disabled = !open.length;
+    doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
+    doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
   };
   const doFrom = async source => {
     const actor = hc.actor;
@@ -364,15 +381,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on, patient};
       usedSources.add(previous.prescription_id);
+      showSources();
       origin.textContent = `前回 ${dayLabel(previous.issued_on)} から作成`;
       // The start is by default the day after the previous regular course ends (design 3.6).
       const ends = previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on).sort();
-      lastStart = "";
       startAll.value = ends.length ? shiftDay(ends.at(-1), 1) : "";
       applyStart();
       message.textContent = "前回の処方を写しました。処方日を入れて確かめてください。";
-      reset.compare();
-      trackEditor(form, true, "作成中の処方");
+      draft = true;
       changed();
       issued.focus();
     } catch {
@@ -394,6 +410,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const turn = ++originalTurn;
     if (!original.hidden) {original.hidden = true; original.replaceChildren(); originalButton.textContent = "原本を開く"; return;}
     original.hidden = false;
+    originalButton.textContent = "原本を閉じる";
     original.replaceChildren(el("p", "原本を探しています…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("hc/files", {patient: patientId});
@@ -404,7 +421,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
       original.replaceChildren(...(documents.length ? documents.map(row => el("p", null, "rx-original-file",
         el("span", [row.title, row.created_at ? fmt(row.created_at, {month: "numeric", day: "numeric"}) : ""].filter(Boolean).join("　")),
         fileViewer(person, row))) : [el("p", "この患者の書類はまだありません。原本は患者のファイルから登録します。", "hc-quiet")]));
-      originalButton.textContent = "原本を閉じる";
     } catch {
       if (form.isConnected && turn === originalTurn && !original.hidden) original.replaceChildren(el("p", "原本を読み込めませんでした。", "state-note"));
     }
@@ -517,7 +533,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     grid.undoBar.hidden = true;
     grid.undoBar.replaceChildren();
-    reset();
+    saved();
     doButton.hidden = true;
     after.replaceChildren(rxConfirmation(patientId, current, onSaved, form));
     // Another source of 前回Do is offered after the save (design 3.6).
@@ -535,6 +551,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   form.onsubmit = event => {event.preventDefault(); return submit();};
   ready = true;
+  baseline = snapshot();
+  markUnsaved();
   refreshNext();
   return form;
 }

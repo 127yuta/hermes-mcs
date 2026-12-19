@@ -126,6 +126,8 @@ function rxGrid(record, options = {}) {
   grid.prep = prep;
   const notify = () => {draw(); options.changed?.();};
   grid.changed = notify;
+  // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
+  const edited = () => {options.edited?.(); notify();};
 
   function drawPrep(row) {
     const cell = row.parts.prep;
@@ -243,6 +245,9 @@ function rxGrid(record, options = {}) {
     const route = rxSelect("route", {"": "選ぶ", ...RX_ROUTES}, first.route);
     const administration = input("administration", first.administration);
     const usageRead = el("input", null, "", {type: "hidden", name: "usage_read", value: first.usage_read || ""});
+    // Each saved line keeps how its breakdown was read until the usage of its rp is read or typed again.
+    let readChanged = false;
+    const setRead = value => {usageRead.value = value; readChanged = true;};
     const routeBox = el("fieldset", null, "rx-detail-group rx-route", el("legend", "注射"),
       rxLabeled("投与経路", route), rxLabeled("投与方法", administration));
     const drugs = el("div", null, "rx-detail-drugs");
@@ -349,6 +354,8 @@ function rxGrid(record, options = {}) {
       periodTurn++; derived = false; periodNote.textContent = ""; periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
+    // A start typed here is the rp's own: the band changes only a start it filled (the band sets the value without an event).
+    started.addEventListener("input", () => {rp.startFromBand = false;});
 
     // ---- The breakdown of the usage: read from the text or filled from a candidate; a hand-typed value stays.
     const breakdown = [perDay, interval];
@@ -370,12 +377,12 @@ function rxGrid(record, options = {}) {
       }
       control.addEventListener("input", () => {
         for (const other of timingBoxes.includes(control) ? timingBoxes : [control]) {automatic.delete(other); manual.add(other);}
-        usageRead.value = "manual";
+        setRead("manual");
       });
       control.addEventListener("change", () => {
         if (!timingBoxes.includes(control)) return;
         for (const other of timingBoxes) {automatic.delete(other); manual.add(other);}
-        usageRead.value = "manual";
+        setRead("manual");
       });
     }
     const fill = values => {
@@ -395,7 +402,7 @@ function rxGrid(record, options = {}) {
         if (unitFilled) single.more.quantity_unit.value = values.quantity_unit;
         autoDaily = {row: single, quantity: single.more.daily_quantity.value, unit: unitFilled ? values.quantity_unit : ""};
       }
-      usageRead.value = manual.size ? "manual" : automatic.size ? "rule" : "";
+      setRead(manual.size ? "manual" : automatic.size ? "rule" : "");
       rp.usageKind = values.line_kind || "";
       rp.read = true;
       rp.decide();
@@ -409,18 +416,19 @@ function rxGrid(record, options = {}) {
         if (timingBoxes.includes(control)) control.checked = false; else control.value = "";
       }
       automatic.clear();
-      usageRead.value = manual.size ? "manual" : "";
+      setRead(manual.size ? "manual" : "");
       usageNote.textContent = manual.size ? "手入力の内訳を残しています。用法と照らし合わせてください。" : "";
     };
     const readUsage = async text => {
-      const turn = ++readTurn;
+      const turn = ++readTurn, asked = readKey(text), drug = named(rp)[0];
       usageNote.textContent = "用法の内訳を確かめています…";
       try {
         // The dose and the usage to read go in the CSRF-protected body. (The candidates below are a GET whose q is only
         // the search word typed in the field, as the drug search sends its q.)
         const dose = named(rp)[0]?.inputs.dose.value.trim() || "";
         const {ok, data} = await csrfPost("api/hc/pharmacy/usage.preview", {dose, usage: text}, hc.csrf);
-        if (!rp.isConnected || turn !== readTurn) return;
+        // An answer for another first drug, dose or usage is not laid over this one.
+        if (!rp.isConnected || turn !== readTurn || named(rp)[0] !== drug || readKey(usage.value.trim()) !== asked) return;
         if (!ok || !data.read) throw new Error();
         fill(data.read);
         const notes = [];
@@ -467,7 +475,7 @@ function rxGrid(record, options = {}) {
       fill({line_kind: item.line_kind, timings: item.timings, per_day: item.per_day, interval_days: item.interval_days});
       usageNote.textContent = item.number ? `用法の候補 ${item.number} を使いました。内訳を確かめてください。` : "前回の用法を使いました。内訳を確かめてください。";
       rp.refreshPeriod(true);
-      rxNotify(usage);
+      rxNotify(usage, {byStaff: true});
     };
     const candidates = async query => {
       const turn = ++candidateTurn;
@@ -543,7 +551,8 @@ function rxGrid(record, options = {}) {
           if (!rp.isConnected || usage.value !== typedNow) return;
           const item = byNumber(items);
           if (item) choose(item); else closeChoices();
-          options.advance?.(usage);
+          // The staff may have gone on meanwhile: the focus moves only from the usage field.
+          if (document.activeElement === usage) options.advance?.(usage);
         });
       } else if (event.key === "Tab") closeChoices();
     });
@@ -572,7 +581,15 @@ function rxGrid(record, options = {}) {
     rp.doseChanged = row => {
       totalFollows = true;
       rp.autoTotal();
-      if (row === named(rp)[0]) {dropDaily(); lastRead = null;}
+      if (row === named(rp)[0]) dropRead();
+    };
+    // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.
+    const dropRead = () => {readTurn++; dropDaily(); lastRead = null;};
+    let firstDrug = null;
+    // The drugs of the rp changed (one taken out, moved, split off or restored): the kind and the read follow them.
+    rp.drugsChanged = () => {
+      if (named(rp)[0] !== firstDrug) {firstDrug = named(rp)[0] || null; dropRead();}
+      rp.decide();
     };
 
     rp.values = () => {
@@ -586,6 +603,7 @@ function rxGrid(record, options = {}) {
         route: kind === "injection" ? route.value : "", administration: kind === "injection" ? value(administration) : "",
         usage_read: usageRead.value};
     };
+    rp.readOf = row => readChanged || row.readFrom !== rp ? usageRead.value : row.line.usage_read ?? usageRead.value;
     rp.promote = () => {
       rp.className = "rx-rp";
       pending = false;
@@ -594,7 +612,12 @@ function rxGrid(record, options = {}) {
       applyKind();
     };
     rp.applyKind = applyKind;
-    for (const line of lines.length ? lines : [{}]) rp.insertBefore(drugRow(line), usageRow);
+    for (const line of lines.length ? lines : [{}]) {
+      const row = drugRow(line);
+      if (lines.length) row.readFrom = rp;
+      rp.insertBefore(row, usageRow);
+    }
+    firstDrug = named(rp)[0] || null;
     applyKind();
     periodText.textContent = rxPeriodText(started.value, ended.value);
     return rp;
@@ -648,7 +671,7 @@ function rxGrid(record, options = {}) {
     else if (after) after.after(row);
     else rp.insertBefore(row, rp.usageRow);
     rp.applyKind();
-    notify();
+    edited();
     return row;
   };
   grid.removeRow = (row, {undo = true} = {}) => {
@@ -670,7 +693,8 @@ function rxGrid(record, options = {}) {
       undoBar.replaceChildren(el("span", `${name}を外しました。`), restore);
       undoBar.hidden = false;
     }
-    notify();
+    if (!rpRemoved) rp.drugsChanged();
+    edited();
     return rpRemoved ? null : rp;
   };
   grid.undo = () => {
@@ -685,8 +709,9 @@ function rxGrid(record, options = {}) {
     if (removed.placeholder?.isConnected && !removed.placeholder.inputs.drug_name.value.trim()) removed.placeholder.remove();
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
+    rp.drugsChanged();
     rp.refreshPeriod?.(true);
-    notify();
+    edited();
     removed.row.inputs.drug_name.focus();
     rxNotify(removed.row.inputs.drug_name);
   };
@@ -698,8 +723,8 @@ function rxGrid(record, options = {}) {
     for (const row of rowsOf(rp)) target.insertBefore(row, target.usageRow);
     rp.remove();
     target.applyKind();
-    target.decide();
-    notify();
+    target.drugsChanged();
+    edited();
   };
   // Rows from this one down become a new rp with the same usage.
   grid.split = row => {
@@ -709,9 +734,10 @@ function rxGrid(record, options = {}) {
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
     for (const moved of rows.slice(at)) next.insertBefore(moved, next.usageRow);
+    next.startFromBand = rp.startFromBand;
     rp.after(next);
-    for (const body of [rp, next]) {body.applyKind(); body.refreshPeriod(true);}
-    notify();
+    for (const body of [rp, next]) {body.applyKind(); body.drugsChanged(); body.refreshPeriod(true);}
+    edited();
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
@@ -719,13 +745,15 @@ function rxGrid(record, options = {}) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());
       next.insertBefore(row, next.usageRow);
+      next.startFromBand = rp.startFromBand;
       fresh.before(next);
       target = next;
     } else target.insertBefore(row, target.usageRow);
     if (!rowsOf(rp).length) rp.remove();
+    else rp.drugsChanged();
     target.applyKind();
-    target.decide();
-    notify();
+    target.drugsChanged();
+    edited();
   };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
@@ -741,7 +769,7 @@ function rxGrid(record, options = {}) {
         const own = rxDrugValues(row);
         const total = RX_TOTAL_KINDS.includes(shared.line_kind);
         const quantity = total ? rxNumber(row.inputs.total_quantity.value) : null;
-        lines.push({...own, ...shared, rp_no: number,
+        lines.push({...own, ...shared, usage_read: rp.readOf(row), rp_no: number,
           total_quantity: quantity, total_unit: total && quantity != null ? row.inputs.total_unit.value.trim() : ""});
         keys.push(row.dataset.key);
         rpOfKey.set(row.dataset.key, number);
@@ -779,7 +807,7 @@ function rxGrid(record, options = {}) {
         const on = row.dataset.selected !== "1";
         row.dataset.selected = on ? "1" : "";
         row.setAttribute("aria-selected", String(on));
-        notify();
+        edited();
         back.focus();
       }},
       {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
