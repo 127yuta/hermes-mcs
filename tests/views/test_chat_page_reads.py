@@ -82,7 +82,9 @@ class ChatPageReadsTest(unittest.TestCase):
                     self.assertIn(row["project_id"], {11, 22})
                     single = chat.read(self.view, {11, 22}, "evidence", row["project_id"],
                                        message_id=row["message_id"])["message"]
-                    self.assertEqual(row, single)
+                    # A single post read also names its unit (the saved posts' comparison); the rest is the same.
+                    self.assertEqual(row, {key: value for key, value in single.items() if key not in ("unit_id", "unit_kind")})
+                    self.assertIn("unit_id", single)
 
     def test_feed_rows_across_rooms_match_single_post_reads(self):
         """One page read for every room must not lend a parent, reply or status to another room."""
@@ -93,7 +95,9 @@ class ChatPageReadsTest(unittest.TestCase):
         for row in rows:
             single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
             shown = {key: value for key, value in row.items() if key not in ("patient_name", "unit_id", "unit_kind", "reply_card", "room_kind")}
-            self.assertEqual(shown, {key: value for key, value in single.items() if key != "room_kind"})
+            self.assertEqual(shown, {key: value for key, value in single.items() if key not in ("room_kind", "unit_id", "unit_kind")})
+            # The post read alone names the same unit as the feed row.
+            self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
 
     def test_a_scoped_feed_excludes_archived_rooms_while_a_direct_column_keeps_their_history(self):
         scoped = chat.chats(self.view, {11, 44})
@@ -355,7 +359,9 @@ class ChatFeedReadsTest(unittest.TestCase):
                         single = chat.read(view, None, "evidence", row["project_id"],
                                            message_id=row["message_id"])["message"]
                         self.assertEqual({key: value for key, value in row.items()
-                                          if key not in ("patient_name", "unit_id", "unit_kind")}, single)
+                                          if key not in ("patient_name", "unit_id", "unit_kind")},
+                                         {key: value for key, value in single.items() if key not in ("unit_id", "unit_kind")})
+                        self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
         for attachments in (False, True):
             one_room, many_rooms = measured[1, attachments], measured[50, attachments]
             # Per-room reads would add tens of statements per room (2008 against 436 before batching).

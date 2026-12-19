@@ -557,7 +557,7 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
         return result
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
         raise ValueError("unknown_view")
-    projects = patient_channels.view_projects(view, allowed, project)
+    projects, rooms = _channel(view, allowed, project)
     if kind in ("attachments", "evidence", "thread"):
         project = patient_channels.message_project(view.db, projects, project, message_id)
     if kind == "attachments" and view._require_message(project, message_id)["body_state"] == "deleted":
@@ -578,7 +578,12 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
                 message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
             messages.append(message)
         if kind == "evidence":
-            result["message"], = messages
+            # A post read again names its unit as the room's column does now (a separation included), so a
+            # comparison of saved posts is decided by the pairing of this read, not the one they were saved in.
+            message, = messages
+            message["unit_id"] = projects[0]
+            message["unit_kind"] = unit_kind(next((row for row in rooms if row["project_id"] == message["project_id"]), None))
+            result["message"] = message
         else:
             result["items"] = messages
     elif kind == "attachments":
