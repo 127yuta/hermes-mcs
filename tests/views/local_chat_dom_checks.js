@@ -3448,6 +3448,96 @@ async function checkChatPatientBrief() {
   }
 }
 
+async function checkChatFilters() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const day = 1793491200;
+  const zone = (key, text) => ({key, label: key, total: 1, items: [{text}]});
+  const post = (id, zones = [], extra = {}) => ({project_id: 101, message_id: id, parent_id: null, patient_name: "合成 花子",
+    posted_at_ts: day + id * 60, body_state: "full", body_text: `合成 ${id}`, sender_name: "合成 職員", summary_state: "done",
+    summary_lines: zones.length ? ["合成の要約"] : [], summary_zones: zones, confirmations: [], attachments: [], metadata_flags: [],
+    patient_context: [], ...extra});
+  const rows = [
+    post(1, [zone("action", "合成 依頼")], {flags: {mention_self: {value: true}}, sender_own_station: true, sender_self: false}),
+    post(2, [zone("medication", "合成 薬剤")], {urgency: {review: true, review_label: "要確認"}, flags: {mention_self: {value: false}}}),
+    post(3, [], {summary_state: "pending"}),
+    post(4, [], {body_state: "missing", summary_state: null}),
+    post(5, [], {body_state: "deleted", summary_state: null}),
+    post(6),
+    post(7, [zone("condition", "合成 状態")], {parent_id: 1})];
+  const keysOf = posts => posts.querySelectorAll(".post").map(card => card.dataset.message).sort();
+  sandbox.api = async kind => kind === "chats"
+    ? {items: rows.filter(row => !row.parent_id).reverse(), replies: rows.filter(row => row.parent_id), next_cursor: null, replies_next_cursor: null}
+    : {items: [], next_cursor: null};
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; state.chatCols = []');
+  sandbox.location.hash = "";
+  try {
+    await run('setScreen("chats")');
+    await flush();
+    const feedEl = () => byId("timeline").querySelector(".chat-feed");
+    const posts = () => feedEl().querySelector(".chat-col-posts");
+    const bar = () => feedEl().querySelector(".chat-filters");
+    const button = key => bar().querySelectorAll(".chat-filter").find(node => node.dataset.filter === key);
+    const count = key => button(key).querySelector(".chat-filter-count").textContent;
+    const toggle = feedEl().querySelector(".chat-filter-toggle");
+    assert.equal(bar().hidden, true, "the bar starts folded");
+    toggle.onclick();
+    // The first row is the hierarchy すべて・依頼・薬剤・返信・その他; the rest waits behind その他.
+    const firstRow = bar().querySelector(".chat-filter-row");
+    assert.deepEqual(firstRow.querySelectorAll(".chat-filter").map(node => node.querySelector("span")?.textContent || node.textContent),
+      ["すべて", "依頼", "薬剤", "返信", "その他"]);
+    assert.equal(bar().querySelector(".chat-filter-more-row").hidden, true, "the other conditions start folded");
+    assert.equal(button("all").getAttribute("aria-pressed"), "true");
+    assert.equal(count("action"), "1", "each condition counts its loaded matches");
+    assert.equal(count("reply"), "1");
+    const before = keysOf(posts());
+    posts().scrollTop = 77;
+    posts().listeners.scroll({});
+    // Conditions combine with OR, and a post counts once.
+    button("action").onclick();
+    button("medication").onclick();
+    assert.deepEqual(keysOf(posts()), ["101:1", "101:2"], "either condition keeps a post");
+    const note = posts().querySelector(".chat-filter-note");
+    assert.match(content(note), /「依頼・薬剤」のいずれかに当たる投稿2件/);
+    assert.match(content(note), /判定できない投稿 2件（解析待ち 1件・本文未取得 1件）/, "undecidable posts are counted apart by reason");
+    assert.match(content(note), /削除された投稿1件は絞込みの対象外/, "deleted posts are outside every condition");
+    const active = feedEl().querySelector(".chat-filter-active");
+    assert.equal(active.hidden, false, "the head names what is applied");
+    assert.match(content(active), /絞込み: 依頼・薬剤/);
+    assert.equal(button("all").getAttribute("aria-pressed"), "false");
+    posts().querySelector(".chat-filter-note").querySelector(".chat-filter-undecided").onclick();
+    assert.deepEqual(keysOf(posts()), ["101:1", "101:2", "101:3", "101:4"], "undecidable posts can be read on request");
+    // One tap clears everything and returns to where the reader was.
+    feedEl().querySelector(".chat-filter-active").querySelector(".chat-filter-clear").onclick();
+    assert.deepEqual(keysOf(posts()), before, "clearing shows the whole window again");
+    assert.equal(posts().scrollTop, 77, "and returns to the place before filtering");
+    assert.equal(feedEl().querySelector(".chat-filter-active").hidden, true);
+    // The other conditions: three-valued, and a condition nothing loaded can decide is disabled.
+    bar().querySelector(".chat-filter-more").onclick();
+    assert.equal(bar().querySelector(".chat-filter-more-row").hidden, false);
+    assert.equal(count("mention_self"), "1", "自分宛て reads the mention flag");
+    assert.equal(count("review"), "1", "要確認 reads urgency.review");
+    assert.equal(count("own_station"), "1", "自事業所発 reads the sender's station");
+    assert.equal(button("own_station_mention").disabled, true, "no loaded post can say whether it was for the station");
+    assert.match(button("own_station_mention").title, /判定できる情報がありません/);
+    button("uncovered").onclick();
+    assert.deepEqual(keysOf(posts()), ["101:6"], "posts no content condition holds have a place");
+    button("uncovered").onclick();
+    button("measurements").onclick();
+    assert.equal(keysOf(posts()).length, 0);
+    const status = posts().querySelector(".empty");
+    assert.equal(status.hidden, false);
+    assert.match(status.textContent, /この範囲で一致なし/, "no match says so in words");
+    feedEl().querySelector(".chat-filter-active").querySelector(".chat-filter-clear").onclick();
+  } finally {
+    sandbox.api = saved.api;
+    run('const feedCol = chatColumnState.get("feed"); if (feedCol) {feedCol.filters = new Set(); feedCol.filtersMore = false;}');
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatColumnWidth() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -10882,7 +10972,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

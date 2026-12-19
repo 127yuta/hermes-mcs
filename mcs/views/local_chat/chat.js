@@ -56,7 +56,10 @@ function chatColumn(key) {
       anchor: null, seek: null, restoreFailed: false, rooms: "",
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
       pendingDiff: chatEmptyDiff(),
-      feedView: "time", viewPlaces: {}, expandedGroups: new Set(), filter: null,
+      feedView: "time", viewPlaces: {}, expandedGroups: new Set(),
+      // Quick filters: the selected conditions (OR), whether the second row is open, whether
+      // undecidable posts are shown too, and where the unfiltered reader was.
+      filters: new Set(), filtersMore: false, showUndecided: false, unfilteredPlace: null, filterEls: null,
       visitChanges: null, visitChangesOpen: false, visitPeriod: "visit",
       // This column's density over the deck-wide one (null follows the deck); the threads
       // opened inside cards (keys, and the read sections kept for re-renders).
@@ -423,24 +426,127 @@ function chatZoneItems(row) {
   return out;
 }
 // ---------- quick filters ----------
-// Structured reads over the loaded window, no typing needed. A post matches a filter when
-// the already-processed fields say so; posts whose classification cannot be confirmed are
-// counted honestly under 未分類, and an active filter always says what it cannot cover.
+// Structured reads over the loaded window, no typing needed. Every condition answers true
+// (matches), false (does not) or null (what the server sent cannot decide it): the one table
+// below defines all three, and the bar, the counts and the note read it. Selected conditions
+// combine with OR; a post counts once however many it matches. Deleted posts are outside every
+// condition; undecidable posts are counted apart by reason and can be shown on request.
+function chatRowBasis(row) {
+  if (row.body_state === "deleted") return "deleted";
+  if (row.body_state && row.body_state !== "full") return "unfetched";
+  // A post with no summary yet (or an older server that does not say) cannot be judged by its
+  // content; only a finished summary with no lines means "nothing classified".
+  if (!chatZoneItems(row).length && !(row.summary_lines || []).some(line => line?.trim()) &&
+      row.summary_state !== "done") return "pending";
+  return "ok";
+}
+const chatZoneTest = key => row => chatZoneItems(row).some(item => item.zone === key) ? true : chatRowBasis(row) === "ok" ? false : null;
+const chatBool = value => typeof value === "boolean" ? value : null;
 const CHAT_FILTERS = [
-  ["action", "依頼", row => chatZoneItems(row).some(item => item.zone === "action")],
-  ["medication", "薬剤", row => chatZoneItems(row).some(item => item.zone === "medication")],
-  ["condition", "症状・状態", row => chatZoneItems(row).some(item => item.zone === "condition")],
-  ["measurements", "測定", row => chatZoneItems(row).some(item => item.zone === "measurements")],
-  ["services", "予定", row => chatZoneItems(row).some(item => item.zone === "services")],
-  ["attachment", "添付", row => (row.attachments || []).length > 0],
-  ["own_station", "自事業所", row => Boolean(row.sender_own_station && !row.sender_self)],
-  ["reply", "返信", row => Boolean(row.parent_id)],
-  ["unclassified", "未分類", row => !chatZoneItems(row).length],
+  // [key, label, tier, test, title]
+  ["action", "依頼", "main", chatZoneTest("action")],
+  ["medication", "薬剤", "main", chatZoneTest("medication")],
+  ["reply", "返信", "main", row => Boolean(row.parent_id)],
+  ["condition", "症状・状態", "more", chatZoneTest("condition")],
+  ["measurements", "測定", "more", chatZoneTest("measurements")],
+  ["services", "予定", "more", chatZoneTest("services")],
+  ["attachment", "添付", "more", row => (row.attachments || []).length > 0],
+  ["mention_self", "自分宛て", "more", row => chatBool(row.flags?.mention_self?.value),
+    "取得に使っている MCS アカウント宛ての @メンションです。操作者ごとの宛先ではありません。"],
+  ["own_station", "自事業所発", "more", row => row.sender_own_station == null ? null : Boolean(row.sender_own_station && !row.sender_self),
+    "自事業所の職員の投稿です（取得に使っているアカウント本人の投稿は除きます）。"],
+  ["own_station_mention", "自事業所宛て", "more", row => chatBool(row.mention_own_station), "自事業所宛ての投稿です。"],
+  ["review", "要確認", "more", row => row.urgency?.review === true ? true : row.urgency || chatRowBasis(row) === "ok" ? false : null,
+    "要約で確認が必要とされた投稿です。"],
+  ["unclassified", "未分類", "more", row => chatRowBasis(row) === "ok" ? !chatZoneItems(row).length : null,
+    "要約はあるものの、どの分類にも当たらなかった投稿です。"],
+  // The catch-all: what no other condition holds (未分類 aside, which it contains), so nothing
+  // falls between the cracks.
+  ["uncovered", "どれにも当たらない", "more", row => chatRowBasis(row) !== "ok" ? null
+    : !CHAT_FILTERS.some(([key, , , test]) => !["uncovered", "unclassified"].includes(key) && test(row) === true),
+  "ほかのどの条件にも当たらない投稿です（未分類の投稿を含みます）。"],
 ];
+function chatFilterTest(key) {return CHAT_FILTERS.find(([name]) => name === key)?.[3] || (() => null);}
+function chatFilterLabel(key) {return CHAT_FILTERS.find(([name]) => name === key)?.[1] || key;}
+// The loaded window split by the selected conditions: matched (any true), undecidable (none
+// true, some null), and the deleted posts no condition covers.
+function chatFilterSplit(cs) {
+  const tests = [...cs.filters].map(chatFilterTest);
+  const matched = [], undecided = [], excluded = [];
+  for (const row of cs.items) {
+    if (row.body_state === "deleted") {excluded.push(row); continue;}
+    const answers = tests.map(test => test(row));
+    if (answers.includes(true)) matched.push(row);
+    else if (answers.includes(null)) undecided.push(row);
+  }
+  return {matched, undecided, excluded};
+}
 function chatFilteredItems(cs) {
-  if (!cs.filter) return cs.items;
-  const match = CHAT_FILTERS.find(([key]) => key === cs.filter)?.[2];
-  return match ? cs.items.filter(match) : cs.items;
+  if (!cs.filters.size) return cs.items;
+  const {matched, undecided} = chatFilterSplit(cs);
+  if (!cs.showUndecided) return matched;
+  const keep = new Set([...matched, ...undecided]);
+  return cs.items.filter(row => keep.has(row));
+}
+// Selecting or clearing conditions. The first condition remembers where the unfiltered reader
+// was; clearing them all returns there.
+function chatSetFilters(cs, keys) {
+  const before = cs.filters.size;
+  if (!before && keys.size) cs.unfilteredPlace = {top: cs.postsEl?.scrollTop ?? cs.scrollTop, anchor: chatCaptureAnchor(cs) || cs.anchor};
+  cs.filters = keys;
+  if (!keys.size) cs.showUndecided = false;
+  if (before && !keys.size && cs.unfilteredPlace) {
+    cs.scrollTop = cs.unfilteredPlace.top;
+    cs.anchor = cs.unfilteredPlace.anchor;
+    cs.unfilteredPlace = null;
+    renderChatPosts(cs, {switched: true});
+  } else renderChatPosts(cs);
+}
+function chatFilterButton(cs, key, label, title) {
+  const button = el("button", null, "chat-filter", {type: "button"});
+  button.dataset.filter = key;
+  if (title) button.title = title;
+  button.onclick = () => {
+    const next = new Set(cs.filters);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    chatSetFilters(cs, next);
+  };
+  button.append(el("span", label), el("span", "", "chat-filter-count"));
+  return button;
+}
+// The bar's state and counts follow the loaded window; a condition no loaded post can decide is
+// disabled with the reason. The head shows what is applied, with a one-tap 解除.
+function syncChatFilterBar(cs) {
+  const els = cs.filterEls;
+  if (!els) return;
+  const live = cs.items.filter(row => row.body_state !== "deleted");
+  for (const button of els.bar.querySelectorAll(".chat-filter")) {
+    const key = button.dataset.filter;
+    if (!key) continue;  // その他 only opens the second row
+    if (key === "all") {
+      const on = !cs.filters.size;
+      button.setAttribute("aria-pressed", String(on));
+      button.classList.toggle("active", on);
+      continue;
+    }
+    const test = chatFilterTest(key);
+    const answers = live.map(test);
+    const count = answers.filter(answer => answer === true).length;
+    const decidable = !live.length || answers.some(answer => answer !== null);
+    const on = cs.filters.has(key);
+    button.setAttribute("aria-pressed", String(on));
+    button.classList.toggle("active", on);
+    button.querySelector(".chat-filter-count").textContent = cs.loaded ? String(count) : "";
+    button.disabled = !decidable && !on;
+    const title = CHAT_FILTERS.find(([name]) => name === key)?.[4] || "";
+    button.title = decidable ? title : "読込み済みの投稿には、この条件を判定できる情報がありません。";
+  }
+  els.more.setAttribute("aria-expanded", String(cs.filtersMore));
+  els.moreRow.hidden = !cs.filtersMore;
+  els.active.hidden = !cs.filters.size;
+  if (cs.filters.size) {
+    els.activeText.textContent = `絞込み: ${[...cs.filters].map(chatFilterLabel).join("・")}`;
+  }
 }
 
 function chatPatientGroups(items) {
@@ -600,7 +706,8 @@ function renderChatChangeView(cs, fragment, items) {
     const section = el("section", null, "chat-change-zone");
     section.append(el("h3", CHAT_ZONE_NAMES[key] || key));
     const list = el("ul", null, "chat-change-list");
-    const cap = 20;
+    const openKey = "z" + key;
+    const cap = cs.expandedGroups.has(openKey) ? Infinity : 20;
     const seen = new Set();
     let shown = 0;
     for (const item of items) {
@@ -619,11 +726,27 @@ function renderChatChangeView(cs, fragment, items) {
       list.append(line);
     }
     section.append(list);
-    if (items.length > shown) section.append(el("p", `ほか${items.length - shown}件は投稿順の表示で確認できます。`, "state-note"));
+    const distinct = new Set(items.map(item => `${item.row.project_id}:${item.text}`)).size;
+    if (distinct > 20) {
+      // The 21st and later lines are one key press away.
+      const open = cs.expandedGroups.has(openKey);
+      const toggle = el("button", open ? "20件までに戻す" : `ほか${distinct - shown}件を表示`, "text-button chat-change-more", {type: "button"});
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.onclick = () => {
+        if (open) cs.expandedGroups.delete(openKey); else cs.expandedGroups.add(openKey);
+        renderChatPosts(cs);
+      };
+      section.append(toggle);
+    }
     fragment.append(section);
   }
   if (unclassified.length) {
-    const note = el("p", `${unclassified.length}件の投稿は分類を確認できません（要約の処理待ち・未取得を含みます）。投稿順の表示に原文があります。`, "state-note");
+    // Why each post has no line here, by reason: none of them is assumed to say nothing.
+    const reasons = {ok: 0, pending: 0, unfetched: 0, deleted: 0};
+    for (const row of unclassified) reasons[chatRowBasis(row)] += 1;
+    const parts = [reasons.ok && `未分類 ${reasons.ok}件`, reasons.pending && `解析待ち ${reasons.pending}件`,
+      reasons.unfetched && `本文未取得 ${reasons.unfetched}件`, reasons.deleted && `削除 ${reasons.deleted}件`].filter(Boolean).join("・");
+    const note = el("p", `分類の行がない投稿 ${unclassified.length}件（${parts}）。投稿順の表示に原文があります。`, "state-note chat-change-unclassified");
     fragment.append(note);
   }
 }
@@ -670,6 +793,7 @@ function renderChatPosts(cs, {switched = false} = {}) {
   posts.replaceChildren(fragment, status, more);
   syncChatSaveButtons();
   syncChatColumnTail(cs);
+  syncChatFilterBar(cs);
   posts.scrollTop = cs.scrollTop;
   cs.lastSetTop = posts.scrollTop;
   if (chatRestoreAnchor(cs, anchor)) {
@@ -692,6 +816,9 @@ function syncChatColumnTail(cs) {
     status.textContent = cs.feed
       ? "表示できる投稿はまだありません。収集が進むとここに並びます。"
       : "この患者の保存済みの投稿はありません。";
+  } else if (cs.loaded && cs.filters.size && !chatFilteredItems(cs).length && !cs.error) {
+    status.hidden = false;
+    status.textContent = "この範囲で一致なし（読込み済みの投稿に、選んだ条件に当たるものはありません）。";
   } else if (!cs.error) {
     status.hidden = true;
   }
@@ -700,15 +827,27 @@ function syncChatColumnTail(cs) {
   more.textContent = "さらに過去の投稿を表示";
   more.onclick = () => {if (cs.cursor) chatReadColumn(cs, {page: true});};
   let filterNote = posts.querySelector(".chat-filter-note");
-  if (cs.filter && cs.loaded) {
+  if (cs.filters.size && cs.loaded) {
     if (!filterNote) {
-      filterNote = el("p", null, "chat-filter-note");
+      filterNote = el("div", null, "chat-filter-note", {role: "status"});
       posts.append(filterNote);
     }
-    const label = CHAT_FILTERS.find(([key]) => key === cs.filter)?.[1] || cs.filter;
-    const unclassified = cs.items.filter(row => !chatZoneItems(row).length).length;
-    filterNote.textContent = `「${label}」で絞込み中: 読込み済みの範囲から表示しています` +
-      (cs.filter !== "unclassified" && unclassified ? `。分類を確認できない投稿が${unclassified}件あります` : "") + "。";
+    const {matched, undecided, excluded} = chatFilterSplit(cs);
+    const labels = [...cs.filters].map(chatFilterLabel).join("・");
+    const lines = [el("p", `「${labels}」${cs.filters.size > 1 ? "のいずれか" : ""}に当たる投稿${matched.length}件を、読込み済みの範囲から表示しています。`)];
+    if (undecided.length) {
+      // What could not be decided, by reason, and the way to read them.
+      const reasons = {pending: 0, unfetched: 0, ok: 0};
+      for (const row of undecided) reasons[chatRowBasis(row)] = (reasons[chatRowBasis(row)] || 0) + 1;
+      const parts = [reasons.pending && `解析待ち ${reasons.pending}件`, reasons.unfetched && `本文未取得 ${reasons.unfetched}件`,
+        reasons.ok && `判定に必要な情報なし ${reasons.ok}件`].filter(Boolean).join("・");
+      const show = el("button", cs.showUndecided ? "判定できない投稿を隠す" : "判定できない投稿も表示", "text-button chat-filter-undecided", {type: "button"});
+      show.setAttribute("aria-pressed", String(cs.showUndecided));
+      show.onclick = () => {cs.showUndecided = !cs.showUndecided; renderChatPosts(cs);};
+      lines.push(el("p", null, null, `判定できない投稿 ${undecided.length}件（${parts}）。`, show));
+    }
+    if (excluded.length) lines.push(el("p", `削除された投稿${excluded.length}件は絞込みの対象外です。`));
+    filterNote.replaceChildren(...lines);
   } else filterNote?.remove();
   let restoreNote = posts.querySelector(".chat-restore-note");
   if (cs.restoreFailed) {
@@ -1585,33 +1724,39 @@ function mountChatColumn(deck, cs) {
     close.onclick = () => closeChatColumn(cs.project);
     head.append(chatDensityControl(cs), full, close);
   }
-  // Quick filters: one tap narrows the loaded window by structured kinds. The bar is part
-  // of the column chrome, so it remounts with the column and reflects the column state.
+  // Quick filters: one tap narrows the loaded window by structured kinds. The first row holds
+  // すべて・依頼・薬剤・返信 and その他, which opens the rest. The bar is part of the column
+  // chrome, so it remounts with the column and reflects the column state.
   const filters = el("div", null, "chat-filters", {role: "group", "aria-label": "絞込み"});
-  for (const [key, label] of CHAT_FILTERS.map(([key, label]) => [key, label])) {
-    const chipButton = el("button", label, "chat-filter", {type: "button"});
-    chipButton.dataset.filter = key;
-    chipButton.setAttribute("aria-pressed", String(cs.filter === key));
-    if (cs.filter === key) chipButton.classList.add("active");
-    chipButton.onclick = () => {
-      cs.filter = cs.filter === key ? null : key;
-      for (const peer of filters.children) {
-        const on = peer.dataset.filter === cs.filter;
-        peer.classList.toggle("active", on);
-        peer.setAttribute("aria-pressed", String(on));
-      }
-      renderChatPosts(cs);
-    };
-    filters.append(chipButton);
+  const mainRow = el("div", null, "chat-filter-row");
+  const moreRow = el("div", null, "chat-filter-row chat-filter-more-row", {role: "group", "aria-label": "その他の条件"});
+  const all = el("button", "すべて", "chat-filter", {type: "button"});
+  all.dataset.filter = "all";
+  all.onclick = () => chatSetFilters(cs, new Set());
+  mainRow.append(all);
+  for (const [key, label, tier, , title] of CHAT_FILTERS) {
+    (tier === "main" ? mainRow : moreRow).append(chatFilterButton(cs, key, label, title));
   }
-  filters.hidden = true;  // opened from the header button; closed by default to keep posts dense
+  const moreFilters = el("button", "その他", "chat-filter chat-filter-more", {type: "button"});
+  moreFilters.onclick = () => {cs.filtersMore = !cs.filtersMore; syncChatFilterBar(cs);};
+  mainRow.append(moreFilters);
+  filters.append(mainRow, moreRow);
+  filters.hidden = !cs.filters.size;  // opened from the header button; closed by default to keep posts dense
   const toggle = el("button", "絞込み", "chip chip-link chat-filter-toggle", {type: "button"});
-  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-expanded", String(!filters.hidden));
   toggle.onclick = () => {
     filters.hidden = !filters.hidden;
     toggle.setAttribute("aria-expanded", String(!filters.hidden));
   };
   head.append(toggle);
+  // What is applied stays in the head while the bar is folded, with a one-tap release.
+  const activeText = el("span", null, "chat-filter-active-text");
+  const release = el("button", "解除", "text-button chat-filter-clear", {type: "button"});
+  release.onclick = () => chatSetFilters(cs, new Set());
+  const active = el("div", null, "chat-filter-active", {role: "status"}, activeText, release);
+  head.append(active);
+  cs.filterEls = {bar: filters, more: moreFilters, moreRow, active, activeText};
+  syncChatFilterBar(cs);
   // 「前回の訪問からの変化」: the visit sheet's own read, reused inside the column. The
   // evidence posts open in the detail reader; a shared facility room never attributes
   // other residents' notes to this patient.

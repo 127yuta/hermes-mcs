@@ -661,9 +661,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 
 /* Quick filters: structured one-tap narrowing over the loaded window. */
 .chat-filters {
-  display: flex;
+  display: grid;
   gap: 4px;
-  flex-wrap: wrap;
   padding: 4px 10px;
   border-block-end: 1px solid var(--line, #d8dde5);
   background: var(--panel, #fff);
@@ -682,6 +681,14 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   border-color: var(--accent, #17635a);
   color: #fff;
 }
+.chat-filter-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.chat-filter-count:not(:empty) { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+.chat-filter:disabled { opacity: 0.55; cursor: not-allowed; }
+.chat-filter-more[aria-expanded="true"] { border-color: var(--accent, #17635a); color: var(--accent, #17635a); }
+.chat-filter-active { display: flex; align-items: center; gap: 6px; font-size: var(--fs-s, 0.85em); color: var(--accent, #17635a); }
+.chat-filter-note p { margin: 0 0 2px; }
+.chat-filter-undecided { margin-inline-start: 6px; }
+.chat-change-more { margin-block-start: 6px; }
 .chat-filter-toggle { margin-inline-start: auto; }
 .chat-feed-views + .chat-filter-toggle { margin-inline-start: 0; }
 .chat-filter-note, .chat-replies-note {
