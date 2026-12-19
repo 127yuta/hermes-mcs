@@ -14,6 +14,7 @@ document.addEventListener("keydown", event => {
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
   else if ($("detail").classList.contains("open")) closeDetail();
+  else if (typeof chatEscape === "function") chatEscape(event);
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();

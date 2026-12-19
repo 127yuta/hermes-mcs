@@ -3538,6 +3538,134 @@ async function checkChatFilters() {
   }
 }
 
+async function checkChatArrangement() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const names = {101: "合成 花子", 102: "合成 次郎", 103: "合成 三郎", 104: "合成 四郎"};
+  sandbox.arrangeRows = Object.entries(names).map(([id, name]) => ({project_id: Number(id), patient_name: name, message_count: 1}));
+  const asked = [];
+  sandbox.api = (kind, values) => {
+    if (kind === "patients") return Promise.resolve({items: sandbox.arrangeRows, next_cursor: null});
+    if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
+    asked.push(values?.project ?? "feed");
+    const project = values?.project ?? 101;
+    return Promise.resolve({items: [{project_id: project, message_id: 1, patient_name: names[project], posted_at_ts: 1793491200,
+      body_state: "full", body_text: "合成", sender_name: "合成 職員", summary_lines: [], confirmations: [], attachments: [],
+      metadata_flags: [], patient_context: []}], next_cursor: null, replies: []});
+  };
+  // The open-patients section sits next to the list, so the list needs its parent here.
+  byId("patient-browser").append(byId("patients"));
+  const deck = () => byId("timeline");
+  const col = key => deck().querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const order = () => deck().querySelectorAll(".chat-col").map(node => node.dataset.chatKey).join(",");
+  const tool = (key, cls) => col(key).querySelector(`.${cls}`);
+  const move = (key, dir) => col(key).querySelectorAll(".chat-col-move")[dir < 0 ? 0 : 1];
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.feedCollapsed = false; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    sandbox.location.hash = "#screen=chats&cols=101,102,103,104";
+    await run("restoreScreenFromHash()");
+    run("state.patients = arrangeRows.map(row => ({...row})); patientList()");
+    await flush();
+    assert.equal(order(), "feed,p101,p102,p103,p104");
+    const reads = asked.length;
+    // Pinning moves the column to the end of the pinned run, right after the feed.
+    tool("p103", "chat-col-pin").onclick();
+    assert.equal(order(), "feed,p103,p101,p102,p104", "a pinned column joins the pinned run");
+    assert.equal(tool("p103", "chat-col-pin").getAttribute("aria-pressed"), "true");
+    assert.equal(params().get("cols"), "103,101,102,104", "the hash follows the order");
+    // A pinned column moves only inside the pinned run; the others never cut in front of it.
+    assert.equal(move("p103", -1).disabled, true);
+    assert.equal(move("p103", 1).disabled, true, "a lone pinned column has nowhere to go");
+    assert.equal(move("p101", -1).disabled, true, "the first unpinned column cannot pass the boundary");
+    run('chatMoveColumn("p104", 0)');
+    assert.equal(order(), "feed,p103,p104,p101,p102", "a move stops at the boundary");
+    // Buttons, keys and drag go through the same reorder.
+    move("p104", 1).onclick();
+    assert.equal(order(), "feed,p103,p101,p104,p102", "the button moves one place");
+    let prevented = false;
+    col("p104").listeners.keydown({altKey: true, key: "ArrowRight", target: tool("p104", "chat-col-title-button"), preventDefault() {prevented = true;}});
+    assert.equal(order(), "feed,p103,p101,p102,p104", "Alt+→ moves one place");
+    assert.ok(prevented);
+    const field = new Element("input");
+    field.tagName = "INPUT";
+    col("p104").listeners.keydown({altKey: true, key: "ArrowLeft", target: field, preventDefault() {}});
+    assert.equal(order(), "feed,p103,p101,p102,p104", "a key in a text field is left to the field");
+    col("p104").querySelector(".chat-col-head").listeners.dragstart({dataTransfer: {setData() {}}});
+    col("p101").listeners.drop({preventDefault() {}});
+    assert.equal(order(), "feed,p103,p104,p101,p102", "a drop puts the column where the target was");
+    // Releasing the pin returns the column to the start of the others.
+    tool("p103", "chat-col-pin").onclick();
+    assert.equal(order(), "feed,p103,p104,p101,p102");
+    assert.equal(tool("p103", "chat-col-pin").getAttribute("aria-pressed"), "false");
+    tool("p101", "chat-col-pin").onclick();
+    assert.equal(order(), "feed,p101,p103,p104,p102");
+    await flush();
+    assert.equal(asked.length, reads, "arranging columns reads nothing again");
+
+    // Maximize: one column alone, Esc closes the detail first, then restores the deck.
+    col("p104").querySelector(".chat-col-posts").scrollTop = 30;
+    col("p104").querySelector(".chat-col-posts").listeners.scroll({});
+    deck().scrollLeft = 200;
+    deck().listeners.scroll({});
+    tool("p102", "chat-col-maximize").onclick();
+    assert.equal(run("chatWorkspace.maximized"), "p102");
+    assert.equal(col("p104").classList.contains("chat-col-hidden"), true, "the other columns are hidden");
+    assert.equal(col("p102").classList.contains("chat-col-max"), true);
+    assert.equal(tool("p102", "chat-col-maximize").getAttribute("aria-pressed"), "true");
+    assert.equal(params().get("cols"), "101,103,104,102", "the hash holds only the column order");
+    assert.equal([...params().keys()].some(name => /max|width/.test(name)), false, "no width or maximized state in the URL");
+    assert.equal((sandbox.location.hash || "").includes("合成"), false, "no patient name in the URL");
+    run('$("detail").classList.add("open")');
+    listeners.keydown.forEach(handler => handler({key: "Escape", target: document.body}));
+    assert.equal(run('$("detail").classList.contains("open")'), false, "Esc closes the detail first");
+    assert.equal(run("chatWorkspace.maximized"), "p102", "and keeps the column maximized");
+    listeners.keydown.forEach(handler => handler({key: "Escape", target: document.body}));
+    assert.equal(run("chatWorkspace.maximized"), null, "the next Esc restores the deck");
+    assert.equal(col("p104").classList.contains("chat-col-hidden"), false);
+    assert.equal(deck().scrollLeft, 200, "the deck returns to where it was");
+    assert.equal(col("p104").querySelector(".chat-col-posts").scrollTop, 30, "each column keeps its reading place");
+    assert.equal(order(), "feed,p101,p103,p104,p102", "and the order is unchanged");
+    // Choosing another patient while maximized restores first, then moves there.
+    tool("p102", "chat-col-maximize").onclick();
+    await run("focusChatColumn(103)");
+    assert.equal(run("chatWorkspace.maximized"), null, "selecting another patient leaves the maximized view");
+    assert.equal(run("chatWorkspace.activeKey"), "p103");
+    assert.equal(col("p102").classList.contains("chat-col-hidden"), false);
+    await flush();
+    assert.equal(asked.length, reads, "maximizing and restoring read nothing again");
+
+    // 「開いている患者」 lists the open columns in deck order and moves to one.
+    const openList = byId("chat-open-list");
+    assert.ok(openList && !openList.hidden, "the list shows the open patients");
+    const openRows = openList.querySelectorAll(".chat-open-row");
+    assert.deepEqual(openRows.map(row => row.dataset.chatKey), ["p101", "p103", "p104", "p102"]);
+    assert.match(content(openRows[0]), /固定/, "a pinned column says so");
+    openRows[2].onclick();
+    assert.equal(run("chatWorkspace.activeKey"), "p104", "a row moves to its column");
+
+    // The feed folds to its heading and stops reading; closing the last column brings it back.
+    feedFold().onclick();
+    function feedFold() {return col("feed").querySelector(".chat-feed-fold");}
+    assert.equal(col("feed").classList.contains("chat-col-collapsed"), true);
+    assert.equal(feedFold().getAttribute("aria-expanded"), "false", "the fold keeps a way back");
+    assert.equal(run('chatColumnShown(chatColumn("feed"))'), false, "a folded feed is not read");
+    for (const project of [101, 103, 104]) await run(`closeChatColumn(${project})`);
+    assert.equal(run("chatWorkspace.feedCollapsed"), true);
+    await run("closeChatColumn(102)");
+    assert.equal(run("chatWorkspace.feedCollapsed"), false, "closing the last column unfolds the feed");
+    assert.equal(col("feed").classList.contains("chat-col-collapsed"), false);
+    assert.equal(byId("chat-open-list").hidden, true, "no open patients, no section");
+  } finally {
+    sandbox.api = saved.api;
+    run('$("detail").classList.remove("open"); chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.deckLeft = 0');
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatColumnWidth() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -10972,7 +11100,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

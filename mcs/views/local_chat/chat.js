@@ -18,7 +18,9 @@ const chatWorkspace = {
   columns: [],        // ordered keys; "feed" first, then "p<primary project id>"
   activeKey: "feed",  // the visible column on mobile, the focused one on desktop
   density: "standard",
-  maximized: null,
+  maximized: null,   // the one column shown alone, or null; restore holds the deck to go back to
+  restore: null,
+  feedCollapsed: false,  // 「すべての患者」 folded to its heading
   epoch: null,       // {sig, generation} the held state belongs to (chatCheckEpoch)
   deckLeft: 0,       // the deck's horizontal position, restored on return
   notice: null,      // a deck-level note shown in the feed (a column that could not open)
@@ -165,6 +167,7 @@ function chatColumnShown(cs) {
   if (!cs.el || !chatWorkspace.columns.includes(cs.key)) return false;
   if (chatWorkspace.maximized && cs.key !== chatWorkspace.maximized) return false;
   if (mobileColumns()) return cs.key === chatWorkspace.activeKey;
+  if (cs.feed && chatWorkspace.feedCollapsed) return false;
   if (!globalThis.IntersectionObserver) return true;
   return cs.key === chatWorkspace.activeKey || Boolean(cs.near);
 }
@@ -1661,6 +1664,202 @@ function chatDensityControl(cs) {
   };
   return select;
 }
+// ---------- column arrangement: pin, move, maximize, fold the feed ----------
+// The reader arranges the deck; nothing else does (new posts and filters never reorder or
+// resize columns). Pinned columns sit right after the feed and move only among themselves;
+// the others never cut in front of them. One reorder serves the buttons, the keys and drag.
+// Moving re-attaches the existing column elements, so nothing reads again, and the hash keeps
+// only the column order — never widths, the maximized column or names.
+function chatPinnedCount() {
+  return chatWorkspace.columns.filter(key => chatColumnState.get(key)?.pinned).length;
+}
+function chatMoveColumn(key, to) {
+  const cols = chatWorkspace.columns, from = cols.indexOf(key), cs = chatColumnState.get(key);
+  if (from < 1 || !cs) return false;
+  const pinned = chatPinnedCount();
+  const [low, high] = cs.pinned ? [1, pinned] : [pinned + 1, cols.length - 1];
+  const target = Math.min(high, Math.max(low, to));
+  if (target === from) return false;
+  cols.splice(from, 1);
+  cols.splice(target, 0, key);
+  chatApplyOrder();
+  return true;
+}
+// Pinning puts the column at the end of the pinned run; releasing it, at the start of the rest.
+function chatTogglePin(key) {
+  const cols = chatWorkspace.columns, from = cols.indexOf(key), cs = chatColumnState.get(key);
+  if (from < 1 || !cs) return;
+  cs.pinned = !cs.pinned;
+  const pinned = chatPinnedCount();
+  cols.splice(from, 1);
+  cols.splice(cs.pinned ? pinned : pinned + 1, 0, key);
+  chatApplyOrder();
+}
+function chatApplyOrder() {
+  writeChatCols(chatColsOrder());
+  const deck = $("timeline");
+  if (deck && hc.mode === "chats") {
+    const invite = deck.querySelector(".chat-invite");
+    for (const key of chatWorkspace.columns) {
+      const cs = chatColumnState.get(key);
+      if (!cs?.el) continue;
+      deck.insertBefore(cs.el, invite);
+      // Re-attaching can reset a scroll box: the column keeps its own place.
+      if (cs.postsEl && cs.postsEl.scrollTop !== cs.scrollTop) {cs.lastSetTop = cs.scrollTop; cs.postsEl.scrollTop = cs.scrollTop;}
+    }
+  }
+  syncChatArrangement();
+  syncChatOpenList();
+}
+// Buttons follow the order: a pinned column says so, moves stop at the pinned boundary.
+function syncChatArrangement() {
+  const cols = chatWorkspace.columns, pinned = chatPinnedCount();
+  for (const [at, key] of cols.entries()) {
+    const cs = chatColumnState.get(key);
+    if (!cs?.el) continue;
+    if (cs.feed) {
+      const collapsed = chatWorkspace.feedCollapsed && !mobileColumns();
+      cs.el.classList.toggle("chat-col-collapsed", collapsed);
+      const fold = cs.el.querySelector(".chat-feed-fold");
+      if (fold) {
+        fold.setAttribute("aria-expanded", String(!collapsed));
+        fold.textContent = collapsed ? "広げる" : "たたむ";
+        fold.title = collapsed ? "すべての患者の列を広げる" : "すべての患者の列をたたんで、患者の列を広く使う";
+      }
+      continue;
+    }
+    cs.el.classList.toggle("chat-col-pinned", Boolean(cs.pinned));
+    cs.el.classList.toggle("chat-col-pin-edge", Boolean(cs.pinned) && at === pinned);
+    cs.el.classList.toggle("chat-col-max", chatWorkspace.maximized === key);
+    const tools = cs.el.querySelector(".chat-col-arrange");
+    if (!tools) continue;
+    const [low, high] = cs.pinned ? [1, pinned] : [pinned + 1, cols.length - 1];
+    const pin = tools.querySelector(".chat-col-pin");
+    pin.setAttribute("aria-pressed", String(Boolean(cs.pinned)));
+    pin.querySelector("span").textContent = cs.pinned ? "固定を外す" : "固定";
+    const [left, right] = tools.querySelectorAll(".chat-col-move");
+    left.disabled = at <= low;
+    right.disabled = at >= high;
+    const max = tools.querySelector(".chat-col-maximize");
+    const on = chatWorkspace.maximized === key;
+    max.setAttribute("aria-pressed", String(on));
+    max.textContent = on ? "元の表示に戻す" : "最大化";
+  }
+}
+// Maximizing remembers the deck's place and selection; restoring returns to them. Every
+// column keeps its own reading position because hidden columns are only hidden.
+function chatMaximize(key) {
+  if (!chatWorkspace.columns.includes(key) || key === "feed") return;
+  if (!chatWorkspace.maximized) chatWorkspace.restore = {deckLeft: chatWorkspace.deckLeft, activeKey: chatWorkspace.activeKey};
+  chatWorkspace.maximized = key;
+  setActiveChatColumn(key);
+  syncChatArrangement();
+}
+function chatRestoreLayout({focus = true} = {}) {
+  const key = chatWorkspace.maximized;
+  if (!key) return false;
+  const back = chatWorkspace.restore;
+  chatWorkspace.maximized = null;
+  chatWorkspace.restore = null;
+  syncChatMobileVisibility();
+  const deck = $("timeline");
+  if (deck && back && hc.mode === "chats") deck.scrollLeft = chatWorkspace.deckLeft = back.deckLeft;
+  for (const other of chatWorkspace.columns) chatEnsureRead(chatColumn(other));
+  syncChatArrangement();
+  const cs = chatColumnState.get(key);
+  if (focus && cs) cs.el?.querySelector(".chat-col-maximize")?.focus({preventScroll: true});
+  return true;
+}
+// Esc, after the detail reader (boot.js closes that first): leaves the maximized column.
+// It is never taken from a text field or a dialog.
+function chatEscape(event) {
+  if (hc.mode !== "chats" || !chatWorkspace.maximized) return false;
+  const target = event?.target;
+  if (target?.closest?.('[role="dialog"]') || ["INPUT", "TEXTAREA", "SELECT"].includes(String(target?.tagName).toUpperCase()) ||
+      target?.isContentEditable) return false;
+  return chatRestoreLayout();
+}
+function chatToggleFeed() {
+  chatWorkspace.feedCollapsed = !chatWorkspace.feedCollapsed;
+  const feed = chatColumnState.get("feed");
+  syncChatArrangement();
+  if (!chatWorkspace.feedCollapsed && feed) chatEnsureRead(feed);
+  else chatDropHiddenReads();
+}
+// The row of arrangement controls under a patient column's name. Alt+←/→ on the column moves
+// it too; drag of the heading does the same through the same reorder.
+let chatDragKey = null;
+function chatArrangeControls(cs) {
+  const tools = el("div", null, "chat-col-arrange", {role: "group", "aria-label": "列の配置"});
+  const pin = el("button", null, "text-button chat-col-pin", {type: "button"});
+  pin.append(icon("pin"), el("span", "固定"));
+  pin.title = "固定した列は「すべての患者」のすぐ右に並び、ほかの列が前に入りません";
+  pin.onclick = () => chatTogglePin(cs.key);
+  const move = (dir, label, key) => {
+    const button = el("button", label, "text-button chat-col-move", {type: "button", "aria-keyshortcuts": key});
+    button.dataset.dir = String(dir);
+    button.setAttribute("aria-label", dir < 0 ? "列を左へ移す" : "列を右へ移す");
+    button.onclick = () => {chatMoveColumn(cs.key, chatWorkspace.columns.indexOf(cs.key) + dir); button.focus({preventScroll: true});};
+    return button;
+  };
+  const max = el("button", "最大化", "text-button chat-col-maximize", {type: "button"});
+  max.onclick = () => chatWorkspace.maximized === cs.key ? chatRestoreLayout() : chatMaximize(cs.key);
+  tools.append(pin, move(-1, "←", "Alt+ArrowLeft"), move(1, "→", "Alt+ArrowRight"), max);
+  return tools;
+}
+function chatWireArrangement(section, head, cs) {
+  section.addEventListener("keydown", event => {
+    if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+    const tag = String(event.target?.tagName).toUpperCase();
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || event.target?.isContentEditable) return;
+    event.preventDefault();
+    chatMoveColumn(cs.key, chatWorkspace.columns.indexOf(cs.key) + (event.key === "ArrowLeft" ? -1 : 1));
+    event.target?.focus?.({preventScroll: true});
+  });
+  head.draggable = true;
+  head.addEventListener("dragstart", event => {
+    chatDragKey = cs.key;
+    // Only the gesture moves; nothing about the patient goes into the drag data.
+    event.dataTransfer?.setData?.("text/plain", "");
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  });
+  head.addEventListener("dragend", () => {chatDragKey = null;});
+  section.addEventListener("dragover", event => {
+    if (chatDragKey && chatDragKey !== cs.key) event.preventDefault();
+  });
+  section.addEventListener("drop", event => {
+    if (!chatDragKey || chatDragKey === cs.key) return;
+    event.preventDefault();
+    chatMoveColumn(chatDragKey, chatWorkspace.columns.indexOf(cs.key));
+    chatDragKey = null;
+  });
+}
+// 「開いている患者」 at the top of the patient list: every open column in deck order, so a
+// column scrolled out of view is one press away.
+function syncChatOpenList() {
+  const list = $("patients");
+  if (!list?.parentNode) return;
+  let box = $("chat-open-list");
+  const keys = chatWorkspace.columns.filter(key => key !== "feed");
+  if (hc.mode !== "chats" || !keys.length) {if (box) box.hidden = true; return;}
+  if (!box) {
+    box = el("section", null, "chat-open-list", {id: "chat-open-list", "aria-label": "開いている患者"});
+    list.before(box);
+  }
+  box.hidden = false;
+  const rows = keys.map(key => {
+    const cs = chatColumn(key);
+    const button = el("button", null, "chat-open-row" + (key === chatWorkspace.activeKey ? " active" : ""), {type: "button"});
+    button.dataset.chatKey = key;
+    button.append(el("span", chatColumnName(cs) || `MCS ID ${cs.project}`, "chat-open-name"),
+      el("small", [cs.pinned ? "固定" : "", chatWorkspace.maximized === key ? "最大化中" : ""].filter(Boolean).join("・"), "chat-open-state"));
+    if (key === chatWorkspace.activeKey) button.setAttribute("aria-current", "true");
+    button.onclick = () => focusChatColumn(cs.project);
+    return button;
+  });
+  box.replaceChildren(el("h3", "開いている患者", "chat-open-title"), ...rows);
+}
+
 function mountChatColumn(deck, cs) {
   const section = el("section", null, cs.feed ? "chat-col chat-feed" : "chat-col");
   section.dataset.chatKey = cs.key;
@@ -1711,7 +1910,9 @@ function mountChatColumn(deck, cs) {
     const savedOpen = el("button", null, "chat-feed-view chat-saved-open", {type: "button"});
     savedOpen.onclick = () => openChatSavedTray();
     chatSavedOpeners.add(savedOpen);
-    head.append(chatDensityControl(cs), savedOpen);
+    const fold = el("button", "たたむ", "text-button chat-feed-fold", {type: "button"});
+    fold.onclick = () => chatToggleFeed();
+    head.append(chatDensityControl(cs), savedOpen, fold);
     syncChatSavedBadge();
   }
   if (!cs.feed) {
@@ -1722,7 +1923,8 @@ function mountChatColumn(deck, cs) {
     close.append(icon("close"), el("span", "列を閉じる", "sr-only"));
     close.setAttribute("aria-label", `${chatColumnName(cs) || "この患者"} の列を閉じる`);
     close.onclick = () => closeChatColumn(cs.project);
-    head.append(chatDensityControl(cs), full, close);
+    head.append(chatDensityControl(cs), full, close, chatArrangeControls(cs));
+    chatWireArrangement(section, head, cs);
   }
   // Quick filters: one tap narrows the loaded window by structured kinds. The first row holds
   // すべて・依頼・薬剤・返信 and その他, which opens the rest. The bar is part of the column
@@ -1840,6 +2042,12 @@ function chatObserveColumn(cs) {
 function syncChatMobileVisibility() {
   const mobile = mobileColumns();
   const deck = $("timeline");
+  // A maximized column that closed or left the scope leaves nothing maximized.
+  if (chatWorkspace.maximized && !chatWorkspace.columns.includes(chatWorkspace.maximized)) {
+    chatWorkspace.maximized = null;
+    chatWorkspace.restore = null;
+  }
+  document.body.classList.toggle("chat-maximized", Boolean(chatWorkspace.maximized));
   if (!deck || hc.mode !== "chats") return;
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
@@ -1856,6 +2064,8 @@ function syncChatMobileVisibility() {
 }
 
 function setActiveChatColumn(key, {scroll = false} = {}) {
+  // Choosing another column while one is maximized first returns to the full deck.
+  if (chatWorkspace.maximized && chatWorkspace.maximized !== key) chatRestoreLayout({focus: false});
   chatWorkspace.activeKey = key;
   chatWorkspace.columns.forEach(k => chatColumn(k).el?.classList.toggle("chat-col-active", k === key));
   syncChatMobileVisibility();
@@ -1867,6 +2077,7 @@ function setActiveChatColumn(key, {scroll = false} = {}) {
   chatEnsureRead(cs);
   chatPumpReads();
   syncChatRowMarks();
+  syncChatOpenList();
 }
 
 // ---------- column operations ----------
@@ -1888,6 +2099,7 @@ function openOrFocusChatColumn(project, {name = null, button = null} = {}) {
   if (button) shell.openList(false);
   chatWorkspace.notice = null;
   setActiveChatColumn(key, {scroll: true});
+  syncChatArrangement();
   updateChatHeading();
   chatFocusHead(cs);
   return Promise.resolve(cs.el);
@@ -1925,11 +2137,19 @@ function closeChatColumn(project) {
   chatDropSavedFor(cs);
   cs.el?.remove();
   chatColumnState.delete(key);
+  // The last patient column closing never leaves a folded feed as the whole deck.
+  if (chatWorkspace.columns.length === 1 && chatWorkspace.feedCollapsed) {
+    chatWorkspace.feedCollapsed = false;
+    syncChatArrangement();
+    chatEnsureRead(chatColumn("feed"));
+  }
   const wasActive = chatWorkspace.activeKey === key;
   syncChatRows();
   updateChatHeading();
   if (wasActive) setActiveChatColumn(neighborKey);
   else syncChatMobileVisibility();
+  syncChatArrangement();
+  syncChatOpenList();
   if (focusNext) chatFocusHead(chatColumnState.get(wasActive ? neighborKey : chatWorkspace.activeKey));
   return Promise.resolve();
 }
@@ -1976,6 +2196,8 @@ function rekeyChatColumns() {
     // A merged-away column can leave the survivor hidden on mobile: resync what shows.
     syncChatMobileVisibility();
     updateChatHeading();
+    syncChatArrangement();
+    syncChatOpenList();
   }
   return changed;
 }
@@ -2431,6 +2653,8 @@ async function showChats(options = {}) {
   }
   deck.scrollLeft = chatWorkspace.deckLeft = deckLeft;
   setActiveChatColumn(chatWorkspace.activeKey);
+  syncChatArrangement();
+  syncChatOpenList();
 }
 
 // Crossing the phone breakpoint changes which columns are shown, so it changes what reads.

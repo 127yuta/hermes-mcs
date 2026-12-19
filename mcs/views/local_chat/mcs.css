@@ -171,6 +171,32 @@ body[data-mode="chats"] #timeline .post-heading > .timestamp::before { content: 
 .chat-col-active .chat-col-posts { scrollbar-color: var(--accent) transparent; }
 /* Hidden columns (mobile inactive, desktop maximized others) leave the layout entirely. */
 .chat-col-hidden { display: none !important; }
+/* Arrangement: pin, move, maximize. The row sits under the column name; a pinned run ends
+   with a visible edge, and a maximized column takes the deck's width. */
+.chat-col-head { flex-wrap: wrap; }
+.chat-col-arrange { flex: 1 0 100%; display: flex; align-items: center; gap: 2px 10px; flex-wrap: wrap; font-size: var(--fs-xs); }
+.chat-col-arrange .text-button { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
+.chat-col-arrange .text-button:hover:not(:disabled) { color: var(--accent-ink); }
+.chat-col-arrange .text-button:disabled { opacity: 0.45; cursor: default; }
+.chat-col-arrange .icon { width: 13px; height: 13px; }
+.chat-col-pin[aria-pressed="true"], .chat-col-maximize[aria-pressed="true"] { color: var(--accent-ink); font-weight: 650; }
+.chat-col-pinned .chat-col-head h2::after { content: "固定"; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 650; }
+.chat-col-pin-edge { padding-inline-end: 8px; border-inline-end: 2px solid var(--accent-soft); }
+.chat-col-head[draggable="true"] { cursor: grab; }
+.chat-col.chat-col-max { flex: 1 1 auto !important; max-width: none; }
+.chat-col-collapsed { flex: 0 0 auto !important; inline-size: auto; }
+.chat-col-collapsed > :not(.chat-col-head), .chat-col-collapsed .chat-col-head > :not(.chat-col-title, .chat-feed-fold) { display: none !important; }
+.chat-feed-fold { flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
+@media (max-width: 899px) { .chat-col-arrange, .chat-feed-fold { display: none; } }
+/* 「開いている患者」 above the patient list on the チャット screen. */
+.chat-open-list { display: grid; gap: 2px; margin: 0 0 10px; padding: 0 0 8px; border-block-end: 1px solid var(--line); }
+body:not([data-mode="chats"]) .chat-open-list { display: none; }
+.chat-open-title { margin: 0 4px 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--muted); }
+.chat-open-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: start; cursor: pointer; color: var(--ink); }
+.chat-open-row:hover { background: var(--bg-hover); }
+.chat-open-row.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
+.chat-open-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-open-state { flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
 /* New posts arrived while reading: the pill offers the jump without moving the reader. */
 .chat-new-pill {
   position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 8;
