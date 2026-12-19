@@ -275,20 +275,43 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
         return None
 
 
+def _chunk_row(db, r, artifact_id, records=None):
+    """This post's checkpoint row ``artifact_id``: from ``records`` when given, else read now."""
+    if records is not None:
+        return records.get(artifact_id)
+    return db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind='extract_llm_chunk' "
+                      "AND project_id=? AND message_id=?", (artifact_id, r["project_id"], r["message_id"])).fetchone()
+
+
+def _chunk_row_dicts(row, r, artifact_id):
+    """(meta, content) of a checkpoint row that is ``artifact_id`` of this post, else None."""
+    meta = _provider_strict_dict(row["meta"]) if row is not None else None
+    content = _provider_strict_dict(row["content"]) if row is not None else None
+    if (not isinstance(meta, dict) or not isinstance(content, dict)
+            or row["artifact_id"] != artifact_id or row["kind"] != "extract_llm_chunk"
+            or row["project_id"] != r["project_id"] or row["message_id"] != r["message_id"]):
+        return None
+    return meta, content
+
+
+def _leaf_proof_matches(meta, r, content_text):
+    """True when the row's recorded provider leaf is the one its own evidence rebuilds."""
+    proof = meta.get("provider_leaf")
+    evidence = _leaf_evidence(_EvidenceLeaf({}, proof))
+    expected = _leaf_record(meta, r, evidence, content_text) if evidence is not None else None
+    return expected is not None and mcs_util.canonical(proof) == mcs_util.canonical(expected)
+
+
 def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id, current_id, candidate, *, records=None,
                            basis_out=None):
     try:
         if type(artifact_id) is not int or not 0 < artifact_id < current_id:
             return None
-        row = (records.get(artifact_id) if records is not None else
-               db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind='extract_llm_chunk' "
-                          "AND project_id=? AND message_id=?", (artifact_id, r["project_id"], r["message_id"])).fetchone())
-        meta = _provider_strict_dict(row["meta"]) if row is not None else None
-        content = _provider_strict_dict(row["content"]) if row is not None else None
-        if (not isinstance(meta, dict) or not isinstance(content, dict)
-                or row["artifact_id"] != artifact_id or row["kind"] != "extract_llm_chunk"
-                or row["project_id"] != r["project_id"] or row["message_id"] != r["message_id"]):
+        row = _chunk_row(db, r, artifact_id, records)
+        parsed = _chunk_row_dicts(row, r, artifact_id)
+        if parsed is None:
             return None
+        meta, content = parsed
         origin = content.pop("__quality_origin_v1", None)
         if ("__quality_origin_ref_v1" in content or meta.get("quality_status") != "pending"
                 or meta.get("hash") != r["content_hash"] or meta.get("chunk") != key
@@ -297,10 +320,7 @@ def _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, artifact_id,
                 or not inference.is_current(meta, target=_INFERENCE_VERSION)
                 or meta.get("ver") != EXTRACT_VERSION or mcs_util.canonical(content) != mcs_util.canonical(candidate)):
             return None
-        proof = meta.get("provider_leaf")
-        evidence = _leaf_evidence(_EvidenceLeaf({}, proof))
-        expected = _leaf_record(meta, r, evidence, row["content"]) if evidence is not None else None
-        if expected is None or mcs_util.canonical(proof) != mcs_util.canonical(expected):
+        if not _leaf_proof_matches(meta, r, row["content"]):
             return None
         origin = _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, content)
         if origin is not None and basis_out is not None:
@@ -329,15 +349,11 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         else:
             return False
         started_id = repair["started_artifact_id"]
-        row = (records.get(started_id) if records is not None else db.execute(
-            "SELECT * FROM artifacts WHERE artifact_id=? AND kind='extract_llm_chunk' "
-            "AND project_id=? AND message_id=?", (started_id, r["project_id"], r["message_id"])).fetchone())
-        meta = _provider_strict_dict(row["meta"]) if row is not None else None
-        prior = _provider_strict_dict(row["content"]) if row is not None else None
-        if (not isinstance(meta, dict) or not isinstance(prior, dict) or row["artifact_id"] != started_id
-                or row["kind"] != "extract_llm_chunk" or row["project_id"] != r["project_id"]
-                or row["message_id"] != r["message_id"]):
+        row = _chunk_row(db, r, started_id, records)
+        parsed = _chunk_row_dicts(row, r, started_id)
+        if parsed is None:
             return False
+        meta, prior = parsed
         origin_id = prior.pop("__quality_origin_ref_v1", None)
         prior_kind = prior.pop("__quality_prior_kind_v1", None)
         if (prior_kind not in ("raw", "cached") or "__quality_origin_v1" in prior
@@ -359,10 +375,7 @@ def _replay_repair_leaf(db, r, context, key, chunk_size, splits, repair, candida
         # r's ref names the current prior — legitimately different once the
         # repaired artifact itself is retained. The current prior adoption
         # fence stays at commit (_protected_prior_current/_prior_matches).
-        old_proof = meta.get("provider_leaf")
-        old_evidence = _leaf_evidence(_EvidenceLeaf({}, old_proof))
-        expected = _leaf_record(meta, r, old_evidence, row["content"]) if old_evidence is not None else None
-        if expected is None or mcs_util.canonical(old_proof) != mcs_util.canonical(expected):
+        if not _leaf_proof_matches(meta, r, row["content"]):
             return False
         origin = _checkpoint_origin_ref(db, r, context, key, chunk_size, splits, origin_id, started_id, prior,
                                         records=records)
@@ -734,9 +747,7 @@ def _extract_inline_proof(db, r, context, keys):
     def include(artifact_id):
         if artifact_id in rows:
             return rows[artifact_id]
-        row = db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind='extract_llm_chunk' "
-                         "AND project_id=? AND message_id=?",
-                         (artifact_id, r["project_id"], r["message_id"])).fetchone()
+        row = _chunk_row(db, r, artifact_id)
         if row is None:
             raise ValueError("extract_proof_checkpoint_missing")
         record = {name: row[name] for name in _EXTRACT_PROOF_FIELDS}
