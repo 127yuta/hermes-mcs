@@ -101,7 +101,8 @@ REVIEWED = {
     'clinical_scope': '24678e32cb57b117a88977a88a00d0d8e37b365f2b30c42bdbe17f08f14f2b68',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
-    'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
+    # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
+    'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
