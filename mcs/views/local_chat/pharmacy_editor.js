@@ -193,6 +193,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   original.hidden = true;
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
     rxLabeled("受付日時（日本時間）", received), rxLabeled("服用開始日（空欄の剤にまとめて）", startAll), origin, doButton, originalButton, original);
+  if (!current) band.append(el("p", "新しい処方は、幅の広い画面（タブレットの横向きやパソコン）で受け付けると表のまま入れられます。", "rx-narrow-note hc-quiet"));
   if (current || copiedFrom || options.origin) doButton.hidden = true;
   if (options.origin) origin.textContent = `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成`;
