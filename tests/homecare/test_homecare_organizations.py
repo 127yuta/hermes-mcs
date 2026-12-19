@@ -120,3 +120,25 @@ def test_ending_a_link_needs_an_actor_and_a_real_day_not_before_the_start(world)
     with pytest.raises(ValueError, match="actor_required"):
         with homecare_store.transaction(db):
             organizations.end_link_tx(db, link["link_id"], "2026-03-31", expected_version=1, actor=None)
+
+
+def test_a_patients_relations_read_their_contacts_at_once(world):
+    db, actor, pid = world
+    expected = []
+    for index, relation in enumerate(("physician", "nursing", "caremanager")):
+        org = organizations.create(db, {"name": f"合成 機関{index}", "kind": "other"}, actor=actor)
+        with homecare_store.transaction(db):
+            contact = organizations.add_contact_tx(db, {"organization_id": org["organization_id"],
+                                                        "name": f"合成 担当{index}"}, actor=actor)
+            values = {"patient_id": pid, "organization_id": org["organization_id"], "relation": relation,
+                      "started_on": "2026-01-01"}
+            organizations.link_tx(db, values if index == 2 else {**values, "contact_id": contact["contact_id"]},
+                                  actor=actor)
+        expected.append((relation, contact["name"] if index != 2 else None))
+    statements = []
+    db.set_trace_callback(statements.append)
+    rows = organizations.of_patient(db, pid)
+    db.set_trace_callback(None)
+    assert len(statements) == 2  # the relations, then every named contact together
+    assert sorted((row["relation"], (row.get("contact") or {}).get("name")) for row in rows) == sorted(expected)
+    assert "contact" not in next(row for row in rows if row["relation"] == "caremanager")

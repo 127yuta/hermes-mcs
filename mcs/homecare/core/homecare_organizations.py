@@ -5,7 +5,7 @@
 import time
 
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 
 KINDS = {"medical": "医療機関", "nursing": "訪問看護", "caremanager": "居宅介護支援", "pharmacy": "薬局", "other": "その他"}
 RELATIONS = {"physician": "主治医", "nursing": "訪問看護", "caremanager": "ケアマネジャー", "other": "その他"}
@@ -173,18 +173,21 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
 
 def of_patient(db, patient_id):
     """All of one patient's relations, including scheduled starts and ended periods."""
-    rows = []
-    for row in db.execute(
-            "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
-            "FROM patient_organizations l JOIN organizations o USING(organization_id) "
-            "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,)):
-        row = dict(row)
+    rows = [dict(row) for row in db.execute(
+        "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
+        "FROM patient_organizations l JOIN organizations o USING(organization_id) "
+        "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,))]
+    contact_ids = sorted({row["contact_id"] for row in rows if row.get("contact_id")})
+    contacts = {}
+    if contact_ids:
+        # The named contacts of every relation in one read.
+        marks, args = in_values(contact_ids)
+        contacts = {row["contact_id"]: dict(row) for row in db.execute(
+            f"SELECT * FROM organization_contacts WHERE contact_id IN ({marks})", args)}
+    for row in rows:
         row["relation_label"] = RELATIONS.get(row["relation"], row["relation"])
         if row.get("contact_id"):
-            contact = db.execute("SELECT * FROM organization_contacts WHERE contact_id=?",
-                                 (row["contact_id"],)).fetchone()
-            row["contact"] = dict(contact) if contact else None
-        rows.append(row)
+            row["contact"] = contacts.get(row["contact_id"])
     return rows
 
 
