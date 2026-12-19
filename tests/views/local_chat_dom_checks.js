@@ -2587,6 +2587,137 @@ async function checkChatLoader() {
   }
 }
 
+// Replies past the first window page separately (replies_cursor → replies_next_cursor): the
+// parents' cursor never moves, merged rows never repeat, the reader stays on the same post
+// when older replies land above it, a deleted root is named as deleted, and an older server
+// without the key keeps the truncation note and offers no button.
+async function checkChatRepliesContinuation() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = sandbox.api;
+  const flush = async () => {for (let i = 0; i < 30; i++) await tick();};
+  const day = 1793491200;
+  const base = {project_id: 101, patient_name: "合成 花子", body_state: "full", sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []};
+  const parent = id => ({...base, message_id: id, posted_at_ts: day + id * 10, body_text: `合成の親 ${id}`});
+  const replyRow = (id, ts, card = {sender_name: "合成 職員", snippet: "合成の返信先", posted_at_ts: day, body_state: "full"}) =>
+    ({...base, message_id: id, parent_id: 3, posted_at_ts: day + ts, body_text: `合成の返信 ${id}`, reply_card: card});
+  let respond = null;
+  const asked = [];
+  sandbox.api = async (kind, values) => {
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    asked.push({cursor: values?.cursor ?? null, replies_cursor: values?.replies_cursor ?? null});
+    return respond(values || {});
+  };
+  const original = Element.prototype.getBoundingClientRect;
+  try {
+    const firstPage = {items: [parent(10), parent(9), parent(8)], next_cursor: "c1",
+      replies: [replyRow(50, 95), replyRow(51, 85, {sender_name: "合成 職員", snippet: "合成の消えた本文", posted_at_ts: day, body_state: "deleted"})],
+      replies_truncated: true, replies_next_cursor: "r1"};
+    respond = () => firstPage;
+    run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+    run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+    sandbox.location.hash = "";
+    await run('setScreen("chats")');
+    await flush();
+    const feedEl = () => byId("timeline").querySelector(".chat-feed");
+    const ids = () => run('chatColumnState.get("feed").items.map(row => row.message_id).join(",")');
+    assert.equal(ids(), "10,50,9,51,8", "first-page replies merge by their own time");
+    const button = () => feedEl().querySelector(".chat-replies-more");
+    assert.ok(button() && !button().hidden, "a truncated window offers the earlier replies");
+    assert.equal(button().textContent, "以前の返信を表示");
+    assert.match(content(feedEl().querySelector(".chat-replies-note")), /以前の返信は、読み込むと/, "the note says where earlier replies land");
+    const deleted = feedEl().querySelector('[data-message="101:51"]');
+    assert.match(content(deleted), /削除された投稿への返信です/, "a deleted root is named as deleted");
+    assert.ok(!content(deleted).includes("合成の消えた本文"), "the deleted root's text is not repeated");
+    assert.ok(!content(deleted).includes("返信先の本文は未取得"), "a deleted root is not called unfetched");
+
+    // Layout stub: cards stack 100px apart inside the column's scroll port.
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.className.split(" ").includes("chat-col-posts")) return {top: 0, bottom: 600};
+      const posts = this.closest(".chat-col-posts");
+      if (!posts || !this.className.split(" ").includes("post")) return {top: 0, bottom: 0};
+      const at = posts.querySelectorAll(".post").indexOf(this);
+      return {top: at * 100 - posts.scrollTop, bottom: at * 100 + 100 - posts.scrollTop};
+    };
+    const postsEl = feedEl().querySelector(".chat-col-posts");
+    postsEl.scrollTop = 250;
+    run('chatColumnState.get("feed").scrollTop = 250');
+    const anchorTop = () => feedEl().querySelector('[data-message="101:9"]').getBoundingClientRect().top;
+    assert.equal(anchorTop(), -50, "the reader sits inside post 9");
+
+    // Earlier replies: one lands above the reader, one repeats a row the column holds.
+    respond = values => {
+      assert.equal(values.replies_cursor, "r1", "the replies page asks with the replies cursor");
+      assert.equal(values.cursor, undefined, "the replies page never sends the parents' cursor");
+      return {items: [], next_cursor: null, replies: [replyRow(52, 97), replyRow(50, 95)], replies_next_cursor: "r2"};
+    };
+    button().onclick();
+    await flush();
+    assert.equal(ids(), "10,52,50,9,51,8", "the earlier reply merges once, in time order");
+    assert.equal(run('chatColumnState.get("feed").cursor'), "c1", "the parents' cursor stays where it was");
+    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r2", "the replies cursor advances");
+    assert.equal(anchorTop(), -50, "the reader stays on the same post after rows land above it");
+
+    // Paging parents keeps the replies position; the parents' page carries no replies.
+    respond = values => {
+      assert.equal(values.cursor, "c1");
+      assert.equal(values.replies_cursor, undefined, "a parent page never sends the replies cursor");
+      return {items: [parent(7)], next_cursor: null, replies: [], replies_next_cursor: null};
+    };
+    feedEl().querySelector(".chat-more").onclick();
+    await flush();
+    assert.equal(ids(), "10,52,50,9,51,8,7");
+    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r2", "parent paging leaves the replies cursor");
+    assert.ok(!button().hidden, "earlier replies are still offered");
+
+    // The last replies page ends the continuation: no button, no note.
+    respond = () => ({items: [], next_cursor: null, replies: [replyRow(53, 60)], replies_next_cursor: null});
+    button().onclick();
+    await flush();
+    assert.equal(ids(), "10,52,50,9,51,8,7,53", "the last replies page lands in time order");
+    assert.ok(button().hidden, "an exhausted continuation hides the button");
+    assert.ok(!feedEl().querySelector(".chat-replies-note"), "and drops the note");
+    // A refresh re-reads the first page; the reader's exhausted replies position survives.
+    respond = () => firstPage;
+    await run("refreshChatDeck()");
+    await flush();
+    assert.ok(button().hidden, "a refresh does not reopen replies already read to the end");
+    delete Element.prototype.getBoundingClientRect;
+
+    // A replies cursor from another generation restarts the column from its first page.
+    run('chatColumnState.clear()');
+    await run('setScreen("patients", {view: "mcs"})');
+    await run('setScreen("chats")');
+    await flush();
+    assert.ok(!button().hidden);
+    asked.length = 0;
+    respond = values => {
+      if (values.replies_cursor) throw Object.assign(new Error("合成 世代違い"), {code: "cursor_scope_or_generation_changed"});
+      return firstPage;
+    };
+    button().onclick();
+    await flush();
+    assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}, {cursor: null, replies_cursor: null}], "a stale replies cursor restarts from the first page");
+    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r1", "the fresh first page sets the continuation again");
+
+    // An older server: truncation without the continuation key keeps the note, no button.
+    run('chatColumnState.clear()');
+    respond = () => ({items: [parent(10)], next_cursor: null, replies: [replyRow(50, 95)], replies_truncated: true});
+    await run('setScreen("patients", {view: "mcs"})');
+    await run('setScreen("chats")');
+    await flush();
+    assert.ok(button().hidden, "no continuation button without the key");
+    assert.match(content(feedEl().querySelector(".chat-replies-note")), /古い返信はここに並びきらない/, "the truncation note stays");
+    const quote = feedEl().querySelector('[data-message="101:50"]');
+    assert.match(content(quote), /合成の返信先/, "a live root still quotes its opening");
+  } finally {
+    if (original) Element.prototype.getBoundingClientRect = original;
+    else delete Element.prototype.getBoundingClientRect;
+    sandbox.api = saved;
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatSavedTray() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -9937,7 +10068,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatSavedTray();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

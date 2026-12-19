@@ -105,9 +105,10 @@ body[data-view="mcs"] main { background: var(--bg); }
 .chat-patient .icon { width: 13px; height: 13px; }
 .chat-patient:hover { background: var(--accent); color: var(--bg); }
 .chat-patient:focus-visible { outline-offset: 1px; }
-.chat-more { display: flex; margin: 14px auto 6px; padding-inline: 18px; }
-.chat-more[hidden] { display: none; }
-.chat-more:disabled { cursor: progress; color: var(--muted-ink); }
+.chat-more, .chat-replies-more { display: flex; margin: 14px auto 6px; padding-inline: 18px; }
+.chat-more[hidden], .chat-replies-more[hidden] { display: none; }
+.chat-more:disabled, .chat-replies-more:disabled { cursor: progress; color: var(--muted-ink); }
+.chat-replies-more + .chat-more { margin-block-start: 6px; }
 /* 「チャット」画面: the deck. The mixed feed is the first column; patient columns open
    beside it and scroll independently, so the width holds several patients at once. */
 body[data-mode="chats"] main#timeline-panel { overflow: hidden; display: flex; flex-direction: column; }

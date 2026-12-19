@@ -41,6 +41,9 @@ function chatColumn(key) {
       key, feed: key === "feed", project: key === "feed" ? null : Number(key.slice(1)),
       name: null, pinned: false,
       items: [], cursor: null, exhausted: false, loaded: false, error: null,
+      // Replies page separately from parents: their own cursor (null = none or the server
+      // has no continuation) and whether the reader already paged them.
+      repliesCursor: null, repliesPaged: false, repliesTruncated: false, repliesContinuation: false,
       loading: false, queued: false, controller: null, generation: null,
       readToken: 0, readScope: null, near: false, inView: false, stale: false,
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
@@ -265,7 +268,9 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
       head.append(el("span", `返信先: ${root.sender_name || "投稿者未取得"}`),
         el("time", postTime(root.posted_at_ts), "timestamp"));
       quote.append(head);
-      quote.append(el("p", root.snippet || "返信先の本文は未取得です。", "chat-reply-quote-text"));
+      // A deleted root is said as such — never as "not fetched", and its old text is not repeated.
+      if (root.body_state === "deleted") quote.append(el("p", "削除された投稿への返信です。", "state-note"));
+      else quote.append(el("p", root.snippet || "返信先の本文は未取得です。", "chat-reply-quote-text"));
     } else {
       quote.append(el("p", "返信先の投稿は保存されていません。", "state-note"));
     }
@@ -480,10 +485,13 @@ function renderChatChangeView(cs, fragment, items) {
 }
 
 // Rebuild a column's posts from its cached items. Cheaper than it looks: pages arrive in
-// chunks of 50 and renders only happen on data change, never on scroll.
+// chunks of 50 and renders only happen on data change, never on scroll. Every rebuild keeps
+// the reader on the same post: rows can arrive above it (new posts, older replies merged by
+// their time), so the pixel offset alone would point at unrelated content.
 function renderChatPosts(cs) {
   const posts = cs.postsEl;
   if (!posts) return;
+  const anchor = chatCaptureAnchor(cs);
   const fragment = document.createDocumentFragment();
   const items = chatFilteredItems(cs);
   if (cs.feed && cs.feedView === "patient") renderChatPatientView(cs, fragment, items);
@@ -508,6 +516,7 @@ function renderChatPosts(cs) {
   syncChatSaveButtons();
   syncChatColumnTail(cs);
   posts.scrollTop = cs.scrollTop;
+  chatRestoreAnchor(cs, anchor);
 }
 // Status line, the paging button and the new-posts pill reflect the column state.
 function syncChatColumnTail(cs) {
@@ -542,18 +551,29 @@ function syncChatColumnTail(cs) {
     filterNote.textContent = `「${label}」で絞込み中: 読込み済みの範囲から表示しています` +
       (cs.filter !== "unclassified" && unclassified ? `。分類を確認できない投稿が${unclassified}件あります` : "") + "。";
   } else filterNote?.remove();
+  // Replies beyond the first window: a server with the continuation offers 「以前の返信を
+  // 表示」 (queued like any read); an older server only says some may be missing.
+  let repliesMore = posts.querySelector(".chat-replies-more");
+  if (!repliesMore) {
+    repliesMore = el("button", "以前の返信を表示", "button chat-replies-more", {type: "button"});
+    more.before(repliesMore);
+  }
+  repliesMore.hidden = !cs.repliesCursor;
+  repliesMore.onclick = () => {if (cs.repliesCursor) chatReadColumn(cs, {replies: true});};
   let note = posts.querySelector(".chat-replies-note");
-  if (cs.repliesTruncated) {
+  const noteText = cs.repliesCursor
+    ? "返信は新しいものから表示しています。以前の返信は、読み込むと投稿の日時の位置に加わります。"
+    : cs.repliesTruncated && !cs.repliesContinuation
+      ? "古い返信はここに並びきらないことがあります。患者の画面ではすべての返信を確認できます。" : null;
+  if (noteText) {
     if (!note) {
-      note = el("p", "古い返信はここに並びきらないことがあります。患者の画面ではすべての返信を確認できます。", "chat-replies-note");
-      posts.append(note);
+      note = el("p", null, "chat-replies-note");
+      repliesMore.before(note);
     }
+    note.textContent = noteText;
   } else note?.remove();
 }
 
-// Roots and independently read replies merge into one newest-first stream by their own
-// posted time. Exact duplicates cannot occur (roots and replies are disjoint), but the
-// key guard keeps the merge total if a scope overlap ever repeats a row.
 // The reading position as a message anchor: the first card visible in the column's scroll
 // port plus its pixel distance from the port's top. Layout-less environments (tests) simply
 // capture nothing and keep the plain pixel fallback inside renderChatPosts.
@@ -580,6 +600,9 @@ function chatRestoreAnchor(cs, anchor) {
   }
 }
 
+// Roots and independently read replies (first page, or later replies-only pages) merge into
+// one newest-first stream by their own posted time. A reply page can repeat a row the column
+// already holds; the key guard keeps each post exactly once.
 function mergeChatActivity(roots, replies) {
   const seen = new Set(), merged = [];
   for (const item of [...roots, ...replies]) {
@@ -596,7 +619,8 @@ function mergeChatActivity(roots, replies) {
 // One read lifetime per column state, identified by a token. The answer is applied only
 // when the token is still the column's (not closed, cancelled or replaced — with or without
 // AbortController) and the scope it was asked in is still the screen's scope.
-async function chatPerformRead(cs, {page = false}) {
+async function chatPerformRead(cs, kind) {
+  const page = kind === "page", replies = kind === "replies", first = !page && !replies;
   const token = ++chatReadSeq;
   const controller = globalThis.AbortController ? new AbortController() : null;
   cs.readToken = token;
@@ -608,18 +632,24 @@ async function chatPerformRead(cs, {page = false}) {
   cs.readScope = startScope;
   const live = () => cs.readToken === token && chatColumnState.get(cs.key) === cs;
   try {
-    const params = scopeParams({cursor: page ? cs.cursor : null});
+    // A replies page asks only for replies after the column's replies cursor; it never
+    // moves the parents' cursor.
+    const params = scopeParams(replies ? {replies_cursor: cs.repliesCursor} : {cursor: page ? cs.cursor : null});
     if (!cs.feed) params.project = cs.project;
     chatReadStats.requests += 1;
     const data = await api("chats", params, {signal: controller?.signal});
     if (!live()) return;
     if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
-    const before = cs.items.length && !page ? cs.items[0] : null;
-    let rows = data.items || [];
-    if (!page && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
-    if (!page) cs.repliesTruncated = Boolean(data.replies_truncated);
-    if (page) {
+    const before = cs.items.length && first ? cs.items[0] : null;
+    let rows = replies ? data.replies || [] : data.items || [];
+    if (first && data.replies?.length) rows = mergeChatActivity(rows, data.replies);
+    if (replies) {
       cs.items = mergeChatActivity(cs.items, rows);
+      cs.repliesCursor = typeof data.replies_next_cursor === "string" ? data.replies_next_cursor : null;
+      cs.repliesPaged = true;
+    } else if (page) {
+      cs.items = mergeChatActivity(cs.items, rows);
+      cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;
     } else {
       // Diff the first page against everything the column knows. New posts and replies sit
       // at the top, so they only count while the reader is scrolled away; late-arriving
@@ -653,8 +683,16 @@ async function chatPerformRead(cs, {page = false}) {
       cs.items = hadWindow ? mergeChatActivity(rows, cs.items) : rows;
       if (hadWindow) {cs.cursor = priorCursor; cs.exhausted = priorExhausted;}
       else {cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;}
+      // The replies continuation follows the same rule: once the reader paged replies, the
+      // deep replies cursor stays; otherwise the newest first page decides. A server without
+      // the key has no continuation at all (only the truncation note).
+      cs.repliesTruncated = Boolean(data.replies_truncated);
+      cs.repliesContinuation = "replies_next_cursor" in data;
+      if (!hadWindow || !cs.repliesPaged) {
+        cs.repliesCursor = typeof data.replies_next_cursor === "string" ? data.replies_next_cursor : null;
+        cs.repliesPaged = false;
+      }
     }
-    if (page) {cs.cursor = data.next_cursor; cs.exhausted = !data.next_cursor;}
     cs.loaded = true;
     cs.error = null;
     cs.generation = state.generation;
@@ -665,25 +703,16 @@ async function chatPerformRead(cs, {page = false}) {
     }
     if (cs.newestKey == null && rows.length) cs.newestKey = `${rows[0].project_id}:${rows[0].message_id}`;
     if (!cs.postsEl) return;
-    if (page) {
-      // Paging appends below the fold; a plain re-render keeps the scroll offset valid.
-      renderChatPosts(cs);
-    } else {
-      // New posts insert above the reader: re-anchor on the message in view rather than
-      // the pixel offset, which would otherwise point at unrelated content.
-      const anchor = chatCaptureAnchor(cs);
-      renderChatPosts(cs);
-      chatRestoreAnchor(cs, anchor);
-      syncChatNewPill(cs);
-    }
+    renderChatPosts(cs);
+    if (first) syncChatNewPill(cs);
   } catch (error) {
     if (!live()) return;
     if (error?.name === "AbortError") return;
     if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
     // A cursor that outlived its snapshot or scope is not a failure of the reader:
     // drop it and start the column again from the newest page.
-    if (page && error?.code === "cursor_scope_or_generation_changed") {
-      cs.cursor = null; cs.items = []; cs.loaded = false;
+    if (!first && error?.code === "cursor_scope_or_generation_changed") {
+      chatResetWindow(cs);
       chatReadColumn(cs, {restart: true});
       return;
     }
@@ -694,8 +723,8 @@ async function chatPerformRead(cs, {page = false}) {
     const posts = cs.postsEl, status = posts.querySelector(".empty");
     status.hidden = false;
     status.replaceChildren(readProblem(
-      page ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
-      error, () => chatReadColumn(cs, {page})));
+      replies ? "以前の返信を取得できませんでした。" : page ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
+      error, () => chatReadColumn(cs, {page, replies})));
   } finally {
     if (cs.readToken === token) {
       cs.loading = false;
@@ -707,14 +736,21 @@ async function chatPerformRead(cs, {page = false}) {
 // The scope or operator changed while a read was out: its rows belong to the old scope and
 // are never drawn. The column starts over in the new scope if it is still allowed and shown.
 function chatScopeMoved(cs) {
-  cs.items = []; cs.cursor = null; cs.exhausted = false; cs.loaded = false; cs.error = null; cs.scopeSig = null;
-  chatClearDiff(cs);
+  chatResetWindow(cs);
+  cs.error = null;
   if (cs.postsEl) renderChatPosts(cs);
   if (!cs.feed && !scopeAllowsProject(cs.project)) return;
   if (chatColumnShown(cs)) chatReadColumn(cs, {restart: true});
 }
 
-function chatReadColumn(cs, {page = false, restart = false} = {}) {
+// Forget the loaded window and both continuation positions; the next read starts fresh.
+function chatResetWindow(cs) {
+  cs.items = []; cs.cursor = null; cs.exhausted = false; cs.loaded = false; cs.scopeSig = null;
+  cs.repliesCursor = null; cs.repliesPaged = false; cs.repliesTruncated = false; cs.repliesContinuation = false;
+  chatClearDiff(cs);
+}
+
+function chatReadColumn(cs, {page = false, replies = false, restart = false} = {}) {
   if (cs.loading || cs.queued) {
     if (!restart) return;  // an equivalent read is already in flight or queued
     chatCancelRead(cs);
@@ -722,9 +758,10 @@ function chatReadColumn(cs, {page = false, restart = false} = {}) {
   if (cs.postsEl) {
     cs.postsEl.setAttribute("aria-busy", "true");
     const status = cs.postsEl.querySelector(".empty");
-    if (status && !cs.loaded && !page) {status.hidden = false; status.textContent = "投稿を読込中…";}
+    if (status && !cs.loaded && !page && !replies) {status.hidden = false; status.textContent = "投稿を読込中…";}
   }
-  chatQueueRead(cs, page ? "page" : "first", () => chatPerformRead(cs, {page}));
+  const kind = replies ? "replies" : page ? "page" : "first";
+  chatQueueRead(cs, kind, () => chatPerformRead(cs, kind));
 }
 
 // The chat screen refreshes in place: the generation advances, every shown column re-reads
@@ -1537,7 +1574,7 @@ async function showChats(options = {}) {
     const staleScope = cs.loaded && cs.scopeSig && cs.scopeSig !== sig;
     const staleGeneration = cs.loaded && cs.generation && state.generation && cs.generation !== state.generation;
     if (staleScope || staleGeneration) {
-      cs.items = []; cs.cursor = null; cs.loaded = false; cs.scopeSig = null; chatClearDiff(cs);
+      chatResetWindow(cs);
     }
   }
   state.chatCols = chatColsOrder();
