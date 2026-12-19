@@ -318,3 +318,82 @@ def test_lines_of_the_same_drug_stay_apart(db):
     assert copying.line_text(current, 3) == "合成錠A 1回1錠 夕食後 14日分"
     with pytest.raises(ValueError, match="not_found"):
         copying.line_text(current, 4)
+
+
+def _line(name, dose="1回1錠", usage="朝食後", days=14, code=None, system=None):
+    line = {"drug_name": name, "dose": dose, "usage": usage, "days": days}
+    if code:
+        line["drug_code"], line["code_system"] = code, system or "mhlw_medicine"
+    return line
+
+
+def test_strength_and_form_changes_pair_as_changes_not_stop_and_add():
+    # 規格の変更: the base of the surface is the same, the strength differs — never 中止+追加 (#630)
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成A錠4mg")])
+    assert rows == ["変更 合成A錠2mg → 合成A錠4mg（規格の変更）"]
+    # a form-only difference reads as a form change
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成Aカプセル2mg")])
+    assert len(rows) == 1 and rows[0].startswith("変更 合成A錠2mg → 合成Aカプセル2mg（剤形の変更")
+    # field differences ride along in the same line
+    rows = copying.compare_lines([_line("合成A錠2mg")], [_line("合成A錠4mg", days=7)])
+    assert rows == ["変更 合成A錠2mg → 合成A錠4mg（規格の変更、日数 14 → 7）"]
+    # the fold stage pairs the right row first: a strength variant never steals a fold-identical partner
+    rows = copying.compare_lines(
+        [_line("合成A錠2mg"), _line("合成A錠4mg", usage="夕食後")],
+        [_line("合成A錠4mg", usage="夕食後")])
+    assert rows == ["今回の処方に記載なし 合成A錠2mg 1回1錠 朝食後 14日分"], rows
+
+
+def test_brand_change_pairs_by_generic_name_only_with_a_working_dictionary():
+    # 銘柄の変更: different product names and codes, same generic in the approved dictionary (#630)
+    generics = {"111111": "ごうせいそちーむ", "222222": "ごうせいそちーむ"}
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=generics.get)
+    assert rows == ["変更 先発錠X10mg → 後発錠Y10mg（銘柄の変更）"], rows
+    # without the dictionary the text stages alone cannot see a brand change: it reads as stop+add
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")])
+    assert rows == ["追加 後発錠Y10mg 1回1錠 朝食後 14日分", "今回の処方に記載なし 先発錠X10mg 1回1錠 朝食後 14日分"], rows
+    # different generic names never pair
+    other = {"111111": "ごうせいそちーむ", "222222": "べつのせいぶん"}
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=other.get)
+    assert rows[0].startswith("追加") and rows[1].startswith("今回の処方に記載なし"), rows
+
+
+def test_code_and_fold_stages_pair_spelling_variants():
+    # the same official code pairs even when the recorded spelling moved
+    rows = copying.compare_lines(
+        [_line("合成A錠 2mg", code="111111")],
+        [_line("合成A錠2mg", code="111111")])
+    assert rows == [], rows
+    # cosmetic respelling without codes pairs at the fold stage and stays silent
+    rows = copying.compare_lines([_line("合成A錠－2mg")], [_line("合成A錠-2mg")])
+    assert rows == [], rows
+    # a code pair with a real dose change reports the change once, with no add/remove noise
+    rows = copying.compare_lines(
+        [_line("合成A錠 2mg", dose="1回1錠", code="111111")],
+        [_line("合成A錠2mg", dose="1回2錠", code="111111")])
+    assert rows == ["変更 合成A錠2mg（用量 1回1錠 → 1回2錠）"], rows
+
+
+def test_same_day_strength_mix_reorders_without_false_differences(db):
+    # 同日・別規格・同名複数行の順序変更で偽差分を出さない（#630 完了条件）
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    pair = [_line("合成A錠2mg", usage="朝食後"), _line("合成A錠4mg", usage="夕食後")]
+    _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="regular", lines=pair)
+    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular", lines=list(reversed(pair)))
+    text = copying.copy_text(db, reordered["prescription_id"], "diff", actor=actor)["text"]
+    assert "前回から変わりはありません" in text
+    # one strength step among them is one accurate change line
+    stepped = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
+                  lines=[_line("合成A錠2mg", usage="朝食後"), _line("合成A錠8mg", usage="夕食後")])
+    text = copying.copy_text(db, stepped["prescription_id"], "diff", actor=actor)["text"]
+    assert "変更 合成A錠4mg → 合成A錠8mg（規格の変更）" in text, text
+    assert "追加" not in text and "記載なし" not in text

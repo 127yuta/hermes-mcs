@@ -9,6 +9,7 @@ from homecare_store import Conflict, transaction
 import homecare_outputs
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import drug_map
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
@@ -59,25 +60,112 @@ def _shown(value):
     return value if value not in (None, "") else "（空）"
 
 
-def compare_lines(previous, current):
-    """Line-level difference by drug name: added / not written this time / changed (before → after).
+def generic_resolver():
+    """generic-name lookup for the matching stages, or None when the approved dictionary cannot answer.
+
+    The dictionary entry of the pharmacy module is drug_catalog (issue #630). Any config or dictionary
+    failure degrades to None: the text stages still run, and a brand change then simply cannot be seen.
+    """
+    try:
+        from mcs_util import load_config
+        import drug_catalog
+        cfg = load_config()
+        if drug_catalog.status(cfg) != "active":
+            return None
+    except Exception:
+        return None
+    cache = {}
+
+    def resolve(code):
+        if not code:
+            return None
+        if code not in cache:
+            try:
+                item = drug_catalog.lookup(cfg, code)
+            except ValueError:
+                item = None
+            cache[code] = (item or {}).get("generic_name") or None
+        return cache[code]
+    return resolve
+
+
+def compare_lines(previous, current, generics=None):
+    """Line-level difference: added / not written this time / changed (before → after).
 
     Lines identical in every compared field pair up regardless of order first, so rewriting the same
-    lines in a different order is no difference. What remains pairs by drug name in the order of the lines."""
+    lines in a different order is no difference. What remains pairs in stages of declining evidence:
+    the same official code, the same generic name in the approved dictionary (``generics``, a brand
+    change), the same folded name, and finally the same base of the surface (a strength or form change —
+    a product's code differs per strength, so code-only matching would report those as stop+add).
+    The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
+    strength variant first would invent a false change. Ambiguous lines are never called unchanged:
+    only an exact pair silences a line."""
     before, after = list(previous), list(current)
     used = [False] * len(before)
     partner = [None] * len(after)
-    for pass_exact in (True, False):
+    surfaces = {}
+
+    def surface_of(line):
+        key = id(line)
+        if key not in surfaces:
+            try:
+                surfaces[key] = drug_map.split_surface((line.get("drug_name") or "").strip())
+            except Exception:
+                surfaces[key] = None
+        return surfaces[key]
+
+    def same_code(old, line):
+        return bool(old.get("drug_code")) and old.get("code_system") == line.get("code_system") \
+            and old.get("drug_code") == line.get("drug_code")
+
+    def same_generic(old, line):
+        if not generics or not old.get("drug_code") or not line.get("drug_code"):
+            return False
+        known = generics(old["drug_code"])
+        return bool(known) and known == generics(line["drug_code"])
+
+    def same_fold(old, line):
+        folded = drug_map.fold(old.get("drug_name") or "")
+        return bool(folded) and folded == drug_map.fold(line.get("drug_name") or "")
+
+    def same_base(old, line):
+        left, right = surface_of(old), surface_of(line)
+        return bool(left and right and left["base"]) and left["base"] == right["base"]
+
+    def exact(old, line):
+        return all(_shown(old[field]) == _shown(line[field]) for field in ("drug_name", "dose", "usage", "days"))
+
+    def name_change(old, line):
+        """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
+        if old["drug_name"] == line["drug_name"] or same_fold(old, line):
+            return None
+        left, right = surface_of(old), surface_of(line)
+        if left and right and left["base"] and left["base"] == right["base"]:
+            try:
+                compared = drug_map.compare_surfaces(old["drug_name"], line["drug_name"])
+                reasons = set(compared["reasons"])
+            except ValueError:
+                reasons = set()
+            if reasons == {"strength_difference"}:
+                return "規格の変更"
+            if reasons == {"form_difference"}:
+                return "剤形の変更"
+            # both differ, or the surface parse could not separate them: the names still differ
+            return "規格・剤形の変更"
+        if generics and old.get("drug_code") and line.get("drug_code"):
+            known = generics(old["drug_code"])
+            if known and known == generics(line["drug_code"]):
+                return "銘柄の変更"
+        return "変更"
+
+    for stage in (exact, same_code, same_generic, same_fold, same_base):
         for j, line in enumerate(after):
             if partner[j] is not None:
                 continue
             for i, old in enumerate(before):
                 if used[i]:
                     continue
-                matched = all(_shown(old[field]) == _shown(line[field])
-                              for field in ("drug_name", "dose", "usage", "days")) if pass_exact \
-                    else old["drug_name"] == line["drug_name"]
-                if matched:
+                if stage(old, line):
                     used[i] = True
                     partner[j] = i
                     break
@@ -88,10 +176,16 @@ def compare_lines(previous, current):
             continue
         old = before[partner[j]]
         changes = [f"{label} {_shown(old[field])} → {_shown(line[field])}"
-                   for field, label in (("dose", "用量"), ("usage", "用法"), ("days", "日数"))
-                   if _shown(old[field]) != _shown(line[field])]
-        if changes:
-            out.append(f"変更 {line['drug_name']}（{'、'.join(changes)}）")
+                   for field, label in (("dose", "用量"), ("usage", "用法"))
+                   if drug_map.fold(str(old.get(field) or "")) != drug_map.fold(str(line.get(field) or ""))]
+        if _shown(old["days"]) != _shown(line["days"]):
+            changes.append(f"日数 {_shown(old['days'])} → {_shown(line['days'])}")
+        renamed = name_change(old, line)
+        if renamed and renamed != "変更":
+            changes.insert(0, renamed)
+        if changes or renamed:
+            head = f"変更 {line['drug_name']}" if not renamed else f"変更 {old['drug_name']} → {line['drug_name']}"
+            out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
             out.append(f"今回の処方に記載なし {_line_text(old)}")
@@ -176,7 +270,7 @@ def _diff_text(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    rows = compare_lines(previous["lines"], rx["lines"])
+    rows = compare_lines(previous["lines"], rx["lines"], generics=generic_resolver())
     caution = []
     if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
         caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]

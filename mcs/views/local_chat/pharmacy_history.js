@@ -299,6 +299,10 @@ function rxHeadline(rx, reason) {
 }
 function rxReadView(rx) {
   const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines));
+  // The patient's own cautions sit on the same screen as every prescription detail:
+  // a note about the person changes how the lines are read.
+  const person = ledgerPatient(rx.patient_id);
+  if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
   if (rx.note) view.append(el("p", rx.note, "hc-note"));
   return view;
 }

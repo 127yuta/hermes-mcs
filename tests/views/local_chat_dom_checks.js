@@ -7472,6 +7472,54 @@ async function checkRxMobileGate() {
   }
 }
 
+async function checkRxPatientCaution() {
+  // The prescription detail carries the patient's own caution note on the same screen:
+  // it is there when the note exists and absent when the patient has none.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"},
+      patients: [{patient_id: 1, name: "合成 患者", caution_note: "鍵は玄関の横にあります"}], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, line_kind: "regular",
+        one_pack: true, comment: "粉砕して分包"}]};
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const readTab = find(entry, node => node.tagName === "button" && node.textContent === "内容");
+    await readTab.onclick();
+    await settle();
+    const panel = entry.querySelector(".rx-panel");
+    const caution = find(panel, node => (node.className || "").split(" ").includes("rx-patient-caution"));
+    assert.ok(caution, "the patient caution sits in the read panel");
+    assert.match(caution.textContent, /患者の注意事項/);
+    assert.match(caution.textContent, /鍵は玄関の横にあります/);
+    // one-pack and comment ride the same table of the same screen
+    assert.match(content(panel), /一包化/);
+    assert.match(content(panel), /粉砕して分包/);
+    // without a caution note nothing is invented
+    Object.assign(model, {patients: [{patient_id: 1, name: "合成 患者"}], patientIdentity: {patient_id: 1, name: "合成 患者"}});
+    const plain = run("rxEntry")({...rx}, async () => {});
+    plain.open = true;
+    plain.ontoggle();
+    await find(plain, node => node.tagName === "button" && node.textContent === "内容").onclick();
+    await settle();
+    assert.ok(!find(plain.querySelector(".rx-panel"), node => (node.className || "").split(" ").includes("rx-patient-caution")),
+      "no caution block without a note");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
 async function checkPatientEditComparison() {
   const run = code => vm.runInContext(code, sandbox);
 
@@ -13134,7 +13182,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
