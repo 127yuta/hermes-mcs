@@ -503,7 +503,7 @@ def _report(result, detail, **extra):
 
 
 def _alert_key(state, detail):
-    """Copy of mcs_update._alert_key — keep identical so both tools
+    """Copy of update_lifecycle_context._alert_key (mcs/ops/update/) — keep identical so both tools
     dedup against the same recovery_report.json."""
     reason = re.split(r"[:—(]", detail, maxsplit=1)[0].strip()
     return hashlib.sha256(json.dumps(
@@ -512,7 +512,7 @@ def _alert_key(state, detail):
 
 
 def _alert_due(result, key, now):
-    """Copy of mcs_update._alert_due: suppress only the same (result,
+    """Copy of update_lifecycle_context._alert_due (mcs/ops/update/): suppress only the same (result,
     key) notified < ESCALATE_REALERT_S ago; anything else alerts."""
     last = _last_report()
     at = last.get("notified_at")
@@ -532,7 +532,7 @@ def _last_report():
 
 
 def _drainers_key(state, head):
-    """Copy of mcs_update._drainers_key — keep identical: the journal +
+    """Copy of update_lifecycle_context._drainers_key (mcs/ops/update/) — keep identical: the journal +
     HEAD drainers were last (re)started for; the same key on a later
     pass only ensures they run instead of bouncing them again."""
     return hashlib.sha256(json.dumps(

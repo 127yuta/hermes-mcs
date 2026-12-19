@@ -12,7 +12,7 @@ from mcs_util import fold_map, locate_quote_span
 from semantic_quantities import normalized_quantity_number
 
 
-# Item spellings from docs/roadmap/extraction.md; these are analyte labels,
+# Item spellings for lab results; these are analyte labels,
 # not drug-equivalence assertions. No OCR corrections or unit conversions.
 # A drug's blood level is named only with 濃度: the bare drug name is a dose.
 _LAB_NAMES = {
