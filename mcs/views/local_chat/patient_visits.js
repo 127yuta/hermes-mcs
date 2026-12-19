@@ -1,7 +1,10 @@
 "use strict";
 // 訪問・業務 and 台帳 share the same history, editor, preview and directory refresh.
-function patientVisitSection(patient, current, title, readPart = api) {
-  let generation = 0, read, date = "";
+// target ({visit, date}) names one visit to land on, as the chat's visit flow does: the history first
+// opens on that day with that visit's row open. Anything else is ignored.
+function patientVisitSection(patient, current, title, readPart = api, target = null) {
+  const aim = Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
+  let generation = 0, read, date = aim?.date || "", pending = aim;
   const filter = (body, selected) => leaveEditors(body, () => {
     date = selected;
     body.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
@@ -14,7 +17,9 @@ function patientVisitSection(patient, current, title, readPart = api) {
   const section = registerSection(title, (box, refresh, first) => {
     read = refresh;
     const turn = ++generation;
-    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart);
+    const visit = pending;
+    pending = null;  // only the first drawing lands on the visit
+    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart, visit);
   }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async () => {
     await added();
     if (current()) await loadHcPatients();
@@ -97,7 +102,7 @@ function nextVisitLine(data) {
   return el("p", null, "visit-next", el("strong", "次の訪問"), `　${when}`);
 }
 
-async function patientVisits(box, patient, reload, current, first, date, filter, readPart = api) {
+async function patientVisits(box, patient, reload, current, first, date, filter, readPart = api, target = null) {
   const patientId = patient.patient_id;
   if (first) box.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
   const params = {patient: patientId, on: date};
@@ -110,6 +115,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   }
   const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
   table.classList.add("visit-records");
+  let landing = null;
   const visitRow = visit => {
     const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
     const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
@@ -119,7 +125,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       memo.textContent = dirty ? "メモ未保存" : visit.memo?.latest ? "メモあり" : "";
       memo.classList.toggle("memo-dirty", dirty);
     };
-    return expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
+    const pair = expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
       () => {
         const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
         if (notifEnabled()) {
@@ -128,6 +134,9 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         }
         return editor;
       }, 5);
+    // The visit is found by its ID only, never by its day or time.
+    if (target && visit.visit_id === target.visit) landing = {open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+    return pair;
   };
   if (!data.items.length) body.append(emptyRow(date ? "指定した日の訪問の記録はありません。" : "訪問の記録はまだありません。", 5));
   const update = el("button", "訪問を読み直す", "text-button", {type: "button"});
@@ -136,5 +145,18 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const tools = el("div", null, "visit-list-tools", heading, update);
   box.replaceChildren(nextVisitLine(data), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current));
+  if (target) {
+    if (landing?.toggle) {
+      landing.open();
+      landing.toggle.focus({preventScroll: true});
+      landing.toggle.scrollIntoView({block: "center"});
+      return;
+    }
+    // Not in the day's records (moved or cancelled since): no other row stands in for it.
+    const missing = el("p", "選んだ訪問がこの日の記録に見つかりませんでした。予定が変わっていないか確かめてください。", "state-note visit-target-missing", {role: "status", tabIndex: -1});
+    tools.after(missing);
+    missing.focus({preventScroll: true});
+    return;
+  }
   if (!first) heading.focus({preventScroll: true});
 }
