@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "外部搬出と薬剤照会の内部処理を整理（動作の変更なし）",
+  "summary": "外部搬出（mcs/export）と薬剤照会（mcs/medications）で重複していた処理を共通の関数へまとめました。利用者から見える動作・出力・保存形式は変わりません。",
+  "upgrade": "追加操作は不要です。設定・保存済みのデータ・辞書・承認の扱いは変わらず、解析のやり直しも起きません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "外部搬出の記録（export_delivery）で、送り先の束縛確認・受け渡し用コピーの片付け・拒否時の監査記録・journal のパスをそれぞれ1か所にまとめました。確認の順序・記録する内容・返す結果は変わりません。"
+  ],
+  "refs": [
+    "mcs/export/export_delivery.py"
+  ]
+}
