@@ -142,12 +142,9 @@ def replay(ledger, paths, cfg):
                 or document.get('contract') != origin['contract']
                 or document.get('result_hash') != payload_hash(document.get('document'))):
             raise ValueError('attachment_paid_source_binding_invalid')
-        base = payload_hash(['attachment-inference/v1', origin['source_binding'],
-                             reservation['owner']['local_artifact_id'], document['result_hash'], document['contract']])
-        stable = attachment_cloud_identity.input_binding({
-            'source_key': origin['source_key'], '_source_binding': origin['source_binding']})
-        if (origin['input_binding'] not in (payload_hash([base, origin['scope']]),
-                                            payload_hash([stable, origin['scope']]))
+        source = {'source_key': origin['source_key'], '_source_binding': origin['source_binding']}
+        if (origin['input_binding'] not in attachment_cloud_identity.accepted_bindings(
+                source, reservation['owner']['local_artifact_id'], document, origin['scope'])
                 or origin['selection'].get('model') != reservation['model']):
             raise ValueError('attachment_paid_input_binding_invalid')
         outcome = dict(value['metadata'])
