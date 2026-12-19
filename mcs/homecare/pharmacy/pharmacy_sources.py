@@ -34,6 +34,15 @@ def get(db, source_id):
     return dict(row)
 
 
+def find(db, name, department=""):
+    """The surviving source id of this spelling without creating one; None without a spelling or a record."""
+    key = fold_of(name, department)
+    if not key:
+        return None
+    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    return (found["merged_into"] or found["source_id"]) if found else None
+
+
 def link_or_create_tx(db, name, department=""):
     """The source record for this spelling inside a caller's transaction: linked when folded equal, else created."""
     if not db.in_transaction:
@@ -41,9 +50,9 @@ def link_or_create_tx(db, name, department=""):
     key = fold_of(name, department)
     if not key:
         return None
-    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    found = find(db, name, department)
     if found is not None:
-        return found["merged_into"] or found["source_id"]
+        return found
     now = time.time()
     try:
         return db.execute("INSERT INTO pharmacy_rx_sources(name,department,fold_key,created_at,updated_at) VALUES(?,?,?,?,?)",
