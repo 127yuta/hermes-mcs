@@ -11,6 +11,7 @@ import time
 import unicodedata
 
 from homecare_records import InvalidFields
+import homecare_records as records
 from homecare_store import Conflict, audit, read_snapshot, transaction
 from mcs_util import positive
 from patient_name_search import patient_name_key
@@ -213,16 +214,22 @@ def _ledger_file(db):
     return next((row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"), "")
 
 
-def _first_day(today):
+def _today(today):
     if today is None:
         import homecare_visits  # deferred: the site's calendar day only matters for the recent window
         today = date.fromisoformat(homecare_visits.site_today())
-    return (today - timedelta(days=RECENT_DAYS)).isoformat()
+    return today
+
+
+def _days(today):
+    """The first day of the recent window and today: a prescription dated after today is still to come."""
+    today = _today(today)
+    return (today - timedelta(days=RECENT_DAYS)).isoformat(), today.isoformat()
 
 
 def use_counts(db, *, today=None):
     """{usage key: effective prescriptions of the last 90 days using it}, kept five minutes per ledger and day."""
-    first_day = _first_day(today)
+    first_day, last_day = _days(today)
     key = (_ledger_file(db), first_day)
     kept = _RECENT.get(key)
     if kept is not None and _clock() - kept[0] < RECENT_SECONDS:
@@ -231,7 +238,7 @@ def use_counts(db, *, today=None):
     for prescription_id, usage in db.execute(
             "SELECT DISTINCT l.prescription_id, l.usage FROM pharmacy_prescription_lines l "
             "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-            f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on>=? AND l.usage<>''", (first_day,)):
+            f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on BETWEEN ? AND ? AND l.usage<>''", (first_day, last_day)):
         usage_key = _key(usage)
         if usage_key:
             users.setdefault(usage_key, set()).add(prescription_id)
@@ -292,29 +299,33 @@ def _matcher(query):
     return lambda item: folded in _key(item["text"])
 
 
-def _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id=None):
+def _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id=None, today=None):
     """The patient's last lines of this drug, then the rp at this position in the last prescription.
 
-    ``exclude_id`` is the prescription being corrected: it is never its own previous one."""
+    ``exclude_id`` is the prescription being corrected: it is never its own previous one. A prescription dated
+    after today is still to come, not a previous one."""
     found = []
     if patient_id is None:
         return found
+    last_day = _today(today).isoformat()
+
+    def latest(drug_join, drug_where, args):
+        row = db.execute(
+            f"SELECT p.prescription_id FROM pharmacy_prescriptions p {drug_join}"
+            f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.issued_on<=? AND p.prescription_id IS NOT ? "
+            f"{drug_where}ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT 1",
+            (patient_id, last_day, exclude_id, *args)).fetchone()
+        return None if row is None else prescriptions.prescription(db, row[0])["lines"]
+
     if code_system and drug_code:
-        latest = db.execute(
-            "SELECT p.prescription_id FROM pharmacy_prescription_lines l "
-            "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-            f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND l.code_system=? AND l.drug_code=? "
-            "AND p.prescription_id IS NOT ? "
-            "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT 1",
-            (patient_id, code_system, drug_code, exclude_id)).fetchone()
-        if latest is not None:
-            found.extend(line for line in prescriptions.prescription(db, latest[0])["lines"]
-                         if line["code_system"] == code_system and line["drug_code"] == drug_code)
+        lines = latest("JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id ",
+                       "AND l.code_system=? AND l.drug_code=? ", (code_system, drug_code))
+        if lines is not None:
+            found.extend(line for line in lines if line["code_system"] == code_system and line["drug_code"] == drug_code)
     if rp_index is not None:
-        last = [rx for rx in prescriptions.effective_for_patient(db, patient_id, limit=2)
-                if rx["prescription_id"] != exclude_id][:1]
-        if last:
-            lines = last[0]["lines"]
+        records.get(db, "patient", patient_id)  # an unknown patient is refused, as reading the prescriptions would
+        lines = latest("", "", ())
+        if lines is not None:
             found.extend([line for line, number in zip(lines, rp.rp_numbers(lines)) if number == rp_index][:1])
     return [line for line in found if (line["usage"] or "").strip()]
 
@@ -347,7 +358,7 @@ def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, 
         "SELECT * FROM pharmacy_usage_presets WHERE active=1 ORDER BY number")]
     by_key = {_key(preset["text"]): preset for preset in presets}
     offered = []
-    for line in _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id):
+    for line in _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id, today):
         text = line["usage"].strip()
         offered.append(_candidate(text, by_key.get(_key(text)), line, "previous"))
     counts = use_counts(db, today=today)
@@ -413,7 +424,8 @@ def _preview_rows(db, lines):
         if not raw.strip():
             continue
         try:
-            fields = next(csv.reader([raw]))
+            # strict: a quote never closed is a bad line, not two fields.
+            fields = next(csv.reader([raw], strict=True))
         except csv.Error:
             fields = []
         if fields and fields[0].strip() == "番号":
