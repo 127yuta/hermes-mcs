@@ -4,6 +4,8 @@
 // (one line = number,usage,reading) that the server checks before anything is saved.
 const RX_PRESET_EDITORS = "用法の候補を変えられるのは管理者・薬剤師・事務です。";
 const RX_PRESET_CSV_BYTES = 64 * 1024;
+// The fields a correction changes; a move changes only the order and the version.
+const RX_PRESET_EDITED = ["number", "text", "reading", "line_kind", "timings", "per_day", "interval_days", "active"];
 const RX_PRESET_CSV_LINES = 500;
 const RX_PRESET_PROBLEMS_SHOWN = 20;
 const RX_PRESET_MAX_NUMBER = 999;
@@ -150,7 +152,11 @@ function usagePresetsPanel(current, readPart = api) {
       const body = own.read(), wrong = own.problem(body);
       if (wrong) {note.textContent = wrong; return null;}
       focusId = row.preset_id;
-      return write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: row.version, ...body},
+      // A move renumbers the versions of the rows it swaps: a row whose fields are as they were when the correction
+      // began is saved against its version now; a row someone else changed keeps the old version and is refused.
+      const now = data.items.find(item => item.preset_id === row.preset_id);
+      const version = now && RX_PRESET_EDITED.every(key => JSON.stringify(now[key]) === JSON.stringify(row[key])) ? now.version : row.version;
+      return write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: version, ...body},
         () => {editing = null; return `「${body.text}」を保存しました。`;}, note);
     };
     const cell = el("td", null, "rx-preset-edit-cell", form);
