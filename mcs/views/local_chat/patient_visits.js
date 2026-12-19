@@ -6,6 +6,8 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
   const aim = Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
   let generation = 0, read, date = aim?.date || "", pending = aim;
   const filter = (body, selected) => leaveEditors(body, () => {
+    // Another day chosen by hand drops the target: coming back to its day later opens nothing by itself.
+    if (pending && selected !== pending.date) pending = null;
     date = selected;
     body.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     return read();
@@ -17,7 +19,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
   const section = registerSection(title, (box, refresh, first) => {
     read = refresh;
     const turn = ++generation;
-    const visit = pending && date === pending.date ? pending : null;
+    const visit = pending;
     // The visit stays the target until a drawing of its day lands (a failed read keeps it for the retry).
     return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart, visit)
       .then(drawn => {if (drawn && pending === visit) pending = null;});
