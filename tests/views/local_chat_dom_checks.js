@@ -3694,8 +3694,10 @@ async function checkChatVisitFlow() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, actor: run("hc.actor"), readOnly: run("hc.readOnly"), resident: run("hc.resident"),
-    setScreen: sandbox.setScreen, mobileColumns: sandbox.mobileColumns};
+    setScreen: sandbox.setScreen, mobileColumns: sandbox.mobileColumns, quick: sandbox.openQuickMessageDialog};
   const date = run("siteToday()");
+  // A visit is named by its day and time as the visit list shows them, never by its internal ID.
+  const when = time => run(`visitWhen({visit_date: ${JSON.stringify(date)}, start_time: ${JSON.stringify(time)}})`);
   const visit = (id, patient, name, time, staff, extra = {}) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: time,
     staff_id: staff, staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, ...extra});
   let visits = [visit(11, 1, "合成 一郎", "09:00", 7), visit(12, 2, "合成 次郎", "10:00", 8), visit(13, 3, "合成 三郎", "11:00", 7),
@@ -3704,9 +3706,13 @@ async function checkChatVisitFlow() {
     {patient_id: 3, project_id: null, mcs_state: "on_hold"}, {patient_id: 4, project_id: null, mcs_state: "missing"}];
   const asked = [];
   let writes = 0;
+  // A read held open until released, to move elsewhere while it runs.
+  let hold = null;
+  const holdRead = kind => {let release; hold = {kind, wait: new Promise(resolve => {release = resolve;})}; return () => {hold = null; release();};};
   sandbox.hcPost = async () => {writes += 1; return {};};
   sandbox.api = async (kind, values) => {
     asked.push(kind);
+    if (hold?.kind === kind) {const wait = hold.wait; hold.kind = null; await wait;}  // only the first such read waits
     if (kind === "people") return {items: people};
     if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
     if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "1階", round_date: date,
@@ -3737,6 +3743,7 @@ async function checkChatVisitFlow() {
     assert.equal(invalid.length, 2);
     assert.match(content(invalid[0]), /合成 三郎[\s\S]*連携を保留/, "a held link says so");
     assert.match(content(invalid[1]), /中止の訪問/, "a cancelled visit says so");
+    assert.doesNotMatch(content(sheet().querySelector(".chat-flow-list")), /訪問番号/, "the picker shows no visit ID");
     kindButton("mine").onclick();
     assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "14"], "自分の担当 keeps the operator's visits");
     kindButton("facility").onclick();
@@ -3756,10 +3763,18 @@ async function checkChatVisitFlow() {
     assert.equal(run("chatWorkspace.activeKey"), "p201", "the first chosen patient opens");
     assert.equal(bar().length, 1, "one flow bar, in the current column");
     assert.ok(col("p201").querySelector(".chat-flow-bar"));
-    assert.match(content(bar()[0]), /訪問 1\/2[\s\S]*15:00・訪問番号 14/, "the bar names the step and the visit ID");
+    assert.ok(/訪問 1\/2\s*$/m.test(content(bar()[0]).split(when("15:00"))[0] || "") && content(bar()[0]).includes(when("15:00")), "the bar names the step and the visit's day and time");
+    assert.doesNotMatch(content(bar()[0]), /訪問番号/, "the bar shows no visit ID");
     assert.match(content(bar()[0].querySelector(".chat-flow-next")), /次の患者へ[\s\S]*合成 次郎（患者ID 2）/, "the next patient by name and ID");
-    assert.match(bar()[0].querySelector(".chat-flow-memo").title, /訪問番号 14/);
+    assert.ok(bar()[0].querySelector(".chat-flow-memo").title.includes(`${when("15:00")}の訪問の行でメモを書けます`),
+      "the memo lead names the row by day and time");
     assert.ok(bar()[0].querySelector(".chat-flow-message"), "a message inside the office");
+    const quick = [];
+    sandbox.openQuickMessageDialog = preset => {quick.push(preset);};
+    bar()[0].querySelector(".chat-flow-message").onclick();
+    sandbox.openQuickMessageDialog = saved.quick;
+    assert.equal(quick[0].contextNote, `${when("15:00")}の訪問`, "the office message names the visit by day and time");
+    assert.equal(run(`chatFlowWhen({time: null}, ${JSON.stringify(date)})`), run(`dayLabel(${JSON.stringify(date)})`), "no time: the day only");
     assert.ok(bar()[0].querySelector(".chat-flow-task"));
     assert.match(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").textContent, /訪問の順 1\/2/);
     // 訪問メモ opens the patient's 訪問・業務 tab; coming back keeps the step and the focus.
@@ -3793,14 +3808,14 @@ async function checkChatVisitFlow() {
     // One patient visited twice: one column, each step keeps its own visit ID.
     await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 14, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
-    assert.match(content(bar()[0]), /訪問番号 11/);
+    assert.ok(content(bar()[0]).includes(when("09:00")));
     bar()[0].querySelector(".chat-flow-next").onclick();
     await flush();
     assert.equal(byId("timeline").querySelectorAll(".chat-col").filter(node => node.dataset.chatKey === "p201").length, 1, "the column is reused");
-    assert.match(content(bar()[0]), /2\/2[\s\S]*訪問番号 14/, "the second visit keeps its own ID");
+    assert.ok(/2\/2\s*$/m.test(content(bar()[0]).split(when("15:00"))[0] || "") && content(bar()[0]).includes(when("15:00")), "the second visit keeps its own day and time");
 
     // A visit cancelled since it was chosen ends the flow and asks to choose again.
-    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎", time: "10:00"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
     visits = visits.map(row => row.visit_id === 12 ? {...row, status: "cancelled"} : row);
     bar()[0].querySelector(".chat-flow-next").onclick();
@@ -3809,7 +3824,8 @@ async function checkChatVisitFlow() {
     // The reason shows where the reader is (the current column), with the way on focused.
     const ended = col("p201").querySelector(".chat-flow-ended");
     assert.ok(ended, "the ended flow says why in the current column");
-    assert.match(content(ended), /合成 次郎（訪問番号 12）の予定が変わった[\s\S]*選び直して/);
+    assert.ok(content(ended).includes(`合成 次郎（${when("10:00")}の訪問）の予定が変わった`), "the ended note names the visit by day and time");
+    assert.match(content(ended), /選び直して/);
     assert.equal(document.activeElement, ended.querySelector(".chat-flow-repick"), "focus moves to 選び直す");
     ended.querySelector(".chat-flow-repick").onclick();
     await flush();
@@ -3863,10 +3879,54 @@ async function checkChatVisitFlow() {
     run('chatForgetState("scope")');
     assert.equal(run("chatFlow"), null, "a scope change ends the flow");
 
+    // Leaving the chat screen while the next step reads the schedule: no pull back, the flow stops and says why.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    let release = holdRead("hc/schedule");
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    await run('setScreen("patients", {view: "mcs"})');
+    release();
+    await flush();
+    assert.equal(run("hc.mode"), "patients", "the reader who left is not pulled back to the chats");
+    assert.equal(run("chatFlow"), null, "the flow stops");
+    assert.match(run("chatFlowEnded"), /画面を移ったため、次の患者を開かずに訪問の流れを止めました/);
+    await run('setScreen("chats")');
+    await flush();
+    assert.match(content(byId("timeline").querySelector(".chat-flow-ended")), /画面を移ったため/, "the reason shows in the flow's bar on return");
+    byId("timeline").querySelector(".chat-flow-dismiss").onclick();
+    // The pressed 次の患者へ gone from the screen while reading: the next patient does not open.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    release = holdRead("hc/schedule");
+    const nextButton = bar()[0].querySelector(".chat-flow-next");
+    nextButton.onclick();
+    await flush();
+    nextButton.remove();
+    release();
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p201", "a button no longer shown does not open the next patient");
+    assert.equal(run("chatFlow"), null);
+    run("chatFlowEnded = null; syncChatFlowBars()");
+
     // From the schedule's screens: a linked patient opens the chat, an unlinked one says why.
     const held = run('chatOpenButton(3, "合成 三郎")');
     await held.querySelector(".chat-open-chat").onclick();
     assert.match(held.querySelector(".chat-open-note").textContent, /連携を保留/);
+    // Moving on while the link is read keeps the reader there (same screen re-entered, or the button gone).
+    await run('setScreen("patients", {view: "mcs"})');
+    for (const leave of ['setScreen("patients", {view: "mcs"})', null]) {
+      const moved = run('chatOpenButton(2, "合成 次郎")');
+      run("chatPeopleCache = null");
+      release = holdRead("people");
+      const pressed = moved.querySelector(".chat-open-chat").onclick();
+      await flush();
+      if (leave) await run(leave); else moved.querySelector(".chat-open-chat").remove();
+      release();
+      await pressed;
+      await flush();
+      assert.equal(run("hc.mode"), "patients", `no move to the chats after ${leave ? "moving on" : "the button went"}`);
+    }
     const linked = run('chatOpenButton(2, "合成 次郎")');
     await run('setScreen("patients", {view: "mcs"})');
     await linked.querySelector(".chat-open-chat").onclick();
@@ -3880,6 +3940,8 @@ async function checkChatVisitFlow() {
     sandbox.hcPost = saved.hcPost;
     sandbox.setScreen = saved.setScreen;
     sandbox.mobileColumns = saved.mobileColumns;
+    sandbox.openQuickMessageDialog = saved.quick;
+    hold = null;
     run(`chatFlow = null; chatFlowEnded = null; closeChatFlow({restore: false}); chatPeopleCache = null; chatWorkspace.notice = null; chatWorkspace.feedCollapsed = false; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}`);
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
