@@ -3693,7 +3693,8 @@ async function checkChatArrangement() {
 async function checkChatVisitFlow() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, actor: run("hc.actor"), readOnly: run("hc.readOnly")};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, actor: run("hc.actor"), readOnly: run("hc.readOnly"), resident: run("hc.resident"),
+    setScreen: sandbox.setScreen, mobileColumns: sandbox.mobileColumns};
   const date = run("siteToday()");
   const visit = (id, patient, name, time, staff, extra = {}) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: time,
     staff_id: staff, staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, ...extra});
@@ -3713,8 +3714,9 @@ async function checkChatVisitFlow() {
     if (kind === "chats") return {items: [], next_cursor: null, replies: []};
     return {items: [], next_cursor: null};
   };
-  run('hc.enabled = true; hc.routes = false; hc.resident = false; hc.readOnly = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = 7; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
-  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.notice = null; state.chatCols = []; chatFlow = null; chatPeopleCache = null');
+  // Normal mode: a signed-in staff session (hc.resident) is where visits are made, so the flow is offered there.
+  run('hc.enabled = true; hc.routes = false; hc.resident = true; hc.readOnly = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = 7; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.notice = null; chatWorkspace.feedCollapsed = false; state.chatCols = []; chatFlow = null; chatFlowEnded = null; chatPeopleCache = null');
   sandbox.location.hash = "";
   const sheet = () => document.body.querySelector(".chat-flow");
   const picks = () => sheet().querySelectorAll(".chat-flow-pick");
@@ -3760,6 +3762,24 @@ async function checkChatVisitFlow() {
     assert.ok(bar()[0].querySelector(".chat-flow-message"), "a message inside the office");
     assert.ok(bar()[0].querySelector(".chat-flow-task"));
     assert.match(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").textContent, /訪問の順 1\/2/);
+    // 訪問メモ opens the patient's 訪問・業務 tab; coming back keeps the step and the focus.
+    const memo = bar()[0].querySelector(".chat-flow-memo");
+    assert.equal(memo.textContent, "訪問メモを開く", "the label says what it does: it opens the tab, not a memo");
+    memo.onclick();
+    await flush();
+    assert.equal(run("hc.mode"), "patients", "the memo lead leaves the chat screen for the patient");
+    await run('setScreen("chats")');
+    await flush();
+    assert.equal(run("chatFlow?.at"), 0, "the flow keeps its step across screens");
+    assert.equal(bar().length, 1, "the bar is back on return");
+    assert.equal(document.activeElement, bar()[0].querySelector(".chat-flow-memo"), "focus returns to the lead that left");
+    // 訪問の予定へ goes back to the day the flow was built from.
+    const screens = [];
+    sandbox.setScreen = (mode, options) => {screens.push([mode, options?.date]);};
+    bar()[0].querySelector(".chat-flow-schedule").onclick();
+    sandbox.setScreen = saved.setScreen;
+    assert.deepEqual(screens, [["visits", date]], "the schedule lead opens the flow's day");
+    run("chatFlow.back = null");
     bar()[0].querySelector(".chat-flow-next").onclick();
     await flush();
     assert.equal(run("chatWorkspace.activeKey"), "p202");
@@ -3786,7 +3806,46 @@ async function checkChatVisitFlow() {
     bar()[0].querySelector(".chat-flow-next").onclick();
     await flush();
     assert.equal(run("chatFlow"), null, "a changed visit ends the flow");
-    assert.match(content(byId("timeline").querySelector(".chat-feed")), /合成 次郎（訪問番号 12）の予定が変わった[\s\S]*選び直して/);
+    // The reason shows where the reader is (the current column), with the way on focused.
+    const ended = col("p201").querySelector(".chat-flow-ended");
+    assert.ok(ended, "the ended flow says why in the current column");
+    assert.match(content(ended), /合成 次郎（訪問番号 12）の予定が変わった[\s\S]*選び直して/);
+    assert.equal(document.activeElement, ended.querySelector(".chat-flow-repick"), "focus moves to 選び直す");
+    ended.querySelector(".chat-flow-repick").onclick();
+    await flush();
+    assert.ok(sheet(), "選び直す opens the picker");
+    run("closeChatFlow({restore: false})");
+    assert.equal(bar().length, 0, "the ended note goes once acted on");
+    // A folded feed still shows the ended note (the CSS keeps .chat-flow-bar visible there).
+    run('chatFlowEnded = "合成の終了理由"; setActiveChatColumn("feed"); syncChatFlowBars()');
+    assert.ok(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-ended"));
+    byId("timeline").querySelector(".chat-flow-dismiss").onclick();
+    assert.equal(bar().length, 0, "閉じる removes the note");
+    // Closing the column the flow is on ends the flow.
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 12, patientId: 2, name: "合成 次郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    run("closeChatColumn(201)");
+    assert.equal(run("chatFlow"), null, "closing the current patient's column ends the flow");
+    // A folded feed unfolds on the phone (no fold control there) and folds back on the PC.
+    run('chatWorkspace.feedCollapsed = true; syncChatArrangement()');
+    const feedEl = byId("timeline").querySelector(".chat-feed");
+    assert.ok(feedEl.classList.contains("chat-col-collapsed"));
+    sandbox.mobileColumns = () => true;
+    run("syncChatMobileVisibility()");
+    assert.equal(feedEl.classList.contains("chat-col-collapsed"), false, "the phone shows the feed unfolded");
+    sandbox.mobileColumns = saved.mobileColumns;
+    run("syncChatMobileVisibility()");
+    assert.ok(feedEl.classList.contains("chat-col-collapsed"), "the PC folds it again");
+    run("chatWorkspace.feedCollapsed = false; syncChatArrangement()");
+    // A link put on hold after choosing is caught at the step (the people list is read again).
+    await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 14, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    people[0] = {...people[0], project_id: null, mcs_state: "on_hold"};
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    people[0] = {...people[0], project_id: 201, mcs_state: "in_scope"};
+    assert.equal(run("chatFlow"), null, "a link held since choosing ends the flow");
+    run("chatFlowEnded = null; syncChatFlowBars()");
     // A scope or operator change ends it too.
     await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
@@ -3808,7 +3867,9 @@ async function checkChatVisitFlow() {
   } finally {
     sandbox.api = saved.api;
     sandbox.hcPost = saved.hcPost;
-    run(`chatFlow = null; closeChatFlow({restore: false}); chatPeopleCache = null; chatWorkspace.notice = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}`);
+    sandbox.setScreen = saved.setScreen;
+    sandbox.mobileColumns = saved.mobileColumns;
+    run(`chatFlow = null; chatFlowEnded = null; closeChatFlow({restore: false}); chatPeopleCache = null; chatWorkspace.notice = null; chatWorkspace.feedCollapsed = false; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}`);
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
   }
@@ -3937,6 +3998,16 @@ async function checkChatReviewFixes() {
     postsEl().scrollTo = () => {};  // the harness has no scrolling
     byId("timeline").querySelector(".chat-feed").querySelector(".chat-new-pill").onclick();
     assert.deepEqual(order(), ["合成 次郎", "合成 花子"], "accepting the news re-sorts");
+    // Reading up to the top accepts the news too, and the order follows.
+    run('chatColumnState.get("feed").scrollTop = 300');
+    answer = () => ({items: [post(11, 300, {patient_name: "合成 花子"}), post(9, 400, {patient_name: "合成 次郎"}), post(5, 300, {patient_name: "合成 花子"}), post(1, 400, {patient_name: "合成 次郎"})], next_cursor: null, replies: []});
+    await run("refreshChatDeck()");
+    await flush();
+    assert.deepEqual(order(), ["合成 次郎", "合成 花子"], "held again under the reader");
+    postsEl().scrollTop = 0;
+    postsEl().listeners.scroll({});
+    assert.equal(run('chatDiffCount(chatColumnState.get("feed"))'), 0);
+    assert.deepEqual(order(), ["合成 花子", "合成 次郎"], "reaching the top re-sorts once nothing is left to accept");
   } finally {
     sandbox.api = saved.api;
     held.splice(0).forEach(resolve => resolve({items: [], replies: [], next_cursor: null}));
