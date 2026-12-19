@@ -474,12 +474,17 @@ def _pid_alive(pid) -> bool:
         return False
 
 
-def _read_standalone_status(home: str):
+def _read_json_dict(path: str):
+    """The JSON object at ``path`` read without following a symlink, or None when unreadable or not an object."""
     try:
-        value = safe_io.read_json_nofollow(os.path.join(home, STANDALONE_STATUS_REL), STATUS_MAX_BYTES)
+        value = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
     except (OSError, ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _read_standalone_status(home: str):
+    return _read_json_dict(os.path.join(home, STANDALONE_STATUS_REL))
 
 
 def standalone_host_reasons(home: str, now: float, cfg: dict, *, status=None):
@@ -856,11 +861,8 @@ def _initial_login_unproven(home: str, obs: dict) -> bool:
         return False
     if "stage_errors" in reasons and not _errors_login_only(obs):
         return False
-    try:
-        raw = safe_io.read_json_nofollow(os.path.join(home, HEALTH_REL), STATUS_MAX_BYTES)
-    except (OSError, ValueError, RecursionError):
-        return False
-    return (isinstance(raw, dict) and "unread_at" in raw
+    raw = _read_json_dict(os.path.join(home, HEALTH_REL))
+    return (raw is not None and "unread_at" in raw
             and raw.get("unread_at") is None and raw.get("last_ok_at") is None)
 
 
