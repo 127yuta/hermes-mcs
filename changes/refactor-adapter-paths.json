@@ -1,7 +1,7 @@
 {
   "category": "changed",
   "title": "通知アダプターの重複した処理経路を整理",
-  "summary": "通知の送信内容・送信順序・再試行・受領記録・設定項目は変わりません。Hermes の Slack・Discord カード処理、LINE WORKS アダプター、MCS 単体で動かす Discord の操作、Slack・Discord の遅れて届く応答で、同じ手順を繰り返していた箇所を共通の関数にまとめました。",
+  "summary": "通知の送信内容・送信順序・再試行・受領記録・設定項目は変わりません。Hermes の Slack・Discord カード処理、LINE WORKS アダプター、MCS 単体で動かす Discord の操作と常駐処理、Slack・Discord の遅れて届く応答で、同じ手順を繰り返していた箇所を共通の関数にまとめました。",
   "upgrade": "設定変更や追加操作は不要です。Hermes plugin の整理は gateway の再起動後に読み込まれますが、動作は同じです。",
   "details": [
     "Hermes の Slack・Discord カード処理で、停止理由のログと診断用の記録、起動の記録を共通の関数にまとめました。記録する理由の文字列と順序は同じです。",
