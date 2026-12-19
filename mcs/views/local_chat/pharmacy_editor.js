@@ -75,7 +75,7 @@ function rxLineList(identity, initial, problems) {
       remove.disabled = rows.length < 2;
       remove.setAttribute("aria-label", `薬剤 ${i + 1} を削除`);
     });
-    order.value = rows.map(row => row.dataset.key).join(",");
+    order.value = [...rows].map(row => row.dataset.key).join(",");
     add.disabled = rows.length >= RX_MAX_LINES;
     for (const button of list.querySelectorAll(".rx-undo")) button.disabled = add.disabled;
     limit.textContent = rows.length > RX_MAX_LINES ? rxOverLimit(rows.length) :
