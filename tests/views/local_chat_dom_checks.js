@@ -12469,6 +12469,8 @@ async function checkElementAttributes() {
 async function checkMemoEditor() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+  // The leave guard is shared by the page: a form an earlier check left edited would keep it.
+  assert.deepEqual(run("[...changedEditors.values(), ...pageDrafts.values()]"), [], "no earlier check leaves an editor dirty");
   const added = new Set();
   sandbox.window = {addEventListener: (type, handler) => added.add(handler), removeEventListener: (type, handler) => added.delete(handler)};
   let reloaded = 0;
