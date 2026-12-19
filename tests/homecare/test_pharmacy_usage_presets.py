@@ -311,6 +311,15 @@ def test_candidates_match_a_number_kana_reading_or_part_of_the_text(db, presets)
         presets.candidates(db, "合" * 101, today=TODAY)
 
 
+def test_a_number_finds_its_preset_even_when_another_number_has_the_same_text(db, presets):
+    """Matching comes before folding repeated texts, so the asked number is never hidden behind an earlier one."""
+    actor = _people(db)["clerk"]
+    for number in (501, 502):
+        presets.create(db, {"number": number, "text": "合成 同じ書き方の用法"}, actor=actor)
+    assert [item["number"] for item in presets.candidates(db, "502", today=TODAY)["items"]] == [502]
+    assert [item["number"] for item in presets.candidates(db, "同じ書き方", today=TODAY)["items"]] == [501], "one text is offered once"
+
+
 def test_the_frequent_order_is_kept_for_five_minutes(db, presets, monkeypatch):
     actor = _people(db)["pharmacist"]
     patient = _patient(db, actor)
