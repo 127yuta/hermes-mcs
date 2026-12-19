@@ -22,7 +22,7 @@ const operationErrors = {
   result_unavailable: "台帳を読み取れません。",
   operation_failed: "操作を完了できませんでした。",
   access_log_unavailable: "操作を記録できないため実行できません。",
-  admin_required: "この操作は管理者のみ実行できます。",
+  admin_required: "この操作は管理者だけができます。",
   connection_lost: "サーバーに接続できませんでした。結果は一覧の再読込で確認してください。",
   error_403: "この操作は今は使えません。職員としてログインしているか確かめてください。",
 };

@@ -136,6 +136,18 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 .connection-band { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px var(--gutter); background: var(--warn-bg); border-left: 4px solid var(--warn-line); color: var(--warn-ink); font-size: var(--fs-sm); }
 .connection-band p { margin: 0; flex: 1 1 16rem; }
 .connection-band .button { min-height: var(--control); }
+/* Shared PC: the lock warning floats above the grid; the countdown is visual only (resident_session.js). */
+.shared-idle-warning { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 80; width: min(34rem, calc(100% - 16px)); display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; padding: 12px 16px; border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); box-shadow: 0 8px 24px #102f3c29; }
+.shared-idle-warning p { margin: 0; flex: 1 1 16rem; font-weight: 600; }
+.shared-idle-count { font-size: var(--fs-xl); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Waiting for the server on a shared PC: body (every patient element, dialogs too) stays out of the rendering and
+   only the note outside body shows. Without this stylesheet the hidden page shows nothing at all. */
+html[hidden].connection-waiting { display: block !important; min-height: 100%; background: var(--bg-soft); }
+html.connection-waiting > body { display: none !important; }
+html:not(.connection-waiting) > .connection-wait { display: none !important; }
+.connection-wait { width: min(30rem, calc(100% - 32px)); margin: max(24px, 15vh) auto 24px; padding: 20px; border: 1px solid var(--warn-line); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); font-size: var(--fs-lg); }
+.connection-wait p { margin: 0; }
+.connection-wait p + p { margin-top: 8px; font-size: var(--fs); }
 .with-help { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
 .inline-help { display: inline-flex; align-items: center; min-width: 0; vertical-align: middle; }
 .help-trigger {

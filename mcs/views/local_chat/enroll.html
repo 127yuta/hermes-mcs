@@ -63,12 +63,12 @@ details p+p { margin-top: .7rem; }
   <button type="submit" id="submit" form="f">登録して開く</button>
   <button id="passkey" type="button" hidden>パスキーでログイン</button>
   <button id="alternate" type="button" class="secondary" hidden></button>
-  <p id="device-advice" hidden>固定URLをブックマークすると、次回も同じ場所から開けます。<span id="login-help"></span></p>
+  <p id="device-advice" hidden>いつも開くアドレスをブックマークすると、次回も同じ場所から開けます。<span id="login-help"></span></p>
   <details id="more">
     <summary>端末の追加・コードの再発行</summary>
     <p>同じ職員で複数の端末を使えます。登録済みの端末と同じTailscaleアカウントで接続し、管理者に新しい登録リンクを依頼してください。</p>
-    <p>端末やブラウザごとに登録が必要です。ここで登録しても、ほかの端末はサインアウトされません。</p>
-    <p>ブックマークには登録後の固定URLを使います。登録リンクとコードは他の人に渡さないでください。</p>
+    <p>端末やブラウザごとに登録が必要です。ここで登録しても、ほかの端末はログアウトされません。</p>
+    <p>ブックマークには、登録後にいつも開くアドレスを使います。登録リンクとコードは他の人に渡さないでください。</p>
   </details>
 </main>
 <script>
@@ -79,22 +79,56 @@ const shared = mode === "shared", privateDevice = mode === "new" || mode === "pe
 const passkey = byId("passkey"), alternate = byId("alternate"), notice = byId("notice");
 const intro = byId("intro"), codeError = byId("code-error");
 const token = byId("t"), nameField = byId("n"), message = byId("m"), button = byId("submit");
-// Preserve only the opaque item fragment of a notification opened before sign-in.
-// The authenticated item endpoint will check the registered staff member's scope.
-let item = "", verifiedSession = null, keyBusy = false;
+// Preserve only a checked screen position of the address opened before sign-in: the opaque item fragment of a
+// notification, or the screen keys of the workspace (IDs and fixed words). The workspace and its server reads
+// check the signed-in staff member's scope before anything opens. A screen that closed passes its own position
+// after the word of this page's fragment ("#expired&back=…&staff=…"); that one opens only for the same member.
+let item = "", returnTo = null, verifiedSession = null, keyBusy = false;
+const RETURN_ID = /^[1-9]\d{0,15}$/;
+const RETURN_RULES = {screen: /^[a-z][a-z0-9_.-]{0,39}$/, view: /^(?:mcs|register|unified)$/,
+  scope: /^(?:all|mine|home|(?:facility|unit):[1-9]\d{0,15})$/, patient: RETURN_ID, id: RETURN_ID, project: RETURN_ID,
+  section: /^[a-z][a-z0-9_-]{0,39}$/, filter: /^(?:waiting|mine|unlinked|summary_missing|summary_stale)$/,
+  date: /^\d{4}-\d{2}-\d{2}$/, cols: /^[1-9]\d{0,15}(?:,[1-9]\d{0,15}){0,19}$/};
+function screenPosition(hash) {
+  if (typeof hash !== "string" || !hash.startsWith("#") || hash.length >= 512) return "";
+  if (/^#item=[0-9a-f]{32}$/.test(hash)) return hash;
+  const kept = new URLSearchParams();
+  for (const [key, value] of new URLSearchParams(hash.slice(1))) {
+    if (!Object.hasOwn(RETURN_RULES, key) || kept.has(key) || !RETURN_RULES[key].test(value)) return "";
+    kept.set(key, value);
+  }
+  const text = kept.toString();
+  return text ? "#" + text : "";
+}
+function arrival(hash) {
+  const [word, ...rest] = hash.split("&");
+  if (!["#expired", "#signed-out", "#passkey"].includes(word)) return {word: hash, back: null};
+  const extra = new URLSearchParams(rest.join("&"));
+  const staff = extra.get("staff") || "";
+  const sound = word !== "#signed-out" && [...extra.keys()].every(key => key === "back" || key === "staff") &&
+    extra.getAll("back").length === 1 && extra.getAll("staff").length === 1 && RETURN_ID.test(staff);
+  const back = sound ? screenPosition(extra.get("back")) : "";
+  return {word, back: back ? {hash: back, staff: Number(staff)} : null};
+}
 function linkCode({search, hash}) {
   if (search && hash) return "";
   return /^[?#]t=([A-Za-z0-9_-]+)$/.exec(hash || search)?.[1] || "";
 }
 function receiveAddress() {
   const {hash, search} = location;
+  const {word, back} = arrival(hash);
   const hasCode = [search, hash].some(part => new URLSearchParams(part.slice(1)).has("t"));
-  const ended = hash === "#expired" || hash === "#signed-out";
+  const ended = word === "#expired" || word === "#signed-out";
   if (hasCode || ended) history.replaceState(null, "", ended ? "./" : location.pathname);
   // Keep the destination and form of an exchange already in progress.
   if (token.readOnly || keyBusy) return;
-  item = !search && /^#item=[0-9a-f]{32}$/.test(hash) ? hash : "";
-  byId("destination").hidden = !item;
+  item = search ? "" : screenPosition(hash);
+  if (ended || word === "#passkey") returnTo = back;
+  const destination = byId("destination");
+  destination.hidden = !item && !returnTo;
+  destination.textContent = item.startsWith("#item=") ? "登録後、閲覧権限を確認して通知の投稿を開きます。"
+    : item ? "ログイン後、閲覧範囲を確認してから、開こうとした画面を開きます。"
+    : "同じ職員でログインすると、閲覧範囲を確認してから前の画面に戻ります。";
   if (!hasCode && !ended) return;
   message.textContent = codeError.textContent = "";
   token.removeAttribute("aria-invalid");
@@ -110,17 +144,18 @@ function receiveAddress() {
       codeError.textContent = "登録リンクの形式を確認できません。発行されたリンクを省略せずに貼り付けてください。";
     }
   } else {
-    const signedOut = hash === "#signed-out";
-    byId("heading").textContent = signedOut ? "サインアウト完了" : "ブラウザを再登録";
-    intro.textContent = (signedOut ? "もう一度開くには、" : "職員認証が終了しました。") +
+    const signedOut = word === "#signed-out";
+    byId("heading").textContent = signedOut ? "ログアウトしました" : "ブラウザを再登録";
+    intro.textContent = (signedOut ? "もう一度開くには、" : "ログインの有効期限が切れました。") +
       "この端末用の新しい登録コードか登録リンクを貼り付けてください。";
   }
 }
 function loadAddress() {
-  const setup = location.hash === "#passkey" && mode === "personal";
+  const {word} = arrival(location.hash);
+  const setup = word === "#passkey" && mode === "personal";
   const incoming = linkCode(location);
-  const signedOut = location.hash === "#signed-out";
-  const ended = signedOut || location.hash === "#expired";
+  const signedOut = word === "#signed-out";
+  const ended = signedOut || word === "#expired";
   receiveAddress();
   if (token.readOnly || keyBusy || !mode) return;
   if (setup) {
@@ -131,10 +166,11 @@ function loadAddress() {
   } else {
     const withCode = Boolean(incoming || token.getAttribute("aria-invalid"));
     showLogin(withCode);
-    if (ended) notice.textContent = shared
-      ? "職員画面をロックしました。別タブで開いたPDFや外部サイトは閉じてください。"
-      : "サインアウトしました。";
-    if (mode === "personal" && !withCode && !signedOut) resumeSession();
+    const said = !ended ? "" : shared ? "職員画面をロックしました。別タブで開いたPDFや外部サイトは閉じてください。"
+      : signedOut ? "ログアウトしました。" : "ログインの有効期限が切れました。パスキーでもう一度ログインしてください。";
+    // A login that is still valid reopens without a word; the expiry is said only when it did not.
+    if (mode === "personal" && !withCode && !signedOut) resumeSession(said);
+    else notice.textContent = said;
   }
 }
 // Opening the fixed URL from another app, or reloading such a tab, can omit the SameSite=Strict
@@ -144,7 +180,7 @@ function loadAddress() {
 // The server allows one reopen per session and minute (the marked api/session?resume answer
 // carries its verdict in the resume field), because a reopen that bounces back here would
 // otherwise spin in a redirect loop. This page itself holds no state across loads.
-async function resumeSession() {
+async function resumeSession(said = "") {
   const text = intro.textContent;
   keyBusy = passkey.disabled = alternate.disabled = true;
   intro.textContent = "ログイン状態を確認しています…";
@@ -156,6 +192,7 @@ async function resumeSession() {
   if (resumed) return openWorkspace();
   keyBusy = passkey.disabled = alternate.disabled = false;
   intro.textContent = text;
+  notice.textContent = said;
 }
 globalThis.addEventListener?.("hashchange", loadAddress);
 token.oninput = () => {
@@ -188,10 +225,14 @@ function openWorkspace() {
     const channel = new BroadcastChannel("mcs-resident");
     channel.postMessage("registered"); channel.close();
   } catch { /* Other tabs also verify the session with their next request. */ }
+  // A closed screen's own position opens only for the member who was using it; an unknown member gets none.
+  const back = returnTo;
+  returnTo = null;
+  const target = item || (back && back.staff === verifiedSession?.user?.staff_id ? back.hash : "");
   // Always start a fresh same-origin navigation, even when / already shows the login
   // form. A reload can repeat the original cookie context; a hash alone won't load /.
   history.replaceState(null, "", "./enroll");
-  location.replace("./" + item);
+  location.replace("./" + target);
 }
 // The exchange uses a single-use code. A lost response calls for a session
 // check, never an automatic repeat of the enrollment.
@@ -239,7 +280,7 @@ async function confirmedSession() {
     return false;
   }
   message.textContent = expectedStaff
-    ? "このコードは使用済みです。ログインを確認できません。このサイトのCookie設定を確かめ、新しいコードを使ってください。"
+    ? "このコードは使用済みです。ログインを確認できません。このサイトのデータ保存の設定を確かめ、新しいコードを使ってください。"
     : "このブラウザは未登録です。未使用のコードなら、もう一度登録できます。使用済みのときは新しいコードが必要です。";
   if (expectedStaff) intro.textContent = "新しい登録コードか登録リンクを貼り付けてください。氏名の入力は不要です。";
   expectedStaff = null;
@@ -252,7 +293,7 @@ byId("f").onsubmit = async event => {
   const input = token.value.trim(), code = registrationCode(input);
   if (!checking && !code) {
     token.setAttribute("aria-invalid", "true");
-    codeError.textContent = input ? "固定URLにコードは含まれません。この端末用の登録コードか登録リンクを貼り付けてください。" : "登録コードを入力してください。";
+    codeError.textContent = input ? "いつも開くアドレスにはコードが含まれません。この端末用の登録コードか登録リンクを貼り付けてください。" : "登録コードを入力してください。";
     token.focus();
     return;
   }
@@ -363,7 +404,7 @@ async function prepareSetup() {
     intro.textContent = "ログイン状態を確認できません。Tailscaleの接続を確認してください。";
   }
   alternate.hidden = false;
-  alternate.textContent = "固定URLに戻る";
+  alternate.textContent = "ケアボードに戻る";
   alternate.onclick = openWorkspace;
 }
 
@@ -400,8 +441,14 @@ const keyProblems = {
   passkey_busy: "現在、本人確認が混み合っています。少し待ってからもう一度お試しください。",
   passkey_unavailable: "本人確認を完了できません。時間をおいて、もう一度お試しください。",
   passkey_invalid: "パスキーを確認できません。この事業所に登録したパスキーを選んでください。",
-  screen_changed: "ログイン状態が変わりました。固定URLから開き直してください。"
+  screen_changed: "ログイン状態が変わりました。いつも開くアドレスから開き直してください。"
 };
+
+// A member who has no passkey yet tries the login first; the failure names the button that starts registration.
+function noKeyHint(creating) {
+  return creating || alternate.hidden || !alternate.textContent ? ""
+    : `パスキーが未登録なら「${alternate.textContent}」を押してください。`;
+}
 
 async function usePasskey(action, code) {
   if (keyBusy) return;
@@ -438,7 +485,7 @@ async function usePasskey(action, code) {
     } else if (!creating && result.ok && staffId(result) === await registeredStaff()) {
       return openWorkspace();
     } else {
-      message.textContent = "ログインを確認できません。Cookieを許可して固定URLから開き直してください。";
+      message.textContent = "ログインを確認できません。このサイトのデータ保存を許可して、いつも開くアドレスから開き直してください。";
     }
   } catch (error) {
     // Only the personal login *start* can signal an already verified session.
@@ -447,13 +494,13 @@ async function usePasskey(action, code) {
       return openWorkspace();
     }
     if (error.name === "NotAllowedError" || error.name === "AbortError") {
-      message.textContent = "本人確認が完了しませんでした。準備ができたら、もう一度お試しください。";
+      message.textContent = "本人確認が完了しませんでした。準備ができたら、もう一度お試しください。" + noKeyHint(creating);
     } else if (error.name === "InvalidStateError") {
       message.textContent = "このパスキーは登録済みです。ログインにお使いください。";
     } else if (error.code && Object.hasOwn(keyProblems, error.code)) {
-      message.textContent = keyProblems[error.code];
+      message.textContent = keyProblems[error.code] + (error.code === "passkey_invalid" ? noKeyHint(creating) : "");
     } else if (submitted) {
-      message.textContent = "結果を確認できません。再送せず、接続を確かめて固定URLを開き直してください。";
+      message.textContent = "結果を確認できません。再送せず、接続を確かめて、いつも開くアドレスを開き直してください。";
     } else {
       message.textContent = "本人確認を開始できません。Tailscaleの接続とブラウザの設定を確認してください。";
     }
