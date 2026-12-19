@@ -257,8 +257,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
                 or summary.get('audit_status') != 'PENDING' or bundle.get('source_fingerprint') != fp
                 or next(m for m in bundle['members'] if m['message_id'] == mid)['revision'] != revision):
             return False
-        prior = db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? '
-                           'AND message_id=? ORDER BY artifact_id DESC LIMIT 1', (KIND_SUMMARY, pid, mid)).fetchone()
+        prior = semantic_store.latest_artifact_row(db, KIND_SUMMARY, pid, mid)
         audit = db.execute('SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? '
                            'AND message_id=? ORDER BY artifact_id DESC LIMIT 1', (KIND_AUDIT, pid, mid)).fetchone()
         if prior is None or audit is None:
@@ -515,9 +514,7 @@ def _empty_repair_prior(db, pid, mid):
     """Identify the latest summary and audit without replacing either."""
     refs = []
     for kind in (KIND_SUMMARY, KIND_AUDIT):
-        row = db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? '
-                         'AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1',
-                         (kind, pid, mid)).fetchone()
+        row = semantic_store.latest_artifact_row(db, kind, pid, mid)
         if row is None:
             refs.append(None)
             continue
@@ -645,9 +642,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
         content, meta = (strict_json(artifact_content.json_text(row['content'])), strict_json(row['meta'])) if row else (None, None)
         candidate_bound = (isinstance(meta, dict) and meta.get('stage') == 'empty_repair'
                            and meta.get('fingerprint') == fp)
-        marker = db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? '
-                            'AND message_id=? ORDER BY artifact_id DESC LIMIT 1',
-                            (KIND_REPAIR, pid, mid)).fetchone()
+        marker = semantic_store.latest_artifact_row(db, KIND_REPAIR, pid, mid)
         if marker is None:
             return held('empty_repair_marker_missing', candidate_bound)
         if min_repair_id is not None and marker['artifact_id'] <= min_repair_id:
@@ -823,8 +818,7 @@ def _reused_pass_current(db, pid, mid, fp, policy, revision, mode, result, facts
     """Allow a reused PASS notice only while its latest paired receipts agree."""
     rows = []
     for kind in (KIND_SUMMARY, KIND_AUDIT):
-        row = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
-                         "AND message_id=? ORDER BY artifact_id DESC LIMIT 1", (kind, pid, mid)).fetchone()
+        row = semantic_store.latest_artifact_row(db, kind, pid, mid)
         if row is None:
             return False
         try:
@@ -873,10 +867,8 @@ def _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired, 
                                               for f in findings):
         return [], True
     known = [f for f in findings if f["code"] != "support_unevaluated"]
-    audit = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
-                       "AND message_id=? ORDER BY artifact_id DESC LIMIT 1", (KIND_AUDIT, pid, mid)).fetchone()
-    prior_sum = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
-                           "AND message_id=? ORDER BY artifact_id DESC LIMIT 1", (KIND_SUMMARY, pid, mid)).fetchone()
+    audit = semantic_store.latest_artifact_row(db, KIND_AUDIT, pid, mid)
+    prior_sum = semantic_store.latest_artifact_row(db, KIND_SUMMARY, pid, mid)
     try:
         ameta = mcs_util.strict_json(audit["meta"])
         content = mcs_util.strict_json(audit["content"])

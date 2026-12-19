@@ -9,12 +9,15 @@
     "通知の送信直前の確認で、送信を見送るか処理中の送信を止めるかを選ぶ処理を一つにまとめました。見送り・停止の理由と条件は変わりません。",
     "確認省略の要約を公開用に保存するときと、その保存結果を読むときで、最新の記録の読取りと事実確認の判定を同じ処理で行います。読む順序と判定条件は変わりません。",
     "保存済みの解析入力と現在の入力が同じ世代かを確かめる処理を一つにまとめました。同じ処理の中で結果を使い回す範囲は変わりません。",
-    "患者概況の原典確認の記録で、質問の対象の検証、回答の選択肢、記録の封印の更新を共通の処理にまとめました。検証の順序、上限件数、更新の条件は変わりません。"
+    "患者概況の原典確認の記録で、質問の対象の検証、回答の選択肢、記録の封印の更新を共通の処理にまとめました。検証の順序、上限件数、更新の条件は変わりません。",
+    "要約・事実の確認と修復で、対象の投稿の最新の解析記録を読む照会を一つの関数にまとめました。照会の内容と読む順序は変わりません。"
   ],
   "refs": [
     "mcs/semantic/semantic_send_gate.py",
     "mcs/semantic/semantic_publication.py",
     "mcs/semantic/semantic_store.py",
-    "mcs/semantic/semantic_usage_receipts.py"
+    "mcs/semantic/semantic_usage_receipts.py",
+    "mcs/semantic/semantic_summary_stages.py",
+    "mcs/semantic/semantic_fact_stages.py"
   ]
 }

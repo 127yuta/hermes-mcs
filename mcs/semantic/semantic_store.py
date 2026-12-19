@@ -424,6 +424,13 @@ def _latest_matching(db, kind: str, message_id: int, fp: str, policy=None):
     return None
 
 
+def latest_artifact_row(db, kind: str, project_id, message_id):
+    """The newest raw ``artifact_id,content,meta`` row of ``kind`` for one message, or None."""
+    return db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? "
+                      "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
+                      (kind, project_id, message_id)).fetchone()
+
+
 def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *, include_model=False):
     """Latest artifact of `kind` for `message_id` whose meta fingerprint
     still matches the live input — older generations stay recorded as

@@ -875,9 +875,7 @@ def publish_fact_projection(ledger, member, pid, mid, fp, policy,
 
 def _latest_bound_artifact(db, kind, pid, mid, fp, policy):
     """Newest artifact of ``kind`` for the target, only while current under ``fp``/``policy``."""
-    row = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? "
-                     "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
-                     (kind, pid, mid)).fetchone()
+    row = semantic_store.latest_artifact_row(db, kind, pid, mid)
     if row is None:
         return None
     try:

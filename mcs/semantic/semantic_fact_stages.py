@@ -378,12 +378,8 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
             # the model call — a crash leaves the 'started'
             # receipt, which permanently consumes this generation's
             # one dispatch (no second repair run)
-            original_row = ledger.db.execute(
-                "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
-                "AND message_id=? ORDER BY artifact_id DESC LIMIT 1", (KIND_FACTS_V2, pid, mid)).fetchone()
-            audit_row = ledger.db.execute(
-                "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
-                "AND message_id=? ORDER BY artifact_id DESC LIMIT 1", (KIND_FACT_AUDIT, pid, mid)).fetchone()
+            original_row = semantic_store.latest_artifact_row(ledger.db, KIND_FACTS_V2, pid, mid)
+            audit_row = semantic_store.latest_artifact_row(ledger.db, KIND_FACT_AUDIT, pid, mid)
             started = ledger.artifact_add(
                 KIND_FACT_REPAIR,
                 json.dumps({"status": "started",
