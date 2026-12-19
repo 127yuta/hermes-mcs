@@ -642,6 +642,11 @@ class PatientChannelsTest(unittest.TestCase):
                     for row in [*column["items"], *column["replies"]]:
                         self.assertEqual((row["unit_id"], row["unit_kind"]), (ids[0], kinds[row["project_id"]]),
                                          (condition, project, row["message_id"]))
+                        # One post read again (the saved posts' comparison) names the unit as the room's
+                        # column does now, a separation included.
+                        found = read(f"project={row['project_id']}&message={row['message_id']}", route="evidence")["message"]
+                        self.assertEqual((found["unit_id"], found["unit_kind"]), (ids[0], kinds[row["project_id"]]),
+                                         (condition, project, row["message_id"], "evidence"))
                 feed = read("")
                 rows = [*feed["items"], *feed["replies"]]
                 self.assertTrue(feed["replies"], condition)
