@@ -8468,6 +8468,51 @@ async function checkTodayScreen() {
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
+// A5-1: past the hourly republish plus two ticks, the today screen and the patient list both start with
+// a band that names the data's age without claiming nothing new arrived; the 30-minute refresh mark alone raises none.
+async function checkStaleSnapshotBand() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, snapshotAt: run("state.snapshotAt"), enabled: run("hc.enabled"), todayKind: run("hc.todayKind")};
+  const realNow = run("Date.now"), now = 1_800_000_000;
+  const listBands = () => byId("patient-browser").querySelectorAll(".stale-band");
+  const todayBands = () => byId("panel-view").querySelectorAll(".stale-band");
+  const shown = bands => bands.filter(band => !band.hidden);
+  try {
+    run(`Date.now = () => ${now} * 1000`);
+    run('hc.enabled = false; hc.todayKind = ""');
+    sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+    run(`state.snapshotAt = ${now} - 31 * 60`);
+    await run("showToday()");
+    assert.equal(byId("refresh").classList.contains("stale"), true, "the refresh control still marks 30 minutes");
+    assert.equal(listBands().length, 1);
+    assert.equal(todayBands().length, 1);
+    assert.equal(byId("panel-view").querySelector(".hc-today").firstElementChild, todayBands()[0], "the band leads the today screen");
+    assert.equal(byId("patient-browser").firstElementChild, listBands()[0], "the band leads the patient list");
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "31 minutes is normal running: no band");
+    run(`state.snapshotAt = ${now} - (3600 + 1200); snapshotNote()`);
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "no band at the threshold itself");
+    assert.equal(listBands()[0].textContent + todayBands()[0].textContent, "", "a hidden band carries no text");
+    run(`state.snapshotAt = ${now} - (3600 + 1201); snapshotNote()`);
+    for (const band of [listBands()[0], todayBands()[0]]) {
+      assert.equal(band.hidden, false, "past the threshold both screens show the band");
+      assert.equal(band.getAttribute("role"), "status");
+      assert.equal(band.textContent, "表示は1時間前のものです。新着なしとは限りません。");
+    }
+    await run("showToday()");
+    run("snapshotNote(); snapshotNote()");
+    assert.equal(listBands().length, 1, "repeated notes keep one band on the list");
+    assert.equal(todayBands().length, 1, "a redrawn today screen keeps one band");
+    assert.equal(todayBands()[0].hidden, false, "a redrawn today screen shows the band at once");
+    run(`state.snapshotAt = ${now} - 600; snapshotNote()`);
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "a fresh snapshot clears both bands");
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");
+    sandbox.__savedSnapshotAt = saved.snapshotAt; run("state.snapshotAt = __savedSnapshotAt; delete globalThis.__savedSnapshotAt");
+    run(`hc.enabled = ${JSON.stringify(saved.enabled)}; hc.todayKind = ${JSON.stringify(saved.todayKind ?? "")}`);
+    for (const band of listBands()) band.remove();
+  }
+}
 async function checkLoopAdoptionCard() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -13066,6 +13111,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
+  await checkStaleSnapshotBand();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
