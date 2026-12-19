@@ -9649,6 +9649,64 @@ function checkSheetPrescriptions() {
   assert.equal(view.querySelectorAll("button").length, 1);
   assert.equal(view.querySelector(".prescriptions").textContent, "処方歴を開く");
 }
+
+async function checkRxEntryEditor() {
+  // #629: typing offers master candidates after a debounce; arrows and Enter choose one;
+  // editing the name afterwards drops the unconfirmed code; 60 rows accept input without rebuilding rows.
+  const run = code => vm.runInContext(code, sandbox);
+  if (!run("typeof rxLineRow === 'function'")) return;
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController, Event: sandbox.Event};
+  sandbox.AbortController = AbortController;
+  sandbox.Event = class {constructor(type) {this.type = type;}};
+  try {
+    const queries = [];
+    sandbox.api = async (kind, params) => {
+      if (kind !== "drugs") throw new Error("unexpected api " + kind);
+      queries.push(params.q);
+      return {items: [{name: "合成薬A", generic_name: "合成一般名", unit: "錠", code: "1001", code_system: "yq"}], status: "active"};
+    };
+    const rows = [];
+    for (let i = 0; i < 60; i++) rows.push(run("rxLineRow")({drug_name: "", days: null}));
+    const row = rows[0];
+    const name = find(row, node => node.name === "drug_name");
+    assert.ok(name, "drug name input exists");
+    name.dispatchEvent = event => name.listeners[event.type]?.(event);
+    // Typing does not search synchronously; the debounce timer does.
+    name.value = "合成";
+    const queued = timers.length;
+    name.listeners.input({});
+    assert.equal(queries.length, 0, "no search before the debounce");
+    assert.equal(timers.length, queued + 1, "debounce queued");
+    timers.splice(queued).forEach(step => step());
+    for (let i = 0; i < 6; i++) await tick();
+    assert.deepEqual(queries, ["合成"], "one lookup after the debounce");
+    const choices = find(row, node => node.getAttribute && node.getAttribute("role") === "listbox");
+    assert.ok(choices && choices.children.length === 1, "candidate rendered");
+    // Keyboard: ArrowDown then Enter chooses the candidate and records the code.
+    name.listeners.keydown({key: "ArrowDown", preventDefault() {}, isComposing: false});
+    name.listeners.keydown({key: "Enter", preventDefault() {}, isComposing: false});
+    for (let i = 0; i < 4; i++) await tick();
+    assert.equal(name.value, "合成薬A", "choice fills the name");
+    assert.equal(row.dataset.code, "1001", "choice records the master code");
+    // Editing the name afterwards drops the unconfirmed code (#629: reconfirm on name change).
+    name.value = "合成薬A改";
+    name.listeners.input({});
+    assert.equal(row.dataset.code || "", "", "editing the name drops the code");
+    // Input in one row leaves the other rows' nodes untouched (no rebuild, 60 rows stay light).
+    const other = rows[1];
+    const otherName = find(other, node => node.name === "drug_name");
+    const before = otherName;
+    name.value = "合成薬A再";
+    name.listeners.input({});
+    assert.equal(find(other, node => node.name === "drug_name"), before, "other rows are not rebuilt");
+    for (const extra of rows.slice(1)) extra.remove();
+  } finally {
+    sandbox.api = previous.api;
+    sandbox.AbortController = previous.AbortController;
+    sandbox.Event = previous.Event;
+  }
+}
+
 function checkRegisterNavigation() {
   const run = code => vm.runInContext(code, sandbox);
   const page = run('registerIndex([["本人", [card("基本情報", []), card("キーパーソン", [])]], ["その他", []]])');
@@ -12800,7 +12858,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); await checkRxEntryEditor(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();

@@ -134,7 +134,7 @@ def test_source_choices_include_older_pages_and_exclude_voided_and_other_patient
     for _ in range(21):
         current = rx.create(db, _values(pid, institution="合成医院", department="内科"), actor=actor)
     void = rx.create(db, _values(pid, institution="合成取消"), actor=actor)
-    rx.void(db, void["prescription_id"], "duplicate", actor=actor, expected_version=1)
+    rx.void(db, void["prescription_id"], "duplicate", "", actor=actor, expected_version=1)
     other = patient(db, actor, name="合成 別人")["patient_id"]
     rx.create(db, _values(other, institution="合成別院"), actor=actor)
     page = pharmacy_api.read(db, "prescriptions", {"patient": pid, "previous": "1"})
