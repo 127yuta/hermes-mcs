@@ -554,7 +554,11 @@ def test_registered_data_states_rows_without_mcs_ids(snapshot, monkeypatch):
     assert (meds["state"], meds["state_label"], meds["label"]) == ("complete", "取得済み", "薬剤登録")
     assert meds["rows"] == [{"begin_date": "2026-11-01", "end_date": "2026-11-14", "medicines": ["合成薬A錠"]}]
     assert by["observation_items"]["state"] == "failed" and by["observation_items"]["state_label"] == "取得失敗"
-    assert "9001" not in json.dumps(data)
+    # The internal medicine id must not leak. Wall-clock fields (attempt times, snapshot generation) vary per run
+    # and can contain the digits by chance, so they are blanked before the text check (#1127).
+    varying = {**data, "snapshot": None,
+               "datasets": [{**d, "attempted_at": None, "last_complete_at": None} for d in data["datasets"]]}
+    assert "9001" not in json.dumps(varying)
     group = chat.response(snapshot, {1, 3}, "registered", "project=3")
     assert group["state"] == "not_linked" and group["datasets"] == []
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "read"))

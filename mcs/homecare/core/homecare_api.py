@@ -79,7 +79,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
-                    "already_decided", "no_open_absence", "organization_inactive"})
+                    "already_decided", "no_open_absence", "organization_inactive", "stale_client"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 

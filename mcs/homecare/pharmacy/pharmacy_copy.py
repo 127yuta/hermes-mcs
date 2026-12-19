@@ -8,7 +8,9 @@ from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
 import homecare_outputs
 import pharmacy_prescriptions as prescriptions
+import pharmacy_rp as rp
 import pharmacy_sources as sources
+import pharmacy_usage
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
@@ -17,14 +19,95 @@ def _voided_head(rx):
     return f"取消し済み（{prescriptions.VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）"
 
 
+def _total(line):
+    return f"{line['total_quantity']:g}{line.get('total_unit') or ''}" if line.get("total_quantity") is not None else ""
+
+
+def _count(line):
+    """An as-needed line counts times, others days; the two never mix in one text (design 2.12)."""
+    if line.get("times"):
+        return f"{line['times']}回分"
+    return f"{line['days']}日分" if line.get("days") else ""
+
+
+def _amount(count, totals):
+    return f"{count}（{totals}）" if count and totals else count or totals
+
+
+def _injection(line):
+    if line.get("line_kind") != "injection":
+        return []
+    route = line.get("route") or ""
+    return [part for part in (rp.ROUTES.get(route, route), line.get("administration") or "") if part]
+
+
 def _line_text(line):
     parts = [line["drug_name"]]
     for value in (line["dose"], line["usage"]):
         if value:
             parts.append(value)
-    if line["days"]:
-        parts.append(f"{line['days']}日分")
+    parts.extend(_injection(line))
+    amount = _amount(_count(line), _total(line))
+    if amount:
+        parts.append(amount)
     return " ".join(parts)
+
+
+def _rp_text(number, lines):
+    """One rp: its drugs and doses, then what they share — 「Rp2 見本錠 1錠、見本錠B 1錠／朝食後 14日分」."""
+    drugs = "、".join(" ".join(part for part in (line["drug_name"], line["dose"]) if part) for line in lines)
+    head = lines[0]
+    rest = ([head["usage"]] if head["usage"] else []) + _injection(head)
+    totals = _total(head) if len(lines) == 1 else "、".join(
+        f"{line['drug_name']} {_total(line)}" for line in lines if line.get("total_quantity") is not None)
+    amount = _amount(_count(head), totals)
+    if amount:
+        rest.append(amount)
+    return f"Rp{number} {drugs}／{' '.join(rest)}" if rest else f"Rp{number} {drugs}"
+
+
+def _timings(timings):
+    return "・".join(word for key, word in pharmacy_usage.TIMING_WORDS.items() if key in timings)
+
+
+def _prep_texts(rx):
+    """One line per kind of preparation group, then the drugs kept out of the pack, then the mixes."""
+    names = {position: line["drug_name"] for position, line in enumerate(rx["lines"], 1)}
+    out = []
+    for kind, label in rp.PREP_KINDS.items():
+        texts = []
+        for group in (group for group in rx.get("prep_groups", []) if group["kind"] == kind):
+            name = group["label"] or f"{label}{group['group_no']}"
+            if group["timings"]:
+                name += f"({_timings(group['timings'])})"
+            texts.append(" ".join(part for part in (name, "・".join(names[p] for p in group["positions"]), group["note"])
+                                  if part))
+        if texts:
+            out.append(f"{label}: {' ／ '.join(texts)}")
+    kept_out = []
+    for line in rx["lines"]:
+        if line.get("pack_exclusion"):
+            why = (rp.PACK_EXCLUSIONS.get(line["pack_exclusion"], line["pack_exclusion"]), line.get("pack_exclusion_note"))
+            kept_out.append(f"{line['drug_name']}（{'・'.join(part for part in why if part)}）")
+    if kept_out:
+        out.append(f"包外: {'、'.join(kept_out)}")
+    mixes = []
+    for mix in rx.get("mixes", []):
+        members = "＋".join(line["drug_name"] for line in rx["lines"] if line.get("mix_no") == mix["mix_no"])
+        mixes.append(" ".join(part for part in (f"混{mix['mix_no']}", members, mix["ratio_text"], mix["note"]) if part))
+    if mixes:
+        out.append(f"混合: {' ／ '.join(mixes)}")
+    return out
+
+
+def _body_texts(rx):
+    """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
+    if not rp.is_rp_form(rx["lines"]):
+        return [_line_text(line) for line in rx["lines"]]
+    rps = {}
+    for line in rx["lines"]:
+        rps.setdefault(line["rp_no"], []).append(line)
+    return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts(rx)
 
 
 def full_text(rx):
@@ -36,8 +119,7 @@ def full_text(rx):
     source = "　".join(part for part in (rx["institution"], rx["department"], rx["prescriber"]) if part)
     if source:
         lines.append(source)
-    for line in rx["lines"]:
-        lines.append(_line_text(line))
+    lines.extend(_body_texts(rx))
     if rx["note"]:
         lines.append(f"メモ {rx['note']}")
     return "\n".join(lines)
@@ -59,6 +141,22 @@ def _shown(value):
     return value if value not in (None, "") else "（空）"
 
 
+# The compared fields and their names; a line identical in all of them is no difference. The rp form adds the
+# count, the total, the route, the administration and the exclusion (design 2.11); old lines have them empty.
+_COMPARED = (("dose", "用量"), ("usage", "用法"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
+             ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"))
+
+
+def _compared(line, field):
+    if field == "total":
+        return _total(line)
+    if field == "route":
+        return rp.ROUTES.get(line.get("route") or "", line.get("route"))
+    if field == "pack_exclusion":
+        return rp.PACK_EXCLUSIONS.get(line.get("pack_exclusion") or "", line.get("pack_exclusion"))
+    return line.get(field)
+
+
 def compare_lines(previous, current):
     """Line-level difference by drug name: added / not written this time / changed (before → after).
 
@@ -74,9 +172,8 @@ def compare_lines(previous, current):
             for i, old in enumerate(before):
                 if used[i]:
                     continue
-                matched = all(_shown(old[field]) == _shown(line[field])
-                              for field in ("drug_name", "dose", "usage", "days")) if pass_exact \
-                    else old["drug_name"] == line["drug_name"]
+                matched = old["drug_name"] == line["drug_name"] and (not pass_exact or all(
+                    _shown(_compared(old, field)) == _shown(_compared(line, field)) for field, _label in _COMPARED))
                 if matched:
                     used[i] = True
                     partner[j] = i
@@ -87,9 +184,8 @@ def compare_lines(previous, current):
             out.append(f"追加 {_line_text(line)}")
             continue
         old = before[partner[j]]
-        changes = [f"{label} {_shown(old[field])} → {_shown(line[field])}"
-                   for field, label in (("dose", "用量"), ("usage", "用法"), ("days", "日数"))
-                   if _shown(old[field]) != _shown(line[field])]
+        changes = [f"{label} {_shown(_compared(old, field))} → {_shown(_compared(line, field))}"
+                   for field, label in _COMPARED if _shown(_compared(old, field)) != _shown(_compared(line, field))]
         if changes:
             out.append(f"変更 {line['drug_name']}（{'、'.join(changes)}）")
     for i, old in enumerate(before):
