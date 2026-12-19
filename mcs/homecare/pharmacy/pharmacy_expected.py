@@ -1,7 +1,7 @@
 """次回処方の見込み日と、見込みと実際の差（#624 の読取りと #714）。
 
-見込み日は日数からの計算: 直近の処方（取消されていないもの）の服用の終わりの翌日。
-差は過去の見込みと実際の処方日を患者・処方元ごとに数え、中央値を「幅」として添える。
+見込み日は、取消しと臨時を除いた直近の処方の服用が終わる翌日。区別が未入力の処方は従来どおり計算する。
+差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 import datetime
 import statistics
@@ -11,6 +11,7 @@ from pharmacy_prescriptions import EFFECTIVE
 # Only lines taken every day set the expectation: a long prn, topical or injection line is not a supply that runs out.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
+_FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
 
 
 def _period_end(row):
@@ -37,20 +38,20 @@ def _expected_after(lines, issued_on):
 
 
 def _effective(db, patient_id):
-    """The patient's effective prescriptions, oldest first, each with its lines' periods and kinds."""
+    """Use the same history for the next date and the gaps. A temporary issue is not a refill."""
     prescriptions = [dict(row) for row in db.execute(
         "SELECT prescription_id,issued_on FROM pharmacy_prescriptions "
-        f"WHERE patient_id=? AND {EFFECTIVE} ORDER BY issued_on, prescription_id", (patient_id,))]
+        f"WHERE patient_id=? AND {_FORECAST} ORDER BY issued_on, prescription_id", (patient_id,))]
     lines = {row["prescription_id"]: [] for row in prescriptions}
     for line in db.execute(
             "SELECT l.prescription_id,l.started_on,l.days,l.ended_on,l.line_kind FROM pharmacy_prescription_lines l "
-            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id=? AND {EFFECTIVE}", (patient_id,)):
+            f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id=? AND {_FORECAST}", (patient_id,)):
         lines[line["prescription_id"]].append(line)
     return [{**row, "lines": lines[row["prescription_id"]]} for row in prescriptions]
 
 
 def expected_next(db, patient_id):
-    """The day after the latest non-voided prescription's longest daily dosing period ends, per patient.
+    """The day after the latest non-voided, non-temporary prescription's longest daily dosing period ends.
 
     Lines without a period, and as-needed, topical or injection lines, don't count. No expectation without a
     computable line."""
