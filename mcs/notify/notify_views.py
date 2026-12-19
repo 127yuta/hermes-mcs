@@ -103,13 +103,37 @@ def _analysis_line(sources) -> str:
     return "解析未完了（背景情報）" + ("　" + " / ".join(counts) if counts else "")
 
 
-def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[str]:
-    """How complete a patient-context reading is: reflection time, history acquisition (``history``),
-    analysis and source coverage — the status lines every patient-context view ends with."""
+_NEXT_RUN_REASONS = {"interval": "作成の間隔", "daily_limit": "1日の作成回数の上限"}
+
+
+def _next_run_line(db, project_id, now) -> str:
+    """When the generation limits next allow this patient's overview; an unreadable record says so."""
+    import time
+
+    import patient_context_quota
+    now = time.time() if now is None else now
+    upcoming = patient_context_quota.next_generation(db, project_id, now=now)
+    state = upcoming["state"]
+    if state == "active":
+        return "次の作成予定: 作成中"
+    if state == "open":
+        return "次の作成予定: 新しい記録があれば次の順番で作成します"
+    if state in _NEXT_RUN_REASONS:
+        stamp = _stamp_time(datetime.fromtimestamp(upcoming["at"], JST), now)
+        return f"次の作成予定: {stamp} 以降（{_NEXT_RUN_REASONS[state]}）"
+    return "次の作成予定: 不明"
+
+
+def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run=False) -> list[str]:
+    """How complete a patient-context reading is: reflection time, the next generation the limits allow
+    (``next_run``, the care board only), history acquisition (``history``), analysis and source
+    coverage — the status lines every patient-context view ends with."""
     status = []
     context_coverage = ev["coverage"].get("context") or ev["coverage"].get("nightly") or {}
     if ev.get("as_of"):
         status.append("患者コンテキストの反映時点: " + _stamp_time(datetime.fromtimestamp(ev["as_of"], JST), now))
+    if next_run:
+        status.append(_next_run_line(db, project_id, now))
     if history:
         status.append(_coverage_line(db, project_id))
     inference = ev["coverage"].get("inference") or {}
