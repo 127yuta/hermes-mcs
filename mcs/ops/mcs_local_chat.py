@@ -436,6 +436,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     elif route == "chats":
         if message is not None or text or (project is not None and not (project.isascii() and project.isdigit())):
             raise ValueError("bad_arguments")
+        # A number from here on: the channel holds below compare it with the scope's room IDs.
+        project = None if project is None else int(project)
     elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
@@ -493,8 +495,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route == "digest":
             return local_chat_view.digest(view, allowed, days=days)
         if route == "chats":
-            return local_chat_view.chats(view, allowed, project=int(project) if project is not None else None,
-                                         cursor=cursor, replies_cursor=replies_cursor)
+            return local_chat_view.chats(view, allowed, project=project, cursor=cursor, replies_cursor=replies_cursor)
         if route == "search-all":
             return local_chat_view.search_all(view, allowed, text, limit=search_limit)
         if route == "drug-search":
