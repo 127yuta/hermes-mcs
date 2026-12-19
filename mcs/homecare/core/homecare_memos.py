@@ -13,11 +13,6 @@ BODY_MAX = 4000
 _LISTED = "memo_id,visit_id,patient_id,body,written_by,written_at,supersedes"
 
 
-def _chain(db, visit_id):
-    return [dict(row) for row in db.execute(
-            f"SELECT {_LISTED} FROM visit_memos WHERE visit_id=? ORDER BY memo_id", (visit_id,))]
-
-
 def for_visits(db, visit_ids):
     """Latest memo plus its history for each visit, keyed by visit id; visits without one are absent."""
     if not visit_ids:

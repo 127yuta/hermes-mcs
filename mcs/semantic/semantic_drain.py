@@ -214,12 +214,7 @@ _verified_prefilter = semantic_store._verified_prefilter
 _valid_primary_assessment = semantic_store._valid_primary_assessment
 _primary_assessment_history = semantic_store._primary_assessment_history
 _valid_primary_history = semantic_store._valid_primary_history
-_reprocess_job_payload = semantic_store._reprocess_job_payload
-_valid_detail_assessment = semantic_store._valid_detail_assessment
-_loop_skip_ref = semantic_store._loop_skip_ref
 _loop_completion_manifest = semantic_store._loop_completion_manifest
-_classification_only_state = semantic_store._classification_only_state
-_loop_only_state = semantic_store._loop_only_state
 _reprocess_target_state = semantic_store.reprocess_target_state
 
 

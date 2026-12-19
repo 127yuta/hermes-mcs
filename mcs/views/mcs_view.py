@@ -261,9 +261,6 @@ class View:
     def _status(self, pid, limit, cursor):
         return view_status.status(self, pid, limit, cursor)
 
-    def _karte_summary_state(self, pid):
-        return view_status.karte_summary_state(self, pid)
-
     def _operations(self, pid, limit, cursor):
         return view_status.operations(self, pid, limit, cursor)
 
