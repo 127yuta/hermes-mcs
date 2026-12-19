@@ -129,7 +129,9 @@ def test_known_and_repeated_items_are_counted_and_dropped():
 
 def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
     units = plan.scan_units(BODY)
-    # Rule-extracted evidence is often a fragment of the sentence the model is told is known.
+    # LLM-extracted evidence may quote most of a sentence but not all of it (rule extraction quotes
+    # a whole section with subject unspecified, so it is not this shape); a quote of most of the
+    # sentence the model is told is known makes an answer of that sentence an echo.
     fragment = {'category': 'living', 'subject': 'patient', 'evidence': '階段に手すりがない',
                 'details': []}
     assert plan.known_units([fragment], units) == [[1, 'living', 'patient', []]]
@@ -142,7 +144,31 @@ def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
         assert echo == 0 and len(quoted['patient_context']) == 1
 
 
+def test_known_quote_of_one_fact_in_a_sentence_leaves_the_other_fact_new():
+    sentence = '独居で、浴室に手すりがない。'
+    units = plan.scan_units(sentence)
+    # The known item quotes only one of the sentence's two facts of the same category and subject.
+    alone = {'category': 'living', 'subject': 'patient', 'evidence': '独居', 'details': []}
+    assert plan.known_units([alone], units) == [[0, 'living', 'patient', []]]
+    row = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, origin = plan.scan_answer({'new': [row]}, units, [alone])
+    assert echo == 0 and origin == [0]
+    assert [item['evidence'] for item in quoted['patient_context']] == [sentence]
+
+
+def test_known_quote_range_ignores_spaces_around_the_quote():
+    units = plan.scan_units(BODY)
+    # The newline after the quote starts the next sentence; the quote covers only sentence 3.
+    known = {'category': 'medication_management', 'subject': 'patient',
+             'evidence': units[3].strip() + '\n', 'details': []}
+    assert units[4].startswith('\n')
+    row = {'u': [3], 'category': 'medication_management', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, _ = plan.scan_answer({'new': [row]}, units, [known])
+    assert echo == 1 and quoted == {'patient_context': []}
+
+
 def test_refused_item_is_named_by_its_index_in_the_models_answer():
+    """A check of the answer index a refusal names; it also held before the echo matching changed."""
     body = '合成の管理者が服薬を支援。'
     supported = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
                  'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}

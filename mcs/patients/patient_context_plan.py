@@ -155,15 +155,16 @@ def _detail_pairs(item):
 def known_units(items, units):
     """``[sentence, category, subject, [[key, value], ...]]`` of the already-found items inside this chunk."""
     known = {}
-    for (first, _, category, subject), pairs in _known_groups(items, units).items():
+    for (first, _, category, subject), (pairs, _) in _known_groups(items, units).items():
         known.setdefault((first, category, subject), set()).update(pairs)
     return [[index, category, subject, [list(pair) for pair in sorted(pairs)]]
             for (index, category, subject), pairs in sorted(known.items())]
 
 
 def _known_groups(items, units):
-    """``{(first sentence, last sentence, category, subject): detail pairs}`` of the already-found
-    items in this chunk, by the sentences their quotes cover, also for a quote of part of a sentence."""
+    """``{(first sentence, last sentence, category, subject): (detail pairs, quoted offsets)}`` of
+    the already-found items in this chunk, by the sentences their quotes cover, also for a quote of
+    part of a sentence; the offsets are the quoted non-space characters of the chunk."""
     starts = list(accumulate(map(len, units), initial=0))
     chunk = "".join(units)
     known = {}
@@ -171,11 +172,28 @@ def _known_groups(items, units):
         span = locate_quote_span(chunk, item.get("evidence"))
         if span is None:
             continue
+        # The ends of the quote without its outer spaces, as an answer's quote is stripped.
+        quoted = [i for i in range(*span) if not chunk[i].isspace()]
+        if not quoted:
+            continue
         first, last = (max(i for i, start in enumerate(starts[:len(units)]) if start <= offset)
-                       for offset in (span[0], max(span[0], span[1] - 1)))
-        group = (first, last, item["category"], item.get("subject", "unspecified"))
-        known.setdefault(group, set()).update(_detail_pairs(item))
+                       for offset in (quoted[0], quoted[-1]))
+        pairs, offsets = known.setdefault(
+            (first, last, item["category"], item.get("subject", "unspecified")), (set(), set()))
+        pairs.update(_detail_pairs(item))
+        offsets.update(quoted)
     return known
+
+
+def _restates(group, refs, units):
+    """True when the known ``group`` (pairs, quoted offsets) quotes most of the non-space
+    characters of the sentences ``refs`` names, so an answer of them restates it; a known quote
+    of a small part, such as one of two facts in a sentence, leaves the rest a new fact."""
+    start = sum(map(len, units[:refs[0]]))
+    text = "".join(units[refs[0]:refs[-1] + 1])
+    size = sum(not char.isspace() for char in text)
+    covered = sum(not char.isspace() and start + i in group[1] for i, char in enumerate(text))
+    return 2 * covered > size
 
 
 def scan_wire(payload):
@@ -200,7 +218,8 @@ def scan_answer(answer, units, known_items):
     ``capped`` marks a full item array or a full detail array, even on an echo. A detail value
     at its length limit may be cut by the grammar, so that detail is left out and
     counted in ``cut``. ``echo`` counts returned items that restate a known
-    group (same sentences, category and subject, no new detail) or repeat one, which are dropped;
+    group (same sentences, category and subject, no new detail, and the known quotes cover most
+    of those sentences) or repeat one, which are dropped;
     ``origin`` maps each kept item to its index in the answer."""
     raw = answer.get("new") if isinstance(answer, dict) else None
     if not isinstance(answer, dict) or set(answer) != {"new"} or not isinstance(raw, list):
@@ -215,8 +234,8 @@ def scan_answer(answer, units, known_items):
             capped = capped or len(row["details"]) == _item_details
             pairs = _detail_pairs(item)
             key = json.dumps(item, ensure_ascii=False, sort_keys=True)
-            restated = (row["u"][0], row["u"][-1], item["category"], item["subject"])
-            if restated in known and pairs <= known[restated] or key in seen:
+            group = known.get((row["u"][0], row["u"][-1], item["category"], item["subject"]))
+            if group and pairs <= group[0] and _restates(group, row["u"], units) or key in seen:
                 echo += 1
                 continue
             seen.add(key)
