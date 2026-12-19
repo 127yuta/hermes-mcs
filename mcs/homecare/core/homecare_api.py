@@ -986,6 +986,7 @@ def _read_audit_log(db, params, ctx):
     return homecare_history.audit_log(
         db, tab=tab, kind=kind, staff_id=target_staff,
         start_day=start_day, end_day=end_day, limit=limit, offset=offset, through=through,
+        label=params.get("kind_label") or None,
     )
 
 

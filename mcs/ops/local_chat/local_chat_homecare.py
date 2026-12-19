@@ -1014,7 +1014,7 @@ _READ_FIELDS = {
         "limit", "before", "overview", "assignee", "priority", "due_bucket", "sort", "scope",
     }),
     "task": frozenset({"actor", "id"}),
-    "audit-log": frozenset({"actor", "tab", "kind", "staff", "range", "from", "to", "limit", "offset", "through"}),
+    "audit-log": frozenset({"actor", "tab", "kind", "kind_label", "staff", "range", "from", "to", "limit", "offset", "through"}),
     "staff-security": frozenset({"actor", "staff_id"}),
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),

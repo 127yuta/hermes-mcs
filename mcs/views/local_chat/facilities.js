@@ -14,10 +14,10 @@ function availableFacility(facility) {
 async function showFacilities(selected = null, section = "") {
   const reload = () => showFacilities(selected, section);
   if (preserveEditors(hc.page, reload, "施設の一覧")) return;
-  // Without an explicit choice, the facility and panel left open before come back, and after the return from a
-  // resident's chart, the scroll position too (restored once).
-  const place = facilityPlace(), back = selected == null ? place.back : null;
-  place.back = null;
+  // Without an explicit choice, the facility and panel left open before come back. Only the return button on the
+  // resident's chart also brings back the scroll position and focus (once); arriving by the navigation does not.
+  const place = facilityPlace(), back = selected == null && place.returning ? place.back : null;
+  place.back = null; place.returning = false;
   const opening = selected ?? place.id, openSection = selected != null ? section : place.panel;
   shell.heading("施設");
   const change = scopeRequest;
@@ -224,7 +224,7 @@ function facilityWaitingChip(summary) {
 
 // Where the facility screen was left, kept for this page only (never in the URL): the open facility and panel, the
 // board's unit and filter, and while a resident opened from the board is shown, the resident and scroll to return to.
-function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null});}
+function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null, returning: false});}
 // Opens a resident's chart from the board. Only this trip puts a way back on the patient heading.
 function openFacilityResident(facility, patientId, tab = "") {
   // An editor left open asks first; the way back is recorded only for the move that actually happens.
@@ -238,7 +238,14 @@ function openFacilityResident(facility, patientId, tab = "") {
 function facilityReturnAction(patientId) {
   const from = hc.facilityReturn;
   if (!from || from.patient_id !== patientId || from.request !== state.patientRequest) return [];
-  return [el("button", `${from.name}のボードへ戻る`, "button facility-return", {type: "button", onclick: () => setScreen("facilities")})];
+  // The screen change moves the request counter on before the board draws, so the return is marked here, while this
+  // chart is still the one the way back belongs to.
+  const back = () => {
+    if (hasEditors(hc.page)) return leaveEditors(hc.page, back);
+    facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
+    return setScreen("facilities");
+  };
+  return [el("button", `${from.name}のボードへ戻る`, "button facility-return", {type: "button", onclick: back})];
 }
 // After the return from a chart: the scroll position, and focus on the resident who was opened.
 function restoreFacilityPlace(host, back) {
@@ -271,8 +278,12 @@ function facilityOpenKinds(open) {
   const nodes = [];
   const urgent = counts.find(([kind]) => kind === "urgent");
   if (urgent) nodes.push(chip(`${itemKindLabel("urgent")} ${urgent[1]}`, "urgent"));
-  const rest = counts.filter(([kind]) => kind !== "urgent").map(([kind, count]) => `${itemKindLabel(kind)} ${count}`);
-  if (rest.length) nodes.push(el("span", rest.join("・"), "facility-kinds"));
+  // Kinds this screen does not know share one label, so they are added up under it rather than listed twice.
+  const rest = new Map();
+  for (const [kind, count] of counts) {
+    if (kind !== "urgent") rest.set(itemKindLabel(kind), (rest.get(itemKindLabel(kind)) || 0) + count);
+  }
+  if (rest.size) nodes.push(el("span", [...rest].map(([label, count]) => `${label} ${count}`).join("・"), "facility-kinds"));
   return nodes;
 }
 function facilityUnitSummary(unit, computed) {

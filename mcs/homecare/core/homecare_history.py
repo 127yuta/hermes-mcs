@@ -217,8 +217,11 @@ def _audit_summary(entry):
 
 
 def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0,
-              through=None):
+              through=None, label=None):
     """Administrator read view across audit_events, output_events and staff_device_events.
+
+    ``label`` narrows the audit tab to every kind shown under that staff-facing name, so several kinds
+    that share a name (two unknown ones are both "その他の操作") are one choice; ``kinds`` lists each name once.
 
     All three tables are append-only, so paging pins the newest row of the first page in ``through``
     (the same cursor pattern as ``of_patient``): rows appended while the reader pages down never shift
@@ -235,6 +238,15 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
 
     if tab == "audit":
         clauses, params = [], []
+        labelled = {}
+        for (code,) in db.execute("SELECT DISTINCT kind FROM audit_events ORDER BY kind"):
+            labelled.setdefault(kind_label(code), []).append(code)
+        if label:
+            if not isinstance(label, str) or len(label) > 80:
+                raise records.InvalidFields(["kind_label"])
+            codes = labelled.get(label, [])
+            clauses.append(f"a.kind IN ({','.join('?' for _ in codes)})" if codes else "0")
+            params.extend(codes)
         if kind:
             if not isinstance(kind, str) or len(kind) > 80:
                 raise records.InvalidFields(["kind"])
@@ -276,8 +288,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             "entity_id": r["entity_id"],
             "summary": _audit_summary(r),
         } for r in rows[:limit]]
-        kinds = [{"kind": r[0], "label": kind_label(r[0])} for r in db.execute(
-            "SELECT DISTINCT kind FROM audit_events ORDER BY kind").fetchall()]
+        kinds = [{"label": label} for label in labelled]
         return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
                 "kinds": kinds, "through": through}
 

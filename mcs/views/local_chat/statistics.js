@@ -127,7 +127,7 @@ function overviewCards(data) {
   if (drafts.length) documents.push(el("h4", "現在の下書き（全期間）"), kv(drafts));
   const issued = [["予定表の発行先", observedCount(output.schedules_issued_month)], ["渡した記録", observedCount(output.handovers_month)],
     ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
-  const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today"))],
+  const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
@@ -452,13 +452,16 @@ function renderPeriod(output, data, filter, detail = "") {
       for (const [label, n, unit = "件"] of rows) {
         const p = live ? null : before.get(label);
         const delta = Number.isFinite(n) && Number.isFinite(p) ? Number((n - p).toFixed(unit === "USD" ? 6 : 3)) : null;
-        csv.push([dates(report), live ? "" : dates(previous), title, label, unit, n, p, delta]);
+        // null is a figure with nothing to measure; a row named unread, or one the comparison lacks, could not be read.
+        // The CSV says the same words; a number stays a plain number there.
+        const shown = (num, missing) => Number.isFinite(num) ? String(num) : missing ? "取得できない" : "対象なし";
+        const target = shown(n, unreadHere.has(label));
+        const compared = live ? "" : shown(p, unreadBefore.has(label) || !before.has(label));
+        csv.push([dates(report), live ? "" : dates(previous), title, label, unit,
+          Number.isFinite(n) ? n : target, live ? "" : Number.isFinite(p) ? p : compared, live ? "" : delta ?? "計算できない"]);
         const tr = el("tr", null, "", {role: "row"});
         tr.append(el("th", label + "（" + unit + "）", null, {scope: "row", role: "rowheader"}));
-        // null is a figure with nothing to measure; a row named unread, or one the comparison lacks, could not be read.
-        const shown = (num, missing) => Number.isFinite(num) ? String(num) : missing ? "取得できない" : "対象なし";
-        const values = live ? [shown(n, unreadHere.has(label))] : [shown(n, unreadHere.has(label)),
-          shown(p, unreadBefore.has(label) || !before.has(label)),
+        const values = live ? [target] : [target, compared,
           delta == null ? "計算できない" : delta > 0 ? "+" + delta : delta < 0 ? "−" + String(-delta) : "±0"];
         if (values.some(num => num.length > 6)) table.classList.add("period-large");
         values.forEach((value, i) => tr.append(el("td", value, "", {role: "cell", "data-label": columns[i]})));

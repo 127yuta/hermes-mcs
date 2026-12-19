@@ -5,7 +5,8 @@ their individual MCS rooms from the staff link decisions, and the open items, se
 fetch state from ``patient_board.board`` over the same rooms. Shared facility rooms are never joined to
 a resident, so one group room's items are not multiplied over everyone living there.
 
-A resident whose MCS room lies outside the session's rooms is only counted (``outside``). A count that
+A resident whose MCS room lies outside the session's rooms is only counted (``outside``); one with rooms both inside
+and outside is shown from the inside ones, never as complete. A count that
 could not be read (no link, room on hold, room not in the snapshot, no item table) is ``None``, never 0.
 """
 import re
@@ -87,8 +88,10 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                         opened[kind] = opened.get(kind, 0) + count
             row.update(project_id=boards[0]["project_id"], open=opened,
                        waiting=None if opened is None else sum(opened.values()),
-                       # A held or missing room stays out of the count, but it was not read: no known zero.
-                       complete=(len(usable) == len(visible) and all(room in by_room for room in usable)
+                       # A held or missing room stays out of the count, but it was not read: no known zero. A room
+                       # outside the session is not read either (nor named), so it also leaves the count incomplete.
+                       complete=(len(visible) == len(rooms) and len(usable) == len(visible)
+                                 and all(room in by_room for room in usable)
                                  and all(item["fetch_state"] == "complete" for item in boards)),
                        status="・".join(item["status"] for item in boards if item["status"]),
                        next_visit=min((item["next_visit"] for item in boards if item["next_visit"]), default=None),
