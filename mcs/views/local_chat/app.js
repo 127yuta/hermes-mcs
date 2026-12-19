@@ -67,6 +67,9 @@ const shell = {
         restoreFocus(state.listOpener, $("patients-toggle"));
       }
       state.listOpener = null;
+      // The list's own status (which chat column it showed) goes with the list.
+      const status = $("chat-list-status");
+      if (status) status.textContent = "";
     }
   },
 };
@@ -1929,7 +1932,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
       showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet, opener})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet, opener, onReaderClose})));
   }
 }
 function detailPosition(row, source = "") {

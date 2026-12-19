@@ -226,6 +226,8 @@ function chatCancelRead(cs) {
   try {cs.controller?.abort();} catch {}
   cs.controller = null;
   cs.loading = false;
+  // A cancelled continuation no longer owes the reader a focus move: a later read (the place search) must not act on it.
+  cs.focusAdded = null;
   cs.postsEl?.removeAttribute("aria-busy");
   if (cs.queued) {
     const at = chatReadQueue.indexOf(cs.queued);
@@ -1408,7 +1410,7 @@ async function chatPerformRead(cs, kind) {
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
     renderChatPosts(cs, {top: showTop});
-    if (known && !cs.el?.classList.contains("chat-col-hidden")) chatFocusAdded(cs, known);
+    if (known && !cs.el?.classList.contains("chat-col-hidden") && chatFocusInside(cs.el)) chatFocusAdded(cs, known);
     if (first) syncChatNewPill(cs);
     chatContinueSeek(cs);
   } catch (error) {
@@ -1660,7 +1662,8 @@ function chatDetailIn(rooms, column = null) {
   if (!$("detail")?.classList.contains("open")) return false;
   const opener = state.detailOpener;
   if (!opener) return false;
-  if (column?.contains(opener)) return true;
+  // A detail opened from the comparison returns there (state.detailReturn): its opener's column is not its own.
+  if (!state.detailReturn && column?.contains(opener)) return true;
   const room = Number(opener.dataset?.room ?? opener.closest?.(".post")?.dataset?.message?.split(":")[0]);
   return Number.isSafeInteger(room) && rooms.has(room);
 }
@@ -1824,6 +1827,12 @@ function chatFocusColumn(cs, control = null) {
 }
 // After the reader asked for older posts or replies, focus moves to the first one added, in the column's
 // order (known: the posts held before); when none is shown (a filter hides them all), to the heading.
+// Focus moves for the reader only while it is nowhere (the page) or still inside the column they acted in:
+// a reader who went elsewhere before the answer keeps their place.
+function chatFocusInside(node) {
+  const active = document.activeElement;
+  return !active || active === document.body || Boolean(node?.contains(active));
+}
 function chatFocusAdded(cs, known) {
   const card = [...cs.postsEl.querySelectorAll(".post")].find(node => node.dataset?.message && !known.has(node.dataset.message));
   if (!card) {chatFocusColumn(cs); return;}
@@ -2769,8 +2778,7 @@ function chatCloseKey(key, {fallback = null} = {}) {
   // The detail of this patient's post and the switcher listing the column close with it.
   const closesDetail = chatDetailIn(chatColumnRooms(cs), cs.el);
   closeChatSwitcher();
-  const active = document.activeElement;
-  const focusNext = !active || active === document.body || cs.el?.contains(active) || (closesDetail && $("detail").contains(active));
+  const focusNext = chatFocusInside(cs.el) || (closesDetail && $("detail").contains(document.activeElement));
   const neighborKey = fallback || chatWorkspace.columns[at] || chatWorkspace.columns[at - 1] || "feed";
   chatDropSavedFor(cs);
   // Closing the patient the visit flow is on ends the flow: the reader chose to leave it.
@@ -3767,6 +3775,8 @@ async function showChats(options = {}) {
   const keys = restored ?? [...chatWorkspace.columns];
   if (!keys.includes("feed")) keys.unshift("feed");
   const capped = chatCapColumns(keys);
+  // A column the limit leaves out is not opened, so nothing of it is kept either.
+  for (const key of keys) if (!capped.keys.includes(key)) chatForgetColumn(key);
   // Pinned columns sit right after the feed whatever order a link lists them in (#1072).
   const pinned = key => key !== "feed" && Boolean(chatColumnState.get(key)?.pinned);
   chatWorkspace.columns = [...capped.keys.filter(key => key === "feed"), ...capped.keys.filter(pinned),
