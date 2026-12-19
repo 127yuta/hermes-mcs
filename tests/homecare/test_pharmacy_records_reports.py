@@ -342,3 +342,12 @@ def test_visit_record_revisions_reject_an_id_that_names_no_record(world, value):
     with pytest.raises(ValueError) as exc:
         pharmacy_api.read(db, "visit-record-revisions", params, registry=REGISTRY)
     assert str(exc.value) == "bad_request"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5"])
+def test_expected_next_rejects_a_patient_id_that_is_not_a_positive_integer(world, value):
+    import pharmacy_api
+    db = world[0]
+    with pytest.raises(ValueError) as exc:
+        pharmacy_api.read(db, "expected-next", {"patient_id": value}, registry=REGISTRY)
+    assert str(exc.value) == "bad_request"

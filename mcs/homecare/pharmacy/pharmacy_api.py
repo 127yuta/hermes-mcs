@@ -122,7 +122,7 @@ def _read_expected_next(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"expected": pharmacy_expected.expected_with_width(db, int(patient_id))}
+    return {"expected": pharmacy_expected.expected_with_width(db, _id(patient_id))}
 
 
 def _read_visit_records(db, params, ctx):
