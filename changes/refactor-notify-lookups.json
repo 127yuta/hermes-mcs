@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "通知の照会と表示用の補助処理を共通化",
+  "summary": "通知の内容、カードの表示、送信順序、再試行、重複防止、受領記録、保存形式は変わりません。通知の復旧、本文の照合、追跡の確認などで手書きしていた同じ照会と整形を共通の関数にまとめました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "送信済みの通知とその分割部分を1件読む照会を、復旧・本文照合・追跡確認・カード更新で共通の関数から行います。"
+  ],
+  "refs": [
+    "mcs/notify/notify_scope.py", "mcs/notify/notify_recovery.py",
+    "mcs/notify/notify_body_coverage.py", "mcs/notify/notify_tracking_ack.py",
+    "mcs/notify/notify_card_renders.py"
+  ]
+}

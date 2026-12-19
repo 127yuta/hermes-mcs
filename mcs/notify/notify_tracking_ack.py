@@ -131,8 +131,7 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
                   "AND (card_id=? OR delivery_id=?) LIMIT 1",
                   (card["card_id"], delivery_id)).fetchone():
         return {"error": "tracking_ack_restore_held"}
-    part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                      (delivery_id, part_id)).fetchone()
+    part = notify_scope.render_part_row(db, delivery_id, part_id)
     if (part is None or part["state"] != "not_sent"
             or part["remote_id"] is not None or part["remote_file_id"] is not None
             or not valid_hash(part["payload_sha256"])

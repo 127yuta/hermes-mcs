@@ -5,7 +5,7 @@ import hashlib
 import re
 from mcs_util import positive
 from mcs_util import loads_dict, payload_hash, strict_json, text_sha256, valid_hash, valid_text
-from notify_scope import render_row, scope_fields, scope_matches
+from notify_scope import render_part_row, render_row, scope_fields, scope_matches
 
 
 _BODY_GROUP = re.compile(r"((?:m:[1-9][0-9]{0,18}|s:[0-9a-f]{16})(?::header)?)#([1-9][0-9]{0,3})")
@@ -280,8 +280,7 @@ def body_coverage_witness(db, delivery_id, cache):
 
 def _discord_group_proof(db, delivery_id, group, *, delivered=False):
     """Read persisted surface and exact file identities, including after spec GC."""
-    surface = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                         (delivery_id, group['name'])).fetchone()
+    surface = render_part_row(db, delivery_id, group['name'])
     if (surface is None or group['kind'] != 'file_group'
             or group['part_id'] != f"file_group:{surface['part_id']}"
             or type(surface['idx']) is not int or type(group['idx']) is not int
@@ -337,8 +336,7 @@ def _discord_group_covered(db, row):
     fields = (*scope_fields('discord'), 'team_id')
     if any(not isinstance(old[k], str) or not old[k].strip() for k in scope_fields('discord')):
         return False
-    group = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                       (row['delivery_id'], row['part_id'])).fetchone()
+    group = render_part_row(db, row['delivery_id'], row['part_id'])
     proof = _discord_group_proof(db, old['delivery_id'], group)
     if proof is None:
         return False
