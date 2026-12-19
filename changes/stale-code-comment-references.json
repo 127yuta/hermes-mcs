@@ -6,7 +6,7 @@
   "details": [
     "コメントと docstring だけの変更で、コードと定数は変えていません。意味解析の候補指紋に含まれる定数（semantic_candidate._constants_witness の値）は変わらず、MEANING_CONTRACT_VERSION と抽出の世代番号も上げていません。",
     "clinical_labs.py はファイルのバイトが変わるため、tests/extract/test_attachment_contract_generation.py の REVIEWED に新しい digest を記録しました（保存される抽出結果は変わりません）。",
-    "復旧ツールの入口 mcs_recover.py は補助ファイルの hash を SUPPORT_FILES に固定しているため、mcs_recovery_core.py の新しい hash に更新しました。これに伴い、導入時に作られる復旧ツールの世代（runtime-<世代hash>）が新しくなります。",
+    "復旧ツールの入口 mcs_recover.py は補助ファイルの hash を SUPPORT_FILES に固定しているため、mcs_recovery_core.py の新しい hash に更新しました。これに伴い、導入時に作られる復旧ツールの世代のフォルダ名（runtime- と世代のhash）が新しくなります。",
     "deployment/ の変更は実機に自動では反映されません。復旧ツールの動作は変わらないため、反映の操作は不要です。"
   ],
   "meaning_contract": "unchanged",
