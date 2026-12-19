@@ -1,4 +1,4 @@
-"""クラウドLLM・ローカルLLM・Jev・患者コンテキストが直近の窓で進んでいるかを、読取り専用で件数と理由コードだけ診断する。"""
+"""クラウドLLM・ローカルLLM・Jev・患者コンテキストが直近の窓で進んでいるかを、読取り専用で件数・時間と理由コードだけ診断する。"""
 from __future__ import annotations
 
 import argparse
@@ -495,6 +495,49 @@ def _jev(ledger, cfg, start, now):
     return _row(*judge_jev(points, done, due, waiting, circuit, excluded), points=[*points, due], completions=done)
 
 
+# Per active patient: the latest saved overview and the first post after it (the oldest post it does
+# not reflect yet); a patient never summarized counts from its first post. Only counts and seconds
+# leave _freshness, never a project ID.
+_FRESHNESS_SQL = (
+    "SELECT pid, made IS NULL, (SELECT MIN(m.posted_at_ts) FROM messages m "
+    "WHERE m.project_id=pid AND (made IS NULL OR m.posted_at_ts>made)) FROM ("
+    "SELECT p.project_id AS pid, (SELECT MAX(a.created_at) FROM artifacts a "
+    "WHERE a.kind=? AND a.project_id=p.project_id) AS made "
+    "FROM patients p WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0)")
+
+
+def _group(waits):
+    stale = [wait for wait in waits if wait is not None]
+    return {"patients": len(waits), "stale": len(stale),
+            "rate": round(len(stale) / len(waits), 3) if waits else None,
+            "longest_wait_s": max(stale) if stale else None}
+
+
+def _freshness(ledger, home, now):
+    """The context's freshness by group, read-only: the patients with a planned visit within
+    homecare_visit_priority.VISIT_DAYS days or an open follow-up item (the set the context's order puts
+    first) and every other active patient. A patient is stale while a post is newer than its latest
+    overview; its wait is the age of the oldest such post. Without a readable home-care ledger there is
+    no first group (``priority_state`` says why) and every patient is in the second."""
+    import homecare_visit_priority
+    import patient_context_schedule
+
+    priority, state = homecare_visit_priority.read_visit_projects(
+        home, now, prepare=lambda db: sql_deadline.stop_at(db, ledger.deadline, clock=ledger.clock))
+    ledger.check()
+    if priority is not None:
+        priority |= patient_context_schedule.followup_projects(ledger.db)
+    first, other, never = [], [], 0
+    for pid, unmade, oldest in ledger.each(ledger.rows(_FRESHNESS_SQL, (patient_context_refresh_state.KIND,))):
+        wait = None if oldest is None else max(0, int(now - oldest))
+        never += wait is not None and unmade == 1
+        (first if priority is not None and pid in priority else other).append(wait)
+    everyone = first + other
+    return {"priority_state": state, "priority": _group(first) if priority is not None else None,
+            "other": _group(other), "never_made": never,
+            "oldest_wait_s": _group(everyone)["longest_wait_s"]}
+
+
 def _context(ledger, cfg, start, passes, log_stop):
     if cfg is None:
         return _row("unknown", "config_unreadable")
@@ -529,7 +572,7 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
     passes = _context_passes(records, start, now, first_ts is not None and first_ts <= now - SILENT_S)
     records = [record for record in records if record["ts"] >= start]
     path = data / "ledger.db"
-    pipelines = {}
+    pipelines, freshness = {}, None
     try:
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(path)
@@ -547,6 +590,10 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
                          "local_llm": _local(ledger, start, records, log_stop),
                          "jev": _jev(ledger, cfg, start, now),
                          "patient_context": _context(ledger, cfg, start, passes, log_stop)}
+            if pipelines["patient_context"]["verdict"] != "disabled" and cfg is not None:
+                # after the verdicts, so a slow freshness read never takes their time
+                value, stop = ledger.step(lambda: _freshness(ledger, home, now))
+                freshness = {"stop": stop} if stop else value
         finally:
             sql_deadline.release(db)
             db.close()
@@ -555,7 +602,8 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
     # The context passes' times are reported beside the verdicts and never decide them; a log that
     # does not cover the window gives none (not zero).
     timing = None if log_stop else _timing_summary(passes["timing"])
-    return {"window_min": window_min, "overall": overall, "pipelines": pipelines, "context_timing": timing}
+    return {"window_min": window_min, "overall": overall, "pipelines": pipelines, "context_timing": timing,
+            "context_freshness": freshness}
 
 
 _PRIORITY = (*_ATTENTION, "progressing", "drained", "disabled")
@@ -601,6 +649,8 @@ def _lines(report, *, terminal=False):
                 yield title + " " + "・".join(f"{code} {count}回" for code, count in row["codes"])
     if "context_timing" in report:
         yield from _timing_lines(report["context_timing"])
+    if report.get("context_freshness") is not None:
+        yield from _freshness_lines(report["context_freshness"])
     if report["overall"] != "ok":
         yield "調べる期間を分単位で変える例"
         yield "  mcs doctor pipelines --window-min 30"
@@ -629,6 +679,37 @@ def _timing_lines(timing):
                f"保存 {_quantile_text(values['save_ms'])}")
     if timing["waits"]:
         yield "    待たせた患者（延べ） " + "・".join(f"{key} {count}" for key, count in timing["waits"].items())
+
+
+_PRIORITY_STATE = {"missing": "在宅台帳がありません", "unreadable": "在宅台帳を読み取れません"}
+
+
+def _duration(seconds):
+    if seconds is None:
+        return "なし"
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"{hours}時間{minutes}分" if hours else f"{minutes}分"
+
+
+def _freshness_lines(freshness):
+    """Counts and durations only; a group that could not be read is shown as not read."""
+    title = "患者コンテキストの更新状況（最新の作成より新しい投稿がある患者を未更新と数えます）"
+    if "stop" in freshness:
+        yield f"{title}: 未取得（{freshness['stop']}）"
+        return
+    yield title
+    first = freshness["priority"]
+    if first is None:
+        yield f"    訪問2日以内・対応待ちの患者: 未取得（{_PRIORITY_STATE[freshness['priority_state']]}）"
+    else:
+        rate = "—" if first["rate"] is None else f"{first['rate'] * 100:.1f}%"
+        yield (f"    訪問2日以内・対応待ちの患者: {first['patients']}人中 未更新{first['stale']}人（{rate}）、"
+               f"最長待機 {_duration(first['longest_wait_s'])}")
+    other = freshness["other"]
+    yield (f"    それ以外の患者: {other['patients']}人中 未更新{other['stale']}人、"
+           f"最長待機 {_duration(other['longest_wait_s'])}")
+    yield (f"    全体の最古待機 {_duration(freshness['oldest_wait_s'])}"
+           f"（一度も作成されていない患者{freshness['never_made']}人を含む）")
 
 
 def _window(value):
