@@ -640,10 +640,8 @@ def _thread_tasks(db, card, tok, now):
     from notify_card_identity import batch_message_ids
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
-        from notify_card_identity import batch_pairs
-        pairs = batch_pairs(card, batch_ids)
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        from notify_card_identity import batch_values
+        marks, args = batch_values(card, batch_ids)
         rows = db.execute(
             """SELECT request_id,title,status,assignee,due_date,revision,
                       COUNT(*) OVER () AS total

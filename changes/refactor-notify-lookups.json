@@ -5,7 +5,8 @@
   "upgrade": "追加操作は不要です。",
   "details": [
     "送信済みの通知とその分割部分を1件読む照会を、復旧・本文照合・追跡確認・カード更新で共通の関数から行います。",
-    "初回履歴カードの表示状態を保存する処理を一つにまとめ、保存する文字列を一度だけ作ります。"
+    "初回履歴カードの表示状態を保存する処理を一つにまとめ、保存する文字列を一度だけ作ります。",
+    "複数の投稿をまとめたカードで対象の投稿を指定する条件の組み立てを、依頼・反応・服薬・確認の照会で共通にします。"
   ],
   "refs": [
     "mcs/notify/notify_scope.py",
@@ -13,6 +14,10 @@
     "mcs/notify/notify_body_coverage.py",
     "mcs/notify/notify_tracking_ack.py",
     "mcs/notify/notify_card_renders.py",
-    "mcs/notify/notify_history.py"
+    "mcs/notify/notify_history.py",
+    "mcs/notify/notify_card_identity.py",
+    "mcs/notify/notify_card_footer.py",
+    "mcs/notify/notify_action_context.py",
+    "mcs/notify/notify_actions.py"
   ]
 }
