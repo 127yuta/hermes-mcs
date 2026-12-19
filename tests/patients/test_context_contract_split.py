@@ -64,8 +64,11 @@ REVIEWED = {
              3: '7f93070e52171858ffecbb86d0a3cc4485bd966a284ed847b566a0de054fee9b',
              # Generation 4: clipped detail values trigger re-planning or a recorded gap.
              4: 'a96bd7e03b43d4cb5ab7ad0875461b2863b03f30acb01032f77e641d291a3c05',
-             # Generation 5: known attributes include their grounded values.
-             5: 'e33cf79c9ef8ce8a77e10973daceac275aababa13e6d0ecdf236a815bd91071e'},
+             # Generation 5: known attributes include their grounded values; an answer restating
+             # a known fact is matched by the sentences its quote covers, category and subject.
+             # Generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1), so
+             # fixes that change what a scan stores kept generation 5 and recorded its digest again.
+             5: '48f5d09dc802b67eb1acea8ba1e341f1d6e0480552d2e2128dac1fae6a77571e'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '0a72ca59acf2aef19d68ceacdfd066bc3010c46c3025e42f1b9893f1062bd79a'},
 }
