@@ -18,6 +18,11 @@ TEST = ("tests", "integration", "evaluation", "conftest.py")
 # Non-Python files that name modules, entry points or functions (plists, shell, JSON contracts).
 TEXT_SUFFIXES = {".sh", ".plist", ".json", ".toml", ".txt", ".cfg", ".ini", ".yml", ".yaml", ".service"}
 TEXT_NAMES = {"Makefile", "install.sh"}
+# File inventories whose path column names every tracked source; a listed path is not a reference.
+INVENTORIES = {"deployment/sdc-release-owner.json"}
+# The root conftest.py is the CI test harness and loads ci/ helpers by file path (ci/pytest_shards.py);
+# its references keep those helpers alive like a production reference does.
+HARNESS = {"conftest.py"}
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Names the interpreter or a framework calls without a textual reference.
 IMPLICIT = {"main", "register", "setup", "teardown"}
@@ -95,12 +100,14 @@ def _python_words(tree):
 
 
 def scan(roots=None):
-    files = [p for p in _tracked() if p.is_file() and _area(p)]
+    files = [p for p in _tracked() if p.is_file() and _area(p)
+             and p.relative_to(ROOT).as_posix() not in INVENTORIES]
     modules = {}            # path -> (tree, area)
     usage = {"production": defaultdict(int), "test": defaultdict(int)}
     self_refs = {}          # path -> words used inside that module
     for path in files:
         area = _area(path)
+        counted = "production" if path.relative_to(ROOT).as_posix() in HARNESS else area
         if path.suffix == ".py":
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -110,14 +117,14 @@ def scan(roots=None):
             words = _python_words(tree)
             self_refs[path] = words
             for word, count in words.items():
-                usage[area][word] += count
+                usage[counted][word] += count
         elif path.suffix in TEXT_SUFFIXES or path.name in TEXT_NAMES:
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
             for word in _WORD.findall(text):
-                usage[area][word] += 1
+                usage[counted][word] += 1
     candidates = []
     for path, (tree, area) in sorted(modules.items()):
         rel = path.relative_to(ROOT).as_posix()
