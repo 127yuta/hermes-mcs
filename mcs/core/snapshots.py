@@ -471,22 +471,20 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
                 reserve = (SNAPSHOT_GATE_RESERVE_S if verification_context is not None
                            else SNAPSHOT_WORK_TAIL_S)
                 verify_by = min(verify_by, deadline - reserve)
+            # Both stay fixed from here on; every failure below reports them.
+            copy_s = round(copied - started, 3)
+            capped = deadline is not None and verify_by == deadline - reserve
             if verification_context is None:
                 if not _valid_snapshot_candidate(tmp, deadline=verify_by, fence_fd=fd, state=state):
                     _status.failure.setdefault("reason", "validator_false")
-                    _fail(_status.failure["reason"], copy_s=round(copied - started, 3),
-                          capped_by_deadline=deadline is not None
-                          and verify_by == deadline - reserve)
+                    _fail(_status.failure["reason"], copy_s=copy_s, capped_by_deadline=capped)
                     return None
                 verified = monotonic()
             else:
                 # Fail fast on an empty verify window instead of paying a
                 # pointless reacquire race against queued writers.
                 if monotonic() >= verify_by:
-                    _fail("verify_deadline_at_start",
-                          copy_s=round(copied - started, 3),
-                          capped_by_deadline=deadline is not None
-                          and verify_by == deadline - reserve)
+                    _fail("verify_deadline_at_start", copy_s=copy_s, capped_by_deadline=capped)
                     return None
                 if gate is None:
                     # Without a publish deadline the copy stays locked as before;
@@ -506,13 +504,11 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
             gate.confirm_fence(fd, dest_dir)
         if verification_context is not None and not inside:
             _status.failure.setdefault("reason", "validator_false")
-            _fail(_status.failure["reason"], copy_s=round(copied - started, 3),
-                  capped_by_deadline=deadline is not None
-                  and verify_by == deadline - reserve)
+            _fail(_status.failure["reason"], copy_s=copy_s, capped_by_deadline=capped)
             return None
+        verify_s = round(verified - copied, 3)
         if verified >= verify_by:
-            _fail("verify_deadline", copy_s=round(copied - started, 3),
-                  verify_s=round(verified - copied, 3))
+            _fail("verify_deadline", copy_s=copy_s, verify_s=verify_s)
             return None
         publication_started = perf_counter()
         dest = os.path.join(dest_dir, "ledger-snapshot.db")
@@ -523,19 +519,16 @@ def _publish_snapshot_locked(db_path: str, dest_dir: str, fd: int, *,
             finally:
                 os.close(candidate_fd)
             if deadline is not None and monotonic() >= deadline:
-                _fail("publish_deadline", copy_s=round(copied - started, 3),
-                      verify_s=round(verified - copied, 3))
+                _fail("publish_deadline", copy_s=copy_s, verify_s=verify_s)
                 return None
             os.replace(tmp, dest)
             published = True
             fsync_dir(dest_dir)
         except OSError:
             _fail("publication_uncertain" if published else "publication_failed",
-                  copy_s=round(copied - started, 3),
-                  verify_s=round(verified - copied, 3))
+                  copy_s=copy_s, verify_s=verify_s)
             return None
-        _record_timing(copy_s=round(copied - started, 3),
-                       verify_s=round(verified - copied, 3), budget_s=round(verify_by - copied, 3),
+        _record_timing(copy_s=copy_s, verify_s=verify_s, budget_s=round(verify_by - copied, 3),
                        publication_s=round(perf_counter() - publication_started, 3),
                        total_s=round(perf_counter() - total_started, 3))
         return dest
