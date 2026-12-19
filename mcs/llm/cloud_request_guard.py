@@ -33,7 +33,6 @@ from mcs_util import payload_hash, strict_json, valid_hash
 # security or formatting stop a person must repair rather than an absent key.
 TERMINAL_KEY_LOSS_CODES = frozenset({"env_file_missing", "key_missing"})
 TERMINAL_LOSS_CODES = TERMINAL_KEY_LOSS_CODES | {"expired"}
-UNIT_VERDICTS = frozenset({"defer", "hold", "local"})
 
 
 class UnitDecision(NamedTuple):
