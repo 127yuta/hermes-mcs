@@ -2276,12 +2276,12 @@ async function checkChatChannelIdentity() {
   viewButton.onclick();
   const groups = feedCol.querySelectorAll(".chat-group");
   assert.equal(groups.length, 3, "one group per person or place, never per room");
-  const merged = [...groups].find(card => content(card).includes("2件の投稿"));
+  const merged = [...groups].find(card => content(card).includes("投稿2"));
   assert.ok(merged, "the chart's rooms merge into one group");
   const lines = [...merged.querySelectorAll("button")].find(node => node.textContent === "患者チャットを開く");
   lines.onclick();
   assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p33,p44", "the merged group opens the chart column");
-  const split = [...groups].filter(card => !content(card).includes("2件の投稿"));
+  const split = [...groups].filter(card => !content(card).includes("投稿2"));
   assert.equal(split.length, 2, "the other chart and the shared room never merge in");
   assert.ok(split.some(card => content(card).includes("合成 施設")), "the shared room groups under its own name");
   run('setScreen("patients", {view: "mcs"})');
@@ -3359,6 +3359,91 @@ async function checkChatChangeKinds() {
     sandbox.api = saved.api;
     delete sandbox.visitAnswer; delete sandbox.visitMoved;
     sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+// The patient grouping (#1068): one group per chart across its rooms, 「投稿4・返信3」, the
+// first three brief lines with the rest one key press away (what it holds is named), every
+// report of a repeated sentence kept with its time, sender and room, shared and unresolved
+// rooms labelled, the loaded range always stated, and each arrangement keeping its place.
+async function checkChatPatientBrief() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const day = 1793491200;
+  const zone = (key, text) => ({key, label: key, total: 1, items: [{text}]});
+  const post = (id, project, sender, zones = [], extra = {}) => ({project_id: project, message_id: id, parent_id: null,
+    patient_name: "合成 花子", posted_at_ts: day + id * 60, body_state: "full", body_text: `合成 ${id}`, sender_name: sender,
+    summary_lines: zones.length ? ["合成の要約"] : [], summary_zones: zones, confirmations: [], attachments: [], metadata_flags: [],
+    patient_context: [], ...extra});
+  const rows = [
+    post(1, 101, "合成 職員A", [zone("action", "合成 依頼1"), zone("condition", "残薬あり")]),
+    post(2, 101, "合成 職員B", [zone("action", "合成 依頼2")]),
+    post(3, 102, "合成 職員C", [zone("action", "合成 依頼3"), zone("condition", "残薬あり")]),
+    post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {review: true, review_label: "要確認"}}),
+    {...post(5, 101, "合成 職員B"), parent_id: 1}, {...post(6, 102, "合成 職員C"), parent_id: 1}, {...post(7, 101, "合成 職員A"), parent_id: 1},
+    {...post(8, 103, "合成 職員D"), patient_name: "合成 不明"}, {...post(9, 104, "合成 職員E"), patient_name: "合成 施設"}];
+  sandbox.briefRows = [{project_id: 101, project_ids: [101, 102], patient_name: "合成 花子", message_count: 7},
+    {project_id: 104, patient_name: "合成 施設", is_group: true, group_name: "合成 施設", message_count: 1}];
+  sandbox.api = async kind => kind === "chats"
+    ? {items: rows.filter(row => !row.parent_id).reverse(), replies: rows.filter(row => row.parent_id).reverse(), next_cursor: "c1", replies_next_cursor: null}
+    : {items: [], next_cursor: null};
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; state.chatCols = []');
+  sandbox.location.hash = "";
+  try {
+    await run('setScreen("chats")');
+    run("state.patients = briefRows.map(row => ({...row})); patientList()");
+    await flush();
+    const feedEl = () => byId("timeline").querySelector(".chat-feed");
+    const posts = () => feedEl().querySelector(".chat-col-posts");
+    const view = mode => feedEl().querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === mode);
+    posts().scrollTop = 120;
+    posts().listeners.scroll({});
+    view("patient").onclick();
+    assert.equal(posts().scrollTop, 0, "the grouping opens at its own top");
+    assert.match(content(feedEl().querySelector(".chat-group-scope")), /読込み済みの範囲（投稿6件・返信3件）[\s\S]*続きは投稿順の表示で/,
+      "the loaded range is always stated, parents and replies apart");
+    const groups = feedEl().querySelectorAll(".chat-group");
+    const chart = groups.find(card => content(card).includes("合成 依頼4"));
+    assert.ok(chart, "the chart's two rooms are one group");
+    assert.match(content(chart.querySelector(".chat-group-meta")), /投稿4・返信3/, "parents and replies are counted apart");
+    assert.match(content(chart.querySelector(".chat-group-meta")), /緊急・要確認 1件/, "posts marked for review are counted");
+    let lines = chart.querySelectorAll(".chat-group-line");
+    assert.equal(lines.length, 3, "three brief lines lead");
+    const more = chart.querySelector(".chat-group-more");
+    assert.equal(more.tagName, "button", "the rest is a button, reachable by keyboard");
+    assert.equal(more.textContent, "ほか3件の要点を表示（依頼 1件・原文で確かめる 1件）", "the hidden lines name the requests and checks they hold");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    more.onclick();
+    const chartNow = () => feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 依頼4"));
+    lines = chartNow().querySelectorAll(".chat-group-line");
+    assert.equal(lines.length, 6, "every brief line is reachable");
+    const repeated = lines.find(line => content(line).includes("残薬あり"));
+    assert.match(content(repeated.querySelector(".chat-group-jump")), /MCS ID 102/, "the newest report names its time, sender and room");
+    assert.match(content(repeated.querySelector(".chat-group-jump")), /合成 職員C/);
+    const older = repeated.querySelectorAll(".chat-group-ref");
+    assert.equal(older.length, 1, "the same sentence from another post keeps its own reference");
+    assert.match(older[0].textContent, /合成 職員A · MCS ID 101/, "with its own sender and room");
+    assert.equal(chartNow().querySelector(".chat-group-more").getAttribute("aria-expanded"), "true");
+    // The related posts open as the seven separate posts, none merged away.
+    chartNow().querySelectorAll("button").find(node => /関連投稿7件/.test(node.textContent)).onclick();
+    const keys = chartNow().querySelectorAll(".post").map(card => card.dataset.message).sort();
+    assert.deepEqual(keys, ["101:1", "101:2", "101:4", "101:5", "101:7", "102:3", "102:6"], "all seven posts stay reachable");
+    // Shared and unresolved rooms are their own groups and say so.
+    assert.match(content(feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 施設"))), /施設の共有部屋/);
+    assert.match(content(feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 不明"))), /患者を確認できない部屋/);
+    // Each arrangement keeps its place.
+    posts().scrollTop = 40;
+    posts().listeners.scroll({});
+    view("time").onclick();
+    assert.equal(posts().scrollTop, 120, "the time order returns to where the reader was");
+    view("patient").onclick();
+    assert.equal(posts().scrollTop, 40, "and the grouping to its own place");
+  } finally {
+    sandbox.api = saved.api;
+    run('chatColumnState.get("feed").feedView = "time"');
     await run('setScreen("patients", {view: "mcs"})');
   }
 }
@@ -10797,7 +10882,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

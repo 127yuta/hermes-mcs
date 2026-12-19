@@ -56,7 +56,7 @@ function chatColumn(key) {
       anchor: null, seek: null, restoreFailed: false, rooms: "",
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
       pendingDiff: chatEmptyDiff(),
-      feedView: "time", expandedGroups: new Set(), filter: null,
+      feedView: "time", viewPlaces: {}, expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false, visitPeriod: "visit",
       // This column's density over the deck-wide one (null follows the deck); the threads
       // opened inside cards (keys, and the read sections kept for re-renders).
@@ -422,42 +422,6 @@ function chatZoneItems(row) {
   }
   return out;
 }
-function chatPatientGroups(items) {
-  // Group by the patient, not the room: the two rooms of one chart are one person. The
-  // channel resolution is whatever the loaded list knows; rooms it cannot resolve stay
-  // their own group, never merged into a patient they might not belong to.
-  const groups = new Map();
-  for (const row of items) {
-    const patient = chatPatientRow(row.project_id);
-    const ids = patient ? channelIds(patient) : [];
-    const key = ids.length ? ids[0] : row.project_id;
-    if (!groups.has(key)) groups.set(key, {project: key, name: patient ? patientTitle(patient) : row.patient_name, rows: [], replies: 0, latest: 0});
-    const group = groups.get(key);
-    group.rows.push(row);
-    if (row.parent_id) group.replies += 1;
-    group.latest = Math.max(group.latest, row.posted_at_ts ?? -1);
-    if (!group.name && row.patient_name) group.name = row.patient_name;
-  }
-  return [...groups.values()].sort((a, b) => b.latest - a.latest);
-}
-// The per-patient brief: zone items in reading order, duplicates removed, unsummarized posts counted.
-function chatGroupBrief(group) {
-  const seen = new Set(), bullets = [];
-  const rows = [...group.rows].sort((a, b) => (b.posted_at_ts ?? -1) - (a.posted_at_ts ?? -1));
-  for (const key of CHAT_ZONE_ORDER) {
-    for (const row of rows) {
-      for (const item of chatZoneItems(row)) {
-        if (item.zone !== key || seen.has(item.text)) continue;
-        seen.add(item.text);
-        bullets.push(item);
-      }
-    }
-  }
-  const unsummarized = group.rows.filter(row => !row.parent_id && row.body_state !== "deleted" &&
-    !(row.summary_lines || []).some(line => line.trim())).length;
-  return {bullets, unsummarized};
-}
-
 // ---------- quick filters ----------
 // Structured reads over the loaded window, no typing needed. A post matches a filter when
 // the already-processed fields say so; posts whose classification cannot be confirmed are
@@ -479,32 +443,118 @@ function chatFilteredItems(cs) {
   return match ? cs.items.filter(match) : cs.items;
 }
 
+function chatPatientGroups(items) {
+  // Group by the patient, not the room: the two rooms of one chart are one person. The
+  // channel resolution is whatever the loaded list knows; rooms it cannot resolve stay
+  // their own group, never merged into a patient they might not belong to, and say so; a
+  // facility's shared room is its own group too.
+  const groups = new Map();
+  for (const row of items) {
+    const patient = chatPatientRow(row.project_id);
+    const ids = patient ? channelIds(patient) : [];
+    const key = ids.length ? ids[0] : row.project_id;
+    if (!groups.has(key)) {
+      groups.set(key, {project: key, name: patient ? patientTitle(patient) : row.patient_name, rows: [], replies: 0, latest: 0,
+        kind: !patient ? "unresolved" : patient.is_group ? "shared" : "person"});
+    }
+    const group = groups.get(key);
+    group.rows.push(row);
+    if (row.parent_id) group.replies += 1;
+    group.latest = Math.max(group.latest, row.posted_at_ts ?? -1);
+    if (!group.name && row.patient_name) group.name = row.patient_name;
+  }
+  return [...groups.values()].sort((a, b) => b.latest - a.latest);
+}
+// The per-patient brief: zone items in reading order. The same sentence from several posts is
+// one line that keeps every post it came from (time, sender, room), newest first; posts whose
+// summary cannot be confirmed and posts marked urgent or for review are counted.
+const CHAT_BRIEF_ZONES = [...CHAT_ZONE_ORDER, "unverified"];
+const CHAT_BRIEF_SHOWN = 3;
+function chatGroupBrief(group) {
+  const lines = new Map();
+  const rows = [...group.rows].sort((a, b) => (b.posted_at_ts ?? -1) - (a.posted_at_ts ?? -1));
+  for (const key of CHAT_BRIEF_ZONES) {
+    for (const row of rows) {
+      for (const item of chatZoneItems(row)) {
+        if (item.zone !== key) continue;
+        const id = `${key}\n${item.text}`;
+        if (!lines.has(id)) lines.set(id, {...item, refs: []});
+        lines.get(id).refs.push(row);
+      }
+    }
+  }
+  const unsummarized = group.rows.filter(row => !row.parent_id && row.body_state !== "deleted" &&
+    !(row.summary_lines || []).some(line => line.trim())).length;
+  const warnings = group.rows.filter(row => row.urgency?.label || row.urgency?.review).length;
+  return {bullets: [...lines.values()], unsummarized, warnings};
+}
+function chatBriefRefLabel(row, rooms) {
+  return [postTime(row.posted_at_ts), row.sender_name, rooms > 1 ? `MCS ID ${row.project_id}` : null].filter(Boolean).join(" · ");
+}
 function renderChatPatientView(cs, fragment, items) {
+  // What was summed: only the loaded window, parents and replies counted apart.
+  const roots = items.filter(row => !row.parent_id).length, replies = items.length - roots;
+  const more = cs.cursor || cs.repliesCursor;
+  fragment.append(el("p", `読込み済みの範囲（投稿${roots}件・返信${replies}件）を患者ごとにまとめています。` +
+    (more ? "続きは投稿順の表示で読み込めます。" : ""), "chat-group-scope"));
   for (const group of chatPatientGroups(items)) {
     const card = el("section", null, "chat-group");
     const head = el("div", null, "chat-group-head");
     const name = el("h3", group.name || `MCS ID ${group.project}`);
     head.append(name);
+    if (group.kind === "shared") head.append(el("span", "施設の共有部屋", "chat-group-kind"));
+    if (group.kind === "unresolved") head.append(el("span", "患者を確認できない部屋", "chat-group-kind"));
+    const {bullets, unsummarized, warnings} = chatGroupBrief(group);
     const meta = el("div", null, "chat-group-meta");
-    const counts = `${group.rows.length - group.replies}件の投稿${group.replies ? `・返信${group.replies}件` : ""}`;
+    const counts = `投稿${group.rows.length - group.replies}` + (group.replies ? `・返信${group.replies}` : "");
     meta.append(el("span", `最終 ${postTime(group.latest)}`), el("span", counts));
+    if (warnings) meta.append(el("span", `緊急・要確認 ${warnings}件`, "chat-group-warn"));
     head.append(meta);
     card.append(head);
-    const {bullets, unsummarized} = chatGroupBrief(group);
     if (bullets.length) {
+      const briefKey = "b" + group.project;
+      const all = cs.expandedGroups.has(briefKey);
+      const shown = all ? bullets : bullets.slice(0, CHAT_BRIEF_SHOWN);
+      const rooms = new Set(group.rows.map(row => row.project_id)).size;
       const list = el("ul", null, "chat-group-brief");
-      const cap = 5;
-      for (const item of bullets.slice(0, cap)) {
+      for (const item of shown) {
         const line = el("li", null, "chat-group-line");
+        const [newest, ...older] = item.refs;
         const jump = el("button", null, "chat-group-jump", {type: "button"});
-        jump.append(el("span", item.label, "chat-group-zone"), item.text);
+        jump.append(el("span", item.label, "chat-group-zone"), item.text,
+          el("small", chatBriefRefLabel(newest, rooms), "chat-group-ref-meta"));
         jump.title = "根拠の投稿を開く";
-        jump.onclick = () => openDetail(item.row);
+        jump.onclick = () => openDetail(newest);
         line.append(jump);
+        if (older.length) {
+          // The same sentence was reported again: every report stays reachable on its own.
+          const again = el("div", null, "chat-group-refs", {role: "group", "aria-label": "同じ内容のほかの報告"});
+          again.append(el("span", `同じ内容の報告 ほか${older.length}件:`, "chat-group-refs-label"));
+          for (const row of older) {
+            const ref = el("button", chatBriefRefLabel(row, rooms), "text-button chat-group-ref", {type: "button"});
+            ref.onclick = () => openDetail(row);
+            again.append(ref);
+          }
+          line.append(again);
+        }
         list.append(line);
       }
-      if (bullets.length > cap) list.append(el("li", `ほか ${bullets.length - cap}件`, "chat-group-more"));
       card.append(list);
+      if (bullets.length > CHAT_BRIEF_SHOWN) {
+        // The rest stays one key press away, and what it holds is never silent.
+        const hidden = bullets.slice(CHAT_BRIEF_SHOWN);
+        const requests = hidden.filter(item => item.zone === "action").length;
+        const checks = hidden.filter(item => item.zone === "unverified").length;
+        const extra = [requests && `依頼 ${requests}件`, checks && `原文で確かめる ${checks}件`].filter(Boolean).join("・");
+        const toggle = el("button", all ? "要点をたたむ" : `ほか${hidden.length}件の要点を表示` + (extra ? `（${extra}）` : ""),
+          "text-button chat-group-more", {type: "button"});
+        toggle.setAttribute("aria-expanded", String(all));
+        toggle.onclick = () => {
+          if (all) cs.expandedGroups.delete(briefKey); else cs.expandedGroups.add(briefKey);
+          renderChatPosts(cs);
+        };
+        card.append(toggle);
+      }
     }
     if (unsummarized) card.append(el("p", `うち${unsummarized}件は要約を確認できません。原文で確認してください。`, "state-note"));
     const actions = el("div", null, "chat-group-actions");
@@ -588,12 +638,13 @@ function chatSameSender(a, b) {
 // chunks of 50 and renders only happen on data change, never on scroll. Every rebuild keeps
 // the reader on the same post: rows can arrive above it (new posts, older replies merged by
 // their time), so the pixel offset alone would point at unrelated content.
-function renderChatPosts(cs) {
+function renderChatPosts(cs, {switched = false} = {}) {
   const posts = cs.postsEl;
   if (!posts) return;
   // While a search for the remembered post is pending, that post wins over whatever card
-  // happens to be at the top; a remount (no cards yet) falls back to the remembered anchor.
-  const live = cs.seek ? null : chatCaptureAnchor(cs);
+  // happens to be at the top; a remount (no cards yet) falls back to the remembered anchor;
+  // switching arrangements restores the place that arrangement had.
+  const live = cs.seek || switched ? null : chatCaptureAnchor(cs);
   const anchor = live || cs.anchor;
   const fragment = document.createDocumentFragment();
   const items = chatFilteredItems(cs);
@@ -984,7 +1035,7 @@ function chatForgetState(reason) {
       chatCancelRead(cs);
       chatResetWindow(cs);
       Object.assign(cs, {error: null, generation: null, name: null, newestKey: null, reviewedKey: null,
-        scrollTop: 0, anchor: null, seek: null, restoreFailed: false, rooms: ""});
+        scrollTop: 0, anchor: null, seek: null, restoreFailed: false, rooms: "", viewPlaces: {}});
       for (const set of [cs.expandedPosts, cs.expandedPostsTouched, cs.openReplies, cs.expandedGroups]) set.clear();
       chatSetStale(cs, false);
     } else {
@@ -1499,13 +1550,21 @@ function mountChatColumn(deck, cs) {
       button.setAttribute("aria-pressed", String(cs.feedView === mode));
       if (cs.feedView === mode) button.classList.add("active");
       button.onclick = () => {
+        if (cs.feedView === mode) return;
+        // Each arrangement keeps its own place: leaving one remembers where the reader was,
+        // coming back returns there (by post in the time order).
+        cs.viewPlaces[cs.feedView] = {top: cs.postsEl?.scrollTop ?? cs.scrollTop,
+          anchor: cs.feedView === "time" ? chatCaptureAnchor(cs) || cs.anchor : null};
         cs.feedView = mode;
+        const back = cs.viewPlaces[mode] || {top: 0, anchor: null};
+        cs.scrollTop = back.top;
+        cs.anchor = back.anchor;
         for (const peer of views.children) {
           const on = peer.dataset.feedView === mode;
           peer.classList.toggle("active", on);
           peer.setAttribute("aria-pressed", String(on));
         }
-        renderChatPosts(cs);
+        renderChatPosts(cs, {switched: true});
       };
       views.append(button);
     }
