@@ -11,7 +11,7 @@ from homecare_records import InvalidFields, get as records_get
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
 import pharmacy_prescriptions as prescriptions
-from pharmacy_sources import key_of
+from pharmacy_sources import group_key, key_of
 
 KINDS = ("next", "runout")
 
@@ -42,6 +42,10 @@ def adjust_tx(db, values, *, actor, registry):
     basis = prescriptions.prescription(db, values["basis_prescription_id"])
     if basis["patient_id"] != patient["patient_id"]:
         raise InvalidFields(["basis_prescription_id"])
+    if basis["voided_at"] is not None or basis["prescription_kind"] == "temporary":
+        # the read side never applies a correction whose basis is void or temporary — saving one
+        # would only block the correction meant for the same series until somebody clears the dead row
+        raise InvalidFields(["basis_prescription_id"])
     import datetime
     try:
         adjusted_on = datetime.date.fromisoformat(str(values["adjusted_on"])).isoformat()
@@ -51,12 +55,15 @@ def adjust_tx(db, values, *, actor, registry):
     if not reason or len(reason) > 200:
         raise InvalidFields(["reason"])
     source_id = key_of(db, basis)
-    clash = db.execute(
-        "SELECT adjustment_id FROM pharmacy_supply_adjustments WHERE patient_id=? AND kind=? "
-        "AND cancelled_at IS NULL AND COALESCE(source_id, -1)=COALESCE(?, -1)",
-        (patient["patient_id"], kind, source_id)).fetchone()
-    if clash is not None:
-        raise Conflict("supply_adjustment_exists")
+    key = group_key(source_id, basis["institution"], basis.get("department"))
+    siblings = db.execute(
+        "SELECT adjustment_id, basis_prescription_id FROM pharmacy_supply_adjustments "
+        "WHERE patient_id=? AND kind=? AND cancelled_at IS NULL",
+        (patient["patient_id"], kind)).fetchall()
+    for sibling in siblings:
+        other = prescriptions.prescription(db, sibling["basis_prescription_id"])
+        if group_key(key_of(db, other), other["institution"], other.get("department")) == key:
+            raise Conflict("supply_adjustment_exists")
     now = time.time()
     adjustment_id = db.execute(
         "INSERT INTO pharmacy_supply_adjustments(patient_id,kind,adjusted_on,reason,basis_prescription_id,"

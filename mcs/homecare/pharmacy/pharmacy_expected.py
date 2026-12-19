@@ -7,6 +7,7 @@ import datetime
 import statistics
 
 from pharmacy_prescriptions import EFFECTIVE
+import pharmacy_sources as sources
 
 # Only lines taken every day set the expectation: a long prn, topical or injection line is not a supply that runs out.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
@@ -197,7 +198,7 @@ def _variance(prescriptions):
 
 
 def _source_group_key(row):
-    return f"source:{row['_source_key']}" if row["_source_key"] is not None         else f"text:{row['institution']}|{row.get('department') or ''}"
+    return sources.group_key(row["_source_key"], row["institution"], row.get("department"))
 
 
 def _live_adjustments(adjustment_rows, prescriptions):
@@ -242,9 +243,12 @@ def _apply_adjustments(result, adjustments):
             for key in ("adjusted", "median_gap", "pairs", "label"):
                 result.pop(key, None)
         else:
-            correction["calculated"] = result["first_runout"]["date"]
-            result["first_runout"] = {**result["first_runout"], "date": adjustment["adjusted_on"],
-                                      "human_adjustment": correction}
+            # The correction answers the patient's first runout as a whole — it names no drug. The
+            # calculated line's identity stays with the calculation it replaces, inside the correction,
+            # so the corrected date never stands next to a drug it says nothing about (a correction
+            # written from one hospital's supply must not read as another hospital's drug running out).
+            correction["calculated"] = dict(result["first_runout"])
+            result["first_runout"] = {"date": adjustment["adjusted_on"], "human_adjustment": correction}
     return result
 
 

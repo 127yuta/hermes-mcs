@@ -350,7 +350,9 @@ def preview_partner(db, patient_id, institution, department="", before=None):
     ``select_comparison`` applies, answered before anything exists to save. The entered spelling is
     resolved through the source register first, so a merged institution's prescriptions pair under
     either spelling; legacy rows without a source link still match by the fold of their recorded
-    spelling. ``before`` keeps the pairing strictly earlier than the date being entered. No entered
+    spelling. ``before`` drops only the rows issued after the date being entered: a save sorts after
+    every same-day row, so the same day is still a partner — exactly what ``select_comparison`` answers
+    for the saved record. No entered
     institution and no same-source match means no partner — never a silent cross-source comparison."""
     key = sources.fold_of(institution, department)
     if not key:
@@ -363,7 +365,7 @@ def preview_partner(db, patient_id, institution, department="", before=None):
         "ORDER BY issued_on DESC, prescription_id DESC", (patient_id,)).fetchall()
     resolved = {}
     for row in rows:
-        if before and row["issued_on"] and row["issued_on"] >= before:
+        if before and row["issued_on"] and row["issued_on"] > before:
             continue
         if row["source_id"] is not None:
             if surviving is None:

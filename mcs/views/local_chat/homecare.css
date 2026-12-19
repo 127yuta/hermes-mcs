@@ -1362,7 +1362,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-line-detail .rx-instructions { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
   .rx-line-detail .rx-instructions .hc-field { grid-column: 1 / -1; }
 }
-@container rxmain (max-width: 779px) {
+@container rxmain (max-width: 52em) {
   .rx-line-heads { display: none; }
   .rx-line-main { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; padding-top: 2px; }
   .rx-cell .hc-field > span {

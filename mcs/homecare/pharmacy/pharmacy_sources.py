@@ -18,6 +18,16 @@ def fold_of(name, department=""):
     return f"{folded}|{search_fold(department or '')}" if folded else ""
 
 
+def group_key(source_key, institution, department):
+    """The series key one prescription belongs to: its surviving source, or the bare spelling while unlinked.
+
+    Readers and writers must group by the same key — a correction written against one spelling must not
+    collide with another institution's unlinked rows, and a merge must move every key with it."""
+    if source_key is not None:
+        return f"source:{source_key}"
+    return f"text:{institution}|{department or ''}"
+
+
 def key_of(db, prescription):
     """The surviving source id of one prescription, following a merge by one hop, or None."""
     source_id = prescription.get("source_id") if isinstance(prescription, dict) else prescription["source_id"]

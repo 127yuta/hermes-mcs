@@ -180,7 +180,10 @@ def test_the_runout_kind_overrides_only_the_runout(world):
                   actor=actor, registry=REGISTRY)
     reading = expected.expected_with_width(db, pid)
     assert reading["first_runout"]["date"] == "2026-01-10"
-    assert reading["first_runout"]["human_adjustment"]["calculated"] == "2026-01-08"
+    calculated = reading["first_runout"]["human_adjustment"]["calculated"]
+    assert calculated["date"] == "2026-01-08" and calculated["drug_name"] == "合成薬7日"
+    assert "drug_name" not in reading["first_runout"], \
+        "the corrected date names no drug — the calculated line stays inside the correction"
     assert reading["expected"] == "2026-01-29", "the next-prescription expectation is untouched"
 
 
@@ -249,6 +252,63 @@ def test_a_second_active_adjustment_of_the_same_kind_is_refused(world):
     supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-01-19",
                        "reason": "別の種類", "basis_prescription_id": rx["prescription_id"]},
                   actor=actor, registry=REGISTRY)
+
+
+def test_the_duplicate_key_follows_merges_and_separates_unlinked_institutions(world):
+    """重複判定は読取りと同じ系列キー: 統合されれば同一系列、未リンクは施設名・診療科ごとに別系列。"""
+    import pharmacy_sources as sources
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    first = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                      "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    second = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-05", "institution": "合成 分院",
+                                       "lines": [_line("合成薬", 14, "2026-01-05")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "統合前の直し", "basis_prescription_id": second["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    # 補正の基準だった処方元がもう片方へ統合されると同じ系列になる——保存時の source_id は
+    # 統合前のままでも、基準処方を現在の台帳へ解決した判定では二つ目は拒否される
+    sources.merge(db, second["source_id"], first["source_id"], "合成の統合", expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="supply_adjustment_exists"):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-22",
+                           "reason": "統合後の直し", "basis_prescription_id": first["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+    # 未リンクの行は施設名・診療科ごとの別系列——片方への補正がもう片方を塞がない
+    db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE prescription_id IN (?,?)",
+               (first["prescription_id"], second["prescription_id"]))
+    db.execute("UPDATE pharmacy_supply_adjustments SET cancelled_at=1, cancelled_by=?", (actor,))
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "未リンク甲への直し", "basis_prescription_id": first["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-21",
+                       "reason": "未リンク乙への直し", "basis_prescription_id": second["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    # 同じ未リンク系列への二つ目はやはり拒否される
+    with pytest.raises(homecare_store.Conflict, match="supply_adjustment_exists"):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-23",
+                           "reason": "同じ系列の直し", "basis_prescription_id": first["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+
+
+def test_a_voided_or_temporary_basis_is_refused_at_write_time(world):
+    """読取りで一度も効かない補正を残さない——無効化済み・臨時の基準は保存時に拒否する。"""
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    temporary = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-03", "institution": "合成医院",
+                                          "prescription_kind": "temporary",
+                                          "lines": [_line("合成薬", 5, "2026-01-03")]}, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                           "reason": "臨時を基準", "basis_prescription_id": temporary["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+    prescriptions.void(db, rx["prescription_id"], "other", "合成の取消し",
+                       expected_version=rx["version"], actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                           "reason": "無効化済みを基準", "basis_prescription_id": rx["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
 
 
 def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):

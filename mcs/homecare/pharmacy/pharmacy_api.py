@@ -647,23 +647,32 @@ def _comparison_preview(db, body, op, ctx):
     and the answer always names the partner so the screen never compares silently."""
     patient_id = _id(body.get("patient"))
     lines = prescriptions.draft_lines(body.get("lines"))
+    institution = body.get("institution") or ""
+    if not isinstance(institution, str) or len(institution) > 100:
+        raise InvalidFields(["institution"])
+    department = body.get("department") or ""
+    if not isinstance(department, str) or len(department) > 60:
+        raise InvalidFields(["department"])
+    issued = body.get("issued_on") or None
+    if issued is not None and not calendar_date(issued):
+        raise InvalidFields(["issued_on"])
     exclude = body.get("exclude")
     basis = None
     if exclude not in (None, ""):
         current = prescriptions.prescription(db, _id(exclude))
         if current["patient_id"] != patient_id:
             raise ValueError("not_found")
-        basis = copying.select_comparison(db, current)["previous"]
+        # the pairing follows what a save would make of the record: the entered spelling resolves
+        # its source again (-1 for one no record has yet — a save would create it, so nothing earlier
+        # shares it), and the entered issue day places the record in the ordering. Comparing with the
+        # pre-edit source instead would show a difference the save never asks about.
+        source_id = sources.find(db, institution, department)
+        if source_id is None and sources.fold_of(institution, department):
+            source_id = -1
+        subject = {**current, "institution": institution, "department": department,
+                   "issued_on": issued or current["issued_on"], "source_id": source_id}
+        basis = copying.select_comparison(db, subject)["previous"]
     else:
-        institution = body.get("institution") or ""
-        if not isinstance(institution, str) or len(institution) > 100:
-            raise InvalidFields(["institution"])
-        department = body.get("department") or ""
-        if not isinstance(department, str) or len(department) > 60:
-            raise InvalidFields(["department"])
-        issued = body.get("issued_on") or None
-        if issued is not None and not calendar_date(issued):
-            raise InvalidFields(["issued_on"])
         basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
     rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
     return {"rows": rows, "basis": copying.reference(basis)}

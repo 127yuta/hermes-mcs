@@ -8334,7 +8334,7 @@ async function checkPrescriptionFlowRedesign() {
     const realPost = sandbox.csrfPost;
     sandbox.csrfPost = (path, ...rest) => {
       if (path === "api/hc/pharmacy/comparison.preview") {
-        previews.push(path);
+        previews.push(rest[0] || {});
         return Promise.resolve({ok: true, data: {rows: ["追加 合成薬A 1錠 朝食後 14日分"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
       }
       return realPost(path, ...rest);
@@ -8424,6 +8424,10 @@ async function checkPrescriptionFlowRedesign() {
       lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14}]}, () => {});
     await settle();
     assert.ok(previews.length >= 1, "a form with lines asks for the comparison");
+    const editBody = previews.at(-1);
+    assert.equal(String(editBody.exclude), "3", "an edited prescription excludes itself from the pairing");
+    assert.equal(editBody.institution, "合成医院", "the entered spelling travels so the pairing can follow it");
+    assert.equal(editBody.department, "", "the department travels too");
     assert.match(content(typed.querySelector(".rx-rail")), /合成医院/, "the basis prescription is named");
     assert.match(content(typed.querySelector(".rx-rail")), /追加 合成薬A/, "the difference rows are listed");
 
@@ -8448,6 +8452,9 @@ async function checkPrescriptionFlowRedesign() {
     await runTimers();
     await settle();
     assert.ok(previews.length > previewsBefore, "typing the institution pairs the comparison");
+    const freshBody = previews.at(-1);
+    assert.equal(freshBody.institution, "合成医院", "a new prescription pairs by the entered spelling");
+    assert.equal(freshBody.exclude, undefined, "nothing to exclude before the first save");
     sandbox.AbortController = abortBefore;
     run("trackEditor")(fresh, false);  // the probe form is discarded here, never saved
 

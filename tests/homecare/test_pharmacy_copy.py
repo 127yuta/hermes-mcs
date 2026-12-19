@@ -432,6 +432,7 @@ def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(d
     fresh = _patient(db, actor, "合成 太郎")
     other = _patient(db, actor, "合成 次郎")
     stray = _rx(db, other, actor, "2026-11-01")
+    other_source = _rx(db, patient, actor, "2026-11-10", institution="合成 分院")
     before = db.total_changes
     # A new prescription pairs with the newest of the source being entered — the pairing the
     # saved comparison will use — never with a different hospital's prescription.
@@ -456,10 +457,27 @@ def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(d
     backdated = preview({"patient": str(patient), "institution": "合成病院", "issued_on": "2026-11-01", "lines": [
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
     assert backdated["basis"]["prescription_id"] == older["prescription_id"]
-    # A prescription being edited pairs with its own comparison partner, not with itself.
-    edited = preview({"patient": str(patient), "exclude": str(current["prescription_id"]), "lines": [
+    # A prescription being edited pairs with its own comparison partner, not with itself. The form
+    # sends the entered spelling, pre-filled with the recorded one.
+    edited = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                      "institution": "合成病院", "lines": [
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
     assert edited["basis"]["prescription_id"] == older["prescription_id"]
+    # The pairing follows the entered spelling while editing: reassigning the prescription to another
+    # hospital pairs with that hospital's course, exactly as the save will.
+    reassigned = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                          "institution": "合成 分院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert reassigned["basis"]["prescription_id"] == other_source["prescription_id"]
+    # A spelling no record has yet pairs nothing: the save would create the source, so nothing earlier shares it.
+    unknown = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                       "institution": "合成 新しい医院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert unknown["basis"] is None
+    # Same-day rows pair: a save sorts after every same-day row, so the day itself is not excluded.
+    same_day = preview({"patient": str(patient), "institution": "合成病院", "issued_on": "2026-11-20", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert same_day["basis"]["prescription_id"] == current["prescription_id"]
     # A patient without prescriptions has no partner, and the answer says so.
     empty = preview({"patient": str(fresh), "institution": "合成病院", "lines": [{"drug_name": "合成錠A", "days": 7}]})
     assert empty["basis"] is None and empty["rows"] == []
