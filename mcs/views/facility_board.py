@@ -55,7 +55,8 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
         for row in homecare_links.reserved_rows(hc_db):
             if row["patient_id"] in wanted and row["kind"] == "patient_room":
                 personal.setdefault(row["patient_id"], []).append(row["project_id"])
-    held = set(homecare_links.holds(hc_db))
+    # The same rooms the patient directory pauses: staff holds, chart discrepancies and inactive rooms.
+    held = homecare_links.unavailable_sources(hc_db, mcs_db=view.db, allowed=allowed)
     by_room = {}
     for item in found["items"]:
         for project_id in item.get("project_ids", [item["project_id"]]):

@@ -105,7 +105,7 @@ ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "c
 
 # The read-only workspace exposes the snapshot, plus the two staff session operations.
 # New features must opt in explicitly. Never infer write permission from a staff role.
-SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board", "facility-board",
+SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
                                  "sections", "drugs", "drug-search", "search-all", "digest", "generation",
                                  "chats"}
 

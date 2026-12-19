@@ -12,14 +12,15 @@ NOW = JST_DAY + 7200
 TODAY = "2026-11-03"
 
 
-def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False):
+def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=()):
     """``items``: {project_id: number of open follow-up items}."""
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     with store.db:
         for pid in rooms:
             done = pid not in incomplete
-            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,last_complete_fetch) VALUES(?,?,?,?)",
-                             (pid, f"合成部屋 {pid}", "complete" if done else "incomplete", NOW if done else None))
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,last_complete_fetch,is_archived) VALUES(?,?,?,?,?)",
+                             (pid, f"合成部屋 {pid}", "complete" if done else "incomplete", NOW if done else None,
+                              int(pid in archived)))
         serial = 0
         for pid, count in items.items():
             for _ in range(count):
@@ -180,15 +181,26 @@ def test_facility_board_route_validates_its_arguments(tmp_path):
         mcs_local_chat.response(snapshot, None, "board", f"facility={facility}", homecare_path=tmp_path / "homecare.db")
     with pytest.raises(ValueError, match="bad_request"):
         mcs_local_chat.response(snapshot, None, "facility-board", f"facility={facility}", homecare_path=None)
+    path = tmp_path / "homecare.db"
+    board = mcs_local_chat.response(snapshot, {1, 2, 3, 9}, "facility-board", f"facility={facility}", homecare_path=path)
+    assert board["facility"]["facility_id"] == facility and board["outside"] == 1
+    summary = mcs_local_chat.response(snapshot, {1, 2, 3, 9}, "facility-board", "", homecare_path=path)
+    assert [item["facility_id"] for item in summary["items"]] == [facility]
+    # A scope narrower than the launch needs its resolved patients, like the patient board.
+    with pytest.raises(ValueError, match="bad_scope"):
+        mcs_local_chat.response(snapshot, None, "facility-board", f"facility={facility}&scope=unit:1", homecare_path=path)
+    # The read-only resident viewer has no ledger, so it never reaches this route.
+    assert not mcs_local_chat.reader_route("api/facility-board", write=False)
 
 
-def test_facility_board_thirty_residents_is_a_bounded_read(tmp_path):
-    view = _mcs(tmp_path, rooms=range(1, 31), items={pid: 1 for pid in range(1, 31)})
+def _bounded(tmp_path, residents):
+    tmp_path.mkdir()
+    view = _mcs(tmp_path, rooms=range(1, residents + 1), items={pid: 1 for pid in range(1, residents + 1)})
     db, registry, admin = _ledger(tmp_path)
     try:
         with db:
             facility, units = _facility(db)
-            for pid in range(1, 31):
+            for pid in range(1, residents + 1):
                 patient = _patient(db, registry, admin, f"合成 入居者{pid}")
                 _reside(db, patient, facility, units[pid % 2], f"{pid:03d}", pid)
                 _link(db, admin, patient, pid)
@@ -198,10 +210,44 @@ def test_facility_board_thirty_residents_is_a_bounded_read(tmp_path):
         found = facility_board.facility_board(view, db, facility, None, now=NOW)
         view.db.set_trace_callback(None)
         db.set_trace_callback(None)
-        assert len(found["items"]) == 30 and found["totals"]["waiting"] == 30
-        # The MCS side is the patient board's own fixed read; the ledger side does not grow per resident.
-        assert len(mcs_queries) <= 6
-        assert len(ledger_queries) <= 20
+        assert len(found["items"]) == residents and found["totals"]["waiting"] == residents
+        return len(mcs_queries), len(ledger_queries)
+    finally:
+        view.close()
+        db.close()
+
+
+def test_facility_board_reads_do_not_grow_with_the_residents(tmp_path):
+    small = _bounded(tmp_path / "five", 5)
+    large = _bounded(tmp_path / "thirty", 30)
+    assert small == large
+    assert large[0] <= 8 and large[1] <= 20
+
+
+def test_held_and_inactive_rooms_show_no_counts_like_the_patient_directory(tmp_path):
+    view = _mcs(tmp_path, rooms=(1, 5, 6), items={1: 1, 5: 2, 6: 4}, archived=(6,))
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            people = {}
+            for name, room in (("合成 一", 1), ("合成 保留", 5), ("合成 終了", 6)):
+                people[name] = _patient(db, registry, admin, name)
+                _reside(db, people[name], facility, north, str(room))
+                _link(db, admin, people[name], room)
+            db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at,hold_reason) "
+                       "VALUES(5,500,'medical',0,'identity_changed')")
+        for allowed in (None, {1, 5, 6}, {1, 5}):
+            found = facility_board.facility_board(view, db, facility, allowed, now=NOW)
+            rows = {row["name"]: row for row in found["items"]}
+            assert rows["合成 一"]["waiting"] == 1
+            held = rows["合成 保留"]
+            assert held["state"] == "on_hold" and held["waiting"] is None and held["days"] == []
+            if allowed is not None and 6 not in allowed:
+                assert "合成 終了" not in rows and found["outside"] == 1
+            else:
+                assert rows["合成 終了"]["state"] == "on_hold" and rows["合成 終了"]["waiting"] is None
+            assert found["totals"]["waiting"] == 1
     finally:
         view.close()
         db.close()
