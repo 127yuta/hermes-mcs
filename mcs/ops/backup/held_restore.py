@@ -80,16 +80,8 @@ def new_destination(destination: str, *, outside: Path) -> tuple[Path, os.stat_r
 def place(target: Path, pinned: os.stat_result, plain: Path, verification: Verification,
           limit: int) -> Verification:
     """Publish ``plain`` as ``target/ledger.db`` behind the consent hold."""
-    def hold():
-        notify_spool.mark_restored(
-            str(target), by="mcs_backup_restore", phase="awaiting_consent",
-            report_id=verification["sha256"])
-        atomic_write(str(target / "restore.json"),
-                     lambda stream: json.dump(verification, stream, sort_keys=True),
-                     mode=0o600)
-    publish_new(target, pinned, plain, "ledger.db", verification["plain_sha256"], limit,
-                before=hold)
-    return verification
+    return place_group(target, pinned, [(plain, "ledger.db", verification["plain_sha256"])],
+                       verification, limit)
 
 
 def publish_new(target: Path, pinned: os.stat_result, plain: Path, name: str,
