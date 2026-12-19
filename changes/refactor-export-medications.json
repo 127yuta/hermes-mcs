@@ -8,7 +8,8 @@
     "外部搬出の記録（export_delivery）で、送り先の束縛確認・受け渡し用コピーの片付け・拒否時の監査記録・journal のパスをそれぞれ1か所にまとめ、配送処理から承認との照合と再送しない場合の判定を別の関数に分けました。確認の順序・記録する内容・返す結果は変わりません。",
     "参照用の受信側（c1_receiver）で、保存状態の検証と表示用の組み立てを役割ごとの関数に分け、レコード種別ごとの件数の数え方を c1_envelopes の1つの関数にまとめました。受領記録の件数・状態の検証結果・表示内容は変わりません。",
     "搬出レコードの選択（c1_records）で、本文とメッセージを対応づけるキー（世代・患者・メッセージ）の作り方を1か所にまとめました。選ばれるレコードと件数は変わりません。",
-    "薬剤言及履歴（drug_timeline）と患者横断の一覧（drug_patients）で、添付OCRの有効判定・対象者の区分・検索名の長さ上限を共通化し、現行抽出の読取りをLLM抽出と意味解析の分岐ごとの関数に分けました。患者横断の一覧は取得失敗ジョブの件数を患者ごとに数え直さず1回の集計で読みます。表示される項目・件数・説明文は変わりません。"
+    "薬剤言及履歴（drug_timeline）と患者横断の一覧（drug_patients）で、添付OCRの有効判定・対象者の区分・検索名の長さ上限を共通化し、現行抽出の読取りをLLM抽出と意味解析の分岐ごとの関数に分けました。患者横断の一覧は取得失敗ジョブの件数を患者ごとに数え直さず1回の集計で読みます。表示される項目・件数・説明文は変わりません。",
+    "薬剤辞書（drug_map）で、承認済みの設定辞書を選ぶ判定を approved_configured にまとめ、照合中の辞書（active_dictionary）と医薬品の共通入口（drug_catalog）が同じ判定を使うようにしました。辞書の要約（識別子・SHA256・承認の有無・出典）と辞書ヒントの束縛情報（drug_mentions）の組み立ても1か所にまとめました。辞書の読込み・承認・有効化の条件、照合結果、意味解析の指紋に入る値は変わりません。"
   ],
   "refs": [
     "mcs/export/export_delivery.py",
@@ -16,6 +17,9 @@
     "mcs/export/c1_envelopes.py",
     "mcs/export/c1_records.py",
     "mcs/medications/drug_timeline.py",
-    "mcs/medications/drug_patients.py"
+    "mcs/medications/drug_patients.py",
+    "mcs/medications/drug_map.py",
+    "mcs/medications/drug_catalog.py",
+    "mcs/medications/drug_mentions.py"
   ]
 }

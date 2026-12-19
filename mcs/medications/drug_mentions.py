@@ -46,6 +46,12 @@ def _short_context(body, start, end):
     return bool(_MED_CONTEXT.search(body[max(left, start - 16):min(right, end + 24)]))
 
 
+def _dictionary_ref(dictionary):
+    """The dictionary generation a hint snapshot is bound to."""
+    return {"id": dictionary.dict_id, "sha256": dictionary.sha256,
+            "resolver_version": drug_map.RESOLVER_VERSION}
+
+
 def _active(db, cfg):
     try:
         return drug_map.active_dictionary(db, cfg)
@@ -82,8 +88,7 @@ def build(db, cfg, body, *, deadline):
             or current.sha256 != dictionary.sha256):
         return {**empty, "status": state if current is None else "inactive"}
     return {"version": VERSION, "source_sha256": empty["source_sha256"],
-            "dictionary": {"id": dictionary.dict_id, "sha256": dictionary.sha256,
-                           "resolver_version": drug_map.RESOLVER_VERSION}, **computed}
+            "dictionary": _dictionary_ref(dictionary), **computed}
 
 
 # (dict_id, sha256) -> folded alias table; a sha pin fixes the dictionary content.
@@ -248,8 +253,7 @@ def matches_snapshot(dictionary, snapshot, body, *, deadline):
                 or isinstance(deadline, bool) or not isinstance(deadline, (int, float))
                 or not math.isfinite(deadline) or time.monotonic() >= deadline
                 or not validate(snapshot, body) or snapshot["status"] not in ("active", "partial")
-                or snapshot["dictionary"] != {"id": dictionary.dict_id, "sha256": dictionary.sha256,
-                                               "resolver_version": drug_map.RESOLVER_VERSION}):
+                or snapshot["dictionary"] != _dictionary_ref(dictionary)):
             return False
         expected = _matches(dictionary, body, deadline)
         return (expected is not None and time.monotonic() < deadline

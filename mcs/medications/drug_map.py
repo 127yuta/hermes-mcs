@@ -132,6 +132,14 @@ class DrugMap:
     def approved(self) -> bool:
         return bool(self.source.approved_by)
 
+    def summary(self) -> dict:
+        """The dictionary generation a report was computed with."""
+        return {"id": self.dict_id, "sha256": self.sha256, "approved": self.approved}
+
+    def _source_summary(self) -> dict:
+        return {"name": self.source.name, "url": self.source.url,
+                "terms_checked_on": self.source.terms_checked_on}
+
     @cached_property
     def entries(self) -> Mapping[str, Entry]:
         """Each identity once (the last alias hit wins, as the former per-call scans did).
@@ -171,8 +179,7 @@ class DrugMap:
             hits = self.aliases.get(split_surface(name)["base"], ())
         return {**ref, "dictionary": {"id": self.dict_id, "sha256": self.sha256,
                     "resolver_version": RESOLVER_VERSION, "approved": self.approved,
-                    "source": {"name": self.source.name, "url": self.source.url,
-                               "terms_checked_on": self.source.terms_checked_on}},
+                    "source": self._source_summary()},
                 "surface": split_surface(name),
                 "matched_aliases": sorted({alias for entry in hits if entry.id in codes
                                            for alias in entry.aliases}),
@@ -212,9 +219,7 @@ class DrugMap:
                               + (["id"] if code in id_matched else [])})
         return {"query": query, "normalized_query": needle,
                 "candidate_only": True, "read_only": True,
-                "dictionary": {"id": self.dict_id, "sha256": self.sha256,
-                    "approved": self.approved, "source": {"name": self.source.name,
-                        "url": self.source.url, "terms_checked_on": self.source.terms_checked_on}},
+                "dictionary": {**self.summary(), "source": self._source_summary()},
                 "total": len(matches), "returned": len(items), "limit": limit,
                 "truncated": len(matches) > len(items), "items": items,
                 "explanation": "名称・別名・識別子の部分一致による参照検索です。処方や成分を特定せず、照合済み候補の付与・承認・設定変更は行いません。"}
@@ -261,10 +266,7 @@ class DrugMap:
                     "candidates_truncated": max(len(old), len(new)) > limit})
         changed_count = sum(counts[key] for key in ("added", "removed", "changed"))
         collision_count = counts["new_ambiguous_aliases"] + counts["expanded_ambiguous_aliases"]
-        return {"before": {"id": self.dict_id, "sha256": self.sha256,
-                           "approved": self.approved},
-                "after": {"id": other.dict_id, "sha256": other.sha256,
-                          "approved": other.approved},
+        return {"before": self.summary(), "after": other.summary(),
                 "counts": counts, "changes": changes, "collisions": collisions,
                 "limit": limit,
                 "truncated": {"changes": changed_count > len(changes),
@@ -499,18 +501,27 @@ def configured(cfg) -> tuple["DrugMap | None", str | None]:
     return (dictionary, None) if dictionary is not None else (None, "missing_dictionary")
 
 
-def active_dictionary(db: sqlite3.Connection, cfg) -> tuple["DrugMap | None", str]:
-    """The configured dictionary only while it is the DB's active derive
-    generation — so a chat search never answers from a dictionary whose
-    candidates the posts do not carry. State: active/unconfigured/
-    inactive/invalid."""
+def approved_configured(cfg) -> tuple["DrugMap | None", str]:
+    """The config-pinned dictionary only when a human approved it: (map, "approved"),
+    else (None, "invalid"|"unconfigured"|"unapproved")."""
     dictionary, error = configured(cfg)
     if error:
         return None, "invalid"
     if dictionary is None:
         return None, "unconfigured"
     if not dictionary.approved:
-        return None, "inactive"
+        return None, "unapproved"
+    return dictionary, "approved"
+
+
+def active_dictionary(db: sqlite3.Connection, cfg) -> tuple["DrugMap | None", str]:
+    """The configured dictionary only while it is the DB's active derive
+    generation — so a chat search never answers from a dictionary whose
+    candidates the posts do not carry. State: active/unconfigured/
+    inactive/invalid."""
+    dictionary, state = approved_configured(cfg)
+    if dictionary is None:
+        return None, "inactive" if state == "unapproved" else state
     progress = read_annotation_progress(db)
     if (not progress or progress.get("invalid") or progress.get("dictionary")
             != [dictionary.dict_id, dictionary.sha256, False, RESOLVER_VERSION]):
@@ -851,10 +862,7 @@ def impact(db: sqlite3.Connection, before: DrugMap, after: DrugMap, *,
                  "after": {"status": new_status, "candidate_count": new_count}}
                 for count, (name, transition, old_status, old_count, new_status, new_count)
                 in changed[:limit]]
-    return {"before": {"id": before.dict_id, "sha256": before.sha256,
-                       "approved": before.approved},
-            "after": {"id": after.dict_id, "sha256": after.sha256,
-                      "approved": after.approved},
+    return {"before": before.summary(), "after": after.summary(),
             "messages": messages, "mentions": sum(counts.values()), "counts": counts,
             "names": {key: len(value) for key, value in names.items()},
             "examples": examples, "limit": limit,
