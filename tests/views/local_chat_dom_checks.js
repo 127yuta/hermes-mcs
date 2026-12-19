@@ -9314,6 +9314,7 @@ async function checkPrescriptionEntry() {
     staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
     patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
   const lines = count => Array.from({length: count}, (_, i) => ({drug_name: `合成薬${i + 1}`, dose: "1錠", days: 7}));
+  const leave = leavingEditors();
   try {
     Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all", scopeResolved: null,
       patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
@@ -9458,6 +9459,7 @@ async function checkPrescriptionEntry() {
     assert.equal(sixty.querySelector(".rx-new-rp").querySelector('[name="drug_name"]').disabled, true, "no room for another drug");
     assert.ok(built + typed < 3000, `60-row form build ${built}ms + input ${typed}ms must stay light`);
   } finally {
+    leave();
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
   }
@@ -15435,6 +15437,17 @@ async function checkPrescriptionDrugSearch() {
 // ---------- #1084 group 2: the rp table, its keys, 前回Do and the usage presets (design v4 4.5), each through collectCheck ----------
 // Every reply is synthetic. The harness answers every read and write it is asked for, so no await is left pending.
 const rxShiftDay = (day, days) => {const date = new Date(day + "T00:00:00Z"); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10);};
+// The forms a check opened leave the page with it. The fake DOM keeps a detached node connected, so the returned
+// function marks the editors opened since as the browser would, and the page's own sweep drops their unsaved marks
+// (the leave guard is shared by the page).
+function leavingEditors() {
+  const run = code => vm.runInContext(code, sandbox);
+  const before = new Set(run("[...changedEditors.keys()]"));
+  return () => {
+    for (const control of run("[...changedEditors.keys()]")) if (!before.has(control)) control.isConnected = false;
+    run("editingControls")(document.body);
+  };
+}
 function rxWorkspaceHarness({pharmacist = false} = {}) {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc");
@@ -15507,7 +15520,8 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
     root.listeners?.input?.(event);
     return input;
   };
-  const restore = () => {Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
+  const leave = leavingEditors();
+  const restore = () => {leave(); Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
   return {run, model, patient, reads, posts, reviews, answers, writes, flush, press, type, restore, emptyRead,
     review: next => {answer = next;}, created: () => posts.filter(([path]) => path.endsWith("prescription.create")),
     updated: () => posts.filter(([path]) => path.endsWith("prescription.update"))};
@@ -15809,7 +15823,7 @@ async function checkPrescriptionConfirmOnRegister() {
         assert.equal(body.values.lines[0].started_on, "2026-12-18");
       } else {
         assert.equal(review.accept, "処方を登録");
-        assert.equal(box, null, "a clerk is not offered the confirmation");
+        assert.equal(box, undefined, "a clerk is not offered the confirmation");
         assert.equal(Object.hasOwn(h.created()[0][1], "confirm_periods"), false);
       }
     } finally {h.restore();}
