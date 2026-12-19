@@ -287,6 +287,19 @@ function pharmacyPart(title, current, read, render) {
 hc.modules.pharmacy = {
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
+  // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).
+  checkExplanation(item) {
+    const d = item.detail;
+    switch (item.rule) {
+      case "pharmacy_weekly_limit": return `${dayLabel(d.week)}からの週に期間内で${d.count}件 ・ 目安 ${d.limit}件`;
+      case "pharmacy_no_coverage": return "期間の初日の保険の別が分からず、訪問間隔を判定できません。";
+      case "pharmacy_spacing_medical_weekly": return "週1回までが目安です。";
+      case "pharmacy_spacing_exception": return "週2回までが目安です。";
+      case "pharmacy_spacing_care_six_days": case "pharmacy_spacing_six_days": return "6日以上の間隔が目安です。";
+      default: return "";
+    }
+  },
+  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。`;},
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current, readPart = api) {
     const previsit = previsitReview(patientId, current, readPart);

@@ -1489,7 +1489,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
-        prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update")
+        prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update",
+                                 "api/hc/pharmacy/prescription.preview")
         body = self._read_json(MAX_PRESCRIPTION_BODY if prescription else MAX_BODY)
         if body is _NO_BODY:
             return
