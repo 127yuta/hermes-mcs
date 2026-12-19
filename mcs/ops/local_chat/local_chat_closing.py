@@ -11,7 +11,7 @@ import closing_view
 import local_chat_homecare
 import local_chat_rounds
 import mcs_requests
-from local_chat_requests import signed_command_error, staff_actor
+from local_chat_requests import _gate, signed_command_error, staff_actor
 from mcs_util import payload_hash
 
 
@@ -60,7 +60,8 @@ def _payload(handler, db, close_date):
 
 
 def preview(handler, body):
-    denied = local_chat_rounds.local_gate(handler, write=True)
+    # ops.daily_close is queued to command_inbox (data/cmd); the cmd_int drain does not take it
+    denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
         return
@@ -109,7 +110,7 @@ def _confirmation_error(handler, body):
 
 
 def confirm(handler, body):
-    denied = local_chat_rounds.local_gate(handler, write=True)
+    denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
         return

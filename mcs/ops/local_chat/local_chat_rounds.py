@@ -217,7 +217,10 @@ def confirm(handler, body):
 
 
 def command_inbox(server):
-    """The inbox the round and closing commands are queued to: the resident intake when wired."""
+    """The inbox the round commands are queued to: the resident intake (cmd_int) when wired, else command_inbox.
+
+    The closing command (ops.daily_close) is not a cmd_int command: local_chat_closing queues it to
+    command_inbox and checks that inbox with local_chat_requests._gate."""
     return server.cmd_int if server.cmd_int is not None else server.command_inbox
 
 
@@ -229,7 +232,7 @@ def live_ledger(handler):
 
 
 def local_gate(handler, *, write=False):
-    """The resident authenticated-staff gate shared by the round operation endpoints."""
+    """The resident authenticated-staff gate of the round endpoints and the closing reads (history, carryover)."""
     server = handler.server
     if not server.tailnet_host:
         return 404
