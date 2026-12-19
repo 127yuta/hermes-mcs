@@ -202,6 +202,23 @@ def st_overview(db, scope):
                          "last_posted_ts": rng[1]}})
 
 
+def st_open_signals(db, scope):
+    """Signals whose latest stored state is open, office-wide or for one room.
+
+    An unreadable latest row may hide a dismissed or open state, so the count is then
+    withheld (``partial``) instead of being reported as a smaller number."""
+    from signal_store import latest_signal_states
+    latest = latest_signal_states(db)
+    unreadable = sum(1 for sig in latest.values() if sig is None)
+    rows = [sig for sig in latest.values() if sig is not None
+            and (scope["project_id"] is None or sig["project_id"] == scope["project_id"])]
+    if unreadable:
+        return stats_contract.stat_result("partial", scope, {"unreadable_latest": unreadable},
+                                          reason="signal_state_corrupt")
+    return stats_contract.stat_result("ok", scope, {
+        "open": sum(1 for sig in rows if sig["state"] == "open")})
+
+
 def st_patient_activity(db, scope):
     """ST-003: per-room post counts over 7/14/30d windows ending as_of."""
     out = {}
@@ -593,6 +610,7 @@ REGISTRY = {
                       "fn": st_daily_closing},
     "signal_feedback": {"tier": "T2", "needs": ["signal_v1", "notification_manifests"],
                         "fn": st_signal_feedback},
+    "open_signals": {"tier": "T1", "needs": ["signal_v1"], "fn": st_open_signals},
     "interaction_latency": {"tier": "T2",
                             "needs": ["thread_reply", "project_metadata_v1 care_team",
                                       "profession_map", "owner_privacy_policy"],
@@ -602,7 +620,7 @@ REGISTRY = {
 # Internal batch selection for the office statistics endpoint. Not a PRESETS entry:
 # presets are the export contract surface, and these stats carry no export schema.
 OFFICE_STATS = ["inflow", "chat_processing", "stamps", "open_loop_aging", "med_change_burden", "rx_expiry",
-                "med_change_followup", "daily_closing", "overview", "card_parts"]
+                "med_change_followup", "daily_closing", "overview", "card_parts", "open_signals"]
 
 PRESETS = {
     "extraction_audit": list(extraction_audit.STAT_NAMES),

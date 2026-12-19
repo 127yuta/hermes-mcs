@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "施設ごとのボードと、施設一覧の対応待ち・次の施設訪問を表示します",
+  "summary": "「施設」で施設を開くと最初にボードが表示され、入居者をユニットごとに並べて、各入居者の対応待ちの件数と直近7日の変化を確認できます。施設の一覧には、施設ごとの対応待ちと次の施設訪問を表示します。件数を数えられない入居者は「未集計」または「未確定」と表示し、0件とは扱いません。",
+  "upgrade": "更新後にケアボードを読み直してください。追加の設定は不要です。",
+  "details": [
+    "対応待ちの件数は、入居者本人のMCSの部屋の未対応の項目から数えます。施設全体で使うグループの部屋の投稿は入居者の件数に含めません。",
+    "MCSの部屋が表示範囲の外にある入居者は、ボードに氏名を出さず人数だけを表示します。患者の範囲の絞り込みにも従います。",
+    "次の施設訪問は、今日以降で最も早い予定中の巡回です。巡回が登録されていなければ「予定なし」と表示します。",
+    "ボードは読み取り専用です。台帳・既読・通知・承認条件に変更はありません。施設のない事業所の画面は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/facility_board.py",
+    "mcs/views/patient_board.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/views/local_chat/facilities.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/test_facility_board.py",
+    "tests/homecare/test_homecare_facilities.py",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

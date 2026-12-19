@@ -2387,6 +2387,24 @@ function boardRow({person, marked, incomplete, missing}) {
   row.append(name, ...person.days.map(day => boardDay(person, day)));
   return row;
 }
+// The column heads of a seven-day board: the person column, then one column per day.
+function boardHeader(days, label, note) {
+  const head = el("thead"), header = el("tr");
+  head.setAttribute("role", "rowgroup"); header.setAttribute("role", "row");
+  const column = (text, sub) => {
+    const cell = el("th", text);
+    cell.scope = "col"; cell.setAttribute("role", "columnheader");
+    if (sub) cell.append(el("span", sub));
+    header.append(cell);
+  };
+  column(label, note);
+  for (const date of days) {
+    const day = dayOf(date);
+    column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);
+  }
+  head.append(header);
+  return head;
+}
 async function showPatientBoard() {
   state.panel = "";
   shell.heading("直近7日の変化", "MCSの患者");
@@ -2411,22 +2429,10 @@ async function showPatientBoard() {
     host.replaceChildren(el("p", "この範囲で表示できるMCSの患者はいません。", "empty"));
     return;
   }
-  const table = el("table", null, "patient-board"), head = el("thead"), body = el("tbody"), header = el("tr");
+  const table = el("table", null, "patient-board"), body = el("tbody");
   table.setAttribute("role", "table"); table.setAttribute("aria-label", "患者ごとの直近7日の変化");
-  for (const part of [head, body]) part.setAttribute("role", "rowgroup");
-  header.setAttribute("role", "row");
-  const column = (label, note) => {
-    const cell = el("th", label);
-    cell.scope = "col"; cell.setAttribute("role", "columnheader");
-    if (note) cell.append(el("span", note));
-    header.append(cell);
-  };
-  column("患者", "確認項目・次回訪問");
-  for (const date of data.days) {
-    const day = dayOf(date);
-    column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);
-  }
-  head.append(header); table.append(head, body);
+  body.setAttribute("role", "rowgroup");
+  table.append(boardHeader(data.days, "患者", "確認項目・次回訪問"), body);
   // Filter totals cover the whole response, even before later rows have been drawn.
   const rows = people.map(boardStatus);
   const count = key => rows.filter(item => item[key]).length;

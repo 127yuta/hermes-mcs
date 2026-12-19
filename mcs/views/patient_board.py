@@ -22,6 +22,8 @@ def _mark(kind, count, refs):
 def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
+    ``open`` holds the open follow-up items by kind, or None when the snapshot has no item table.
+
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
     never be read as proof that nothing changed there.
     """
@@ -48,7 +50,9 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     marks = {}
     open_counts = {}
     marks_computed = table_exists(view.db, "patient_day_marks")
-    if patients and table_exists(view.db, "followup_items"):
+    # Without the table the open items are unknown, never zero.
+    open_computed = table_exists(view.db, "followup_items")
+    if patients and open_computed:
         ids = [row["project_id"] for row in patients]
         rows = view.db.execute(
             "SELECT project_id,kind,count(*) AS count FROM followup_items WHERE closed_at IS NULL"
@@ -147,6 +151,8 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
                       "fetch_reason": state_row["fetch_reason"], "status": status_for(project_id),
+                      "open": dict(open_counts.get(project_id, {})) if open_computed else None,
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
-    return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed}
+    return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed,
+            "open_computed": open_computed}
