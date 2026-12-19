@@ -60,6 +60,9 @@ def initialize(root):
             raise ClientError('lineworks_credentials_parent_untrusted')
         return info.st_dev, info.st_ino, info.st_uid, info.st_mode
     parent = parent_identity()
+
+    def unchanged_since_start():
+        return parent_identity() == parent and settings(root, require_interactive=False) == scope
     print("LINE WORKSの開発者画面で発行した認証情報を入力します。入力は表示されません。")
     values = {"bot_id": scope["application_id"]}
     try:
@@ -88,11 +91,11 @@ def initialize(root):
     body = json.dumps(values, ensure_ascii=False).encode()
     if len(body) > 16384:
         raise ClientError("credentials_invalid")
-    if parent_identity() != parent or settings(root, require_interactive=False) != scope:
+    if not unchanged_since_start():
         raise ClientError('lineworks_configuration_changed')
     @contextmanager
     def unchanged():
-        if parent_identity() != parent or settings(root, require_interactive=False) != scope:
+        if not unchanged_since_start():
             raise ClientError('lineworks_configuration_changed')
         yield
     # Exclusive publication: another init's existing file is never overwritten,
@@ -101,7 +104,7 @@ def initialize(root):
     try:
         saved, info = read_regular_nofollow(path, 16384, lambda: ValueError('credentials_unverified'), with_stat=True)
         current = os.stat(path, follow_symlinks=False)
-        if (parent_identity() != parent or settings(root, require_interactive=False) != scope
+        if (not unchanged_since_start()
                 or saved != body or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
                 or (current.st_dev, current.st_ino, current.st_mode, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
