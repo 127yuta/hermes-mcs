@@ -1,19 +1,21 @@
 {
   "category": "changed",
   "title": "通知アダプターの重複した処理経路を整理",
-  "summary": "通知の送信内容・送信順序・再試行・受領記録・設定項目は変わりません。Hermes の Slack・Discord カード処理と LINE WORKS アダプターで、同じ手順を繰り返していた箇所を共通の関数にまとめました。",
+  "summary": "通知の送信内容・送信順序・再試行・受領記録・設定項目は変わりません。Hermes の Slack・Discord カード処理、LINE WORKS アダプター、MCS 単体で動かす Discord の操作で、同じ手順を繰り返していた箇所を共通の関数にまとめました。",
   "upgrade": "設定変更や追加操作は不要です。Hermes plugin の整理は gateway の再起動後に読み込まれますが、動作は同じです。",
   "details": [
     "Hermes の Slack・Discord カード処理で、停止理由のログと診断用の記録、起動の記録を共通の関数にまとめました。記録する理由の文字列と順序は同じです。",
     "LINE WORKS の本文・添付の分割送信で、送信ロックと429の待機を伴う呼出しを1つの関数にまとめました。待機の条件と回数は同じです。",
     "LINE WORKS の個別トークで、入力中フォームの保存キー、操作者の識別子、10個ずつのボタン送信を共通の関数にまとめました。保存キーとボタンの順序は同じです。",
     "LINE WORKS アダプターの常駐処理で、受け取った操作の処理と status の件数集計を別の関数に分けました。処理の順序と表示する JSON は同じです。",
-    "LINE WORKS の認証情報の初回登録で、保存先フォルダと設定が途中で変わっていないかの確認を1つの関数にまとめました。確認する時点と、変わっていたときに保存しないことは同じです。"
+    "LINE WORKS の認証情報の初回登録で、保存先フォルダと設定が途中で変わっていないかの確認を1つの関数にまとめました。確認する時点と、変わっていたときに保存しないことは同じです。",
+    "Discord を MCS 単体で動かすときの /mcs・/mcs-summary で、接続が変わったときの案内と、更新中に受付を止めたときの案内を共通の関数にまとめました。文言と送り先は同じです。"
   ],
   "refs": [
     "hermes_plugin/card_workers.py",
     "adapters/lineworks/delivery.py",
     "adapters/lineworks/actions.py",
-    "adapters/lineworks/__main__.py"
+    "adapters/lineworks/__main__.py",
+    "adapters/discord/standalone.py"
   ]
 }
