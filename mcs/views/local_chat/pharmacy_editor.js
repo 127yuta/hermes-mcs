@@ -269,7 +269,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const body = {values: {...input, patient_id: patientId}, ...(current ? {id: current.prescription_id} : {})};
       const {ok, data} = await csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf);
-      if (turn !== previewTurn || !form.isConnected || !ok) return;
+      if (turn !== previewTurn || !form.isConnected) return;
+      if (!ok) {outlookFailed(); return;}
       const parts = [el("h3", "前回との違い")];
       if (data.previous) {
         parts.push(el("p", `${dayLabel(data.previous.issued_on)} ${[data.previous.institution, data.previous.department].filter(Boolean).join(" ")} と比べています。`, "hc-quiet"));
@@ -280,16 +281,24 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
       outlook.replaceChildren(...parts);
     } catch {
-      if (turn === previewTurn) outlook.replaceChildren();
+      if (turn === previewTurn && form.isConnected) outlookFailed();
     }
   };
+  const outlookFailed = () => outlook.replaceChildren(el("h3", "前回との違い"),
+    el("p", "前回との違いを計算できませんでした。入力を続けると計算し直します。", "state-note"));
   function changed() {
     if (!ready) return;
     refreshNext();
+    // An answer for the input before never stands for this one: the older comparison waits for the new answer.
+    previewTurn++;
+    if (outlook.children.length) outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     if (previewTimer) clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
   }
+  // Every edit counts, so an answer read for an older state of the form is not laid over a newer one.
+  let edits = 0;
   form.addEventListener("input", event => {
+    if (!event?.rxFilled) edits++;
     const target = event?.target;
     if (target?.name === "drug_name" && target.value.trim() && target.closest?.(".rx-new-rp")) {
       grid.promote();
@@ -330,12 +339,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (entered && !await reviewAction({title: `入力中の${entered}行を置き換えますか？`, fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入れた剤と薬剤を、前回の処方の内容に置き換えます。処方日は空欄になります。", accept: "置き換える"})) return;
     if (!form.isConnected || actor !== hc.actor) return;
+    const generation = edits;
     message.textContent = "前回の処方を読み込んでいます…";
     try {
       const [found, {patient}] = await Promise.all([
         api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id}), api("hc/patient", {patient: patientId})]);
       const previous = found?.items?.[0];
       if (!form.isConnected) return;
+      if (edits !== generation || actor !== hc.actor || busy) {
+        message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
+        return;
+      }
       if (!previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
           previous.version !== source.version || previous.voided_at || patient?.patient_id !== patientId) {
         message.textContent = "前回の処方が変わりました。処方の記録を読み直してください。"; return;
@@ -375,13 +389,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (!doButton.hidden) loadSources();
 
   // ---- The original document, shown only when asked for (design 3.16).
+  let originalTurn = 0;
   originalButton.onclick = async () => {
+    const turn = ++originalTurn;
     if (!original.hidden) {original.hidden = true; original.replaceChildren(); originalButton.textContent = "原本を開く"; return;}
     original.hidden = false;
     original.replaceChildren(el("p", "原本を探しています…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("hc/files", {patient: patientId});
-      if (!form.isConnected) return;
+      // Only the panel still open from this press takes the answer.
+      if (!form.isConnected || turn !== originalTurn || original.hidden) return;
       const documents = (data.items || []).filter(row => row.kind === "document").slice(0, 5);
       const person = ledgerPatient(patientId) || {patient_id: patientId, name: ""};
       original.replaceChildren(...(documents.length ? documents.map(row => el("p", null, "rx-original-file",
@@ -389,7 +406,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         fileViewer(person, row))) : [el("p", "この患者の書類はまだありません。原本は患者のファイルから登録します。", "hc-quiet")]));
       originalButton.textContent = "原本を閉じる";
     } catch {
-      if (form.isConnected) original.replaceChildren(el("p", "原本を読み込めませんでした。", "state-note"));
+      if (form.isConnected && turn === originalTurn && !original.hidden) original.replaceChildren(el("p", "原本を読み込めませんでした。", "state-note"));
     }
   };
 
