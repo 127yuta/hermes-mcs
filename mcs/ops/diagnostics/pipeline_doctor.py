@@ -96,6 +96,14 @@ _PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.R
 # so it is counted with the passes that did no work, never as a failure
 _PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
 TOP_CODES = 3
+# Where a context pass spent its time (cloud_backlog_codes._context_pass_observation): the selection
+# scan, the work up to the save stage and the save under the run lock, in milliseconds.
+_PASS_TIMES = ("scan_ms", "work_ms", "save_ms")
+_LANES = ("A", "B", "C")
+# The per-pass waiting counters the same record keeps, each counting patients a pass passed over.
+_WAIT_KEYS = ("wait_no_eligible_sources", "wait_no_due_lane", "wait_generation_quota",
+              "wait_readiness_unverified", "wait_dependency_incomplete", "wait_patient_busy",
+              "wait_other_role", "wait_cloud_worker", "wait_paid_history")
 
 
 class _Stopped(Exception):
@@ -297,8 +305,11 @@ def _context_passes(records, start, now, reaches_back):
     (judge_context). A resting worker repeats the reason of the pass before it, so a code counts passes,
     not patients. A unit that failed is logged ``failed`` once, by the pass that saved its failure with a
     wait before its retry (patient_context_refresh._unit_result), on whichever lane it ran; its saved row
-    is replaced by the next attempt, so only the log keeps every failure."""
+    is replaced by the next attempt, so only the log keeps every failure. ``timing`` keeps the window's
+    pass times, scan interruptions and waiting counters (_timing_summary)."""
     last, failures, codes = None, 0, {"cloud": Counter(), "local": Counter()}
+    timing = {"passes": 0, "scan_interrupts": 0, "times": {key: [] for key in _PASS_TIMES},
+              "lanes": {lane: {key: [] for key in _PASS_TIMES} for lane in _LANES}, "waits": Counter()}
     for record in records:
         if record.get("event") == "patient_context_pass":
             worker, observed = "cloud", record
@@ -310,6 +321,7 @@ def _context_passes(records, start, now, reaches_back):
         status = observed.get("status")
         if record["ts"] < start:
             continue
+        _add_timing(timing, observed)
         failures += status == "failed"
         if status in ("progressed", "failed") or observed.get("done") == 1:
             continue
@@ -318,7 +330,44 @@ def _context_passes(records, start, now, reaches_back):
         code = status if status == "error" else observed.get("cloud_refusal") or observed.get("reason") or status
         codes[worker][code if type(code) is str and code in _PASS_CODES | _PASS_STATUSES else "unclassified"] += 1
     silent = False if last is not None and now - last <= SILENT_S else True if reaches_back else None
-    return {"codes": codes, "failures": failures, "silent": silent}
+    return {"codes": codes, "failures": failures, "silent": silent, "timing": timing}
+
+
+def _add_timing(timing, observed):
+    """Add one pass of the window: every pass counts, a worked one too (its work and save times)."""
+    timing["passes"] += 1
+    timing["scan_interrupts"] += _count(observed.get("scan_interrupts")) or 0
+    lane = observed.get("lane")
+    for key in _PASS_TIMES:
+        value = _count(observed.get(key))
+        if value is None:
+            continue
+        timing["times"][key].append(value)
+        if type(lane) is str and lane in _LANES:
+            timing["lanes"][lane][key].append(value)
+    for key in _WAIT_KEYS:
+        timing["waits"][key] += _count(observed.get(key)) or 0
+
+
+def _quantiles(values):
+    """``n``, the median, the 95th percentile (nearest rank) and the largest value; None without samples."""
+    if not values:
+        return None
+    ordered = sorted(values)
+
+    def rank(share):
+        return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+    return {"n": len(ordered), "p50": rank(0.5), "p95": rank(0.95), "max": ordered[-1]}
+
+
+def _timing_summary(timing):
+    """Counts and milliseconds only: the window's passes, their scan interruptions, each time's
+    quantiles overall and by lane, and the waiting counters summed over the passes (patient-passes)."""
+    return {"passes": timing["passes"], "scan_interrupts": timing["scan_interrupts"],
+            **{key: _quantiles(timing["times"][key]) for key in _PASS_TIMES},
+            "lanes": {lane: {key: _quantiles(values[key]) for key in ("work_ms", "save_ms")}
+                      for lane, values in timing["lanes"].items() if values["work_ms"] or values["save_ms"]},
+            "waits": {key: timing["waits"][key] for key in _WAIT_KEYS if timing["waits"][key]}}
 
 
 def _context_outputs(ledger, start):
@@ -503,7 +552,10 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
             db.close()
     verdicts = {row["verdict"] for row in pipelines.values()}
     overall = next((verdict for verdict in _ATTENTION if verdict in verdicts), "ok")
-    return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
+    # The context passes' times are reported beside the verdicts and never decide them; a log that
+    # does not cover the window gives none (not zero).
+    timing = None if log_stop else _timing_summary(passes["timing"])
+    return {"window_min": window_min, "overall": overall, "pipelines": pipelines, "context_timing": timing}
 
 
 _PRIORITY = (*_ATTENTION, "progressing", "drained", "disabled")
@@ -547,9 +599,36 @@ def _lines(report, *, terminal=False):
                     yield f"{count}回  {code}"
             else:
                 yield title + " " + "・".join(f"{code} {count}回" for code, count in row["codes"])
+    if "context_timing" in report:
+        yield from _timing_lines(report["context_timing"])
     if report["overall"] != "ok":
         yield "調べる期間を分単位で変える例"
         yield "  mcs doctor pipelines --window-min 30"
+
+
+_TIME_LABELS = {"scan_ms": "走査", "work_ms": "作業", "save_ms": "保存"}
+
+
+def _quantile_text(stats):
+    if stats is None:
+        return "記録なし"
+    return f"中央{stats['p50']}ms・p95 {stats['p95']}ms・最大{stats['max']}ms（{stats['n']}回）"
+
+
+def _timing_lines(timing):
+    """The context passes' times; a window the log does not cover is shown as not read, never as 0."""
+    if timing is None:
+        yield "患者コンテキストの処理時間: 未取得（期間のログがそろっていません）"
+        return
+    yield (f"患者コンテキストの処理時間: 記録{timing['passes']}回、"
+           f"走査の中断{timing['scan_interrupts']}回")
+    for key in _PASS_TIMES:
+        yield f"    {_TIME_LABELS[key]} {_quantile_text(timing[key])}"
+    for lane, values in sorted(timing["lanes"].items()):
+        yield (f"    レーン{lane} 作業 {_quantile_text(values['work_ms'])}、"
+               f"保存 {_quantile_text(values['save_ms'])}")
+    if timing["waits"]:
+        yield "    待たせた患者（延べ） " + "・".join(f"{key} {count}" for key, count in timing["waits"].items())
 
 
 def _window(value):
