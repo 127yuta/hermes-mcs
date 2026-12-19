@@ -280,6 +280,9 @@ def office_counts(stats):
     if follow["status"] == "ok":
         counts.update(window=follow["window_days"], changes=follow["change_mentions_7d_plus"]["numerator"],
                       no_follow=follow["no_followup_record"]["total"])
+    signals = stats["open_signals"]
+    if signals["status"] == "ok":
+        counts["signals_open"] = signals["open"]
     closing = stats["daily_closing"]
     if closing["status"] == "ok":
         counts.update(days=closing["close_days"], excluded_days=closing["days_with_uncounted_rooms"],

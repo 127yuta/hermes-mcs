@@ -5932,6 +5932,12 @@ async function checkOfficeSystem() {
                        "利用中の患者", "41", "次の訪問予定がない患者", "担当職員がいない患者", "記録と文書（今月）",
                        "期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "17秒", "23件",
                        "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
+  // An unavailable open-signal count reads as not fetched, never as zero; a fetched one is office-wide.
+  const signalRow = cards => [...cards.querySelectorAll("tr")].find(row => row.querySelector("th")?.textContent === "開いているシグナル");
+  const signalCards = vm.runInContext("mcsStatsCards", sandbox);
+  assert.equal(signalRow(signalCards({counts: {}})).querySelector("td").textContent, "未取得");
+  assert.equal(signalRow(signalCards({counts: {signals_open: 0}})).querySelector("td").textContent, "0件");
+  assert.equal(signalRow(signalCards({counts: {signals_open: 5}})).querySelector("td").textContent, "5件");
   const statsPage = document.getElementById("panel-view");
   const overview = statsPage.querySelectorAll(".overview-table")[0];
   assert.deepEqual(overview.querySelectorAll("th").slice(0, 4).map(cell => cell.textContent), ["期間", "実施", "予定", "中止"]);
