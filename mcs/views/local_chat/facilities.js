@@ -19,9 +19,7 @@ async function showFacilities(selected = null, section = "") {
   const host = el("div", "施設を読み込んでいます…", "facility-directory", {"aria-busy": "true"});
   hcMain(host);
   try {
-    // The waiting counts are an MCS read; a failure there leaves the directory usable and says 未取得.
-    const [data, register, waiting] = await Promise.all([api("hc/facilities"), api("hc/patients").catch(() => null),
-      api("facility-board", scopeParams()).catch(() => null)]);
+    const [data, register] = await Promise.all([api("hc/facilities"), api("hc/patients").catch(() => null)]);
     if (!host.isConnected) return;
     // The just-saved site or unit must also be available in the global scope selector.
     const select = $("hc-scope");
@@ -59,11 +57,10 @@ async function showFacilities(selected = null, section = "") {
     if (!patients) host.append(readProblem("患者一覧が取得できないため、入居の登録を休止しています。", null, reload));
     const rows = facilities.map(facility => {
       const current = selected === facility.facility_id || (selected == null && facilities.length === 1);
-      const summary = waiting ? waiting.items.find(row => row.facility_id === facility.facility_id) || {residents: 0} : null;
-      const card = facilityCard(facility, patients, current ? section || "board" : "", summary);
+      const card = facilityCard(facility, patients, current ? section || "board" : "", "pending");
       list.append(card);
       const key = directoryKey([facility.name, facility.address, facility.facility_id, ...facility.units.map(row => row.name)].join(" "));
-      return {card, key, active: facility.active};
+      return {card, key, active: facility.active, id: facility.facility_id};
     });
     const filter = () => {
       const key = directoryKey(search.value);
@@ -78,6 +75,11 @@ async function showFacilities(selected = null, section = "") {
     };
     search.oninput = filter;
     filter();
+    // The waiting counts are an MCS read over the whole scope: the directory does not wait for it, and a
+    // failure leaves each card saying 未取得.
+    api("facility-board", scopeParams()).catch(() => null).then(waiting => {
+      for (const {card, id} of rows) card.showWaiting?.(waiting ? waiting.items.find(row => row.facility_id === id) || {residents: 0} : null);
+    });
     if (selected) {
       const current = rows.find(row => row.card.open)?.card;
       current?.querySelector("summary")?.focus({preventScroll: true});
@@ -88,7 +90,8 @@ async function showFacilities(selected = null, section = "") {
   } finally {host.setAttribute("aria-busy", "false");}
 }
 
-// ``waiting``: the facility's row of api/facility-board, null when that read failed, undefined when not asked.
+// ``waiting``: the facility's row of api/facility-board, null when that read failed, "pending" while it runs
+// (``showWaiting`` fills it in later), undefined when not asked.
 function facilityCard(facility, patients, initial = "people", waiting = undefined) {
   const box = el("details", null, "card facility-card");
   const label = el("div", null, "facility-name", el("strong", facility.name), el("span", `施設ID ${facility.facility_id}`, "hc-quiet"));
@@ -100,8 +103,13 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}人`));
-  const waitingChip = waiting === undefined ? null : facilityWaitingChip(waiting);
-  if (waitingChip) counts.append(waitingChip);
+  if (waiting !== undefined) {
+    const slot = el("span", null, "facility-waiting");
+    box.showWaiting = summary => {const node = facilityWaitingChip(summary); slot.replaceChildren(...(node ? [node] : []));};
+    if (waiting === "pending") slot.append(chip("対応待ち 確認中", "muted"));
+    else box.showWaiting(waiting);
+    counts.append(slot);
+  }
   if (facility.next_round !== undefined && facility.active) counts.append(el("span", nextRoundLabel(facility.next_round), "facility-next"));
   head.append(counts);
   const content = el("div", null, "facility-content");
@@ -204,7 +212,7 @@ function facilityBoardView(data) {
     body.setAttribute("role", "rowgroup");
     const items = members.map(row => ({row, node: facilityBoardRow(row)}));
     body.append(...items.map(item => item.node));
-    table.append(body);
+    table.append(boardHeader(data.days, "入居者", "居室・対応待ち"), body);
     const section = el("section", null, "facility-board-unit", el("h4", unit.name), el("p", facilityUnitSummary(unit, data.open_computed), "facility-board-unit-summary"),
       members.length ? table : el("p", "このユニットの入居者はいません。", "hc-quiet"));
     return {unit, section, items};
