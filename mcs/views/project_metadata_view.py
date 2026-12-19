@@ -297,12 +297,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
         from mcs_util import strict_json
         decode = strict_json if care_team_as_of is not None else json.loads
         attempt = decode(latest["content"])
-        if care_team_as_of is not None and (
-                attempt.get("dataset") != "care_team"
-                or type(attempt.get("entity_id")) is not int
-                or attempt["entity_id"] != target["entity_id"]
-                or attempt.get("item_id") is not None):
-            raise SchemaError("metadata view: roster scope invalid")
+        if care_team_as_of is not None:
+            _check_roster_scope(attempt, target["entity_id"])
         if dataset == "consultations" and (
                 attempt.get("scope") != "group"
                 or not _valid_id(attempt.get("entity_id"))
@@ -332,12 +328,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
         result["state"] = attempt_state(dataset, False, attempt["reason"])
         if complete is not None:
             payload = decode(complete["content"])
-            if care_team_as_of is not None and (
-                    payload.get("dataset") != "care_team"
-                    or type(payload.get("entity_id")) is not int
-                    or payload["entity_id"] != target["entity_id"]
-                    or payload.get("item_id") is not None):
-                raise SchemaError("metadata view: roster scope invalid")
+            if care_team_as_of is not None:
+                _check_roster_scope(payload, target["entity_id"])
             if dataset == "consultations" and (
                     payload.get("scope") != "group"
                     or not _valid_id(payload.get("entity_id"))
@@ -371,34 +363,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                     pin = payload["definition_source_artifact_id"]
                     if not _valid_id(pin):
                         raise SchemaError("metadata view: definition generation invalid")
-                    # the newest complete item list and its read come from the same patient index
-                    latest_definition = index.select("observation_items", target["entity_id"], None)[1]
-                    definition = index.definition(now, max_age_s)
-                    mapped = (latest_definition is not None and latest_definition["artifact_id"] == pin
-                              and any(row["lab_test_item"]["id"] == item_id for row in definition["rows"]))
-                    if "definition_fingerprint" in payload:
-                        # A successful re-fetch is not a changed clinical definition.
-                        # Prove the original pin and latest normalized definitions equal.
-                        pin_row = db.execute(
-                            "SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
-                            (pin, ARTIFACT_KIND, project_id)).fetchone()
-                        old = json.loads(pin_row["content"]) if pin_row else None
-                        if (not isinstance(old, dict) or old.get("contract") != "project-metadata/1"
-                                or old.get("dataset") != "observation_items" or old.get("scope") != target["scope"]
-                                or type(old.get("entity_id")) is not int
-                                or old.get("entity_id") != target["entity_id"]
-                                or old.get("item_id") is not None or old.get("complete") is not True
-                                or old.get("reason") is not None or old.get("http_status") is not None):
-                            raise SchemaError("metadata view: definition source invalid")
-                        old_rows = normalize_rows("observation_items", old["rows"])
-                        old_items = {row["lab_test_item"]["id"]: row for row in old_rows}
-                        new_items = {row["lab_test_item"]["id"]: row for row in definition["rows"]}
-                        if len(old_items) != len(old_rows) or len(new_items) != len(definition["rows"]):
-                            raise SchemaError("metadata view: duplicate definition")
-                        fingerprint = payload["definition_fingerprint"]
-                        mapped = (isinstance(fingerprint, str) and item_id in old_items and item_id in new_items
-                                  and clinical_definition_fingerprint(target["entity_id"], old_items) == fingerprint
-                                  and clinical_definition_fingerprint(target["entity_id"], new_items) == fingerprint)
+                    mapped = _definition_pin_mapped(db, project_id, target, item_id, payload, pin,
+                                                    index=index, now=now, max_age_s=max_age_s)
                     result["definition_source_artifact_id"] = pin
                     result["definition_binding"] = "current" if mapped else "mapping_changed"
                     if not mapped:
@@ -434,6 +400,49 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                       current_known=False, historical=False, stale=None,
                       last_complete_at=None, age_s=None)
     return result
+
+
+def _check_roster_scope(record, entity_id):
+    """Refuse a care_team as-of roster record that names another dataset, entity or item."""
+    if (record.get("dataset") != "care_team"
+            or type(record.get("entity_id")) is not int
+            or record["entity_id"] != entity_id
+            or record.get("item_id") is not None):
+        raise SchemaError("metadata view: roster scope invalid")
+
+
+def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s):
+    """Whether an observation_values read pinned to definition ``pin`` still maps ``item_id`` to the
+    patient's current item definition; raises SchemaError when the pinned source cannot be trusted."""
+    # the newest complete item list and its read come from the same patient index
+    latest_definition = index.select("observation_items", target["entity_id"], None)[1]
+    definition = index.definition(now, max_age_s)
+    mapped = (latest_definition is not None and latest_definition["artifact_id"] == pin
+              and any(row["lab_test_item"]["id"] == item_id for row in definition["rows"]))
+    if "definition_fingerprint" in payload:
+        # A successful re-fetch is not a changed clinical definition.
+        # Prove the original pin and latest normalized definitions equal.
+        pin_row = db.execute(
+            "SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
+            (pin, ARTIFACT_KIND, project_id)).fetchone()
+        old = json.loads(pin_row["content"]) if pin_row else None
+        if (not isinstance(old, dict) or old.get("contract") != "project-metadata/1"
+                or old.get("dataset") != "observation_items" or old.get("scope") != target["scope"]
+                or type(old.get("entity_id")) is not int
+                or old.get("entity_id") != target["entity_id"]
+                or old.get("item_id") is not None or old.get("complete") is not True
+                or old.get("reason") is not None or old.get("http_status") is not None):
+            raise SchemaError("metadata view: definition source invalid")
+        old_rows = normalize_rows("observation_items", old["rows"])
+        old_items = {row["lab_test_item"]["id"]: row for row in old_rows}
+        new_items = {row["lab_test_item"]["id"]: row for row in definition["rows"]}
+        if len(old_items) != len(old_rows) or len(new_items) != len(definition["rows"]):
+            raise SchemaError("metadata view: duplicate definition")
+        fingerprint = payload["definition_fingerprint"]
+        mapped = (isinstance(fingerprint, str) and item_id in old_items and item_id in new_items
+                  and clinical_definition_fingerprint(target["entity_id"], old_items) == fingerprint
+                  and clinical_definition_fingerprint(target["entity_id"], new_items) == fingerprint)
+    return mapped
 
 
 def care_team_speaker(db, project_id, sender_id, sender_type, posted_at):
