@@ -33,8 +33,30 @@ def _digest(op, body, staff_id):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def once(db, op, body, run, *, staff_id=None):
-    """Run ``run(body_without_key)`` once per request key; a repeat of the same request returns its answer."""
+def _write_answer(answer, allowed):
+    """The stored row: the create's answer and the launch scope it was validated under.
+
+    Rows written before the scope was recorded are the bare answer JSON; they expire within the
+    retention, and until then they replay as before."""
+    scope = None if allowed is None else sorted(int(pid) for pid in allowed)
+    return json.dumps([answer, scope], ensure_ascii=False)
+
+
+def _read_answer(answer_json):
+    """``(answer, scope)`` of one stored row; the scope is the sentinel ``"legacy"`` for old rows."""
+    parsed = json.loads(answer_json)
+    if isinstance(parsed, list) and len(parsed) == 2:
+        return parsed[0], parsed[1]
+    return parsed, "legacy"
+
+
+def once(db, op, body, run, *, staff_id=None, allowed=None):
+    """Run ``run(body_without_key)`` once per request key; a repeat of the same request returns its answer.
+
+    The replay is the create's answer, never a re-validation: it is only returned while the viewer's
+    current launch scope still covers every project the create was validated against. A scoped replay
+    of a create that ran without any scope restriction cannot prove that, so it is refused instead of
+    leaking the stored answer."""
     key = body.get("request_key")
     if op not in OPS or not isinstance(key, str) or not 16 <= len(key) <= 120 or not key.isascii():
         raise records.InvalidFields(["request_key"])
@@ -46,7 +68,10 @@ def once(db, op, body, run, *, staff_id=None):
         if row is not None:
             if row["op"] != op or row["digest"] != digest:
                 raise records.InvalidFields(["request_key"])
-            return json.loads(row["answer_json"])
+            answer, scope = _read_answer(row["answer_json"])
+            if scope != "legacy" and allowed is not None and (scope is None or not set(scope) <= set(allowed)):
+                raise ValueError("project_not_allowed")
+            return answer
         try:
             answer = run({name: value for name, value in body.items() if name != "request_key"})
         except ValueError as refused:
@@ -54,7 +79,7 @@ def once(db, op, body, run, *, staff_id=None):
             refused.request_key_unused = True
             raise
         db.execute("INSERT INTO write_requests(request_key,op,digest,answer_json,at) VALUES(?,?,?,?,?)",
-                   (key, op, digest, json.dumps(answer, ensure_ascii=False), now))
+                   (key, op, digest, _write_answer(answer, allowed), now))
     return answer
 
 

@@ -109,3 +109,82 @@ def test_batch_changes_carry_the_batch_kind(db, world):
     assert not second["more"] and second["items"][0]["version"] == 1
     assert second["items"][0]["batches"] == batches
     assert not any(item["field"] == "備考" for item in second["items"][0]["fields"])
+
+
+def test_audit_log_end_day_at_the_calendar_maximum_does_not_overflow(db, world):
+    """Finding: end_day 9999-12-31 must not overflow datetime.date when the exclusive bound is computed."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    result = homecare_history.audit_log(db, end_day="9999-12-31")
+    assert result["items"], "the visit write is far below the upper bound"
+    bounded = homecare_history.audit_log(db, start_day="2026-06-01", end_day="9999-12-31")
+    assert len(bounded["items"]) == len(result["items"])
+    # A single-day range on the maximum day itself is valid and empty.
+    assert homecare_history.audit_log(db, start_day="9999-12-31", end_day="9999-12-31")["items"] == []
+
+
+def test_audit_kind_prefix_is_a_literal_prefix_not_a_like_pattern(db, world):
+    """Finding: `%`/`_` inside the kind prefix must not widen the match as LIKE wildcards."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    prefix = homecare_history.audit_log(db, kind="visit.")
+    assert prefix["items"], "the plain prefix still matches visit.create"
+    # `v%.` is literal text no real kind starts with; as a LIKE pattern it matched every visit.* row.
+    assert homecare_history.audit_log(db, kind="v%.")["items"] == []
+    assert homecare_history.audit_log(db, kind="v_isit.")["items"] == []
+
+
+def test_audit_pages_do_not_repeat_rows_when_new_events_arrive(db, world):
+    """Finding: OFFSET paging of the audit tab repeats/skips rows as events append; the through cursor pins the boundary."""
+    actor, pid = world
+    for _day in range(3):
+        _visit(db, actor, pid)
+    first = homecare_history.audit_log(db, limit=2)
+    assert len(first["items"]) == 2 and first["more"] and first["through"]
+    first_ids = [item["event_id"] for item in first["items"]]
+    # A new event arrives while the reader moves to the next page.
+    _visit(db, actor, pid)
+    second = homecare_history.audit_log(db, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
+    second_ids = [item["event_id"] for item in second["items"]]
+    assert second_ids, "rows below the first page boundary are still returned"
+    assert not set(first_ids) & set(second_ids), "no row appears on two pages"
+    assert max(second_ids) <= min(first_ids), "page two continues strictly below page one"
+    # A fresh first page still sees the new event.
+    again = homecare_history.audit_log(db, limit=2)
+    assert again["items"][0]["event_id"] > max(first_ids)
+
+
+def test_output_and_device_tabs_pin_the_same_through_boundary(db, world):
+    actor, pid = world
+    import time
+    now = time.time()
+    with homecare_store.transaction(db):
+        for index in range(3):
+            db.execute(
+                "INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                "VALUES(?,?,?,?,?,?,?)", (now + index, actor, "合成帳票", "{}", "print", "standard", 1))
+        db.execute(
+            "INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at) "
+            "VALUES(?,?,?,?,?,?)", ("ab" * 32, "cd" * 32, "合成端末", "personal", actor, now))
+        for index in range(3):
+            db.execute(
+                "INSERT INTO staff_device_events(device_key,mode,staff_id,source,at) VALUES(?,?,?,?,?)",
+                ("ab" * 32, "personal", actor, "合成", now + index))
+    for tab in ("output", "device"):
+        first = homecare_history.audit_log(db, tab=tab, limit=2)
+        assert len(first["items"]) == 2 and first["more"] and first["through"], tab
+        with homecare_store.transaction(db):
+            if tab == "output":
+                db.execute(
+                    "INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                    "VALUES(?,?,?,?,?,?,?)", (now + 9, actor, "合成帳票", "{}", "print", "standard", 1))
+            else:
+                db.execute(
+                    "INSERT INTO staff_device_events(device_key,mode,staff_id,source,at) VALUES(?,?,?,?,?)",
+                    ("ab" * 32, "personal", actor, "合成", now + 9))
+        key = "output_id" if tab == "output" else "event_id"
+        first_ids = [item[key] for item in first["items"]]
+        second = homecare_history.audit_log(
+            db, tab=tab, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
+        second_ids = [item[key] for item in second["items"]]
+        assert second_ids and not set(first_ids) & set(second_ids), tab

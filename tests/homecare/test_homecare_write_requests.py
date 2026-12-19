@@ -142,3 +142,52 @@ def test_expired_answers_are_never_returned_and_the_server_loop_deletes_them(db,
     watcher.next_check = watcher.next_expiry = 0
     watcher.refresh()
     assert {row[0] for row in db.execute("SELECT request_key FROM write_requests")} == {KEY, recent}
+
+
+def _write_scoped(db, op, body, staff_id=None, allowed=None):
+    return homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: [],
+                              actor_context={"staff_id": staff_id})
+
+
+def test_a_replay_is_refused_when_the_viewers_scope_shrank(db):
+    """Finding: the stored answer may only replay while the viewer's scope still covers the create's scope."""
+    actor, patient = _setup(db)
+    body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
+    first = _write_scoped(db, "condition.create", body, staff_id=actor, allowed={1, 2})
+    # Same scope and a wider scope both replay the first answer without a second record.
+    assert _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1, 2}) == first
+    assert _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed=None) == first
+    assert _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1, 2, 3}) == first
+    # A narrower scope no longer covers the create: refuse, and never run the create again.
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1})
+    assert _count(db, "patient_conditions") == 1
+    # Widening back re-enables the same replay.
+    assert _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1, 2}) == first
+
+
+def test_an_unscoped_create_does_not_replay_into_a_scoped_launch(db):
+    actor, patient = _setup(db)
+    body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
+    _write_scoped(db, "condition.create", body, staff_id=actor, allowed=None)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1, 2})
+    assert _count(db, "patient_conditions") == 1
+
+
+def test_answers_stored_before_the_scope_recording_still_replay(db):
+    """Rows written by the previous version carry no scope envelope; they expire within a day."""
+    actor, patient = _setup(db)
+    body = {"patient": patient, "values": {"name": "合成疾患", "source": "other"}, "actor": actor, "request_key": KEY}
+    first = _write_scoped(db, "condition.create", body, staff_id=actor, allowed={1, 2})
+    # Strip the envelope so the row looks exactly like a pre-upgrade one: bare answer JSON.
+    answer = db.execute("SELECT answer_json FROM write_requests WHERE request_key=?", (KEY,)).fetchone()[0]
+    import json as _json
+    envelope = _json.loads(answer)
+    assert isinstance(envelope, list) and len(envelope) == 2, "the new rows carry the scope envelope"
+    with homecare_store.transaction(db):
+        db.execute("UPDATE write_requests SET answer_json=? WHERE request_key=?",
+                   (_json.dumps(envelope[0], ensure_ascii=False), KEY))
+    replayed = _write_scoped(db, "condition.create", dict(body), staff_id=actor, allowed={1})
+    assert replayed == first
+    assert _count(db, "patient_conditions") == 1

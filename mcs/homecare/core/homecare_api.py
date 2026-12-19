@@ -743,7 +743,12 @@ def _read_patient(db, params, ctx):
         sections = _register_sections(db, ctx, patient_id, visits_only=params.get("register") != "1")
     return {"patient": row,
             **({"register": sections} if sections is not None else {}),
-            "mcs": {"project_id": project, **_link_shape(db, link), **channel},
+            # A group room's resident count aggregates the room's other residents: it is only built
+            # while the room is inside the viewer's launch scope.
+            "mcs": {"project_id": project,
+                    **_link_shape(db, link, count_residents=(
+                        link is not None and (ctx.allowed is None or link["project_id"] in ctx.allowed))),
+                    **channel},
             "history": history,
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
@@ -935,6 +940,10 @@ def _read_staff_security(db, params, ctx):
 
 
 def _read_staff_offboarding(db, params, ctx):
+    # Deactivation preparation is an administrator task, like the audit log: the counts aggregate
+    # one staff member's remaining visits, tasks and duties across every patient.
+    actor = _id(params.get("actor"))
+    records.require_actor(db, actor, admin=True)
     return records.staff_offboarding_summary(db, _id(params.get("staff_id")), today=visits.site_today())
 
 
@@ -960,10 +969,17 @@ def _read_audit_log(db, params, ctx):
         offset = int(raw_offset)
     else:
         raise ValueError("bad_request")
+    raw_through = params.get("through")
+    if raw_through in (None, ""):
+        through = None
+    elif isinstance(raw_through, str) and raw_through.isascii() and raw_through.isdigit():
+        through = int(raw_through)
+    else:
+        raise ValueError("bad_request")
     limit = _opt_int(params, "limit") or 50
     return homecare_history.audit_log(
         db, tab=tab, kind=kind, staff_id=target_staff,
-        start_day=start_day, end_day=end_day, limit=limit, offset=offset,
+        start_day=start_day, end_day=end_day, limit=limit, offset=offset, through=through,
     )
 
 
@@ -1103,13 +1119,19 @@ def _check_channel_scope(db, project, allowed):
     return ids
 
 
-def _link_shape(db, link):
-    """The kind of a patient's active link and, for a facility group room, how many residents share it."""
+def _link_shape(db, link, *, count_residents=True):
+    """The kind of a patient's active link and, for a facility group room, how many residents share it.
+
+    The kind describes the patient's own linkage, but the count aggregates other residents of the room:
+    ``count_residents`` is false when the room is outside the viewer's launch scope."""
     if link is None:
         return {"kind": None}
     if link["kind"] != "facility_group":
         return {"kind": link["kind"]}
-    return {"kind": link["kind"], "residents": len(links.residents_of(db, link["project_id"]))}
+    shape = {"kind": link["kind"]}
+    if count_residents:
+        shape["residents"] = len(links.residents_of(db, link["project_id"]))
+    return shape
 
 
 def _visit_warnings(db, registry, event):
@@ -1145,7 +1167,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                         professional_posts=professional_posts)
         if body.get("request_key") is not None and op in homecare_write_requests.OPS:
             return homecare_write_requests.once(db, op, body, lambda clean: spec["handler"](db, clean, op, ctx),
-                                                staff_id=(actor_context or {}).get("staff_id"))
+                                                staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
         return spec["handler"](db, body, op, ctx)
     module, _, sub_op = op.partition("/")
     if sub_op:
@@ -1981,7 +2003,7 @@ def _write_notification_snooze_ack(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.ack_snoozes_tx(
             db, body.get("notification_ids"), actor=body.get("actor"),
-            allowed_projects=ctx.allowed)
+            allowed_projects=ctx.allowed, generations=body.get("snooze_generations"))
 
 
 def _write_bookmark_toggle(db, body, op, ctx):

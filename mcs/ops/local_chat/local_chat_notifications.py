@@ -296,7 +296,11 @@ def _feedback_payload(handler, db, body, project_id, message_id):
             raise ValueError("bad_request")
         if body.get("reason_code") not in DISMISS_REASON_CODES:
             raise ValueError("bad_reason_code")
-        signal = _open_signals(db, project_id, message_id).get(body.get("signal_key"))
+        # Validate before the dict lookup: an unhashable (list/dict) signal_key would escape as a TypeError.
+        signal_key = body.get("signal_key")
+        if not isinstance(signal_key, str) or not signal_key:
+            raise ValueError("bad_request")
+        signal = _open_signals(db, project_id, message_id).get(signal_key)
         if signal is None:
             raise ValueError("signal_not_open")
         payload = request_build.command_base(_actor(handler), fields, project_id, "ops.signal_dismiss")

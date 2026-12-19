@@ -146,8 +146,10 @@ def _day_bounds(start_day, end_day):
     if end_day:
         if not records.calendar_date(end_day):
             raise records.InvalidFields(["end_day"])
-        d = datetime.date.fromisoformat(end_day) + datetime.timedelta(days=1)
-        end_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp()
+        d = datetime.date.fromisoformat(end_day)
+        # One day is exactly 86400 seconds in the fixed JST offset; adding a day to the date itself
+        # would overflow at the calendar maximum (9999-12-31).
+        end_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp() + 86400
     if start_ts is not None and end_ts is not None and end_ts <= start_ts:
         raise records.InvalidFields(["start_day", "end_day"])
     return start_ts, end_ts
@@ -175,13 +177,20 @@ def _audit_summary(entry):
     return " ／ ".join(parts)
 
 
-def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0):
-    """Administrator read view across audit_events, output_events and staff_device_events."""
+def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0,
+              through=None):
+    """Administrator read view across audit_events, output_events and staff_device_events.
+
+    All three tables are append-only, so paging pins the newest row of the first page in ``through``
+    (the same cursor pattern as ``of_patient``): rows appended while the reader pages down never shift
+    the boundary, and no row appears twice or is skipped. ``offset`` still pages inside the pinned set."""
     if tab not in ("audit", "output", "device"):
         raise ValueError("bad_request")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("bad_request")
     if type(offset) is not int or not 0 <= offset <= 10**9:
+        raise ValueError("bad_request")
+    if through is not None and (type(through) is not int or through <= 0):
         raise ValueError("bad_request")
     start_ts, end_ts = _day_bounds(start_day, end_day)
 
@@ -191,8 +200,9 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             if not isinstance(kind, str) or len(kind) > 80:
                 raise records.InvalidFields(["kind"])
             if kind.endswith("."):
-                clauses.append("a.kind LIKE ?")
-                params.append(kind + "%")
+                # A trailing dot asks for the prefix family; the text is literal, never a LIKE pattern.
+                clauses.append("substr(a.kind, 1, ?) = ?")
+                params.extend((len(kind), kind))
             else:
                 clauses.append("a.kind=?")
                 params.append(kind)
@@ -206,12 +216,17 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             clauses.append("a.at<?")
             params.append(end_ts)
         where = " AND ".join(clauses) if clauses else "1=1"
-        rows = db.execute(
-            "SELECT a.event_id, a.at, a.actor_staff_id, a.kind, a.entity_id, a.before_json, a.after_json, "
-            "s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
-            f"WHERE {where} ORDER BY a.at DESC, a.event_id DESC LIMIT ? OFFSET ?",
-            (*params, limit + 1, offset),
-        ).fetchall()
+        if through is None:
+            through = db.execute(f"SELECT MAX(a.event_id) FROM audit_events a WHERE {where}",
+                                 tuple(params)).fetchone()[0]
+        rows = []
+        if through is not None:
+            rows = db.execute(
+                "SELECT a.event_id, a.at, a.actor_staff_id, a.kind, a.entity_id, a.before_json, a.after_json, "
+                "s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
+                f"WHERE {where} AND a.event_id<=? ORDER BY a.at DESC, a.event_id DESC LIMIT ? OFFSET ?",
+                (*params, through, limit + 1, offset),
+            ).fetchall()
         items = [{
             "event_id": r["event_id"],
             "at": r["at"],
@@ -224,7 +239,8 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         } for r in rows[:limit]]
         kinds = [{"kind": r[0], "label": KIND_LABELS.get(r[0], r[0])} for r in db.execute(
             "SELECT DISTINCT kind FROM audit_events ORDER BY kind").fetchall()]
-        return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit, "kinds": kinds}
+        return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+                "kinds": kinds, "through": through}
 
     if tab == "output":
         clauses, params = [], []
@@ -238,13 +254,18 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             clauses.append("o.at<?")
             params.append(end_ts)
         where = " AND ".join(clauses) if clauses else "1=1"
-        rows = db.execute(
-            "SELECT o.output_id, o.at, o.actor_staff_id, s.name AS actor_name, o.report, o.scope_json, "
-            "o.format, o.fieldset, o.row_count FROM output_events o "
-            "LEFT JOIN staff s ON s.staff_id=o.actor_staff_id "
-            f"WHERE {where} ORDER BY o.at DESC, o.output_id DESC LIMIT ? OFFSET ?",
-            (*params, limit + 1, offset),
-        ).fetchall()
+        if through is None:
+            through = db.execute(f"SELECT MAX(o.output_id) FROM output_events o WHERE {where}",
+                                 tuple(params)).fetchone()[0]
+        rows = []
+        if through is not None:
+            rows = db.execute(
+                "SELECT o.output_id, o.at, o.actor_staff_id, s.name AS actor_name, o.report, o.scope_json, "
+                "o.format, o.fieldset, o.row_count FROM output_events o "
+                "LEFT JOIN staff s ON s.staff_id=o.actor_staff_id "
+                f"WHERE {where} AND o.output_id<=? ORDER BY o.at DESC, o.output_id DESC LIMIT ? OFFSET ?",
+                (*params, through, limit + 1, offset),
+            ).fetchall()
         items = [{
             "output_id": r["output_id"],
             "at": r["at"],
@@ -256,7 +277,8 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             "fieldset": r["fieldset"],
             "row_count": r["row_count"],
         } for r in rows[:limit]]
-        return {"tab": "output", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit}
+        return {"tab": "output", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+                "through": through}
 
     clauses, params = [], []
     if staff_id is not None:
@@ -269,14 +291,19 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         clauses.append("e.at<?")
         params.append(end_ts)
     where = " AND ".join(clauses) if clauses else "1=1"
-    rows = db.execute(
-        "SELECT e.event_id, e.device_key, d.label AS device_label, e.mode, e.staff_id, s.name AS staff_name, "
-        "e.source, e.at FROM staff_device_events e "
-        "LEFT JOIN staff_devices d ON d.device_key=e.device_key "
-        "LEFT JOIN staff s ON s.staff_id=e.staff_id "
-        f"WHERE {where} ORDER BY e.at DESC, e.event_id DESC LIMIT ? OFFSET ?",
-        (*params, limit + 1, offset),
-    ).fetchall()
+    if through is None:
+        through = db.execute(f"SELECT MAX(e.event_id) FROM staff_device_events e WHERE {where}",
+                             tuple(params)).fetchone()[0]
+    rows = []
+    if through is not None:
+        rows = db.execute(
+            "SELECT e.event_id, e.device_key, d.label AS device_label, e.mode, e.staff_id, s.name AS staff_name, "
+            "e.source, e.at FROM staff_device_events e "
+            "LEFT JOIN staff_devices d ON d.device_key=e.device_key "
+            "LEFT JOIN staff s ON s.staff_id=e.staff_id "
+            f"WHERE {where} AND e.event_id<=? ORDER BY e.at DESC, e.event_id DESC LIMIT ? OFFSET ?",
+            (*params, through, limit + 1, offset),
+        ).fetchall()
     items = [{
         "event_id": r["event_id"],
         "at": r["at"],
@@ -287,4 +314,5 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
         "staff_name": r["staff_name"] or "",
         "source": r["source"],
     } for r in rows[:limit]]
-    return {"tab": "device", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit}
+    return {"tab": "device", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+            "through": through}
