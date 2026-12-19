@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 48), ("pharmacy", 18)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 48), ("pharmacy", 19)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -690,6 +690,32 @@ def test_writes_need_same_origin_csrf_json_and_length(server, headers, status):
     assert post(server, BODY, headers)[0] == status
     assert homecare_store.connect(server.homecare, REGISTRY.modules).execute(
         "SELECT count(*) FROM staff").fetchone()[0] == 0
+
+
+def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    try:
+        actor = first_staff(db)["staff_id"]
+        pid = patient(db, actor)["patient_id"]
+    finally:
+        db.close()
+    line = {"drug_name": "合成" * 50, "dose": "仮" * 60, "usage": "仮" * 100, "comment": "仮" * 200}
+    values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [line] * 60}
+    payload = json.dumps({"actor": actor, "values": values}, ensure_ascii=False).encode()
+    assert chat.MAX_BODY < len(payload) < chat.MAX_PRESCRIPTION_BODY
+    assert post(server, payload, op="pharmacy/usage.preview")[0] == 413
+    create = "pharmacy/prescription.create"
+    assert post(server, payload, without("X-MCS-CSRF", length=len(payload)), op=create)[0] == 403
+    status, data, _ = post(server, payload, op=create)
+    assert status == 200
+    saved = json.loads(data)["record"]
+    assert len(saved["lines"]) == 60 and saved["lines"][-1]["comment"] == line["comment"]
+    update = "pharmacy/prescription.update"
+    change = {"actor": actor, "id": saved["prescription_id"], "expected_version": saved["version"],
+              "values": {"lines": values["lines"]}}
+    assert post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)[0] == 200
+    for op in (create, update):
+        assert post(server, b"x" * (chat.MAX_PRESCRIPTION_BODY + 1), op=op)[0] == 413
 
 
 def test_write_route_saves_and_maps_errors(server):
