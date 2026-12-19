@@ -35,8 +35,11 @@ def staff_allowed(db, staff_id, held_staff):
 
 
 def _given(requested, field):
-    """Whether the caller itself sent a value for ``field``; empty, null and an unset mark are no value."""
-    return requested.get(field) not in (None, "", 0)
+    """Whether the caller itself sent a value for ``field``; null and empty are no value, and so is an unset mark.
+
+    Only the next-day mark treats ``False`` and ``0`` as unset: for a time they are a value, refused unless done."""
+    empty = (None, "", False, 0) if field == "actual_end_next_day" else (None, "")
+    return requested.get(field) not in empty
 
 
 def _actual_times(values, status, bad, requested):

@@ -62,6 +62,11 @@ def _count(db):
     return db.execute("SELECT count(*) FROM visits").fetchone()[0]
 
 
+def _schema_besides_visits(connection):
+    return [tuple(row) for row in connection.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name<>'visits' ORDER BY type,name")]
+
+
 # migration: 追加だけ。既存の行は変わらず、3欄は NULL で読める。
 
 def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_path):
@@ -84,6 +89,7 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
                 "VALUES(?,?,?,?,?,?,?,?,?)", (patient, None, KIND, DAY, None, "planned", "", 2.0, 2.0))
     old.commit()
     before = [tuple(row) for row in old.execute(f"SELECT {','.join(columns)} FROM visits ORDER BY visit_id")]
+    schema = _schema_besides_visits(old)
     old.close()
 
     migrated = homecare_store.connect(path, REGISTRY.modules)
@@ -96,6 +102,7 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
                                 (MIGRATION,)).fetchone() is not None
         added = [row["name"] for row in migrated.execute("PRAGMA table_info(visits)")]
         assert added == [*columns, *ACTUAL]
+        assert _schema_besides_visits(migrated) == schema  # no other table, index or trigger changed
     finally:
         migrated.close()
 
@@ -173,6 +180,37 @@ def test_malformed_or_inconsistent_actual_times_are_refused_without_writing(db, 
     assert visits.visit(db, made["visit_id"])["version"] == made["version"]
 
 
+# 保存済みの値と併せた検証: 送らなかった欄は保存済みの値で確かめる
+
+@pytest.mark.parametrize("stored, values", [
+    (("10:00", "11:00", None), {"actual_start_time": "11:30"}),
+    (("23:50", "00:10", 1), {"actual_end_next_day": 0}),
+    (("23:50", "00:10", 1), {"actual_end_next_day": None}),
+    (("23:50", "00:10", 1), {"actual_end_time": "23:55"}),
+    (("10:00", "11:00", None), {"actual_start_time": ""}),
+    (("10:00", "11:00", None), {"actual_end_next_day": 1}),
+])
+def test_a_partial_edit_is_checked_against_the_stored_actual_times(db, stored, values):
+    actor, patient = _world(db)
+    start, end, next_day = stored
+    made = _visit(db, actor, patient, status="done", actual_start_time=start, actual_end_time=end,
+                  actual_end_next_day=next_day)
+    with pytest.raises(records.InvalidFields) as raised:
+        visits.update(db, REGISTRY, made["visit_id"], values, expected_version=made["version"], actor=actor)
+    assert raised.value.fields == ["actual_end_time"]
+    current = visits.visit(db, made["visit_id"])
+    assert current["version"] == made["version"] and _actual(current) == _actual(made)
+
+
+def test_a_planned_visit_can_be_marked_done_with_its_actual_times_in_one_edit(db):
+    actor, patient = _world(db)
+    planned = _visit(db, actor, patient)
+    done = visits.update(db, REGISTRY, planned["visit_id"],
+                         {"status": "done", "actual_start_time": "23:40", "actual_end_time": "00:25",
+                          "actual_end_next_day": 1}, expected_version=planned["version"], actor=actor)
+    assert done["status"] == "done" and _actual(done) == ("23:40", "00:25", 1)
+
+
 # 実施済みでなくなるとき
 
 @pytest.mark.parametrize("status", ["planned", "cancelled"])
@@ -208,6 +246,13 @@ def test_actual_times_sent_for_a_visit_that_is_not_done_are_refused(db):
                       expected_version=done["version"], actor=actor)
     assert raised.value.fields == ["actual_start_time"]
     assert _actual(visits.visit(db, done["visit_id"])) == ("10:00", None, None)
+    # Zero and false are a value for a time (only the next-day mark reads them as unset), so they are refused too.
+    for value in (0, False):
+        with pytest.raises(records.InvalidFields) as raised:
+            visits.update(db, REGISTRY, planned["visit_id"], {"actual_start_time": value, "actual_end_time": value},
+                          expected_version=planned["version"], actor=actor)
+        assert raised.value.fields == ["actual_end_time", "actual_start_time"]
+    assert visits.visit(db, planned["visit_id"])["version"] == planned["version"]
     # Empty values echoed back by a form are not times: they pass and the visit stays without actual times.
     echoed = visits.update(db, REGISTRY, planned["visit_id"],
                            {"note": "合成", "actual_start_time": "", "actual_end_time": None, "actual_end_next_day": False},
@@ -264,6 +309,35 @@ def test_cancelling_a_round_and_reverting_a_batch_still_go_through(db):
     reverted = visit_batches.revert(db, REGISTRY, applied["batch"]["batch_id"], actor=actor)
     assert [row["start_time"] for row in reverted["reverted"]] == ["10:00"]
     assert _actual(visits.visit(db, planned["visit_id"])) == (None, None, None)
+
+
+@pytest.mark.parametrize("drop_from_before", [False, True])
+def test_reverting_a_batch_restores_a_done_visit_with_its_actual_times(db, drop_from_before):
+    actor, patient = _world(db)
+    made = _visit(db, actor, patient, status="done", actual_start_time="23:40", actual_end_time="00:25",
+                  actual_end_next_day=1)
+    applied = visit_batches.apply(db, REGISTRY, "core.reassign", [
+        {"op": "update", "visit_id": made["visit_id"], "expected_version": made["version"],
+         "values": {"status": "cancelled"}}], actor=actor)
+    assert _actual(applied["visits"][0]) == (None, None, None)
+    batch_id = applied["batch"]["batch_id"]
+    if drop_from_before:
+        # A batch applied before this version kept no actual times in the visit's earlier values. The items are
+        # append-only, so this synthetic ledger lifts the guard for the one rewrite and puts it back.
+        (guard,) = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                              "AND name='visit_batch_items_append_only_update'").fetchone()
+        db.execute("DROP TRIGGER visit_batch_items_append_only_update")
+        db.execute("UPDATE visit_batch_items SET before_json=json_remove(before_json,'$.actual_start_time',"
+                   "'$.actual_end_time','$.actual_end_next_day') WHERE batch_id=?", (batch_id,))
+        db.execute(guard)
+        (kept,) = db.execute("SELECT before_json FROM visit_batch_items WHERE batch_id=?", (batch_id,)).fetchone()
+        assert json.loads(kept)["status"] == "done" and not set(ACTUAL) & set(json.loads(kept))
+    reverted = visit_batches.revert(db, REGISTRY, batch_id, actor=actor)
+    assert reverted["skipped"] == []
+    (row,) = reverted["reverted"]
+    assert row["status"] == "done"
+    expected = (None, None, None) if drop_from_before else ("23:40", "00:25", 1)
+    assert _actual(row) == expected and _actual(visits.visit(db, made["visit_id"])) == expected
 
 
 # 帳票と集計: 列は増えず、日付は開始日のまま
