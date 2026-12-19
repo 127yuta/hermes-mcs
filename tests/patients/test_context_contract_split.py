@@ -68,7 +68,7 @@ REVIEWED = {
              # a known fact is matched by the sentences its quote covers, category and subject.
              # Generations 2 to 5 are unreleased (the latest tag, v1.4.3, ships generation 1), so
              # fixes that change what a scan stores kept generation 5 and recorded its digest again.
-             5: 'a80d8079eda801d5ab3403bb24451db0130e10b0953c5b1caece42ce2c8ec04b'},
+             5: '48f5d09dc802b67eb1acea8ba1e341f1d6e0480552d2e2128dac1fae6a77571e'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '0a72ca59acf2aef19d68ceacdfd066bc3010c46c3025e42f1b9893f1062bd79a'},
 }

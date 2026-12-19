@@ -186,14 +186,15 @@ def _known_groups(items, units):
 
 
 def _quoted_refs(refs, units):
-    """``refs`` without the space-only sentences at either end, as the restored quote is
-    stripped, so an answer naming a trailing line break still meets the known group."""
-    refs = list(refs)
-    while refs and not units[refs[0]].strip():
-        refs.pop(0)
-    while refs and not units[refs[-1]].strip():
-        refs.pop()
-    return refs
+    """The sentence range ``refs`` names (first and last), narrowed past the space-only sentences
+    at either end, as the restored quote is stripped, so an answer naming a trailing line break
+    still meets the known group; ``[]`` when only spaces are named."""
+    first, last = refs[0], refs[-1]
+    while first <= last and not units[first].strip():
+        first += 1
+    while last >= first and not units[last].strip():
+        last -= 1
+    return [first, last] if first <= last else []
 
 
 def _restates(group, refs, units):

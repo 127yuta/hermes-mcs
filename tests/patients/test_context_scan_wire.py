@@ -179,6 +179,16 @@ def test_answer_naming_a_trailing_space_only_sentence_still_restates_the_known_i
         assert echo == 1 and quoted == {'patient_context': []}
 
 
+def test_trimming_space_only_ends_keeps_the_sentences_between_them():
+    units = plan.scan_units('A。B。\n')
+    assert units == ['A。', 'B。', '\n']
+    # The answer names sentences 0 to 2; trimming the trailing break leaves 0 to 1, not 0 alone.
+    known = {'category': 'living', 'subject': 'patient', 'evidence': 'A。', 'details': []}
+    row = {'u': [0, 2], 'category': 'living', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, _ = plan.scan_answer({'new': [row]}, units, [known])
+    assert echo == 0 and len(quoted['patient_context']) == 1
+
+
 def test_refused_item_is_named_by_its_index_in_the_models_answer():
     """A check of the answer index a refusal names; it also held before the echo matching changed."""
     body = '合成の管理者が服薬を支援。'
