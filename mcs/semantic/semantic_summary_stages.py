@@ -253,7 +253,9 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
     """Accept an unrendered result only when its interrupted audit is retained."""
     try:
         pid, mid = evidence['project_id'], evidence['message_id']
+        facts_id = evidence.get('facts_id')
         if (type(completed_id) is not int or completed_id <= 0
+                or type(facts_id) is not int or facts_id <= 0
                 or summary.get('audit_status') != 'PENDING' or bundle.get('source_fingerprint') != fp
                 or next(m for m in bundle['members'] if m['message_id'] == mid)['revision'] != revision):
             return False
@@ -269,7 +271,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
             return False
         fact_row = db.execute('SELECT content,meta FROM artifacts WHERE artifact_id=? AND kind=? '
                               'AND project_id=? AND message_id=?',
-                              (evidence.get('facts_id'), fact_kind, pid, mid)).fetchone()
+                              (facts_id, fact_kind, pid, mid)).fetchone()
         if fact_row is None:
             return False
         fact_doc, fact_meta = strict_json(artifact_content.json_text(fact_row['content'])), strict_json(fact_row['meta'])
