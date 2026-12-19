@@ -12,6 +12,11 @@ function rxTable(lines) {
     [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period, kind].forEach((value, index) => {
       const more = [];
       if (index === 0 && line.drug_code) more.push("コード " + line.drug_code);
+      if (index === 0) {
+        const marks = [line.one_pack && "一包化", line.mixing && "混合"].filter(Boolean);
+        if (marks.length) more.push("指示　" + marks.join("・"));
+        if (line.comment) more.push("コメント　" + line.comment);
+      }
       if (index === 2) {
         if (line.timings?.length) more.push(Object.keys(RX_TIMINGS).filter(key => line.timings.includes(key)).map(key => RX_TIMINGS[key]).join("・"));
         if (line.per_day) more.push(`1日${line.per_day}回`);
@@ -26,11 +31,17 @@ function rxTable(lines) {
   }
   return table;
 }
+function rxEntryInfo(rx) {
+  const details = ["定期・臨時　" + RX_KINDS[rx.prescription_kind || ""], "登録方法　" + RX_METHODS[rx.entry_method || ""]];
+  if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
+  if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
+  return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
+}
 function rxSummary(rx) {
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
-  box.append(head, rxTable(rx.lines));
+  box.append(head, rxEntryInfo(rx), rxTable(rx.lines));
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
@@ -201,10 +212,13 @@ function rxRecipient(sourceId, choose) {
   return fields;
 }
 
-function rxDraftFrom(rx, reload) {
+function rxDraftFrom(rx, reload, shortcut = false) {
   const cross = rx.void_kind === "wrong_patient", box = el("div", null, "rx-draft");
   const note = el("p", "", "state-note", {role: "status"});
-  const go = el("button", cross ? "写す先を確認" : "この処方から作る", "button", {type: "button"});
+  const source = [rx.institution || "処方元未登録", rx.department, rx.issued_on && dayLabel(rx.issued_on),
+    rx.prescription_kind && RX_KINDS[rx.prescription_kind]].filter(Boolean);
+  const go = el("button", shortcut ? source.join(" ・ ") + "から作る" : cross ? "写す先を確認" : "この処方から作る",
+    "button", {type: "button"});
   let selected, fields;
   if (cross) {
     go.disabled = true;
@@ -212,7 +226,7 @@ function rxDraftFrom(rx, reload) {
       selected = row; go.disabled = !row; note.textContent = "";
     });
     box.append(el("p", "取り消した処方は元の台帳に残ります。写す先の患者を選んでください。"), fields);
-  } else box.append(el("p", "処方日が空欄の下書きを作ります。元の処方は変わりません。", "hc-quiet"));
+  } else if (!shortcut) box.append(el("p", "処方日と服用期間が空欄の下書きを作ります。元の処方は変わりません。", "hc-quiet"));
   go.onclick = async () => {
     if (go.disabled) return;
     if (!cross) selected = ledgerPatient(rx.patient_id);
@@ -224,26 +238,38 @@ function rxDraftFrom(rx, reload) {
     if (fields) fields.inert = true;
     note.textContent = "患者を確認しています…";
     try {
-      const {patient} = await api("hc/patient", {patient: id});
+      const [{patient}, found] = await Promise.all([
+        api("hc/patient", {patient: id}),
+        shortcut ? api("hc/pharmacy/prescriptions", {patient: id, id: rx.prescription_id}) : null,
+      ]);
       if (!box.isConnected || actor !== hc.actor) return;
       if (patient.patient_id !== id || selected?.patient_id !== id || selected.name !== patient.name || !scopeAllowsPatient(id)) {
         note.textContent = "患者の情報が変わりました。台帳を読み直してください。"; return;
+      }
+      const original = shortcut ? found?.items?.[0] : rx;
+      if (shortcut && (!original || original.patient_id !== id || original.prescription_id !== rx.prescription_id ||
+          original.version !== rx.version || original.voided_at)) {
+        note.textContent = "前回の処方が変わりました。台帳を読み直してください。"; return;
       }
       if (cross) {
         note.textContent = "";
         const ok = await reviewAction({title: "写す先を確認", fields: [
           ["元の患者", rxPatient(rx.patient_id)[1]], ["写す先", patientRef(patient)[1]], ...rxIdentity(rx).slice(1)],
-        controls: [rxTable(rx.lines)], description: "薬剤と処方元を下書きに写します。元の患者のメモは写しません。登録は次の画面で確認します。",
+        controls: [rxTable(rx.lines)], description: "薬剤と処方元を下書きに写します。元の患者のメモと薬剤のコメントは写しません。登録は次の画面で確認します。",
         accept: "下書きを開く"});
         if (!ok || !box.isConnected || actor !== hc.actor || !scopeAllowsPatient(id)) return;
       }
-      const draft = {...rx, issued_on: "", note: cross ? "" : rx.note};
+      const draft = {...original, issued_on: "", received_at: "", period_confirmed_at: null, period_confirmed_by: null,
+        note: cross ? "" : original.note, lines: original.lines.map(line => ({
+          ...line, started_on: null, ended_on: null, comment: cross ? "" : line.comment,
+        }))};
       const form = rxForm(id, draft, async saved => {
         showNotice(`${patientRef(patient)[1]}に処方を登録しました。`, "done");
         await reload(saved);
       }, {id: rx.prescription_id, version: rx.version, patient});
       box.replaceChildren(form);
-      rxInput(form, "issued_on").focus();
+      if (shortcut && Array.isArray(patient.allergies?.items)) await form.reviewCopy();
+      else rxInput(form, "issued_on").focus();
     } catch {note.textContent = "患者の情報を確認できませんでした。もう一度お試しください。";}
     finally {
       if (fields) fields.inert = false;
@@ -263,7 +289,7 @@ function rxHeadline(rx, reason) {
     el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
 }
 function rxReadView(rx) {
-  const view = el("div", null, "rx-read", rxTable(rx.lines));
+  const view = el("div", null, "rx-read", rxEntryInfo(rx), rxTable(rx.lines));
   if (rx.note) view.append(el("p", rx.note, "hc-note"));
   return view;
 }
@@ -402,8 +428,10 @@ function rxSourceManagement(readPart = api) {
 
 function rxHistory(patientId, current, refreshBrief, readPart = api) {
   const fetchPage = async offset => {
-    const data = await readPart("hc/pharmacy/prescriptions", {patient: patientId, offset});
-    if (data.items.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
+    const data = await readPart("hc/pharmacy/prescriptions", {patient: patientId, offset, previous: offset ? null : "1"});
+    if ([...data.items, ...(data.previous || [])].some(rx => rx.patient_id !== patientId)) {
+      throw new Error("患者と処方を照合できませんでした。");
+    }
     return data;
   };
   return registerSection("処方", async (box, reload, initial) => {
@@ -412,6 +440,10 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       const data = await fetchPage(0);
       if (!current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
+      if (data.previous?.length) {
+        list.append(el("div", null, "rx-previous", el("h4", "前回の処方から作る"),
+          data.previous.map(rx => rxDraftFrom(rx, reload, true))));
+      }
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
       box.replaceChildren(list, more, rxSourceManagement(readPart));
