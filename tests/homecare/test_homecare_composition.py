@@ -466,3 +466,123 @@ def test_the_catalog_registry_knows_every_shipped_module_even_when_one_is_enable
 def test_a_setting_declared_without_label_type_and_default_is_refused():
     with pytest.raises(ValueError):
         homecare_modules.Module("probe", "試験", None, settings={"probe.flag": {"type": "bool", "default": False}})
+
+
+# --- statistics, schedule-check labels and importers declared by a module (#1025 F5-2・F5-3, #1019 F4-1) ---------
+
+def nursing_with(folder=None, **slots):
+    """The synthetic module with extra declaration slots; an unknown slot fails at construction."""
+    import dataclasses
+    return dataclasses.replace(nursing_module(folder), **slots)
+
+
+def nursing_statistics(**extra):
+    """A synthetic statistics contribution: one office count, one overview item per section, one label."""
+    return SimpleNamespace(
+        LABELS={"nursing_notes": "合成の記録"},
+        office_counts=lambda db: {"nursing_notes_total": 2},
+        overview=lambda db, day, month_start, month_end: {"patients": {"nursing_open": 1},
+                                                          "records": {"nursing_drafts": 3}},
+        **extra)
+
+
+def test_a_modules_statistics_reach_the_overview_and_the_office_counts(tmp_path):
+    import homecare_statistics
+    import homecare_stats
+    folder = nursing_migrations(tmp_path)
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, nursing_with(folder, statistics=nursing_statistics())])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        result = homecare_stats.overview(db, registry, today="2026-01-12", now_hhmm="10:00")
+        assert result["patients"]["nursing_open"] == 1 and result["records"]["nursing_drafts"] == 3
+        # Pharmacy's own contribution is unchanged beside it.
+        assert result["patients"]["no_coverage"] == 0 and result["records"]["rx_records_draft"] == 0
+        counts = homecare_statistics.office_counts(db, registry)
+        assert counts["nursing_notes_total"] == 2 and counts["coop_total"] == 0
+        labels = homecare_statistics.office_labels(registry)
+        assert labels["nursing_notes"] == "合成の記録" and labels["enrollment"] == "在宅協力薬局の登録"
+    finally:
+        db.close()
+
+
+def test_a_statistics_key_that_collides_with_the_core_is_refused(tmp_path):
+    import homecare_stats
+    folder = nursing_migrations(tmp_path)
+    clash = SimpleNamespace(overview=lambda db, day, month_start, month_end: {"patients": {"active": 9}})
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, nursing_with(folder, statistics=clash)])
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        with pytest.raises(ValueError, match="statistics"):
+            homecare_stats.overview(db, registry, today="2026-01-12", now_hhmm="10:00")
+    finally:
+        db.close()
+
+
+def test_schedule_check_labels_are_declared_per_module_and_reach_the_meta(tmp_path):
+    registry = homecare_modules.Registry([pharmacy_module.MODULE, nursing_with(
+        nursing_migrations(tmp_path), check_rules={"nursing_visit_frequency": "合成の回数の確認"})])
+    rules = registry.describe()["check_rules"]
+    assert rules["nursing_visit_frequency"] == "合成の回数の確認"
+    # The six pharmacy finding kinds keep their strings and their wording.
+    assert {code: label for code, label in rules.items() if code.startswith("pharmacy_")} == {
+        "pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
+        "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
+        "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
+        "pharmacy_spacing_six_days": "訪問の間隔を確認", "pharmacy_spacing_exception": "例外対象者の週の回数を確認"}
+
+
+def test_a_schedule_check_label_outside_the_modules_prefix_is_refused():
+    with pytest.raises(ValueError, match="outside its namespace"):
+        nursing_with(check_rules={"pharmacy_weekly_limit": "合成"})
+
+
+def importing_nursing(calls):
+    """The synthetic module declaring one importer whose run is recorded."""
+    module = nursing_module()
+
+    def run_importer(code, ledger_db, homecare_db, registry, *, limit):
+        calls.append((code, ledger_db, limit, [m.name for m in registry.modules]))
+        return {"imported": 0, "synthetic": True}
+    api = SimpleNamespace(read=module.api.read, write=module.api.write, sheet=module.api.sheet,
+                          run_importer=run_importer)
+    return nursing_with(importers={"nursing.claims": "合成の取込"}, api=api)
+
+
+def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch):
+    import run_derive
+    calls = []
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", importing_nursing(calls))
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    cfg = {"homecare": {"modules": ["nursing"]}}
+    path = homecare_store.default_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(path, homecare_catalog.registry(["nursing"]).modules).close()
+    target, names, skipped = run_derive._homecare_cooperation_target(cfg)
+    assert skipped is None and target == path and names == ("nursing",)
+    ledger = SimpleNamespace(db=object())
+    outcome = run_derive._derive_homecare_cooperation(ledger, cfg, __import__("time").monotonic() + 30, path, names)
+    assert outcome == {"imported": 0, "synthetic": True}
+    assert [(code, db, names) for code, db, _, names in calls] == [("nursing.claims", ledger.db, ["core", "nursing"])]
+    assert 20 <= calls[0][2] <= 200
+
+
+def test_a_configuration_without_importers_runs_nothing_and_keeps_the_skip_reason(tmp_path, monkeypatch):
+    import run_derive
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", nursing_module())
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    assert run_derive._homecare_cooperation_target({"homecare": {"modules": ["nursing"]}})[2] == "pharmacy_module_disabled"
+
+
+def test_an_importer_without_a_run_function_is_refused():
+    module = nursing_module()
+    bare = nursing_with(importers={"nursing.claims": "合成の取込"},
+                        api=SimpleNamespace(read=module.api.read, write=module.api.write))
+    with pytest.raises(ValueError, match="run_importer"):
+        homecare_modules.Registry([bare])
+
+
+def test_only_one_importer_may_be_enabled_in_this_stage():
+    with pytest.raises(ValueError, match="one importer"):
+        homecare_modules.Registry([pharmacy_module.MODULE, importing_nursing([])])
+    # A bundled but disabled module's importer does not count.
+    homecare_modules.Registry([pharmacy_module.MODULE], bundled=[importing_nursing([])])
