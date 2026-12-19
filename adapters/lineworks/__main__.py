@@ -156,6 +156,27 @@ def check(root):
     return 0
 
 
+async def _handle_callbacks(inbox, actions, stopping):
+    """Handle each queued callback once, recording whether its outcome is known."""
+    try:
+        inbox.expire()
+        for pending in inbox.pending():
+            if stopping.is_set():
+                break  # untaken callbacks stay queued for the next start
+            working, event = inbox.take(pending)
+            try:
+                await actions.handle(event)
+            except Exception as exc:
+                inbox.finish(working, "unknown")
+                _log("callback_processing_unknown", error=type(exc).__name__)
+            else:
+                inbox.finish(working, "processed")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log("callback_processing_failed", error=type(exc).__name__)
+
+
 async def serve(root, port):
     try:
         scope = settings(root)
@@ -214,23 +235,7 @@ async def serve(root, port):
                     _log("configuration_changed_restart_required")
                     break
                 # One event loop owns the registry; no concurrent reload or second delivery tick.
-                try:
-                    inbox.expire()
-                    for pending in inbox.pending():
-                        if stopping.is_set():
-                            break  # untaken callbacks stay queued for the next start
-                        working, event = inbox.take(pending)
-                        try:
-                            await actions.handle(event)
-                        except Exception as exc:
-                            inbox.finish(working, "unknown")
-                            _log("callback_processing_unknown", error=type(exc).__name__)
-                        else:
-                            inbox.finish(working, "processed")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    _log("callback_processing_failed", error=type(exc).__name__)
+                await _handle_callbacks(inbox, actions, stopping)
                 if delivery_task is not None and delivery_task.done():
                     finished, delivery_task = delivery_task, None
                     finished.result()
@@ -353,6 +358,17 @@ def send(root, target):
         raise
 
 
+def status(root):
+    """Queued callbacks and callbacks whose handling outcome is unknown."""
+    scope = settings(root)
+    callbacks = Path(notify_dirs(scope["data_root"])["state"]) / "callbacks"
+    unknown = sum(1 for _ in callbacks.glob("*.working"))
+    unknown += sum(callback_result(p) == "unknown"
+                   for p in callbacks.glob("*.done"))
+    return {"pending_callbacks": sum(1 for _ in callbacks.glob("*.json")),
+            "unknown_callbacks": unknown}
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
     parser = JapaneseArgumentParser(
@@ -393,13 +409,7 @@ def main(argv=None):
             print(generate(args.root))
             return 0
         if args.command == "status":
-            scope = settings(args.root)
-            callbacks = Path(notify_dirs(scope["data_root"])["state"]) / "callbacks"
-            unknown = sum(1 for _ in callbacks.glob("*.working"))
-            unknown += sum(callback_result(p) == "unknown"
-                           for p in callbacks.glob("*.done"))
-            print(json.dumps({"pending_callbacks": sum(1 for _ in callbacks.glob("*.json")),
-                              "unknown_callbacks": unknown}))
+            print(json.dumps(status(args.root)))
             return 0
         if not 1 <= args.port <= 65535:
             raise ClientError("callback_port_invalid")
