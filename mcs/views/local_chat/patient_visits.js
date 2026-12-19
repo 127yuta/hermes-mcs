@@ -138,7 +138,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
         return editor;
       }, 5);
     // The visit is found by its ID only, never by its day or time.
-    if (target && visit.visit_id === target.visit) landing = {open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
+    if (target && !landing && visit.visit_id === target.visit) landing = {open: pair.open, toggle: pair.firstChild?.querySelector(".hc-toggle")};
     return pair;
   };
   if (!data.items.length) body.append(emptyRow(date ? "指定した日の訪問の記録はありません。" : "訪問の記録はまだありません。", 5));
