@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "在宅協力薬局のMCS取込を、有効なモジュールの取込みの宣言から起動するように整理",
+  "summary": "在宅協力薬局の定型投稿の取込みの起動条件・1回に読む件数・結果の形は変わりません。導出の結果のキー homecare_cooperation と、飛ばしたときの理由 pharmacy_module_disabled・homecare_not_initialized もそのままです。内部では、定期の導出が「薬局」という名前を判定して取込みを直接呼ぶのをやめ、有効なモジュールが宣言した取込みをそのモジュールの api から呼ぶようにしました。",
+  "upgrade": "追加操作は不要です。台帳・設定・config.json の書換えはありません。反映には定期の導出処理の次回実行（常駐の更新後）が必要です。",
+  "details": [
+    "取込み（importers）を宣言したモジュールは api.run_importer を持つ。持たない宣言は登録時に拒む。薬局は pharmacy.cooperation_import を在宅協力薬局のMCS取込へ渡す。",
+    "この段階（#1019 段階1）では、有効なモジュール全体で取込みは1つまでとし、2つ目は登録時に拒む。複数の取込みの結果の形と件数の配分は次の段階で決める。",
+    "取込みを宣言したモジュールが有効でない構成では何も呼ばず、従来の理由 pharmacy_module_disabled で飛ばす。"
+  ],
+  "refs": [
+    "#1019",
+    "mcs/ingest/run_derive.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py"
+  ]
+}

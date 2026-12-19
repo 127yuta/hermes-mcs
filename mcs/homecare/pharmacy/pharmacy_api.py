@@ -58,6 +58,14 @@ def schedule_checks(db, registry, start, end):
     return pharmacy_checks.run(db, registry, start, end)
 
 
+def run_importer(code, ledger_db, homecare_db, registry, *, limit):
+    """Run one of the module's declared importers (#1019): the cooperative-pharmacy template posts from the MCS ledger."""
+    if code != "pharmacy.cooperation_import":
+        raise ValueError("unknown_importer")
+    import pharmacy_cooperation_import
+    return pharmacy_cooperation_import.scan_messages(ledger_db, homecare_db, registry, limit=limit)
+
+
 
 def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).

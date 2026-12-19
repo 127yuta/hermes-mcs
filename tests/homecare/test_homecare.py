@@ -60,7 +60,8 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
     nursing = homecare_modules.Module(
         "nursing", "訪問看護",
         outlook_kinds={"nursing.order_expiry": "指示書の期限"},
-        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {}),
+        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {},
+                            run_importer=lambda code, ledger_db, homecare_db, registry, *, limit: {}),
         notices={"nursing.order_expiry": "指示書の期限"},
         schedule_checks={"nursing.visit_frequency": "訪問回数"},
         importers={"nursing.claims": "請求データ"},

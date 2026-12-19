@@ -1,4 +1,4 @@
-"""The pharmacy module's declaration: pharmacist qualification, roles, visit kinds, settings, migrations and routes."""
+"""The pharmacy module's declaration: qualification, roles, visit kinds, settings, migrations, routes and statistics."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_settings
+import pharmacy_statistics
 import pharmacy_tables
 
 MODULE = Module(
@@ -40,4 +41,11 @@ MODULE = Module(
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "coverage_overlap", "source_merged"}),
-    api=pharmacy_api)
+    # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
+    check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
+                 "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
+                 "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
+                 "pharmacy_spacing_six_days": "訪問の間隔を確認",
+                 "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
+    api=pharmacy_api,
+    statistics=pharmacy_statistics)

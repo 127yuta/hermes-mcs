@@ -6,6 +6,7 @@
 import datetime
 
 import homecare_locations as locations
+import homecare_statistics
 import homecare_tasks
 import homecare_visits as visits
 
@@ -127,7 +128,22 @@ def _staff_load(db, registry, today):
             "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
 
 
-def _patient_stats(db, today):
+def _module_parts(db, registry, day):
+    """The shipped modules' overview items by section (#1025); each reads only its own tables."""
+    month_start, month_end = _month_bounds(day)
+    parts = {"patients": {}, "records": {}}
+    for module in registry.bundled:
+        overview_part = getattr(module.statistics, "overview", None)
+        if overview_part is None:
+            continue
+        for section, values in overview_part(db, day.isoformat(), month_start, month_end).items():
+            if section not in parts:
+                raise ValueError(f"a module adds an unknown statistics section: {section}")
+            homecare_statistics.merge(parts[section], values, section)
+    return parts
+
+
+def _patient_stats(db, today, extra=None):
     """患者の数と、記録の穴（保険・位置・次の予定・担当・長期の空白）。"""
     day = today.isoformat()
     active = _scalar(db, "SELECT COUNT(*) FROM patients WHERE status='active'")
@@ -152,13 +168,6 @@ def _patient_stats(db, today):
     def first_patients(where, params=()):
         return [{"patient_id": row["patient_id"], "name": row["name"]} for row in db.execute(
             "SELECT p.patient_id,p.name " + where + " ORDER BY p.patient_id LIMIT 20", params)]
-    no_coverage = None
-    if _table_exists(db, "pharmacy_patient_coverages"):
-        no_coverage = _scalar(
-            db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
-                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id "
-                "AND c.started_on<=? AND (c.ended_on IS NULL OR c.ended_on='' OR c.ended_on>=?))",
-            (day, day))
     cutoff = (today - datetime.timedelta(days=14)).isoformat()
     stale = []
     for row in db.execute(
@@ -174,13 +183,16 @@ def _patient_stats(db, today):
         gap = (today - datetime.date.fromisoformat(row["last_done"])).days
         stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
                       "has_planned": bool(row["has_planned"])})
-    return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
-            "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
-            "no_next_patients": first_patients(no_next_where, (day,)), "no_team_patients": first_patients(no_team_where),
-            "stale": stale}
+    # The modules' items sit after the location count, where the screen has always read them.
+    head = {"active": active, "hospitalized": hospitalized, "no_location": no_location}
+    homecare_statistics.merge(head, extra or {}, "patients")
+    return homecare_statistics.merge(head, {
+        "no_next": no_next, "no_team": no_team,
+        "no_next_patients": first_patients(no_next_where, (day,)), "no_team_patients": first_patients(no_team_where),
+        "stale": stale}, "patients")
 
 
-def _record_stats(db, today):
+def _record_stats(db, today, extra=None):
     """記録と文書の進み具合。未確定・未記入は月末の負担の元。"""
     month_start, month_end = _month_bounds(today)
     done_count = _scalar(db, "SELECT COUNT(*) FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
@@ -191,19 +203,7 @@ def _record_stats(db, today):
             db, "SELECT COUNT(DISTINCT v.visit_id) FROM visits v JOIN visit_memos m USING(visit_id) "
                 "WHERE v.status='done' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
         out.update(memo_written=memo_count, memo_missing=done_count - memo_count)
-    if _table_exists(db, "pharmacy_visit_records"):
-        out["rx_records_draft"] = _scalar(
-            db, "SELECT COUNT(*) FROM pharmacy_visit_records WHERE status='draft'")
-        out["rx_records_confirmed_month"] = _scalar(
-            db, "SELECT COUNT(*) FROM pharmacy_visit_records r JOIN visits v USING(visit_id) "
-                "WHERE r.status='confirmed' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
-    if _table_exists(db, "pharmacy_reports"):
-        out["rx_reports_draft"] = _scalar(
-            db, "SELECT COUNT(*) FROM pharmacy_reports WHERE status='draft'")
-    if _table_exists(db, "pharmacy_care_plans"):
-        out["care_plans_draft"] = _scalar(
-            db, "SELECT COUNT(*) FROM pharmacy_care_plans WHERE status='draft'")
-    return out
+    return homecare_statistics.merge(out, extra or {}, "records")
 
 
 def _output_stats(db, today):
@@ -302,11 +302,12 @@ def overview(db, registry, today=None, *, now_hhmm=None):
     observed = visits.site_now()
     day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or observed.date())
     effective_hhmm = observed.strftime("%H:%M") if now_hhmm is None else now_hhmm
+    parts = _module_parts(db, registry, day)
     return {"date": day.isoformat(),
             "visits": _visit_stats(db, day),
             "staff_load": _staff_load(db, registry, day),
-            "patients": _patient_stats(db, day),
-            "records": _record_stats(db, day),
+            "patients": _patient_stats(db, day, parts["patients"]),
+            "records": _record_stats(db, day, parts["records"]),
             "outputs": _output_stats(db, day),
             "notices": _notice_stats(db, registry, day),
             "collaboration": _collab_stats(db, day, effective_hhmm)}
