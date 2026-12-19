@@ -6,11 +6,13 @@
   "meaning_contract": "unchanged",
   "details": [
     "外部搬出の記録（export_delivery）で、送り先の束縛確認・受け渡し用コピーの片付け・拒否時の監査記録・journal のパスをそれぞれ1か所にまとめました。確認の順序・記録する内容・返す結果は変わりません。",
-    "参照用の受信側（c1_receiver）で、保存状態の検証と表示用の組み立てを役割ごとの関数に分け、レコード種別ごとの件数の数え方を c1_envelopes の1つの関数にまとめました。受領記録の件数・状態の検証結果・表示内容は変わりません。"
+    "参照用の受信側（c1_receiver）で、保存状態の検証と表示用の組み立てを役割ごとの関数に分け、レコード種別ごとの件数の数え方を c1_envelopes の1つの関数にまとめました。受領記録の件数・状態の検証結果・表示内容は変わりません。",
+    "搬出レコードの選択（c1_records）で、本文とメッセージを対応づけるキー（世代・患者・メッセージ）の作り方を1か所にまとめました。選ばれるレコードと件数は変わりません。"
   ],
   "refs": [
     "mcs/export/export_delivery.py",
     "mcs/export/c1_receiver.py",
-    "mcs/export/c1_envelopes.py"
+    "mcs/export/c1_envelopes.py",
+    "mcs/export/c1_records.py"
   ]
 }
