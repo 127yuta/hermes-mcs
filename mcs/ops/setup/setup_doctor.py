@@ -233,6 +233,18 @@ def _doctor_optional_features(cfg) -> dict:
 
 
 
+def _print_machine_report(args, report) -> bool:
+    """Print the --share or --json form of ``report``; False when the human summary is wanted instead."""
+    if getattr(args, "share", False):
+        from support_diagnostics import shared_report
+        print(json.dumps(shared_report(report), ensure_ascii=False, indent=2))
+    elif getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        return False
+    return True
+
+
 def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, validate) -> int:
     """Local read-only diagnostics; explicit probes return only safe counts."""
     try:
@@ -253,16 +265,12 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
                   "providers": None, "source": None,
                   "recovery_selection": {"explicit": None, "matches_deployed": None},
                   "reason": "configuration_unreadable" if legacy_unreadable else "provider_settings_unreadable"}
-        if getattr(args, "share", False):
-            from support_diagnostics import shared_report
-            print(json.dumps(shared_report(report), ensure_ascii=False, indent=2))
-        elif getattr(args, "json", False):
-            print(json.dumps(report, ensure_ascii=False, indent=2))
-        else:
+        if not _print_machine_report(args, report):
             problem = "設定ファイルを読み取れないか、形式が不正です" if legacy_unreadable else "提供元設定を確認できません"
             _tell(f"動作診断: 要修正（{problem}。設定を保持して確認してください）")
         return 1
     config_errors, config_warnings = validate(cfg)
+    recovery_plist = os.path.join(agents_dir, f"{service_contract.RECOVERY_LABEL}.plist")
     import cloud_cli
     providers = cloud_cli.diagnostics(cfg, root=home, probe="data" in set(getattr(args, "probe", None) or []))
     checks: dict[str, DoctorCheck] = {
@@ -284,10 +292,8 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
         selected = runtime_inspection.probe_python(service_runtime_gate.selected_python(cfg, paths=service_paths()))
         why = mcs_runtime.runtime_problem(selected)
         checks["runtime"] = _doctor_check([why] if why else [], [])
-        if sys.platform == "darwin" and os.path.isfile(
-                os.path.join(agents_dir, f"{service_contract.RECOVERY_LABEL}.plist")):
-            recovery = runtime_inspection.recovery_runtime(
-                os.path.join(agents_dir, f"{service_contract.RECOVERY_LABEL}.plist"), checkout=checkout)
+        if sys.platform == "darwin" and os.path.isfile(recovery_plist):
+            recovery = runtime_inspection.recovery_runtime(recovery_plist, checkout=checkout)
             why = mcs_runtime.runtime_problem(recovery, recovery=True)
             checks["recovery_runtime"] = _doctor_check([why] if why else [], [])
     probes = frozenset(getattr(args, "probe", None) or [])
@@ -320,10 +326,10 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
         desired = runtime_inspection.probe_python(runtime_inspection.recovery_python(cfg))
         why = mcs_runtime.runtime_problem(desired, recovery=True)
         checks["desired_recovery_runtime"] = _doctor_check([why] if why else [], [])
-        if os.path.lexists(os.path.join(agents_dir, f"{service_contract.RECOVERY_LABEL}.plist")):
+        if os.path.lexists(recovery_plist):
             try:
                 matches = runtime_inspection.recovery_executable(runtime_inspection.read_recovery_plist(
-                    os.path.join(agents_dir, f"{service_contract.RECOVERY_LABEL}.plist"))) == runtime_inspection.recovery_python(cfg)
+                    recovery_plist)) == runtime_inspection.recovery_python(cfg)
             except (OSError, ValueError, TypeError):
                 matches = False
             checks["recovery_selection"] = _doctor_check(
@@ -354,12 +360,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
               "source": environment_diagnostics.source_status(cfg, probe="services" in probes and not config_errors, paths=service_paths()),
               "recovery_selection": {"explicit": "recovery_python" in cfg,
                                      "matches_deployed": matches}}
-    if getattr(args, "share", False):
-        from support_diagnostics import shared_report
-        print(json.dumps(shared_report(report), ensure_ascii=False, indent=2))
-    elif getattr(args, "json", False):
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
+    if not _print_machine_report(args, report):
         _show_report(report, cfg, home=home, probes=probes, config_ok=not config_errors)
     return 1 if any(check["status"] == "blocked" for check in checks.values()) else 0
 
