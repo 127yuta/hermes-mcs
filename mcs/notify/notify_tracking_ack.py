@@ -74,12 +74,17 @@ def _negative_resolution(db, render, part, command_id):
     return witnesses[0] if len(witnesses) == 1 else None
 
 
-def validate(req):
-    """Validate the existing human-approved command envelope and bounded exact targets."""
-    if (type(req) is not dict or set(req) != {
+def _envelope_invalid(req, cmd) -> bool:
+    """Whether req is not a version-1 envelope of cmd with the exact key set and a UUID id."""
+    return (type(req) is not dict or set(req) != {
             "version", "cmd", "command_id", "actor", "reason", "human_confirmed", "targets"}
             or type(req.get("version")) is not int or req["version"] != 1
-            or req.get("cmd") != COMMAND or not valid_uuid(req.get("command_id"))):
+            or req.get("cmd") != cmd or not valid_uuid(req.get("command_id")))
+
+
+def validate(req):
+    """Validate the existing human-approved command envelope and bounded exact targets."""
+    if _envelope_invalid(req, COMMAND):
         return "tracking_ack_request_invalid"
     if req.get("human_confirmed") is not True:
         return "human_confirmation_required"
@@ -90,10 +95,7 @@ def validate(req):
 
 def validate_auto(req):
     """Validate the internal machine-only closure envelope; it is not an operator command."""
-    if (type(req) is not dict or set(req) != {
-            "version", "cmd", "command_id", "actor", "reason", "human_confirmed", "targets"}
-            or type(req.get("version")) is not int or req["version"] != 1
-            or req.get("cmd") != AUTO_COMMAND or not valid_uuid(req.get("command_id"))):
+    if _envelope_invalid(req, AUTO_COMMAND):
         return "tracking_ack_request_invalid"
     if (req.get("human_confirmed") is not False or req.get("actor") != AUTO_ACTOR
             or req.get("reason") != AUTO_REASON):
