@@ -3780,6 +3780,15 @@ async function checkFacilityRounds() {
   sandbox.fetch = () => new Promise(() => {});
 }
 
+// ---------- Settings change history (settings.js) ----------
+function checkSettingsHistory() {
+  // One stored change must render as a row; the history once threw and left the settings tab loading.
+  const card = vm.runInContext(`settingsHistoryCard({items: [{at: 1766000000, actor: "管理 花子", key: "k", label: "通知の時間", before: 1, after: 2, reason: "合成の理由"}], more: false}, {}, () => true)`, sandbox);
+  const rows = card.querySelectorAll("tbody")[0].querySelectorAll("tr");
+  assert.equal(rows.length, 1);
+  assert.match(content(rows[0]), /管理 花子[\s\S]*通知の時間[\s\S]*合成の理由/);
+}
+
 // ---------- Facility board and the facility directory's waiting counts and next round (facilities.js) ----------
 async function checkFacilityBoard() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
@@ -9848,7 +9857,7 @@ function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatSavedTray();
   await checkChatReviewedMarker();
-  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard();
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

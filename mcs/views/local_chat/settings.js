@@ -99,20 +99,20 @@ function exportSettingsJson(settings) {
 
 function settingsHistoryCard(initial, settings, current) {
   const box = el("div", null, "settings-history");
-  const {table, body, addRow} = rowTable(["日時", "操作者", "項目", "変更前", "変更後", "理由"], {label: "設定の変更履歴"});
+  const {table, body} = rowTable(["日時", "操作者", "項目", "変更前", "変更後", "理由"], {label: "設定の変更履歴"});
   const status = el("p", "", "hc-quiet", {role: "status"});
   const moreBox = el("div", null, "settings-history-more");
   const appendItems = items => {
     for (const row of items) {
       const meta = settings[row.key] || null;
-      addRow([
+      body.append(plainRow([
         Number.isFinite(row.at) ? postTime(row.at) : "時刻未取得",
         row.actor || "仕組み",
         row.label || row.key,
         formatSettingValue(row.before, meta),
         formatSettingValue(row.after, meta),
         row.reason || "—",
-      ]);
+      ]));
     }
   };
   const setupMore = (hasMore, offset) => {
