@@ -941,6 +941,26 @@ def test_page_loads_scripts_in_dependency_order():
     assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
 
 
+def test_nodelist_results_are_spread_before_array_methods():
+    """A browser NodeList has no map/filter/find. Spread querySelectorAll results before array methods."""
+    methods = ("map", "filter", "find", "some", "every", "slice", "at", "flatMap", "reduce",
+               "join", "sort", "reverse", "concat", "indexOf", "findIndex", "findLast", "includes")
+    method_re = "|".join(methods)
+    direct = re.compile(r"querySelectorAll\((?:[^()]|\([^()]*\))*\)\s*\.\s*(?:" + method_re + r")\s*\(")
+    alias = re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*([^;\n]*)querySelectorAll\(")
+    for name in _SCRIPT_ORDER:
+        source = (chat.ASSETS / name).read_text()
+        offenders = []
+        offenders += [m.start() for m in direct.finditer(source)]
+        for match in alias.finditer(source):
+            if match.group(2).lstrip().startswith("["):
+                continue  # spread first: the result is a real array
+            uses = re.compile(r"\b" + re.escape(match.group(1)) + r"\s*\.\s*(?:" + method_re + r")\s*\(")
+            offenders += [m.start() for m in uses.finditer(source)]
+        lines = sorted(source.count("\n", 0, at) + 1 for at in offenders)
+        assert not lines, f"{name}: spread querySelectorAll results before array methods (lines {lines})"
+
+
 def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:

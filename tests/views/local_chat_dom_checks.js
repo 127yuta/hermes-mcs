@@ -1,21 +1,27 @@
 "use strict";
 // Dependency-free DOM contract checks, run by the Python test when Node is available.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+// Insertion reconnects the subtree, matching what a browser reports for isConnected.
+function reconnect(node) {
+  node.isConnected = true;
+  for (const child of node.children || []) reconnect(child);
+}
 class Element {
   constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
-  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; this.children.push(node);}}}
-  prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) item.parentNode = this; this.children.unshift(...items);}
+  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
+  prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) {item.parentNode = this; reconnect(item);} this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
-  after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
-  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode;} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; reconnect(node); siblings.splice(siblings.indexOf(this) + 1, 0, node);}
+  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode; reconnect(node);} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
   insertBefore(node, ref) {
     if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node);
     node.parentNode = this;
+    reconnect(node);
     const at = ref ? this.children.indexOf(ref) : -1;
     if (at < 0) this.children.push(node);
     else this.children.splice(at, 0, node);
@@ -7152,8 +7158,8 @@ async function checkPrescriptionEntry() {
   // 60-row editing that never rebuilds rows, and the three-operation copy flow.
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxForm") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
-    setTimeout: sandbox.setTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController};
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost,
+    setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
     staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
     patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
@@ -7166,8 +7172,22 @@ async function checkPrescriptionEntry() {
     sandbox.AbortController = AbortController;
 
     // ---- 1. Typeahead: candidates appear without the search button, after the 300ms debounce.
-    const delays = [];
-    sandbox.setTimeout = (callback, ms) => {delays.push([callback, ms]); return callback;};
+    const scheduled = [];
+    const pendingTimers = new Map();
+    let timerSerial = 0;
+    sandbox.setTimeout = (callback, ms) => {
+      const id = ++timerSerial;
+      pendingTimers.set(id, [callback, ms]);
+      scheduled.push(ms);
+      return id;
+    };
+    sandbox.clearTimeout = id => {pendingTimers.delete(id);};
+    const fireLastTimer = () => {
+      const last = [...pendingTimers.entries()].at(-1);
+      assert.ok(last, "a debounce timer is waiting");
+      pendingTimers.delete(last[0]);
+      last[1][0]();
+    };
     const searches = [];
     sandbox.api = async (kind, params) => {
       if (kind === "drugs") return new Promise(resolve => searches.push([params.q, resolve]));
@@ -7180,18 +7200,20 @@ async function checkPrescriptionEntry() {
     name.dispatchEvent = () => {};
     const type = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
     const key = (input, keyName) => input.listeners.keydown({key: keyName, preventDefault() {}, stopPropagation() {}, isComposing: false});
+    type(name, "合");
     type(name, "合成");
     assert.equal(searches.length, 0, "no search before the debounce");
-    assert.equal(delays.at(-1)[1], 300);
-    delays.at(-1)[0]();
-    assert.deepEqual(searches.map(([q]) => q), ["合成"], "the debounced input searches without any button");
+    assert.equal(pendingTimers.size, 1, "typing again inside the delay resets the debounce instead of piling up timers");
+    assert.equal(scheduled.at(-1), 300);
+    fireLastTimer();
+    assert.deepEqual(searches.map(([q]) => q), ["合成"], "only the latest input is searched, without any button");
     type(name, "合成薬");
     searches[0][1]({items: [{name: "合成薬A錠", code: "c1", code_system: "demo", unit: "錠"}], status: "active"});
     await settle();
     const stale = row.querySelector(".rx-choices");
     assert.equal(stale.children.length, 0, "a response for older input never appears");
-    assert.equal(delays.at(-1)[1], 300);
-    delays.at(-1)[0]();
+    assert.equal(scheduled.at(-1), 300);
+    fireLastTimer();
     searches[1][1]({items: [
       {name: "合成薬A錠5mg", generic_name: "合成一般名", code: "c1", code_system: "demo", unit: "錠"},
       {name: "合成薬B散", code: "c2", code_system: "demo", unit: "g"}], status: "active"});
@@ -7220,7 +7242,7 @@ async function checkPrescriptionEntry() {
     type(name, "合成薬A錠5mgの変更");
     assert.equal(row.dataset.code, "", "a hand-edited name is not silently kept under the old code");
     assert.equal(name.value, "合成薬A錠5mgの変更", "free input is never replaced");
-    delays.at(-1)[0]();
+    fireLastTimer();
     searches[2][1]({items: [{name: "別の合成薬", code: "c9", code_system: "demo"}], status: "active"});
     await settle();
     assert.equal(row.querySelector(".rx-choices").children.length, 1);
@@ -7238,15 +7260,26 @@ async function checkPrescriptionEntry() {
     assert.equal(rows().length, 2);
     type(drugInputs()[0], "合成薬い");
     type(drugInputs()[1], "合成薬ろ");
-    searches.splice(0); delays.splice(0);
+    searches.splice(0); pendingTimers.clear();
+    const usageReads = [];
+    sandbox.csrfPost = (readPath, body) => {
+      assert.equal(readPath, "api/hc/pharmacy/usage.preview");
+      return new Promise(resolve => usageReads.push([body, resolve]));
+    };
     const second = rows()[1];
     second.dispatchEvent = () => {};
     second.querySelector('[name="comment"]').value = "合成のコメント";
+    const usageInput = second.querySelector('[name="usage"]');
+    type(usageInput, "朝食後服用");
+    usageInput.listeners.blur();
+    assert.equal(usageReads.length, 1, "leaving the usage field starts the read");
     const removeButton = find(second, node => node.tagName === "button" && node.textContent === "この薬剤を削除");
     const medicines = form.querySelector(".rx-medicines");
     await removeButton.onclick();
     assert.equal(rows().length, 1);
     assert.match(content(medicines), /合成薬ろを外しました/);
+    usageReads[0][1]({ok: true, data: {read: {timings: ["morning"], line_kind: "regular", per_day: 1}}});
+    await settle();
     const undo = find(medicines, node => node.tagName === "button" && node.textContent === "削除を取り消す");
     assert.ok(undo && !undo.disabled);
     undo.onclick();
@@ -7255,6 +7288,11 @@ async function checkPrescriptionEntry() {
     assert.equal(rows()[1].querySelector('[name="comment"]').value, "合成のコメント");
     assert.equal(find(medicines, node => node.textContent === "削除を取り消す"), null, "the undo note leaves once restored");
     assert.match(content(form), /薬剤（2 \/ 60）/);
+    assert.equal(usageReads.length, 2, "the undo restarts the read the deletion discarded");
+    usageReads[1][1]({ok: true, data: {read: {timings: ["morning"], line_kind: "regular", per_day: 1}}});
+    await settle();
+    assert.ok(rows()[1].querySelector('[name="timing-morning"]').checked, "the restarted read fills the breakdown");
+    assert.equal(rows()[1].querySelector('[name="usage_read"]').value, "rule");
 
     // ---- 5. Over the limit nothing is dropped silently: all rows stay and the shortage is spelled out.
     const big = run("rxForm")(1, {lines: lines(61)}, () => {});

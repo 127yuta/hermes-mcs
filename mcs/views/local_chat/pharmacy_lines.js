@@ -254,6 +254,11 @@ function rxUsage(row, line, group, updatePeriod) {
     await row.usageRead;
     await row.periodRead;
   };
+  row.restartReads = () => {
+    // A delete can discard an in-flight read. After an undo, read again from the settled values.
+    last = null;
+    sync();
+  };
   group.append(message);
 }
 

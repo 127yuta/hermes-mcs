@@ -67,7 +67,7 @@ function rxLineList(identity, initial, problems) {
   container.append(order);
   let serial = 0;
   const renumber = () => {
-    const rows = list.querySelectorAll(".rx-line");
+    const rows = [...list.querySelectorAll(".rx-line")];
     count.textContent = `薬剤（${rows.length} / ${RX_MAX_LINES}）`;
     rows.forEach((row, i) => {
       row.querySelector("legend").textContent = `薬剤 ${i + 1}`;
@@ -93,6 +93,8 @@ function rxLineList(identity, initial, problems) {
     undo.onclick = () => {
       if (undo.disabled || !removed.isConnected) return;
       problems.clear(); removed.after(row); removed.remove(); renumber();
+      row.restartReads?.();
+      row.refreshPeriod?.();
       order.dispatchEvent(new Event("input", {bubbles: true}));
       rxInput(row, "drug_name").focus();
     };
@@ -129,7 +131,7 @@ function rxOverLimit(count) {
   return `薬剤は${RX_MAX_LINES}行までです。${count - RX_MAX_LINES}行分の空きが足りません。内容を確認して行数を減らしてください。`;
 }
 function rxProblems(form, serverFields = [], askDate = false) {
-  const rows = form.querySelectorAll(".rx-line"), issues = new Map();
+  const rows = [...form.querySelectorAll(".rx-line")], issues = new Map();
   const issue = (input, text, prefix = "") => {
     if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
   };
