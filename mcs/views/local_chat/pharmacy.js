@@ -9,7 +9,7 @@ Object.assign(HC_ERRORS, {
   already_ended: "この期間はすでに終わっています。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
-  copy_not_allowed: "この処方から別の患者へは写せません。取り消した理由を確認してください。",
+  copy_not_allowed: "別の患者の処方からは作れません。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });

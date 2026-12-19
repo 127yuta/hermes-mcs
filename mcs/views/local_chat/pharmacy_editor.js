@@ -210,8 +210,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
   const form = el("form", null, "rx-form", {noValidate: true});
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const header = el("fieldset", null, "rx-main", el("legend", "処方元と処方日"));
-  // A copied draft can belong to a patient outside the current sidebar search.
-  const identity = () => copiedFrom ? patientRef(copiedFrom.patient) : rxPatient(patientId);
+  const identity = () => rxPatient(patientId);
   const allergies = prescriptionAllergies(patientId, copiedFrom?.patient.allergies);
   form.append(el("p", identity()[1], "rx-person"), allergies, problems.summary);
   if (copiedFrom) form.append(el("p", "処方を複製しました。処方日、受付日時、服用期間と期間の確定は引き継いでいません。", "state-note"));
@@ -254,10 +253,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
       details.push(["受付日時（日本時間）", input.received_at.replace("T", " ")], ["定期・臨時", RX_KINDS[input.prescription_kind]],
         ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution], ["診療科", input.department],
         ["処方医", input.prescriber], ["メモ", input.note], ["薬剤", `${rows.length}件`]);
-      if (copiedFrom && !current) {
-        if (record.patient_id !== patientId) details.push(["写し元の患者", rxPatient(record.patient_id)[1]]);
-        details.push(["写し元の処方", `処方ID ${copiedFrom.id}`]);
-      }
+      if (copiedFrom && !current) details.push(["写し元の処方", `処方ID ${copiedFrom.id}`]);
       const accepted = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details,
         controls: [...(day ? [allergies.cloneNode(true), day.node] : []), rxTable(input.lines)],
