@@ -352,6 +352,14 @@ def _end_withdrawn_cloud_attempts(ledger, lock, per_write_lock: bool, *, deadlin
     return closed
 
 
+def _mark_history_and_verify_tx(ledger, r, witness, outcome):
+    """Record a held or written result as a history change, then re-read it in the same transaction."""
+    extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
+    _verify_atomic_witness(ledger.db, r, witness)
+    if outcome == "written":
+        _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+
+
 def _replace_current(ledger, r, content: str, ctx: bool = False,
                      integrity: dict | None = None,
                      qc_fix: dict | None = None,
@@ -383,10 +391,7 @@ def _replace_current(ledger, r, content: str, ctx: bool = False,
                     if source is None:
                         raise RuntimeError("extract_source_changed_during_write")
                     r = {**dict(source), **r}
-                extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
-                _verify_atomic_witness(ledger.db, r, witness)
-                if outcome == "written":
-                    _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+                _mark_history_and_verify_tx(ledger, r, witness, outcome)
     except cloud_inference.CloudObservationIncomplete:
         return False
     except cloud_inference.CloudFallback:
@@ -787,10 +792,7 @@ def _commit_extraction_atomic(ledger, r, content, context, integrity, qc_fix, ex
                         raise RuntimeError("extract_proof_readback_failed")
                 _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
             if outcome in ("held", "written"):
-                extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
-                _verify_atomic_witness(ledger.db, r, witness)
-                if outcome == "written":
-                    _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+                _mark_history_and_verify_tx(ledger, r, witness, outcome)
     except _CheckpointChanged:
         return _commit_rejected(r, "checkpoint")
     except cloud_inference.CloudObservationIncomplete:
