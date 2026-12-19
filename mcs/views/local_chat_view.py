@@ -1361,25 +1361,14 @@ def _excerpt(text, terms, *, width=160):
     return prefix + clean[start:end] + suffix
 
 
-def _ocr_match_page(content, terms):
-    """Extract (page_number, matching_text) from an attachment_ocr artifact content."""
+def _ocr_match_page(pages, terms):
+    """Return (page_number, text) of the first validated OCR page holding every term."""
     from mcs_util import search_fold
 
-    if not isinstance(content, str) or not content:
-        return None, ""
-    try:
-        parsed = json.loads(content)
-    except (ValueError, TypeError, RecursionError):
-        return None, content
-    if isinstance(parsed, dict) and isinstance(parsed.get("pages"), list):
-        for entry in parsed["pages"]:
-            if not isinstance(entry, dict):
-                continue
-            page_text = entry.get("text")
-            if isinstance(page_text, str):
-                folded = search_fold(page_text)
-                if all(term in folded for term in terms):
-                    return entry.get("page"), page_text
+    for entry in pages:
+        folded = search_fold(entry["text"])
+        if all(term in folded for term in terms):
+            return entry["page"], entry["text"]
     return None, ""
 
 
@@ -1431,14 +1420,16 @@ def search_all(view, allowed, query, *, limit=50):
         })
     ocr_truncated = False
     if table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        from attachment_ocr import KIND as OCR_KIND, SCHEMA as OCR_SCHEMA, RUNTIME_CONTRACT as OCR_RUNTIME, _STATES as OCR_STATES
-        ocr_conds = " AND ".join("instr(mcs_fold(a.content), ?) > 0" for _ in terms)
-        # Currency is the reader's condition, word for word: only the artifact written from the
-        # attachment the message carries now. A replaced attachment leaves stale artifacts behind;
-        # returning them here would contradict what opening the result shows.
-        states_sql = ",".join("?" for _ in sorted(OCR_STATES))
+        import attachment_ocr
+        # Each term must hit the text of one page (as _ocr_match_page reads it), never the artifact
+        # JSON around it: a term found only in a hash or a byte count would otherwise use up the
+        # candidate limit before the artifacts whose text really matches.
+        page_conds = " AND ".join("instr(mcs_fold(json_extract(pg.value, '$.text')), ?) > 0" for _ in terms)
+        # Currency is the reader's condition (attachment_ocr.current): the attachment still holds or
+        # held its text, only its newest artifact counts, and only a completed one. A stale complete
+        # artifact behind a newer failed one, or of a withdrawn attachment, must not be returned.
         ocr_rows = view.db.execute(
-            "SELECT a.artifact_id, a.project_id, a.message_id, a.content, "
+            "SELECT a.artifact_id, a.project_id, a.message_id, att.attachment_id, "
             "m.sender_name, m.posted_at, m.posted_at_ts, p.patient_name "
             "FROM artifacts a "
             "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
@@ -1447,21 +1438,31 @@ def search_all(view, allowed, query, *, limit=50):
             "AND att.message_id = a.message_id "
             "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
             "AND json_extract(a.content, '$.input_bytes') = att.bytes "
-            "WHERE a.kind = ? "
+            "WHERE a.kind = ? AND json_valid(a.meta) "
+            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
+            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
+            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
+            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id) "
+            "AND att.state IN ('downloaded', 'pruned') "
             "AND json_extract(a.content, '$.schema') = ? "
             "AND json_extract(a.content, '$.runtime_contract') = ? "
-            f"AND json_extract(a.content, '$.state') IN ({states_sql}) "
+            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
             "AND m.body_state IS NOT 'deleted' "
             "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
-            f"{scope_sql} AND {ocr_conds} "
+            f"{scope_sql} AND EXISTS (SELECT 1 FROM json_each(a.content, '$.pages') pg WHERE {page_conds}) "
             # Tie-breaks mirror the final ordering (message id first): a truncated candidate set
             # must keep the rows the merged result would have preferred.
             f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, a.artifact_id DESC LIMIT ?",
-            [OCR_KIND, OCR_SCHEMA, OCR_RUNTIME, *sorted(OCR_STATES), *terms, limit + 1],
+            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT, *terms, limit + 1],
         ).fetchall()
         ocr_truncated = len(ocr_rows) > limit
         for row in ocr_rows[:limit]:
-            page_num, page_text = _ocr_match_page(row["content"], terms)
+            # The reader's own check settles validity (engine, page hashes, patient scope).
+            document = attachment_ocr.current(view.db, row["attachment_id"], row["project_id"])
+            if document is None or document["artifact_id"] != row["artifact_id"]:
+                continue
+            page_num, page_text = _ocr_match_page(document["pages"], terms)
             if not page_text:
                 continue
             hits.append({

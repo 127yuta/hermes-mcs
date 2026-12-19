@@ -53,6 +53,13 @@ def test_views_of_one_generation_share_one_read(reads, snapshot):
         assert reads == [(1, {})]
         assert again["coverage"]["read_model"] is not None
         assert {"changed": "by the caller"} not in again["items"]
+        # A hit is a copy too: changing what the hit returned never reaches the next hit.
+        again["items"].append({"changed": "cached copy"})
+        again["coverage"]["read_model"] = None
+        third = pcv.evidence(second.db, 1, cfg={})
+        assert third["coverage"]["read_model"] is not None
+        assert {"changed": "cached copy"} not in third["items"]
+        assert reads == [(1, {})]
         assert pcv.evidence(second.db, 2, cfg={})["project_id"] == 2
         assert reads == [(1, {}), (2, {})]
 
@@ -136,6 +143,36 @@ def test_re_storing_existing_evidence_key_does_not_evict_sibling(reads, snapshot
         pcv.evidence(view.db, 1, cfg={})
         pcv.evidence(view.db, 2, cfg={})
     assert [project_id for project_id, _ in reads] == [1, 2, 1]
+
+
+def test_re_storing_an_unexpired_evidence_key_does_not_count_it_twice(reads, snapshot, monkeypatch):
+    _, path = snapshot
+    clock = [100.0]
+    monkeypatch.setattr(pcv, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(pcv, "_EVIDENCE_KEPT", 2)
+    with closing(mcs_view.View(path)) as view:
+        pcv.evidence(view.db, 2, cfg={})
+        clock[0] += 10.0
+        pcv.evidence(view.db, 1, cfg={})
+        key = pcv._evidence_key(view.db, 1, {})
+        # Force one more real read of patient 1 while its first entry is still fresh. Rewriting that
+        # same key must not count it as another patient and evict patient 2, whose expiry is earlier.
+        clock[0] += 10.0
+        real_get = generation_store.get
+        bypassed = []
+
+        def miss_once(generation, name, default=None):
+            if name == key and not bypassed:
+                bypassed.append(name)
+                return default
+            return real_get(generation, name, default)
+
+        monkeypatch.setattr(generation_store, "get", miss_once)
+        pcv.evidence(view.db, 1, cfg={})
+        monkeypatch.setattr(generation_store, "get", real_get)
+        assert bypassed == [key]
+        assert pcv.evidence(view.db, 2, cfg={})["project_id"] == 2
+    assert [project_id for project_id, _ in reads] == [2, 1, 1]
 
 
 def test_generation_store_keeps_two_generations_and_bounds_grouped_keys():

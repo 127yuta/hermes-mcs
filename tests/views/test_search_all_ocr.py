@@ -15,37 +15,47 @@ def view():
     db.row_factory = sqlite3.Row
     db.executescript("""
         CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT,
-                              is_archived INTEGER DEFAULT 0, fetch_state TEXT);
+                              is_archived INTEGER DEFAULT 0, fetch_state TEXT, fetch_reason TEXT);
         CREATE TABLE messages(project_id INTEGER, message_id INTEGER, sender_name TEXT,
-                              posted_at TEXT, posted_at_ts INTEGER, body_text TEXT, body_state TEXT);
+                              posted_at TEXT, posted_at_ts INTEGER, body_text TEXT, body_state TEXT,
+                              parent_id INTEGER);
         CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind TEXT, project_id INTEGER,
-                               message_id INTEGER, content TEXT);
+                               message_id INTEGER, content TEXT, meta TEXT, created_at REAL);
         CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY, message_id INTEGER,
                                  bytes INTEGER, sha256 TEXT, state TEXT);
-        INSERT INTO patients VALUES(1, '合成 患者', 0, NULL);
-        INSERT INTO messages VALUES(1, 10, '合成 職員', '2026-01-01 10:00', 100, '合成の本文', 'full');
+        INSERT INTO patients VALUES(1, '合成 患者', 0, NULL, NULL);
+        INSERT INTO messages VALUES(1, 10, '合成 職員', '2026-01-01 10:00', 100, '合成の本文', 'full', NULL);
         INSERT INTO attachments VALUES(11, 10, 1000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'downloaded');
     """)
     yield SimpleNamespace(db=db, meta={"generated_at": "2026-01-01"})
     db.close()
 
 
-def _artifact_content(text, *, sha256="a" * 64, input_bytes=1000):
-    pages = [{"page": 1, "text": text, "text_hash": attachment_ocr._hash(text)}]
-    return json.dumps({
+def _artifact_content(text, *, sha256="a" * 64, input_bytes=1000, state="complete", extra=None):
+    pages = [{"page": 1, "engine": "yomitoku", "text": text, "text_hash": attachment_ocr._hash(text)}]
+    doc = {
         "schema": attachment_ocr.SCHEMA,
         "runtime_contract": attachment_ocr.RUNTIME_CONTRACT,
         "attachment_id": 11,
         "input_sha256": sha256,
         "input_bytes": input_bytes,
-        "state": "complete",
+        "state": state,
+        "engine": "yomitoku",
+        "engine_version": attachment_ocr.ENGINE_VERSION,
         "pages": pages,
-    }, ensure_ascii=False)
+        "text_hash": attachment_ocr._hash(json.dumps(pages, ensure_ascii=False, sort_keys=True)),
+    }
+    if state not in ("complete", "empty"):
+        doc.pop("pages")
+        doc["reason"] = "synthetic_failure"
+    doc.update(extra or {})
+    return json.dumps(doc, ensure_ascii=False)
 
 
 def _add_ocr_artifact(db, text, artifact_id=7, **currency):
-    db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?)",
-               (artifact_id, attachment_ocr.KIND, 1, 10, _artifact_content(text, **currency)))
+    db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+               (artifact_id, attachment_ocr.KIND, 1, 10, _artifact_content(text, **currency),
+                json.dumps({"attachment_id": 11}), 1000.0 + artifact_id))
     db.commit()
 
 
@@ -98,3 +108,36 @@ def test_excerpt_positions_track_the_display_text_after_folding(view):
     long_text = "　".join(["先頭"] * 120) + "薬剤"
     excerpt = local_chat_view._excerpt(long_text, ["薬剤"])
     assert "薬剤" in excerpt
+
+
+def test_a_withdrawn_attachment_text_is_not_searched(view):
+    # The reader (attachment_ocr.current) keeps text only while the attachment is downloaded or
+    # pruned; a withdrawn attachment's old OCR text must not come back through search.
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
+    view.db.execute("UPDATE attachments SET state='withdrawn'")
+    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+    view.db.execute("UPDATE attachments SET state='pruned'")
+    assert len(local_chat_view.search_all(view, None, "OCRだけの語句")["items"]) == 1
+
+
+def test_an_older_complete_artifact_behind_a_newer_failure_is_not_searched(view):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ", artifact_id=7)
+    _add_ocr_artifact(view.db, "", artifact_id=8, state="failed")
+    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+
+
+def test_matches_only_in_artifact_metadata_do_not_use_up_the_candidate_limit(view):
+    # 51+ newer artifacts on other messages whose hash holds "120" but whose text does not, and
+    # one older artifact whose page text holds it: the text match must still be returned.
+    for n in range(60):
+        mid, aid = 1000 + n, 2000 + n
+        view.db.execute("INSERT INTO messages VALUES(1, ?, '合成 職員', '2026-01-02 10:00', ?, '', 'full', NULL)",
+                        (mid, 500 + n))
+        view.db.execute("INSERT INTO attachments VALUES(?, ?, 1000, ?, 'downloaded')", (aid, mid, "a" * 64))
+        view.db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+                        (3000 + n, attachment_ocr.KIND, 1, mid,
+                         _artifact_content("合成の別の本文", extra={"attachment_id": aid, "note": "120"}),
+                         json.dumps({"attachment_id": aid}), 2000.0))
+    _add_ocr_artifact(view.db, "合成 用量120の記載", artifact_id=7)
+    items = local_chat_view.search_all(view, None, "120")["items"]
+    assert [hit["artifact_id"] for hit in items] == [7]

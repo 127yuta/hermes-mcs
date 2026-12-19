@@ -686,6 +686,16 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
                          ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
 
+    def test_two_room_measurements_keep_their_table_rows(self):
+        def measured(view, project, page, cfg):
+            row = {"project_id": project, "message_id": project * 10, "name": "合成 体温", "value": "36.5"}
+            return {"title": "測定値", "items": [{"text": "合成 体温 36.5"}], "measurements": [row],
+                    "page": 0, "pages": 1, "more": 0}
+        with patch.object(chat, "_measurements_panel", side_effect=measured):
+            data = chat.panel(self.view, None, 11, "measurements")["panel"]
+        self.assertEqual([(row["project_id"], row["room_kind"], row["message_id"]) for row in data["measurements"]],
+                         [(11, "medical", 110), (22, "patient", 220)])
+
     def test_ocr_search_opens_the_attachment_in_its_own_room(self):
         cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
         with patch.object(chat, "_settings", return_value=(cfg, None)):

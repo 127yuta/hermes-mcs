@@ -28,14 +28,14 @@ class RoundBatchTest(unittest.TestCase):
                 db.executemany(
                     "INSERT INTO messages(message_id,project_id,body_state,body_text,content_hash,sender_name,posted_at_ts)"
                     " VALUES(?,?,?,?,?,'合成 職員',1700000000)",
-                    [(mid, 11, "full", f"合成投稿 {mid}", f"{mid:064x}") for mid in range(10000000, 10000100)] +
+                    [(mid, 11, "full", f"合成投稿 {mid}", f"{mid:064x}") for mid in range(10000000, 10000101)] +
                     [(1, 11, "full", "", "0" * 64), (2, 11, "deleted", "非表示", "1" * 64),
                      (3, 11, "missing", None, "2" * 64), (4, 22, "full", "別室", "3" * 64),
                      (5, 33, "full", "別人", "4" * 64)])
                 db.executemany(
                     "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,"
                     "last_seen_at) VALUES(?,?,'mention',11,?,3,1700000000,1700000000)",
-                    [(f"{mid:032x}", f"mention:{mid}", mid) for mid in range(10000000, 10000100)])
+                    [(f"{mid:032x}", f"mention:{mid}", mid) for mid in range(10000000, 10000101)])
             cls.snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
         cls.view = cls.enterClassContext(closing(mcs_view.View(cls.snapshot)))
 
@@ -54,9 +54,16 @@ class RoundBatchTest(unittest.TestCase):
 
     def test_incomplete_hidden_duplicated_and_cross_room_posts_never_open_a_partial_review(self):
         for values in ("", "1,2", "1,3", "1,4", "1,5", "1,6", "1,1", "1,01", "1,０", "1,-3", "1,",
-                       str(2**63), ",".join(map(str, range(10000000, 10000101)))):
+                       str(2**63)):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 server.response(self.snapshot, None, "evidence", "project=11&messages=" + values)
+        # The 101st post exists in the fixture: one hundred read, and the next one is refused for the count alone.
+        hundred = ",".join(map(str, range(10000000, 10000100)))
+        result = server.response(self.snapshot, None, "evidence", "project=11&messages=" + hundred)
+        self.assertEqual(len(result["items"]), 100)
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            server.response(self.snapshot, None, "evidence",
+                            "project=11&messages=" + ",".join(map(str, range(10000000, 10000101))))
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
             server.response(self.snapshot, {22}, "evidence", "project=11&messages=1")
         for route, query in (("timeline", "messages=1"), ("evidence", "message=1&messages=1"),

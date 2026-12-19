@@ -77,5 +77,6 @@ def test_page_read_checks_only_the_page_artifacts(tmp_path):
     with closing(_setup(tmp_path, 300)[0]) as ledger:
         db = ledger.db
         page = _steps(db, lambda: rollup_source_pages._current_extraction_page(db, 1, [5]))
-        whole = _steps(db, lambda: rollup_source_pages._clinical_artifact_refs(db, 1, {}))
+        # The baseline is the whole-patient read the page read replaces, not another helper.
+        whole = _steps(db, lambda: mcs_queries.current_extraction_blobs(db, 1))
         assert page * 4 < whole, (page, whole)

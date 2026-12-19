@@ -110,7 +110,7 @@ def combined_panel(projects, panels, title, page=0):
                            for panel in panels])
     empty = _source_notes([[panel["empty"]] if not panel.get("items") and panel.get("empty")
                            and page < (panel.get("pages") or 1) else [] for panel in panels])
-    more = 0
+    more, measurements = 0, []
     for project, kind, label, panel in zip(projects, ROOM_TYPES, ROOM_LABELS, panels, strict=True):
         if page >= (panel.get("pages") or 1):
             continue
@@ -120,8 +120,13 @@ def combined_panel(projects, panels, title, page=0):
             group = item.get("group")
             items.append({**item, "project_id": project, "room_kind": kind,
                           "group": f"{label} · {group}" if group else label})
+        # Source-bound measurement rows feed the table; dropping them would turn a two-room
+        # patient's measurements into plain lines.
+        measurements.extend({**row, "project_id": project, "room_kind": kind}
+                            for row in panel.get("measurements") or ())
         more += panel.get("more") or 0
     if items:
         notes.extend(empty)
     return {"title": title, "head": head, "body": "\n".join(bodies) or None, "items": items,
+            **({"measurements": measurements} if any("measurements" in panel for panel in panels) else {}),
             "notes": notes, "empty": "\n".join(empty), "more": more, "page": page, "pages": pages}

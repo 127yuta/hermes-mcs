@@ -67,7 +67,8 @@ def test_board_two_hundred_patients_is_one_bounded_read(tmp_path):
             elapsed = time.monotonic() - started
             view.db.set_trace_callback(None)
             assert len(found["items"]) == 200
-            assert len(queries) == 5
+            # One PRAGMA for the patient columns, then the same fixed reads for any patient count.
+            assert len(queries) == 6 and sum("PRAGMA" in query for query in queries) == 1
             assert elapsed < 1.0
         finally:
             view.close()
@@ -231,3 +232,21 @@ def test_fact_marks_ignore_questions_planned_negated_and_unverified_meds():
                  {"name": "合成薬", "action": "stop", "status": "current", "subject": "patient", "negated": True},
                  {"name": "合成薬", "action": "change", "status": "current", "subject": "patient", "unverified": True}],
         "events": ["visit"]}) == set()
+
+
+def test_board_reads_a_v5_snapshot_without_the_later_patient_columns():
+    # READABLE_SCHEMA_VERSIONS still admits v5, whose patients table predates is_archived,
+    # karte_id, coverage_ts and the fetch columns: the board must read it, never fail, and must
+    # not present any day as checked.
+    import sqlite3
+    from types import SimpleNamespace
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT, project_type INTEGER)")
+    db.executemany("INSERT INTO patients VALUES(?,?,0)", [(1, "合成 1"), (2, "合成 2")])
+    found = patient_board.board(SimpleNamespace(db=db, meta={}), None, now=JST_DAY + 7200)
+    assert [row["project_id"] for row in found["items"]] == [1, 2]
+    assert all(cell["state"] == "incomplete" for row in found["items"] for cell in row["days"])
+    assert found["computed"] is False and found["open_computed"] is False
+    db.close()

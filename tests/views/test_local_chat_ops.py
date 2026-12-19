@@ -1251,6 +1251,7 @@ def test_notification_feedback_confirm_accepts_only_what_its_own_notification_bu
     for route in ("request.confirm", "external.confirm"):
         assert confirm(forged, route, None) == (400, "invalid_command")
         assert confirm(payload, route, None) == (400, "invalid_command")
+        assert confirm(report, route, None) == (400, "invalid_command")
     assert not list(env.inbox.glob("*.json"))
     assert confirm(payload) == (200, None)
     assert confirm(report) == (200, None)
