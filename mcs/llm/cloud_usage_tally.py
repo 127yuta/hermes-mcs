@@ -24,9 +24,25 @@ def usage_report(ledger, *, now=None, period="month"):
             _validate_accounting_timestamps(ledger.db)
             return _usage_report_snapshot(ledger, now=now, period=period)
     except (AnthropicError, ValueError, InvalidOperation, TypeError, OverflowError, OSError):
-        return {"daily_requests": None, "monthly_cost_usd": None,
-                "settled_cost_usd": None, "max_reserved_cost_usd": None,
-                "unresolved_requests": None, "pricing_unverified": True}
+        return _unverified_report()
+
+
+def _unverified_report():
+    """The month report when any retained accounting row cannot be verified."""
+    return {"daily_requests": None, "monthly_cost_usd": None,
+            "settled_cost_usd": None, "max_reserved_cost_usd": None,
+            "unresolved_requests": None, "pricing_unverified": True}
+
+
+def _orphan_settles(prior, results):
+    """Whether late results settle against exactly one earlier-period reservation."""
+    try:
+        if len(prior) != 1:
+            return False
+        _settled(prior[0][0], _reserve_valid(*prior[0]), results)
+    except (AnthropicError, ValueError, InvalidOperation, TypeError):
+        return False
+    return True
 
 
 def _accounting_order_source(db) -> str:
@@ -90,13 +106,8 @@ def _usage_report_snapshot(ledger, *, now=None, period="month"):
             meta = _accounting_meta(row["meta"])
             previous.setdefault(meta.get("reservation_id"), []).append((meta, row))
         for rid in orphan_ids:
-            prior = previous.get(rid, [])
-            try:
-                if len(prior) != 1:
-                    raise ValueError
-                # validated like an in-period result; its cost stays in its own period
-                _settled(prior[0][0], _reserve_valid(*prior[0]), results[rid])
-            except (AnthropicError, ValueError, InvalidOperation, TypeError):
+            # validated like an in-period result; its cost stays in its own period
+            if not _orphan_settles(previous.get(rid, []), results[rid]):
                 invalid = True
         for at, provider, requests, cost, done in carryover_entries(ledger.db, day if period == "day" else month):
             daily += requests * int(at >= day)
@@ -113,9 +124,7 @@ def _usage_report_snapshot(ledger, *, now=None, period="month"):
                 "unresolved_requests": unknown, "pricing_unverified": invalid,
                 "providers": {name: {**values, "cost_usd": str(values["cost_usd"])} for name, values in providers.items()}}
     except (AnthropicError, ValueError, InvalidOperation):
-        return {"daily_requests": None, "monthly_cost_usd": None,
-                "settled_cost_usd": None, "max_reserved_cost_usd": None,
-                "unresolved_requests": None, "pricing_unverified": True}
+        return _unverified_report()
 
 
 def _hash_row(digest, row):
@@ -282,11 +291,7 @@ class _Tally:
             self.history_valid_until = min(self.history_valid_until, row['created_at'] + 62 * 86400)
         for rid in changed_orphans:
             prior, results = self.orphans[rid]
-            try:
-                if len(prior) != 1:
-                    raise ValueError
-                _settled(prior[0][0], _reserve_valid(*prior[0]), results)
-            except (AnthropicError, ValueError, InvalidOperation, TypeError):
+            if not _orphan_settles(prior, results):
                 self.invalid = True
         # The caller already verified this prefix in the same read snapshot.
         if self.prefix is None or self.last_id != last_id:
