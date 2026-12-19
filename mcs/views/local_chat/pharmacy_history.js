@@ -101,8 +101,12 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
-function rxComparisonLabel(other) {
-  return other ? [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
+function rxComparisonLabel(other, state) {
+  if (other) return [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ");
+  const reasons = {temporary: "臨時の処方は前回の処方と比べていません。",
+    no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
+    unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。"};
+  return reasons[state] || "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i) {
   return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, line.days ? `${line.days}日分` : ""].filter(Boolean).join(" ・ ");
@@ -140,7 +144,7 @@ function rxCopyButtons(rx, reload) {
       if (rx.voided_at) fields.push(["状態", `取消し済み（${RX_VOID_KINDS[rx.void_kind]}）`]);
       if (format === "diff") {
         fields.push(["対象", "前回との違い（薬剤名・用量・用法・日数）"],
-          ["比較する処方", rxComparisonLabel(info.previous)]);
+          ["比較する処方", rxComparisonLabel(info.previous, info.comparison_state)]);
       } else if (format === "full") {
         fields.push(["対象", `処方全体（薬剤${rx.lines.length}件）`], ["処方のメモ", rx.note]);
       } else fields.push(["対象", rxLineLabel(rx.lines[index], index)]);
@@ -158,7 +162,7 @@ function rxCopyButtons(rx, reload) {
   rx.lines.forEach((line, index) => lines.append(el("button", rxLineLabel(line, index), "text-button",
     {type: "button", onclick: () => choose("line", index)})));
   actions.controls.append(el("div", null, "hc-inline", full, diff),
-    el("p", "同じ処方元の前回分を優先し、なければ別の処方元も含めて比較します。", "hc-quiet"),
+    el("p", "比較は同じ処方元の前回の処方だけを使います。処方元の違う処方とは比べません。", "hc-quiet"),
     el("h4", "1行だけ写す"), lines);
   const caution = rx.void_kind === "wrong_patient" ? "取り違えで取り消した処方です。取消し前に登録された患者名が入ります。" :
     "どの書式にも患者名が入ります。";
