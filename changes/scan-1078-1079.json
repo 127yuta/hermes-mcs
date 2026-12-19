@@ -10,5 +10,6 @@
     "refs": [
         "mcs/views/inflow_stats.py",
         "mcs/llm/cloud_request_guard.py"
-    ]
+    ],
+    "meaning_contract": "unchanged"
 }
