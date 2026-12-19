@@ -1,5 +1,12 @@
 "use strict";
 // A date range applies to the comparisons only. The ledger and MCS continue to show their own named time bases.
+
+// A count that opens the list behind it. Only an observed count above zero links: an unread one stays plain text.
+function countLink(value, unit, place, open) {
+  const text = observedCount(value, unit);
+  if (!(Number.isSafeInteger(value) && value > 0)) return text;
+  return el("button", text, "text-button", {type: "button", "aria-label": `${place}（${text}）`, onclick: open});
+}
 function visitsOverview(visits) {
   const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
   for (const [period, row] of [["今日", visits.today], ["今週", visits.week], ["今月", visits.month]]) {
@@ -24,18 +31,26 @@ function visitsOverview(visits) {
 }
 
 function staffOverview(load) {
+  // The table compares each person with their own weekly guide only. The fixed 40-a-week check counts
+  // a narrower set of visits, so it is listed under the table with its own basis, never in the same column.
   const {table, body} = rowTable(["職員", "今週の訪問", "週の目安"], {label: "職員別の実施と予定", className: "overview-table"});
   for (const row of load.items || []) {
     const name = el("th", row.name, "", {scope: "row"}, el("small", `職員ID ${row.staff_id}`));
     const total = el("td", observedCount(row.week_count));
-    if (load.over_weekly_guide?.some(person => person.staff_id === row.staff_id)) {
-      total.append(el("small", "週40件超", "hc-caution"));
+    if (Number.isSafeInteger(row.week_count) && Number.isSafeInteger(row.week_target) && row.week_count > row.week_target) {
+      total.append(el("small", "目安超", "hc-caution"));
     }
     body.append(el("tr", null, "", name, total, el("td", observedCount(row.week_target))));
   }
-  return card("職員の負荷", [el("p", "今週に実施した訪問と、これからの予定を合計しています。", "hc-quiet"),
+  const parts = [el("p", "今週に実施した訪問と、これからの予定を合計しています。", "hc-quiet"),
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
-    el("p", "週の目安は勤務日数と1日の目安から計算しています。週40件超の表示は負荷の確認に使います。", "hc-quiet")]);
+    el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
+  const over = load.over_weekly_guide;
+  if (Array.isArray(over) && over.length) {
+    parts.push(el("p", "週40件の確認（対象の種類の訪問だけを数えた件数）: " +
+      over.map(person => `${person.name}（${observedCount(person.week_count)}）`).join("、"), "hc-caution"));
+  }
+  return card("職員の負荷", parts);
 }
 
 function collabOverview(collab) {
@@ -47,7 +62,7 @@ function collabOverview(collab) {
     ["未着手", observedCount(tasks?.open)],
     ["進行中", observedCount(tasks?.in_progress)],
     ["完了", observedCount(tasks?.done)],
-    ["期限超過", observedCount(tasks?.overdue)],
+    ["期限超過", countLink(tasks?.overdue, "件", "期限超過のタスクを開く", () => openTaskView("overdue"))],
     ["完了率", rate],
   ];
   const msgRows = [
@@ -73,21 +88,36 @@ function collabOverview(collab) {
   return card("事業所内の連絡・タスク", body);
 }
 
-function overviewCards(data) {
-  const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
-  const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
-    ["次の訪問予定がない患者", observedCount(patients.no_next, "人")], ["担当職員がいない患者", observedCount(patients.no_team, "人")],
-    ["位置情報の登録なし", observedCount(patients.no_location, "人")]];
-  if (patients.no_coverage != null) fields.push(["保険の登録なし", observedCount(patients.no_coverage, "人")]);
-  const details = el("details", null, "stats-extra", el("summary", "前回の訪問から14日以上の患者"));
-  if (!patients.stale?.length) details.append(el("p", Array.isArray(patients.stale) ? "該当する患者はいません。" : "一覧は未取得です。", "hc-quiet"));
+// The patients behind a count, each opening that patient's page. The server sends at most 20 of them.
+function statsPatientList(summary, rows, total, note = "", detail = () => "", tone = () => "hc-quiet") {
+  const box = el("details", null, "stats-extra", el("summary", summary));
+  if (!Array.isArray(rows)) box.append(el("p", "一覧は未取得です。", "hc-quiet"));
+  else if (!rows.length) box.append(el("p", "該当する患者はいません。", "hc-quiet"));
   else {
-    details.append(el("p", "訪問から日数が経った順に20人まで表示します。", "hc-quiet"));
-    for (const row of patients.stale) {
-      const status = row.has_planned ? "予定あり" : "予定なし";
-      details.append(el("p", `${patientRef(row)[1]} ・ ${row.days_since}日 ・ ${status}`, row.has_planned ? "hc-quiet" : "hc-caution"));
+    const shown = Number.isSafeInteger(total) && total > rows.length ? `${total}人のうち${rows.length}人を表示します。` : "";
+    if (note || shown) box.append(el("p", [note, shown].filter(Boolean).join(""), "hc-quiet"));
+    for (const row of rows) {
+      const name = patientRef(row)[1];
+      const open = Number.isSafeInteger(row.patient_id) && row.patient_id > 0
+        ? el("button", name, "text-button", {type: "button", onclick: () => openPatient(row.patient_id)}) : name;
+      box.append(el("p", null, tone(row), open, detail(row)));
     }
   }
+  return box;
+}
+
+function overviewCards(data) {
+  const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
+  const noNext = statsPatientList("次の訪問予定がない患者の一覧", patients.no_next_patients, patients.no_next);
+  const noTeam = statsPatientList("担当職員がいない患者の一覧", patients.no_team_patients, patients.no_team);
+  const reveal = list => () => {list.open = true; list.querySelector("summary").focus();};
+  const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
+    ["次の訪問予定がない患者", countLink(patients.no_next, "人", "次の訪問予定がない患者の一覧を開く", reveal(noNext))],
+    ["担当職員がいない患者", countLink(patients.no_team, "人", "担当職員がいない患者の一覧を開く", reveal(noTeam))],
+    ["位置情報の登録なし", observedCount(patients.no_location, "人")]];
+  if (patients.no_coverage != null) fields.push(["保険の登録なし", observedCount(patients.no_coverage, "人")]);
+  const stale = statsPatientList("前回の訪問から14日以上の患者", patients.stale, null, "訪問から日数が経った順に20人まで表示します。",
+    row => ` ・ ${row.days_since}日 ・ ${row.has_planned ? "予定あり" : "予定なし"}`, row => row.has_planned ? "hc-quiet" : "hc-caution");
   const docs = [["実施した訪問", observedCount(records.month_done)], ["訪問メモあり", observedCount(records.memo_written)],
     ["訪問メモの記録なし", observedCount(records.memo_missing)]];
   if (records.rx_records_confirmed_month != null) docs.push(["確定した訪問記録", observedCount(records.rx_records_confirmed_month)]);
@@ -97,24 +127,26 @@ function overviewCards(data) {
   if (drafts.length) documents.push(el("h4", "現在の下書き（全期間）"), kv(drafts));
   const issued = [["予定表の発行先", observedCount(output.schedules_issued_month)], ["渡した記録", observedCount(output.handovers_month)],
     ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
-  const count = [["未確認", observedCount(notices.open)], ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
-  return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), details]),
+  const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today"))],
+    ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
+  return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}),
     collabOverview(data.collaboration)];
 }
 
 function statsLookup(title, cards) {
+  // Choosing only selects: arrow keys walk the list without the focus jumping away. The button moves.
   const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(([name], i) => [String(i), name])]);
-  select.onchange = () => {
-    if (!select.value) return;
+  select.id = `stats-lookup-${++recordControlId}`;
+  const go = el("button", "移動", "button", {type: "button", onclick: () => {
+    if (!select.value) {select.focus(); return;}
     const [, section] = cards[Number(select.value)];
     const heading = section.querySelector("h3") || section;
     heading.tabIndex = -1; heading.focus();
     section.scrollIntoView?.({block: "start"});
-    select.value = "";
-  };
-  return el("label", null, "stats-lookup", el("span", title), select);
+  }});
+  return el("div", null, "stats-lookup", el("label", title, "", {htmlFor: select.id}), select, go);
 }
 
 async function showStats() {
@@ -205,7 +237,7 @@ function mcsStatsCards(data) {
       ["送信合計", "stamp_sent"], ...stamps.map(([key, label]) => [label, "sent_" + key])]),
     section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
       ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
-      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
+      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者を特定できない投稿", "stamp_unknown_sender"]]),
     ...(data.coop_labels ? [
     section(data.coop_labels.enrollment, "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : data.coop_labels.unavailable, [
       ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
@@ -236,7 +268,7 @@ function mcsStatsCards(data) {
     section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
       ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
       ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
-      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
+      ["通知を分けて送った部分（合計）", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
     section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
@@ -406,6 +438,7 @@ function renderPeriod(output, data, filter, detail = "") {
   }
   for (const report of [selected, current]) {
     const live = report === current;
+    const unread = (source, title) => new Set(source.unavailable?.[title] || []);
     const group = {box: el("div", null, "period-group"), cards: []};
     groups.push(group);
     if (live && Object.keys(report.sections).length) tables.append(el("h3", "現在の状況と今後の予定　" + current.start));
@@ -415,13 +448,18 @@ function renderPeriod(output, data, filter, detail = "") {
       const {table, body} = rowTable(["項目", ...columns],
         {label: title + (live ? "・現在の値" : "・期間比較"), className: "period-table"});
       const before = new Map(previous.sections[title] || []);
+      const unreadHere = unread(report, title), unreadBefore = unread(previous, title);
       for (const [label, n, unit = "件"] of rows) {
         const p = live ? null : before.get(label);
         const delta = Number.isFinite(n) && Number.isFinite(p) ? Number((n - p).toFixed(unit === "USD" ? 6 : 3)) : null;
         csv.push([dates(report), live ? "" : dates(previous), title, label, unit, n, p, delta]);
         const tr = el("tr", null, "", {role: "row"});
         tr.append(el("th", label + "（" + unit + "）", null, {scope: "row", role: "rowheader"}));
-        const values = (live ? [n] : [n, p, delta]).map(num => Number.isFinite(num) ? String(num) : "—");
+        // null is a figure with nothing to measure; a row named unread, or one the comparison lacks, could not be read.
+        const shown = (num, missing) => Number.isFinite(num) ? String(num) : missing ? "取得できない" : "対象なし";
+        const values = live ? [shown(n, unreadHere.has(label))] : [shown(n, unreadHere.has(label)),
+          shown(p, unreadBefore.has(label) || !before.has(label)),
+          delta == null ? "計算できない" : delta > 0 ? "+" + delta : delta < 0 ? "−" + String(-delta) : "±0"];
         if (values.some(num => num.length > 6)) table.classList.add("period-large");
         values.forEach((value, i) => tr.append(el("td", value, "", {role: "cell", "data-label": columns[i]})));
         body.append(tr);
@@ -477,7 +515,8 @@ function renderPeriod(output, data, filter, detail = "") {
         : (staffNames.get(row.staff_id) || `職員ID ${row.staff_id}`);
       const th = el("th", label, "", {scope: "row"});
       if (row.staff_id != null && staffNames.has(row.staff_id)) th.append(el("small", `職員ID ${row.staff_id}`));
-      const fmt = v => Number.isFinite(v) ? String(v) : "—";
+      // A blank here has nothing to count: no visit-record or task ledger in use, or tasks under a facility filter.
+      const fmt = v => Number.isFinite(v) ? String(v) : "対象なし";
       body.append(el("tr", null, "", th,
         el("td", fmt(row.visits), "", {"data-label": "訪問件数"}),
         el("td", fmt(row.emergency), "", {"data-label": "緊急対応"}),
@@ -494,7 +533,7 @@ function renderPeriod(output, data, filter, detail = "") {
   const cards = groups.flatMap(group => group.cards);
   if (cards.length) output.append(statsLookup("月報の分類", cards));
   output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}, selected.series_coverage || {}), tables,
-    el("p", "— は分母なし、または取得できない値です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
+    el("p", "「対象なし」は数える対象がない値（割合の分母が0件など）、「取得できない」は記録を読めなかった値です。差はどちらかが数値でないときは「計算できない」です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
 }
 
 // Calendar keys of every week/month/quarter bin touching [start, end]; the caller bounds the range to 366 days.
@@ -523,8 +562,9 @@ function trendBinKeys(start, end, unit) {
 }
 
 function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}) {
-  // 対象期間の系列は期間の内側で 0 件を補い、現在の状況の系列（翌月の予定など）は記録のある範囲だけで補う。
-  // 補わないと「記録なし」と「0件」が区別できず、複数月の推移で欠けた月が読めない。
+  // 週・月・四半期では、取得範囲を確かめられた系列に限って記録のない区分を補う。補った区分は観測した件数と
+  // 見た目も文言も分け、取得範囲より後の区分は0件と扱わない。対象期間の系列は期間の内側、現在の状況の系列
+  // （翌月の予定など）は記録のある範囲だけを補う。
   const entries = {};
   for (const [title, counts] of Object.entries(selectedSeries)) entries[title] = {counts, fill: [period.start, period.end], coveredThrough: seriesCoverage[title] || null};
   for (const [title, counts] of Object.entries(currentSeries)) {
@@ -540,49 +580,65 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
   const spanDays = period?.start && period?.end ? (dayOf(period.end) - dayOf(period.start)) / 86400000 : 0;
   unit.value = spanDays > 120 ? "月" : spanDays > 31 ? "週" : "日";
   const list = el("div", null, "hc-period-trend", {tabIndex: 0, role: "region", "aria-label": "期間別の件数"});
+  const monthDay = day => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
   const draw = () => {
     const entry = entries[metric.value] || {counts: {}};
     const keyOf = day => unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
       unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
-    const bins = new Map();
+    // The first and last calendar day of a bin.
+    const spanOf = key => {
+      if (unit.value === "週") return [key, shiftDay(key, 6)];
+      if (unit.value === "月") return [key + "-01", new Date(Date.UTC(Number(key.slice(0,4)), Number(key.slice(5,7)), 0)).toISOString().slice(0,10)];
+      if (unit.value === "四半期") {
+        const year = Number(key.slice(0,4)), endMonth = Number(key.slice(6,7)) * 3;
+        return [`${year}-${String(endMonth - 2).padStart(2, "0")}-01`, new Date(Date.UTC(year, endMonth, 0)).toISOString().slice(0,10)];
+      }
+      return [key, key];
+    };
+    const bins = new Map(), filled = new Set();
     const days = Object.keys(entry.counts).sort();
     for (const [day, count] of Object.entries(entry.counts)) {
       const key = keyOf(day);
       bins.set(key, (bins.get(key) || 0) + count);
     }
-    // 週・月・四半期では期間内の欠けた区分を観測済みの 0 件として補う。日別は行数が増えすぎるため補わない。
-    if (unit.value !== "日") {
+    // 日別は行数が増えすぎるため補わない。取得範囲の分からない系列は補わない。
+    if (unit.value !== "日" && entry.coveredThrough) {
       const range = entry.fill || (days.length ? [days[0], days.at(-1)] : null);
-      if (range) {
-        for (const key of trendBinKeys(range[0], range[1], unit.value)) {
-          if (!bins.has(key)) bins.set(key, 0);
-        }
+      for (const key of range ? trendBinKeys(range[0], range[1], unit.value) : []) {
+        if (!bins.has(key)) {bins.set(key, 0); filled.add(key);}
       }
     }
     list.replaceChildren();
+    if (unit.value !== "日" && !entry.coveredThrough && bins.size) {
+      list.append(el("p", "この項目は取得範囲を確認できないため、記録のある区分だけを示します。記録のない区分は表示しません。", "hc-quiet"));
+    }
     if (!bins.size) list.append(el("p", "該当する記録がありません。"));
-    // 検証済みの取得範囲を超える区分は、観測済みの0件と区別する。範囲の境界はサーバーが系列に添える。
-    const endOfBin = key => {
-      if (unit.value === "週") return shiftDay(key, 6);
-      if (unit.value === "月") return new Date(Date.UTC(Number(key.slice(0,4)), Number(key.slice(5,7)), 0)).toISOString().slice(0,10);
-      if (unit.value === "四半期") {
-        const endMonth = Number(key.slice(6,7)) * 3;
-        return new Date(Date.UTC(Number(key.slice(0,4)), endMonth, 0)).toISOString().slice(0,10);
-      }
-      return key;
-    };
     const max = Math.max(1,...bins.values());
     for (const [day, count] of [...bins].sort()) {
-      const line = el("div"), label = el("span", day);
+      const [first, last] = spanOf(day);
+      // A bin the period only partly covers names the days it holds, and only those days are checked against the range.
+      let name = day, from = first, until = last;
+      if (entry.fill && unit.value !== "日") {
+        if (first < entry.fill[0]) from = entry.fill[0];
+        if (last > entry.fill[1]) until = entry.fill[1];
+        if (from !== first || until !== last) name += `（${monthDay(from)}〜${monthDay(until)}のみ）`;
+      }
+      const line = el("div"), label = el("span", name);
       if (unit.value === "日" && /訪問|翌月/.test(metric.value)) {
         const open = el("button", day, "text-button", {type: "button"});
         open.onclick = () => setScreen("visits", {date: day}); label.replaceChildren(open);
       }
-      const countText = el("span", count + "件");
-      if (entry.coveredThrough && endOfBin(day) > entry.coveredThrough) {
-        countText.append(el("span", "（未取得の可能性）", "hc-quiet"));
+      const beyond = entry.coveredThrough && until > entry.coveredThrough;
+      if (filled.has(day)) {
+        // No record in this bin: never drawn as a measured zero, and never zero at all past the verified range.
+        const text = entry.coveredThrough && from > entry.coveredThrough ? "未取得（取得範囲より後の期間です）"
+          : "記録なし（0件として扱っています）" + (beyond ? "・一部は未取得の可能性" : "");
+        line.append(label, el("span", text, "hc-quiet"));
+      } else {
+        const countText = el("span", count + "件");
+        if (beyond) countText.append(el("span", "（未取得の可能性）", "hc-quiet"));
+        line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": name + "の" + metric.value, "aria-valuetext": count + "件"}), countText);
       }
-      line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": day + "の" + metric.value, "aria-valuetext": count + "件"}), countText);
       list.append(line);
     }
   };
@@ -590,6 +646,6 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
   controls.append(reviewField("推移の項目", metric), reviewField("集計単位", unit));
   draw();
   box.append(el("summary", "期間の推移・訪問一覧"), controls,
-    el("p", "週・月・四半期では記録のない区分を0件で示します。長い期間は月や四半期に切り替えると複数月の傾向を追えます。", "hc-quiet"), list);
+    el("p", "週・月・四半期では、取得範囲を確認できた項目に限り、記録のない区分を「記録なし（0件として扱っています）」と示します。期間の一部だけを含む区分には、含む日付を添えます。長い期間は月や四半期に切り替えると複数月の傾向を追えます。", "hc-quiet"), list);
   return box;
 }

@@ -19,6 +19,7 @@ import local_chat_view
 import local_chat_vocabulary
 import mcs_local_chat as chat
 import mcs_view
+from mcs_contract import project_url
 from patient_context import extract_context
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_projection import PROJECTION_VERSION
@@ -507,6 +508,8 @@ def test_thread_paginates_and_attachment_detail_has_no_paths(snapshot):
     assert files["items"][0]["name"] == "合成資料.pdf"
     assert files["items"][0]["state"] == "failed"
     assert "private" not in json.dumps(files)
+    # A failed original can still be checked in its MCS room, the medical-room page derived from the project.
+    assert files["items"][0]["mcs_url"] == project_url(1)
 
 
 def test_deleted_post_hides_retained_body_and_attachment(snapshot):

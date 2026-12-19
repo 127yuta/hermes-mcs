@@ -565,8 +565,12 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
         else:
             result["items"] = messages
     elif kind == "attachments":
+        # Every attachment points back to its MCS room so an original that is missing here (not fetched,
+        # failed, past retention) can still be checked there. A group room's address is not derived from its ID.
+        room = None if _identity(view, project)[1]["group"] else project_url(project)
         for item in result["items"]:
             item["ocr"] = _ocr(item["ocr"])
+            item["mcs_url"] = room
     return result
 
 

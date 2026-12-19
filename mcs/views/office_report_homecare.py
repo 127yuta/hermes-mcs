@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import json
 
 import pharmacy_expected
-from office_report import average, day_at, middle, ratio
+from office_report import UNREAD, average, day_at, middle, ratio
 
 
 def _visit_where(r):
@@ -432,7 +432,7 @@ def collaboration(r, db, today, now_hhmm=None):
         unresolved = db.execute(
             "SELECT COUNT(*) FROM tenant_messages WHERE archived_at IS NULL AND needs_resolution=1 AND resolved_at IS NULL"
         ).fetchone()[0]
-        unconfirmed = None
+        unconfirmed = UNREAD
         if _table_exists(db, "tenant_message_mentions") and _table_exists(db, "tenant_message_acks"):
             unconfirmed = db.execute(
                 "SELECT COUNT(DISTINCT m.message_id) FROM tenant_messages m "

@@ -43,13 +43,13 @@ CORE_SCHEMA = {
     "core.security.normal_mode_write_level": {
         "label": "通常起動で許す操作の範囲", "type": "enum", "default": "nonclinical_write",
         "enum": ("read_only", "nonclinical_write", "clinical_draft"),
-        "description": "clinical_draft でも薬学的確定は許さない",
+        "description": "「臨床の下書きまで」を選んでも、薬学的な確定は許しません",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": False,
     },
     "core.security.output_retention_days": {
         "label": "出力ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,
-        "description": "実際の削除処理は別 issue。患者ファイルの取り下げ後の実体の保持期間にも使う（暫定）",
+        "description": "取り下げた患者ファイルの中身を残す日数に使います（暫定）。出力ファイルをこの日数で削除する処理はまだありません",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
@@ -98,7 +98,7 @@ PHARMACY_SCHEMA = {
     },
     "pharmacy.plan.block_review_overdue": {
         "label": "見直し期限切れで継続訪問の確定を止める", "type": "bool", "default": False, "clinical": True,
-        "description": "強制停止は初回訪問の前だけ（#434）なので既定は警告のみ",
+        "description": "確定を止めるのは初回訪問の前だけのため、既定は警告のみです",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": False,
     },

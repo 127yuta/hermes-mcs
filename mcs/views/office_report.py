@@ -9,6 +9,14 @@ import sqlite3
 from site_time import JST
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# A row value the report could not read. It leaves as null like a figure with nothing to measure
+# (no denominator), and the row is named in ``unavailable`` so the two are never shown alike.
+UNREAD = object()
+
+
+def _read(value):
+    """A source that reports an unread total as None (the usage tally) marks the row unread."""
+    return UNREAD if value is None else value
 
 
 def day_at(ts):
@@ -87,8 +95,13 @@ class Report:
         self.missing = []
         self.series = {}
         self.series_coverage = {}
+        self.unavailable = {}
 
     def add(self, title, *rows):
+        unread = [row[0] for row in rows if row[1] is UNREAD]
+        if unread:
+            self.unavailable[title] = unread
+            rows = tuple((row[0], None, *row[2:]) if row[1] is UNREAD else row for row in rows)
         self.sections[title] = rows
 
     def add_table(self, key, rows):
@@ -108,7 +121,7 @@ class Report:
     def export(self):
         return {"start": str(self.start), "end": str(self.end), "sections": self.sections,
                 "tables": self.tables, "series": self.series, "missing": self.missing,
-                "series_coverage": self.series_coverage}
+                "series_coverage": self.series_coverage, "unavailable": self.unavailable}
 
 
 def _coverage_boundary(db):
@@ -246,7 +259,7 @@ def chat(r, db, stamp, links, choices):
     r.trend("投稿",posts,covered_through=coverage)
     r.add("投稿・削除済みを除く",("投稿",len(posts)),("親投稿",len(posts)-counts["reply"]),("返信",counts["reply"]),
           ("スレッドあたり投稿",round(len(posts)/len(threads),2) if threads else None,"件"),("職種",len(roles),"種類"),("組織",len(orgs),"種類"),
-          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else None),
+          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else UNREAD),
           ("本人・自局宛を判定できない記録",counts["mention_unknown"]),
           ("現在の個別連携患者あたり投稿",round(counts["linked"]/len(people),2) if people else None,"件"))
     if own:
@@ -261,13 +274,13 @@ def chat(r, db, stamp, links, choices):
           ("未観測・取得失敗",len(posts)-counts["observed"]))
     if identity is not None and own:
         n = sum(counts[a,b] for a in (True,False) for b in (True,False))
-        # 観測できた母集団がなければ未取得の明示として None（観測済みで反応がないときだけ0）
+        # 観測できた母集団がなければ未取得の明示として UNREAD（観測済みで反応がないときだけ0）
         observed_any = counts["observed"] > 0
-        r.add("本人のスタンプと自局返信",("送信",counts["sent"] if observed_any else None),
-              ("受信",counts["received"] if counts["own_observed"] else None),
+        r.add("本人のスタンプと自局返信",("送信",counts["sent"] if observed_any else UNREAD),
+              ("受信",counts["received"] if counts["own_observed"] else UNREAD),
               ("受信した投稿の割合",ratio(counts["got"],counts["own_observed"]),"%"),
               ("他者投稿への送信率",ratio(counts[True,True]+counts[True,False],n),"%"),
-              *((label,counts[a,b] if observed_any else None) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
+              *((label,counts[a,b] if observed_any else UNREAD) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
               (True,True,"両方"),(False,False,"いずれも記録なし"))))
     else:
         r.missing.append("本人のスタンプ")
@@ -303,9 +316,9 @@ def system(r,db,stamp):
     # rows のない返り値は通知表を読めなかった縮退で、測定した0件ではない
     unavailable = "rows" not in cards
     waits = [(x["ack_at"]-x["created_at"])/3600 for x in cards.get("rows",()) if x["ack_at"] is not None]
-    total = None if unavailable else cards["cards"]
-    r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",None if unavailable else middle(waits),"時間"),
-          *((f"{n}時間以内",None if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
+    total = UNREAD if unavailable else cards["cards"]
+    r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",UNREAD if unavailable else middle(waits),"時間"),
+          *((f"{n}時間以内",UNREAD if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
     kinds = Counter(dict(db.execute("SELECT kind,count(*) FROM artifacts WHERE created_at>=? AND created_at<? GROUP BY kind",(r.lo,r.hi))))
     states=Counter(state for state, in db.execute("""SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END
         FROM artifacts WHERE kind='mcs_stamp_operation_v1' AND created_at>=? AND created_at<?""",(r.lo,r.hi)))
@@ -436,9 +449,9 @@ def pipeline(r, db, stamp):
     usage=usage_report(SimpleNamespace(db=db),now=stamp)
     cost=usage.get("monthly_cost_usd")
     posts=db.execute("SELECT count(*) FROM messages WHERE posted_at_ts BETWEEN ? AND ?",(midnight(today.replace(day=1)),stamp)).fetchone()[0]
-    r.add("クラウド・公開月の記録",("当日の要求",usage["daily_requests"]),("結果未確定",usage["unresolved_requests"]),
-          ("未確定の予約を含む金額",float(cost) if cost is not None else None,"USD"),
-          ("全投稿あたり",round(float(cost)/posts,6) if cost is not None and posts else None,"USD"))
+    r.add("クラウド・公開月の記録",("当日の要求",_read(usage["daily_requests"])),("結果未確定",_read(usage["unresolved_requests"])),
+          ("未確定の予約を含む金額",float(cost) if cost is not None else UNREAD,"USD"),
+          ("全投稿あたり",UNREAD if cost is None else round(float(cost)/posts,6) if posts else None,"USD"))
 
 
 def analysis(r,db,stamp):

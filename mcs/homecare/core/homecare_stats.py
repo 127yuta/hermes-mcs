@@ -139,14 +139,19 @@ def _patient_stats(db, today):
     no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
         "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
         "WHERE p.status='active'"))
-    no_next = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
-            "AND v.status='planned' AND v.visit_date>=?)", (day,))
-    no_team = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
-            "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+    no_next_where = ("FROM patients p WHERE p.status='active' "
+                     "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+                     "AND v.status='planned' AND v.visit_date>=?)")
+    no_team_where = ("FROM patients p WHERE p.status='active' "
+                     "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
+                     "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+    no_next = _scalar(db, "SELECT COUNT(*) " + no_next_where, (day,))
+    no_team = _scalar(db, "SELECT COUNT(*) " + no_team_where)
+
+    # The same sets as the counts, so the screen can open each patient; bounded like the stale list.
+    def first_patients(where, params=()):
+        return [{"patient_id": row["patient_id"], "name": row["name"]} for row in db.execute(
+            "SELECT p.patient_id,p.name " + where + " ORDER BY p.patient_id LIMIT 20", params)]
     no_coverage = None
     if _table_exists(db, "pharmacy_patient_coverages"):
         no_coverage = _scalar(
@@ -171,6 +176,7 @@ def _patient_stats(db, today):
                       "has_planned": bool(row["has_planned"])})
     return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
             "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
+            "no_next_patients": first_patients(no_next_where, (day,)), "no_team_patients": first_patients(no_team_where),
             "stale": stale}
 
 
