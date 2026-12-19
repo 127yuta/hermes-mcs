@@ -2034,9 +2034,10 @@ def test_severity_sort_pages_without_gaps_or_repeats(db):
                 title=title, entity_type="tenant_message", entity_id=100 + index,
                 patient_id=p1, dedupe_key=f"sev-page:{index}", created_at=1_800_000_000 + index,
             )[0]
-            rows.append((severity, nid))
-    expected = [nid for severity, nid in sorted(
-        rows, key=lambda row: (homecare_notifications.SEVERITY_RANKS[row[0]], -row[1]))]
+            rows.append((title, nid))
+    ids = dict(rows)
+    # Written out, not derived from SEVERITY_RANKS: a wrong rank table must fail here.
+    expected = [ids[title] for title in ("緊急2", "緊急1", "重要2", "重要1", "通常2", "通常1", "情報1")]
 
     seen = []
     before = None

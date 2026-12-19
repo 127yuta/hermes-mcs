@@ -224,6 +224,24 @@ def test_build_counts_the_synthetic_scene(scene):
     without_actors = json.dumps({key: value for key, value in result.items() if key != "favorite_actors"},
                                 ensure_ascii=False)
     assert "合成 薬剤師" not in without_actors
+    assert result["favorite_actors"] == {"訪問日別の実績": "合成 薬剤師"}
+
+
+def test_unpinned_favorite_leaves_the_report(scene):
+    import homecare_api
+    import homecare_catalog
+    import homecare_store
+
+    view, homecare = scene
+    registry = homecare_catalog.registry(("pharmacy",))
+    db = homecare_store.connect(homecare, registry.modules)
+    try:
+        homecare_api.write(db, "statistics.favorite", {"actor": 1, "section": "訪問日別の実績", "favorite": False},
+                           registry=registry, allowed=None)
+    finally:
+        db.close()
+    result = build(scene)
+    assert (result["favorites"], result["favorite_actors"]) == ([], {})
 
 
 def test_build_filters_by_patient(scene):

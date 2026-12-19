@@ -1340,8 +1340,14 @@ async function checkMcsData() {
   const lost = find(byId("panel-view"), node => node.className === "read-problem");
   assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 1);
   assert.equal(content(lost).trim(), "検索できませんでした。\n通信できませんでした。合成\nもう一度読み込む");
-  sandbox.api = async kind => kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};
+  const retried = [];
+  sandbox.api = async kind => {
+    retried.push(kind);
+    return kind === "senders" ? {items: [], next_cursor: null} : {state: "searched", items: [], notes: [], next_cursor: null, range_complete: true, empty: "合成の一致なし。"};
+  };
   await lost.querySelector("button").onclick();
+  assert.ok(retried.includes("senders"), "the retry reads the sender matches again");
+  assert.ok(retried.includes("sources"), "and the matching posts again");
   assert.equal(findAll(byId("panel-view"), node => node.className === "read-problem").length, 0, "the one button repeated both reads");
   assert.match(content(byId("panel-view")), /合成の一致なし。/);
   // Punctuation is a search word: it is searched, not refused.
@@ -4423,6 +4429,7 @@ async function checkScreenRegistryAndHash() {
   await starting;
   assert.equal(run("hc.mode"), "today");
   assert.equal(beforeSession.includes("patients"), false, "no implicit MCS patient on the work list");
+  assert.equal(beforeSession.includes("people"), false, "nor the linked-people read");
   assert.equal(beforeSession.includes("timeline"), false);
 
   sandbox.api = async kind => {
@@ -11031,11 +11038,13 @@ async function checkNotificationOperationsScreen() {
       {event_id: 12, kind: "run_failed", created_at: 1793491200, updated_at: 1793491260, attempts: 2, retirable: true},
       () => {redraws += 1;},
       () => activeScreen);
-    // First attempt fails -> creates one .operation-status
+    // First attempt fails -> creates one .operation-status, but does not schedule a redraw.
     await button(retireRow, "確認して取り下げる").onclick();
     await tick();
     assert.equal(retireRow.querySelectorAll(".operation-status").length, 1);
     assert.match(content(retireRow), /状態が変わっています/);
+    const scheduledAfterFailure = scheduled.length;
+    assert.equal(scheduledAfterFailure, 0, "a stale plan is not redrawn automatically");
     // Second attempt succeeds -> reuses the same single .operation-status node (no proliferation)
     shouldFail = false;
     await button(retireRow, "確認して取り下げる").onclick();
@@ -11044,6 +11053,7 @@ async function checkNotificationOperationsScreen() {
     assert.match(content(retireRow), /取り下げました/);
     assert.equal(reviews.length, 3, "reason dialog + reason dialog + confirm dialog via reviewAction");
     assert.ok(reviews[0].reason && reviews[2].accept === "取り下げる");
+    assert.ok(scheduled.length > scheduledAfterFailure, "a successful retire schedules the redraw");
     // Navigating away before setTimeout fires must suppress redraw.
     activeScreen = false;
     for (const fn of scheduled) fn();
