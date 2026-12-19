@@ -399,20 +399,28 @@ function mountCollabFeed(container, section, patient = null) {
     role: "region", "aria-label": "選択したタスクの一括操作", hidden: true,
   }, bulkCount, bulkSelectAll, bulkClear, bulkAssignee, bulkAssignBtn, bulkDue, bulkDueBtn, bulkDoneBtn, bulkStatus);
 
+  // One bulk operation at a time: while it is in flight the selection and every bulk
+  // control are locked, because the success path replaces the selection wholesale.
+  let bulkRunning = false;
   function syncBulkBar() {
     if (!isTask) return;
     for (const id of [...selectedIds]) if (!rows.has(id)) selectedIds.delete(id);
     const n = selectedIds.size;
     bulkBar.hidden = n === 0;
     bulkCount.textContent = n ? `${n}件選択中` : "";
-    bulkAssignBtn.disabled = !n || !bulkAssignee.value;
-    bulkDueBtn.disabled = !n || !bulkDue.value;
-    bulkDoneBtn.disabled = !n;
+    bulkSelectAll.disabled = bulkRunning;
+    bulkClear.disabled = bulkRunning;
+    bulkAssignee.disabled = bulkRunning;
+    bulkDue.disabled = bulkRunning;
+    bulkAssignBtn.disabled = bulkRunning || !n || !bulkAssignee.value;
+    bulkDueBtn.disabled = bulkRunning || !n || !bulkDue.value;
+    bulkDoneBtn.disabled = bulkRunning || !n;
   }
   bulkAssignee.onchange = syncBulkBar;
   bulkDue.oninput = syncBulkBar;
   bulkDue.onchange = syncBulkBar;
   bulkSelectAll.onclick = () => {
+    if (bulkRunning) return;
     for (const [id, row] of rows) {
       selectedIds.add(id);
       if (row.checkbox) row.checkbox.checked = true;
@@ -420,19 +428,33 @@ function mountCollabFeed(container, section, patient = null) {
     syncBulkBar();
   };
   bulkClear.onclick = () => {
+    if (bulkRunning) return;
     selectedIds.clear();
     for (const row of rows.values()) if (row.checkbox) row.checkbox.checked = false;
     bulkStatus.textContent = "";
     syncBulkBar();
   };
 
-  async function runBulk(values, actionLabel, btn) {
-    if (!isTask || !selectedIds.size || !canChange()) return;
+  async function runBulk(values, actionLabel, btn, snapshot = null) {
+    if (!isTask || !selectedIds.size || !canChange() || bulkRunning) return;
     const targets = [...selectedIds]
       .map(id => rows.get(id)?.item)
       .filter(Boolean)
       .map(item => ({task_id: item.task_id, version: item.version}));
     if (!targets.length) return;
+    if (snapshot) {
+      // The operator confirmed the snapshot's contents; anything drifted since means the
+      // confirmation no longer covers what would be sent.
+      const before = new Map(snapshot.map(t => [t.task_id, t.version]));
+      const drifted = targets.length !== snapshot.length
+        || targets.some(t => before.get(t.task_id) !== t.version);
+      if (drifted) {
+        bulkStatus.textContent = "確認したあとで対象や内容が変わりました。もう一度確認してください。";
+        return;
+      }
+    }
+    bulkRunning = true;
+    syncBulkBar();
     setButtonBusy(btn, true, "更新中…");
     bulkStatus.textContent = "";
     try {
@@ -447,6 +469,7 @@ function mountCollabFeed(container, section, patient = null) {
     } catch (err) {
       bulkStatus.textContent = err.message || `一括${actionLabel}できませんでした。最新の状態を確認してください。`;
     } finally {
+      bulkRunning = false;
       setButtonBusy(btn, false);
       syncBulkBar();
     }
@@ -461,14 +484,18 @@ function mountCollabFeed(container, section, patient = null) {
     runBulk({due_date: bulkDue.value}, "期限変更", bulkDueBtn);
   };
   bulkDoneBtn.onclick = async () => {
-    if (!selectedIds.size) return;
+    if (!selectedIds.size || bulkRunning) return;
+    const snapshot = [...selectedIds]
+      .map(id => rows.get(id)?.item)
+      .filter(Boolean)
+      .map(item => ({task_id: item.task_id, version: item.version}));
     const ok = await reviewAction({
       title: `選択した ${selectedIds.size} 件のタスクをまとめて完了にしますか？`,
       fields: [],
       accept: "まとめて完了にする",
     });
     if (!ok) return;
-    await runBulk({status: "done"}, "完了", bulkDoneBtn);
+    await runBulk({status: "done"}, "完了", bulkDoneBtn, snapshot);
   };
 
   function appendRow(item) {
@@ -491,6 +518,10 @@ function mountCollabFeed(container, section, patient = null) {
         "aria-label": `一括操作で選択: ${item.title || "タスク"}`,
       });
       checkbox.onchange = () => {
+        if (bulkRunning) {
+          checkbox.checked = selectedIds.has(id);
+          return;
+        }
         if (checkbox.checked) selectedIds.add(id);
         else selectedIds.delete(id);
         syncBulkBar();

@@ -503,6 +503,9 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       form.setAttribute("aria-busy", String(busy));
       for (const node of fields) node.inert = busy || Boolean(pendingCreate);
     };
+    // The first send time precedes the server's processing, so the client window always
+    // expires inside the server's retention no matter when the failure surfaces.
+    let started = null;
     save.disabled = true; lock(true);
     try {
       if (resend) ({write, owner} = resend);
@@ -521,6 +524,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
         if (key) write = {...write, body: {...write.body, request_key: key}};
       }
       save.textContent = "保存中…";
+      started = Date.now();
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (failure) {
       // An access-log refusal of the first create is treated like a lost answer: resending the same key is safe either way.
@@ -530,7 +534,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       // itself refused (nothing stored under the key) releases it: a gate, session or storage refusal of a resend
       // says nothing about the earlier attempt, and a new key could register the record twice.
       const keep = creating && write?.body?.request_key && !error.requestKeyUnused && (resend || error.code === "outcome_unknown");
-      pendingCreate = keep ? {write, owner, actor, since: resend?.since ?? Date.now()} : null;
+      pendingCreate = keep ? {write, owner, actor, since: resend?.since ?? started ?? Date.now()} : null;
       lock(false); save.textContent = pendingCreate ? "もう一度送信" : creating ? createLabel : "保存";
       saveFailed(error, save, message, creating, Boolean(pendingCreate));
       if (compare && !pendingCreate && (error.code === "outcome_unknown" || !creating && error.code === "version_conflict")) {

@@ -993,16 +993,21 @@ function buildMessageCard(msg, handlers) {
     el("div", null, "card-actions", replySubmit, replyResend));
   const resetReply = guardForm(replyForm, "メッセージの返信");
   let uncertainReply = null;
+  let replyInFlight = false;
   const syncReplyButtons = () => {
-    const sameUncertain = Boolean(uncertainReply && replyInput.value.trim() === uncertainReply.body);
-    replySubmit.disabled = sameUncertain;
-    replyResend.hidden = !(sameUncertain && uncertainReply.key);
+    // A keyed uncertain send owns the form until the same key resolves it: sending different
+    // content with a new key would lose the only handle that can confirm or deduplicate it.
+    const keyed = Boolean(uncertainReply && uncertainReply.key);
+    replySubmit.disabled = replyInFlight || keyed;
+    replyResend.hidden = !keyed;
   };
   replyInput.addEventListener("input", syncReplyButtons);
   const sendReply = async (sentBody, reuseKey = null) => {
+    const startedAt = Date.now();
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("message.create") ? newRequestKey() : null);
     const body = key ? {values: {parent_id: msg.message_id, body: sentBody}, request_key: key}
       : {values: {parent_id: msg.message_id, body: sentBody}};
+    replyInFlight = true;
     setButtonBusy(replySubmit, true, "送信中…");
     replyResend.disabled = true;
     try {
@@ -1018,21 +1023,28 @@ function buildMessageCard(msg, handlers) {
       setButtonBusy(replySubmit, false);
       replyResend.disabled = false;
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainReply = {body: sentBody, key: key && !err.requestKeyUnused ? key : null};
+        uncertainReply = {body: sentBody, key: key && !err.requestKeyUnused ? key : null,
+          at: uncertainReply?.at ?? startedAt};
         status.textContent = uncertainReply.key
           ? "返信の送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。"
           : "返信の送信結果を確認できません。画面を更新して確認してください。";
-        syncReplyButtons();
       } else {
         if (err.requestKeyUnused) uncertainReply = null;
         status.textContent = err.message || "返信できませんでした";
-        syncReplyButtons();
       }
+    } finally {
+      replyInFlight = false;
+      syncReplyButtons();
     }
   };
   replyResend.onclick = () => {
-    if (!uncertainReply?.key || replyResend.disabled) return;
-    if (replyInput.value.trim() !== uncertainReply.body) return;
+    if (!uncertainReply?.key || replyResend.disabled || replyInFlight) return;
+    if (Date.now() - uncertainReply.at > RESEND_WINDOW_MS) {
+      uncertainReply = null;
+      status.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      syncReplyButtons();
+      return;
+    }
     sendReply(uncertainReply.body, uncertainReply.key);
   };
   bindCtrlEnterSubmit(replyInput, replyForm);
@@ -1060,7 +1072,37 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
   let queue = Promise.resolve();
   let pendingCount = 0;
   let lastRecord = null;
-  let aborted = false;
+  // A clear rejection proves the write never happened, so only the toggles queued before it
+  // are cancelled (their epoch no longer matches) and later ones may run. An uncertain or
+  // conflicted outcome leaves the version unknowable locally: the section stays blocked until
+  // the drain re-fetches the record, and the card is never rebuilt from a pre-unknown one.
+  let failEpoch = 0;
+  let blocked = false;
+  let interactiveLocked = false;
+  const idleWaiters = [];
+  const inputs = [];
+  const drain = () => {
+    const waiters = idleWaiters.splice(0);
+    if (blocked) {
+      lastRecord = null;
+      onRecordPatched(null);
+    } else if (lastRecord) {
+      const finalRecord = lastRecord;
+      lastRecord = null;
+      onRecordPatched(finalRecord);
+    }
+    for (const wake of waiters) wake();
+  };
+  const ctl = {
+    pending: () => pendingCount > 0,
+    blocked: () => blocked,
+    unchecked: () => currentItems.filter(i => !i.done),
+    whenIdle: () => (pendingCount === 0 ? Promise.resolve() : new Promise(wake => idleWaiters.push(wake))),
+    setEnabled: on => {
+      interactiveLocked = !on;
+      for (const input of inputs) input.disabled = !on;
+    },
+  };
   const counterEl = items.length
     ? el("span", `手順 ${task.checklist_done}/${task.checklist_total} 完了`, "hc-quiet")
     : null;
@@ -1068,17 +1110,23 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     box.append(el("div", null, "collab-checklist-head", counterEl));
     for (const entry of items) {
       const cb = el("input", null, "", {type: "checkbox", checked: Boolean(entry.done)});
+      inputs.push(cb);
       const row = el("label", null, `collab-check-item${entry.done ? " is-done" : ""}`, cb, el("span", entry.text));
       cb.onchange = () => {
+        if (interactiveLocked) {
+          cb.checked = !cb.checked;
+          return;
+        }
         const nextDone = cb.checked;
         cb.disabled = true;
         row.classList.toggle("is-done", nextDone);
         pendingCount++;
+        const epoch = failEpoch;
         queue = queue.then(async () => {
-          if (aborted) {
+          if (blocked || epoch !== failEpoch) {
             cb.checked = !nextDone;
             row.classList.toggle("is-done", cb.checked);
-            cb.disabled = false;
+            cb.disabled = interactiveLocked || blocked;
             return;
           }
           try {
@@ -1094,20 +1142,20 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
                 counterEl.textContent = `手順 ${res.record.checklist_done}/${res.record.checklist_total} 完了`;
               }
             }
-            cb.disabled = false;
+            cb.disabled = interactiveLocked;
           } catch (err) {
-            aborted = true;
             statusLine.textContent = err.message || "チェックを更新できませんでした";
             cb.checked = !nextDone;
             row.classList.toggle("is-done", cb.checked);
-            if (err.code !== "outcome_unknown") cb.disabled = false;
+            if (err.code === "outcome_unknown" || err.code === "version_conflict") {
+              blocked = true;
+            } else {
+              failEpoch++;
+              cb.disabled = interactiveLocked;
+            }
           } finally {
             pendingCount--;
-            if (pendingCount === 0 && lastRecord) {
-              const finalRecord = lastRecord;
-              lastRecord = null;
-              onRecordPatched(finalRecord);
-            }
+            if (pendingCount === 0) drain();
           }
         });
       };
@@ -1118,20 +1166,27 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     const addForm = el("form", null, "collab-check-add");
     const addInput = el("input", null, "", {type: "text", maxlength: "160", placeholder: "＋ 手順項目を追加…", "aria-label": "手順項目を追加"});
     const addBtn = el("button", null, "text-button", el("span", "追加"), {type: "submit"});
+    inputs.push(addInput, addBtn);
     addForm.append(addInput, addBtn);
     const resetAdd = guardForm(addForm, "手順の追加");
     addForm.onsubmit = async ev => {
       ev.preventDefault();
-      if (addBtn.disabled) return;
+      if (addBtn.disabled || interactiveLocked) return;
       const text = addInput.value.trim();
       if (!text) return;
       setButtonBusy(addBtn, true);
       try {
         await queue;
+        if (blocked) throw Object.assign(new Error("チェックの保存結果を確認できません。最新の状態に更新されてから追加してください。"), {code: "checklist_blocked"});
         const nextList = [...currentItems, {text, done: false}];
         const res = await hcPost("task.update", {
           task_id: task.task_id, values: {checklist: nextList, version: currentVersion},
         }, {quiet: true});
+        if (res?.record) {
+          currentVersion = res.record.version;
+          task.version = res.record.version;
+          currentItems = (res.record.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+        }
         if (addInput.value.trim() === text) addInput.value = "";
         resetAdd();
         onRecordPatched(res?.record || null, {sentStepText: text});
@@ -1142,7 +1197,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     };
     box.append(addForm);
   }
-  return box;
+  return {node: box, ctl};
 }
 
 function taskMatchesActiveFilters(task) {
@@ -1184,8 +1239,8 @@ function taskMatchesActiveFilters(task) {
   return true;
 }
 
-function confirmIncompleteTaskComplete(task, initialNote = "") {
-  const unchecked = (task.checklist || []).filter(i => !i.done);
+function confirmIncompleteTaskComplete(task, initialNote = "", uncheckedCount = null) {
+  const unchecked = uncheckedCount ?? (task.checklist || []).filter(i => !i.done).length;
   const dialogNote = el("textarea", null, "", {
     rows: "3", maxLength: 500, value: initialNote,
     placeholder: "申し送りや対応結果があれば入力（任意）",
@@ -1193,7 +1248,7 @@ function confirmIncompleteTaskComplete(task, initialNote = "") {
   });
   return reviewAction({
     title: "未完了の手順が残っています",
-    fields: [["タスク", task.title], ["未完了の手順", `${unchecked.length}件`]],
+    fields: [["タスク", task.title], ["未完了の手順", `${unchecked}件`]],
     description: "未完了の手順が残ったまま完了にしますか？必要があれば完了メモを記入できます。",
     controls: [reviewField("完了メモ（任意）", dialogNote)],
     accept: "完了にする",
@@ -1389,7 +1444,7 @@ function buildTaskCard(task, handlers) {
 
   const actions = el("div", null, "card-actions");
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
-  const checklistNode = buildChecklistSection(task, statusLine, patchCard);
+  const checklist = buildChecklistSection(task, statusLine, patchCard);
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);
@@ -1417,15 +1472,29 @@ function buildTaskCard(task, handlers) {
     })
     : null;
 
-  const completeWithPrompt = (extraPatch, btn) => {
+  const completeWithPrompt = async (extraPatch, btn) => {
+    // The completion check must reflect the checklist as actually saved: queued toggles change
+    // the answer, and an uncertain one makes it unknowable until the record is re-fetched.
+    if (checklist.ctl.pending()) {
+      statusLine.textContent = "手順の保存を確認しています…";
+      if (btn) btn.disabled = true;
+      await checklist.ctl.whenIdle();
+      statusLine.textContent = "";
+      if (!card.isConnected) return;
+      if (btn) btn.disabled = false;
+    }
+    if (checklist.ctl.blocked()) {
+      statusLine.textContent = "手順の保存結果を確認できません。最新の状態に更新されてから完了にしてください。";
+      return;
+    }
     const initialNote = completionNoteInput?.value.trim() || "";
-    const unchecked = (task.checklist || []).filter(i => !i.done);
+    const unchecked = checklist.ctl.unchecked();
     if (!unchecked.length) {
       const patch = {...extraPatch, status: "done"};
       if (initialNote) patch.completion_note = initialNote;
       return applyUpdate(patch, "完了", btn);
     }
-    return confirmIncompleteTaskComplete(task, initialNote).then(res => {
+    return confirmIncompleteTaskComplete(task, initialNote, unchecked.length).then(res => {
       if (!res) return;
       const patch = {...extraPatch, status: "done"};
       if (res.note) patch.completion_note = res.note;
@@ -1457,9 +1526,22 @@ function buildTaskCard(task, handlers) {
   }
   const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
     type: "button",
-    onclick: () => {
+    onclick: async () => {
       const existing = editSlot.querySelector(".collab-edit-form");
       if (existing) {existing.querySelector('input[name="title"]')?.focus(); return;}
+      // The edit form saves the whole checklist, so it must not race the toggles: opening
+      // waits for their saves, and they stay locked until the edit is saved or cancelled.
+      if (checklist.ctl.pending()) {
+        statusLine.textContent = "手順の保存を確認しています…";
+        await checklist.ctl.whenIdle();
+        statusLine.textContent = "";
+        if (!card.isConnected) return;
+      }
+      if (checklist.ctl.blocked()) {
+        statusLine.textContent = "手順の保存結果を確認できません。最新の状態に更新されてから編集してください。";
+        return;
+      }
+      checklist.ctl.setEnabled(false);
       const {editForm, titleIn} = buildTaskEditForm(
         task,
         statusLine,
@@ -1467,7 +1549,10 @@ function buildTaskCard(task, handlers) {
           editSlot.replaceChildren();
           await patchCard(record, {refreshCounts: true});
         },
-        () => editSlot.replaceChildren(),
+        () => {
+          editSlot.replaceChildren();
+          checklist.ctl.setEnabled(true);
+        },
       );
       editSlot.replaceChildren(editForm);
       titleIn.focus();
@@ -1552,16 +1637,20 @@ function buildTaskCard(task, handlers) {
     el("div", null, "card-actions", commentBtn, commentResend));
   const resetComment = guardForm(commentForm, "タスクの経過メモ");
   let uncertainComment = null;
+  let commentInFlight = false;
   const syncCommentButtons = () => {
-    const sameUncertain = Boolean(uncertainComment && commentInput.value.trim() === uncertainComment.body);
-    commentBtn.disabled = sameUncertain;
-    commentResend.hidden = !(sameUncertain && uncertainComment.key);
+    // A keyed uncertain save owns the form until the same key resolves it; see the reply form.
+    const keyed = Boolean(uncertainComment && uncertainComment.key);
+    commentBtn.disabled = commentInFlight || keyed;
+    commentResend.hidden = !keyed;
   };
   commentInput.addEventListener("input", syncCommentButtons);
   const sendComment = async (sentComment, reuseKey = null) => {
+    const startedAt = Date.now();
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("task.comment") ? newRequestKey() : null);
     const body = key ? {task_id: task.task_id, body: sentComment, request_key: key}
       : {task_id: task.task_id, body: sentComment};
+    commentInFlight = true;
     setButtonBusy(commentBtn, true, "追加中…");
     commentResend.disabled = true;
     try {
@@ -1577,21 +1666,28 @@ function buildTaskCard(task, handlers) {
       setButtonBusy(commentBtn, false);
       commentResend.disabled = false;
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainComment = {body: sentComment, key: key && !err.requestKeyUnused ? key : null};
+        uncertainComment = {body: sentComment, key: key && !err.requestKeyUnused ? key : null,
+          at: uncertainComment?.at ?? startedAt};
         statusLine.textContent = uncertainComment.key
           ? "経過メモの保存結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
           : "経過メモの保存結果を確認できません。画面を更新して確認してください。";
-        syncCommentButtons();
       } else {
         if (err.requestKeyUnused) uncertainComment = null;
         statusLine.textContent = err.message || "追記できませんでした";
-        syncCommentButtons();
       }
+    } finally {
+      commentInFlight = false;
+      syncCommentButtons();
     }
   };
   commentResend.onclick = () => {
-    if (!uncertainComment?.key || commentResend.disabled) return;
-    if (commentInput.value.trim() !== uncertainComment.body) return;
+    if (!uncertainComment?.key || commentResend.disabled || commentInFlight) return;
+    if (Date.now() - uncertainComment.at > RESEND_WINDOW_MS) {
+      uncertainComment = null;
+      statusLine.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      syncCommentButtons();
+      return;
+    }
     sendComment(uncertainComment.body, uncertainComment.key);
   };
   bindCtrlEnterSubmit(commentInput, commentForm);
@@ -1604,7 +1700,7 @@ function buildTaskCard(task, handlers) {
   };
   commentBox.append(commentList, commentForm);
 
-  card.append(...[head, detailNode, editSlot, checklistNode, doneNote, actions, statusLine, commentBox].filter(Boolean));
+  card.append(...[head, detailNode, editSlot, checklist.node, doneNote, actions, statusLine, commentBox].filter(Boolean));
   return card;
 }
 

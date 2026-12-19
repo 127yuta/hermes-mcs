@@ -1464,7 +1464,10 @@ async function checkPatientRoomShortcut() {
     assert.equal(run('hashParams().has("project")'), false, "reloading while verifying must not bypass the link check");
     nextList(listed); await pending;
     assert.equal(run("state.project"), 11);
-    assert.equal(run('hashParams().get("project")'), "11");
+    // A patient shortcut never becomes a bare room link: the hash keeps pointing at the
+    // patient so a reload verifies the room's association again instead of bypassing it.
+    assert.equal(run('hashParams().has("project")'), false, "a verified patient shortcut stays off the room link");
+    assert.equal(run('hashParams().get("patient")'), "8", "the shortcut link re-verifies through the patient");
     assert.equal(calls.length, 2, "no extra first page after joint verification");
     await byId("older").onclick();
     assert.equal(calls[2][0], "timeline");
@@ -8496,6 +8499,11 @@ async function checkCollabComposer(run) {
     fill(input(task, "title"), "合成の手順  ");
     await submit(task);
     assert.equal(sends.length, 1, "trailing spaces do not permit an unknown write to be replayed");
+    // A keyed uncertain send owns the draft until the same key resolves it (covered in
+    // checkCollabWriteSafety); the patient verification below is independent of that state.
+    run(`const d = collabState.taskDraftsByActor.get(hc.actor);
+      d.uncertain = null; d.uncertainKey = null; d.uncertainAt = null;`);
+    fill(input(task, "title"), "合成の手順  ");
     run("hc.actor = 2");
     assert.equal(input(build("task", {}), "title").value, "");
     assert.equal(input(build("message", {}), "body").value, "");
@@ -8515,6 +8523,203 @@ async function checkCollabComposer(run) {
     Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
     run("hc").scope = oldScope;
     run("hc.actor = 1; pageDrafts.clear(); collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+  }
+}
+
+async function checkCollabWriteSafety(run) {
+  const post = sandbox.hcPost, changed = sandbox.collabChanged, review = sandbox.reviewAction;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const staffName = (id, name) => name || "合成職員";
+  try {
+    sandbox.collabChanged = () => {};
+    // The harness context has no WebCrypto; keyed writes need a deterministic stand-in.
+    let keyCounter = 0;
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++keyCounter).padStart(12, "0")};
+    run(`hc.meta = {...(hc.meta || {}), request_key_ops: ["message.create", "task.comment", "task.create"]}`);
+
+    // ---- Reply form: no double submit in flight, keyed uncertain owns the form ----
+    const msg = {
+      message_id: 77, channel: "general", priority: "normal", body: "合成本文",
+      author_staff_id: 2, author_name: "合成花子", created_at: 1793491200, mentions: [], replies: [],
+    };
+    const msgCard = run("buildMessageCard")(msg, {staffName, onRefreshSingle: () => {}});
+    host.append(msgCard);
+    const replyInput = msgCard.querySelector("textarea");
+    const replyForm = msgCard.querySelector("form");
+    assert.ok(replyForm, "the reply form is reachable");
+    const buttons = msgCard.querySelectorAll("button");
+    const replySubmit = buttons.find(b => content(b).trim() === "返信を送信");
+    const replyResend = buttons.find(b => content(b).trim() === "同じ内容で再送");
+    assert.ok(replySubmit && replyResend, "reply form controls exist");
+    assert.equal(replyResend.hidden, true);
+
+    let rejectFirst, calls = [];
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      if (calls.length === 1) return new Promise((resolve, reject) => {rejectFirst = reject;});
+      return Promise.resolve({record: {message_id: 991}});
+    };
+    replyInput.value = "返信1";
+    replyInput.listeners.input({});
+    const firstSend = replyForm.onsubmit({preventDefault() {}});
+    await flush();
+    assert.equal(calls.length, 1, "the first reply is in flight");
+    assert.equal(replySubmit.disabled, true, "submit stays busy in flight");
+    replyInput.value = "返信1追記";
+    replyInput.listeners.input({});
+    assert.equal(replySubmit.disabled, true, "typing must not re-enable submit in flight");
+    await replyForm.onsubmit({preventDefault() {}});
+    assert.equal(calls.length, 1, "no second send while the first is unanswered");
+    rejectFirst(Object.assign(new Error("lost"), {code: "outcome_unknown"}));
+    await firstSend.catch(() => {});
+    await flush();
+    assert.equal(replySubmit.disabled, true, "a keyed uncertain send owns the form");
+    assert.equal(replyResend.hidden, false, "the resend stays visible for changed input");
+    replyInput.value = "別の返信";
+    replyInput.listeners.input({});
+    await replyForm.onsubmit({preventDefault() {}});
+    assert.equal(calls.length, 1, "different content cannot be sent before resolving");
+    assert.equal(replyResend.hidden, false, "resend remains offered even when input differs");
+    const firstKey = calls[0].body.request_key;
+    assert.ok(firstKey, "the first send carried a request key");
+    replyResend.onclick();
+    await flush();
+    assert.equal(calls.length, 2, "the resend goes out");
+    assert.equal(calls[1].body.request_key, firstKey, "the resend reuses the same key");
+    assert.equal(calls[1].body.values.body, "返信1", "the resend sends the original body, not the edited input");
+    await flush();
+    msgCard.remove();
+
+    // ---- Checklist: a clear rejection cancels only queued toggles; retry works ----
+    const task = {
+      task_id: 88, title: "合成タスク", version: 1, priority: "normal", status: "in_progress",
+      assignee_staff_id: 1, checklist: [
+        {id: 1, text: "手順A", done: true},
+        {id: 2, text: "手順B", done: true},
+      ], checklist_done: 2, checklist_total: 2, comments: [],
+    };
+    const patches = [];
+    const buildTask = run("buildTaskCard");
+    const record = (version, aDone, bDone) => ({
+      ...task, version, checklist: [
+        {id: 1, text: "手順A", done: aDone},
+        {id: 2, text: "手順B", done: bDone},
+      ], checklist_done: (aDone ? 1 : 0) + (bDone ? 1 : 0), checklist_total: 2,
+    });
+    let plan = [];
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      const step = plan.shift();
+      if (!step) return Promise.resolve({record: null});
+      if (step instanceof Error) return Promise.reject(step);
+      return Promise.resolve(step);
+    };
+    const taskCard = buildTask(task, {staffName, onRecordPatched: (id, rec) => patches.push(rec)});
+    host.append(taskCard);
+    const rowsOf = node => node.querySelector(".collab-checklist").querySelectorAll(".collab-check-item").map(row => row.querySelector("input"));
+    const checkboxes = rowsOf(taskCard);
+    assert.equal(checkboxes.length, 2);
+    plan = [Object.assign(new Error("保存できませんでした"), {})];
+    checkboxes[0].checked = false;
+    checkboxes[0].onchange();
+    await flush(); await flush();
+    assert.equal(checkboxes[0].checked, true, "a rejected toggle reverts");
+    assert.equal(checkboxes[0].disabled, false, "a clearly rejected toggle is operable again");
+    plan = [{record: record(2, false, true)}];
+    checkboxes[0].checked = false;
+    checkboxes[0].onchange();
+    await flush(); await flush();
+    const toggles = calls.filter(c => c.op === "task.toggle-check");
+    assert.equal(toggles.length, 2, "a clear failure does not dead-end the checklist");
+    assert.equal(toggles[1].body.done, false);
+    assert.deepEqual(patches.map(r => r && r.version), [2], "the success record patches the card");
+    taskCard.remove();
+    patches.length = 0;
+
+    // ---- Checklist: an uncertain toggle re-fetches instead of rebuilding from a stale record ----
+    calls = [];
+    const task2 = {...task, version: 1};
+    const taskCard2 = buildTask(task2, {staffName, onRecordPatched: (id, rec) => patches.push(rec === null ? "refetch" : rec)});
+    host.append(taskCard2);
+    const boxes2 = rowsOf(taskCard2);
+    plan = [{record: record(2, false, true)}, Object.assign(new Error("lost"), {code: "outcome_unknown"})];
+    boxes2[0].checked = false;
+    boxes2[0].onchange();
+    boxes2[1].checked = false;
+    boxes2[1].onchange();
+    await flush(); await flush(); await flush();
+    assert.deepEqual(patches, ["refetch"], "an uncertain outcome re-fetches rather than reusing the pre-unknown record");
+    const posts2 = calls.filter(c => c.op === "task.toggle-check");
+    assert.equal(posts2.length, 2, "the second toggle was attempted before its answer was lost");
+    boxes2[0].checked = true;
+    boxes2[0].onchange();
+    await flush();
+    assert.equal(calls.filter(c => c.op === "task.toggle-check").length, 2, "a blocked section never sends again");
+
+    // ---- Completion waits for the checklist save and judges with the live state ----
+    calls = [];
+    patches.length = 0;
+    let reviewSeen = null;
+    sandbox.reviewAction = async options => {reviewSeen = options; return {note: ""};};
+    const task3 = {...task, version: 1};
+    const taskCard3 = buildTask(task3, {staffName, onRecordPatched: () => {}});
+    host.append(taskCard3);
+    const boxes3 = rowsOf(taskCard3);
+    let releaseToggle;
+    sandbox.hcPost = (op, body) => {
+      calls.push({op, body});
+      if (op === "task.toggle-check") return new Promise(resolve => {releaseToggle = resolve;});
+      return Promise.resolve({record: {...task3, version: body.values.version + 1, status: body.values.status || "in_progress"}});
+    };
+    boxes3[0].checked = false;
+    boxes3[0].onchange();
+    await flush();
+    const doneBtn = taskCard3.querySelectorAll("button").find(b => content(b).trim() === "完了にする");
+    const completion = doneBtn.onclick();
+    await flush();
+    assert.equal(calls.some(c => c.op === "task.update"), false, "completion waits for the toggle save");
+    assert.match(content(taskCard3), /手順の保存を確認しています/);
+    releaseToggle({record: record(2, false, true)});
+    await flush(); await flush(); await flush();
+    assert.ok(reviewSeen, "the confirmation appears once saving settles");
+    assert.match(JSON.stringify(reviewSeen.fields), /1件/, "the live unchecked count rules the confirmation");
+    await completion;
+    const doneWrites = calls.filter(c => c.op === "task.update" && c.body.values.status === "done");
+    assert.equal(doneWrites.length, 1, "completion is written after the checklist settles");
+    assert.equal(doneWrites[0].body.values.version, 2, "completion uses the version the toggle advanced");
+    taskCard3.remove();
+
+    // ---- Edit mode locks the checklist; cancel restores it ----
+    calls = [];
+    const task4 = {...task, version: 3};
+    const taskCard4 = buildTask(task4, {staffName, onRecordPatched: () => {}});
+    host.append(taskCard4);
+    const boxes4 = rowsOf(taskCard4);
+    const editBtn = taskCard4.querySelectorAll("button").find(b => content(b).trim() === "編集");
+    await editBtn.onclick();
+    await flush();
+    assert.ok(taskCard4.querySelector(".collab-edit-form"), "the edit form opens");
+    assert.equal(boxes4[0].disabled, true, "checklist is locked while editing");
+    boxes4[0].checked = false;
+    boxes4[0].onchange();
+    await flush();
+    assert.equal(calls.filter(c => c.op === "task.toggle-check").length, 0, "locked toggles never write");
+    const cancelBtn = taskCard4.querySelectorAll("button").find(b => content(b).trim() === "キャンセル");
+    if (cancelBtn) {
+      cancelBtn.onclick();
+      await flush();
+      assert.equal(boxes4[0].disabled, false, "cancelling the edit unlocks the checklist");
+    }
+    taskCard4.remove();
+  } finally {
+    host.remove();
+    sandbox.hcPost = post;
+    sandbox.collabChanged = changed;
+    delete sandbox.crypto;
+    if (review) sandbox.reviewAction = review;
+    else delete sandbox.reviewAction;
   }
 }
 
@@ -8591,6 +8796,7 @@ async function checkTenantCollabAndNotifications() {
       collabState.taskDraftsByActor = new Map();`);
 
     await checkCollabComposer(run);
+    await checkCollabWriteSafety(run);
     await checkFeedWriteOrder(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.

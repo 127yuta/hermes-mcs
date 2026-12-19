@@ -408,9 +408,12 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!quick) discard.hidden = !modified;
     editor.hints?.();
     if (status.textContent !== (draft.error || "")) status.textContent = draft.error || "";
-    const sameUncertain = Boolean(draft.uncertain && same(draft.uncertain, payload(raw())));
-    submit.disabled = Boolean(draft.pending || sameUncertain);
-    resend.hidden = !(sameUncertain && draft.uncertainKey && !draft.pending);
+    // A keyed uncertain send owns the composer until the same key resolves it: a different
+    // post would drop the only handle that can confirm or deduplicate the first one. The
+    // resend stays visible regardless of the current input because it resends that original.
+    const keyed = Boolean(draft.uncertain && draft.uncertainKey);
+    submit.disabled = Boolean(draft.pending || keyed || submit.dataset.expired === "1");
+    resend.hidden = !(keyed && !draft.pending);
   }
   function changed() {
     if (!active()) return;
@@ -427,12 +430,14 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!active() || draft.pending) return;
     if (quick) {owner.close(); return;}
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
-    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null});
+    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
+    delete submit.dataset.expired;
     editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
 
   async function send(current, values, reuseKey = null) {
+    const startedAt = Date.now();
     const op = kind + ".create";
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
     const body = key ? {values, request_key: key} : {values};
@@ -448,22 +453,23 @@ function buildComposer(kind, {onCreated, preset = null}) {
         Object.assign(draft, initial);
       }
       if (!quick) trackPageDraft(draft, edited, caption);
-      draft.uncertain = null; draft.uncertainKey = null; draft.error = "";
+      draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null; draft.error = "";
       return {saved: true, record: data?.record, edited};
     } catch (err) {
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
         draft.uncertain = values;
         draft.uncertainKey = key && !err.requestKeyUnused ? key : null;
+        draft.uncertainAt = draft.uncertainKey ? (draft.uncertainAt ?? startedAt) : null;
         draft.error = draft.uncertainKey
           ? (task ? "作成結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
             : "送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。")
           : (task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
             : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。");
       } else if (err.fields?.includes("mentions")) {
-        draft.uncertain = null; draft.uncertainKey = null;
+        draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
         draft.error = "宛先を確認してください。個別連絡にはほかの在籍職員を指定します。";
       } else {
-        if (err.requestKeyUnused) {draft.uncertain = null; draft.uncertainKey = null;}
+        if (err.requestKeyUnused) {draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;}
         draft.error = err.message || "保存できませんでした。";
       }
       return {saved: false};
@@ -501,17 +507,27 @@ function buildComposer(kind, {onCreated, preset = null}) {
 
   resend.onclick = () => {
     if (!active() || draft.pending || !draft.uncertain || !draft.uncertainKey || !notifEnabled()) return;
+    if (draft.uncertainAt && Date.now() - draft.uncertainAt > RESEND_WINDOW_MS) {
+      // Past the server's retention the key is gone, so a resend would store a second copy.
+      draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
+      submit.dataset.expired = "1";
+      draft.error = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      refresh();
+      return;
+    }
     const current = raw();
-    const values = payload(current);
-    if (!same(draft.uncertain, values)) return;
     draft.error = ""; status.textContent = "";
-    draft.pending = send(current, values, draft.uncertainKey);
+    draft.pending = send(current, draft.uncertain, draft.uncertainKey);
     return observe(draft.pending);
   };
 
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault();
     if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    // A pristine due date is upgraded from the office settings; sending before that answer
+    // arrives would store the initial placeholder instead of the configured default.
+    if (dueDateReady) await dueDateReady;
+    if (!active() || draft.pending || submit.disabled) return;
     const current = raw();
     const problem = patient && !patient.ready ? [patient.pick, "関連患者を確認してください。"] : editor.problem(current);
     if (problem) {
@@ -529,9 +545,9 @@ function buildComposer(kind, {onCreated, preset = null}) {
   // The office's configured lead time upgrades only a pristine initial date. Anything the
   // operator typed, a template set, or a preset (visit context) supplied is left untouched.
   function upgradeDefaultDueDate() {
-    if (!task || preset?.dueDate) return;
+    if (!task || preset?.dueDate) return null;
     const baseline = initial.dueDate;
-    taskDueDays().then(days => {
+    return taskDueDays().then(days => {
       if (!days || !active()) return;
       const date = shiftDay(siteToday(), days);
       if (!date || date === baseline) return;
@@ -542,7 +558,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       refresh();
     }).catch(() => {});
   }
-  upgradeDefaultDueDate();
+  const dueDateReady = upgradeDefaultDueDate();
 
   if (quick) {
     const context = composeContext(preset);
