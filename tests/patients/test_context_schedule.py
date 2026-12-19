@@ -178,3 +178,80 @@ def test_rotation_advances_after_selected_slot_and_keeps_backlog_share():
     assert observed == ([('B', 6), ('B', 7), ('B', 8)] + [('C', 9)] * schedule.AUDIT_TURN_UNITS) * 2
     assert cursor == 0
     assert schedule.lane_rotation({'C': 1}, {'cursor': 7}) == ('C', 9, 19)
+
+
+def _walk(db, priority, calls):
+    """The patients ``plan`` returns, as ``(turn, project_id)``, over ``calls`` calls from a new bookmark."""
+    state, picked = None, []
+    for _ in range(calls):
+        turn = state['turn'] if state is not None else 0
+        result = schedule.plan(db, state, priority)
+        state = result['next']
+        picked.append((turn, result['project_id']))
+        assert set(state) == {'version', 'turn', 'activity_after', 'fair_after', 'fair_upper'}
+    return picked
+
+
+def test_priority_patients_come_first_on_the_activity_turns_then_every_other_patient(db):
+    # P-1 (#549): 4 and 5 have the oldest activity, yet a priority set puts them first in each walk,
+    # in activity order among themselves; the rest follow in the plain order and the walk then restarts.
+    for pid, timestamp in ((1, 50), (2, 40), (3, 30), (4, 20), (5, 10)):
+        add(db, pid, 0, timestamp)
+    activity = [pid for turn, pid in _walk(db, frozenset({5, 4, 99}), 12) if turn != 3]
+    assert activity == [4, 5, 1, 2, 3, None, 4, 5, 1]
+    # the stored cursor is the plain [archived, timestamp, project_id] of the patient returned
+    after = schedule.plan(db, None, {4, 5})['next']['activity_after']
+    assert after == [0, 20, 4]
+
+
+def test_without_a_priority_set_the_order_and_statements_are_unchanged(db):
+    for pid, timestamp in ((1, 50), (2, None), (3, 30), (4, 30), (5, 0)):
+        add(db, pid, int(pid == 5), timestamp)
+    statements = []
+    db.set_trace_callback(statements.append)
+    plain = _walk(db, None, 10)
+    plain_statements, statements[:] = list(statements), []
+    for empty in (frozenset(), (), [True, 0, -1]):
+        assert _walk(db, empty, 10) == plain
+        assert statements == plain_statements
+        statements[:] = []
+    assert [pid for turn, pid in plain if turn != 3] == [1, 3, 4, 2, None, 1, 3, 4]
+
+
+def test_the_fair_turn_keeps_its_place_and_walks_every_patient_with_a_priority_set(db):
+    for pid in range(1, 7):
+        add(db, pid, 0, pid)
+    picked = _walk(db, frozenset({1}), 24)
+    assert [turn for turn, _pid in picked] == [0, 1, 2, 3] * 6
+    fair = [pid for turn, pid in picked if turn == 3]
+    assert fair == [pid for turn, pid in _walk(db, None, 24) if turn == 3] == [1, 2, 3, 4, 5, 6]
+    activity = [pid for turn, pid in picked if turn != 3]
+    assert activity[:8] == [1, 6, 5, 4, 3, 2, None, 1]
+
+
+def test_the_priority_set_needs_a_readable_home_care_ledger_and_is_reused(db, monkeypatch):
+    from types import SimpleNamespace
+
+    import homecare_visit_priority
+    import patient_context_refresh_selection as selection
+
+    db.execute('CREATE TABLE followup_items(project_id INTEGER, closed_at REAL)')
+    db.executemany('INSERT INTO followup_items VALUES (?,?)', [(3, None), (4, 1.0), (3, None)])
+    reads = []
+
+    def read(root, now, **kwargs):
+        reads.append(now)
+        return frozenset({7}), 'ok'
+    monkeypatch.setattr(homecare_visit_priority, 'read_visit_projects', read)
+    ledger = SimpleNamespace(db=db)
+    assert selection._priority_projects(ledger, 100.0) == {3, 7}
+    assert selection._priority_projects(ledger, 200.0) == {3, 7} and reads == [100.0]
+    # no ledger, or a read that fails, keeps the plain order (no set) and never raises
+    for outcome in ((None, 'missing'), (None, 'unreadable')):
+        monkeypatch.setattr(homecare_visit_priority, 'read_visit_projects', lambda *a, o=outcome, **k: o)
+        assert selection._priority_projects(SimpleNamespace(db=db), 100.0) is None
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError('synthetic')
+    monkeypatch.setattr(homecare_visit_priority, 'read_visit_projects', broken)
+    assert selection._priority_projects(SimpleNamespace(db=db), 100.0) is None

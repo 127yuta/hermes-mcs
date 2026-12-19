@@ -1,4 +1,5 @@
 """Plan one bounded patient scan and the next lane without owning their durable bookmark."""
+import json
 import math
 
 import patient_priority
@@ -52,8 +53,19 @@ def advance_turn(patient_scan):
     return state
 
 
-def plan(db, patient_scan):
-    """Read one patient and return the next bookmark for the caller's CAS."""
+def _priority_ids(priority):
+    """The caller's priority set as sorted project IDs; None or an empty set keeps the plain order."""
+    return sorted(pid for pid in priority or () if _integer(pid, minimum=1))
+
+
+def plan(db, patient_scan, priority=None):
+    """Read one patient and return the next bookmark for the caller's CAS.
+
+    ``priority`` (project IDs, read by the caller and never stored) puts its patients first on the
+    activity turns: each walk of the activity order takes them, in activity order, before every other
+    patient. The bookmark keeps its shape: the tier of its cursor is the cursor patient's membership in
+    the set passed now, so a set that changed between two calls at worst skips or repeats a patient in
+    this walk. The fair turn ignores the set."""
     state = _bookmark(patient_scan)
     turn = state['turn']
     state['turn'] = (turn + 1) % 4
@@ -81,15 +93,29 @@ def plan(db, patient_scan):
         latest = patient_priority.latest_activity_sql('p.project_id')
         archive = '(COALESCE(p.is_archived,0)!=0)'
         activity = state['activity_after']
+        ids = _priority_ids(priority)
         where, params = '', ()
-        if activity is not None:
-            archived, timestamp, pid = activity
-            where = (f' AND ({archive}>? OR ({archive}=? AND '
-                     f'((? IS NOT NULL AND ({latest}<? OR {latest} IS NULL)) '
-                     f'OR ({latest} IS ? AND p.project_id>?))))')
-            params = (archived, archived, timestamp, timestamp, timestamp, pid)
+        after = (f'((? IS NOT NULL AND ({latest}<? OR {latest} IS NULL)) '
+                 f'OR ({latest} IS ? AND p.project_id>?))')
+        if not ids:
+            if activity is not None:
+                archived, timestamp, pid = activity
+                where = f' AND ({archive}>? OR ({archive}=? AND {after}))'
+                params = (archived, archived, timestamp, timestamp, timestamp, pid)
+            order = f'{archive}, '
+        else:
+            # 1 for a priority patient: the tier sorts before the activity order, highest first
+            tier = '(p.project_id IN (SELECT value FROM json_each(?)))'
+            listed = json.dumps(ids)
+            if activity is not None:
+                archived, timestamp, pid = activity
+                ranked = int(pid in ids)
+                where = f' AND ({archive}>? OR ({archive}=? AND ({tier}<? OR ({tier}=? AND {after}))))'
+                params = (archived, archived, listed, ranked, listed, ranked, timestamp, timestamp, timestamp, pid)
+            order = f'{archive}, {tier} DESC, '
+            params += (listed,)
         row = db.execute(f'SELECT p.project_id,{archive},{latest} FROM patients p '
-                         f'WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0{where} ORDER BY {archive}, '
+                         f'WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0{where} ORDER BY {order}'
                          + patient_priority.activity_order_sql('p.project_id') + ' LIMIT 1', params).fetchone()
         if row is None:
             state['activity_after'] = None
