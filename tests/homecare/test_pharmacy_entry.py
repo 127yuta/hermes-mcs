@@ -8,6 +8,7 @@ import pytest
 
 import homecare_modules
 import homecare_records
+import homecare_registry
 import homecare_store
 from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
@@ -145,6 +146,16 @@ def test_source_choices_include_older_pages_and_exclude_voided_and_other_patient
     assert pharmacy_api.read(db, "sources", {"patient": pid, "purpose": "entry"})["institutions"] == ["合成医院"]
     sources.merge(db, old["source_id"], current["source_id"], "合成確認", actor=actor, expected_version=1)
     assert sources.previous_for_patient(db, pid) == page["previous"][:1]
+
+
+def test_first_page_initial_read_matches_the_client_request(ledger):
+    """The patient tab's initial bundle must use the exact first-page params, or the client re-reads."""
+    db, actor, pid = ledger
+    rx.create(db, _values(pid, institution="合成医院"), actor=actor)
+    ctx = homecare_registry.context(registry=REGISTRY, mcs_patients=None, allowed=None)
+    bundle = pharmacy_api.register_sections(db, ctx, pid)
+    assert bundle["prescriptions"]["params"] == {"patient": str(pid), "offset": "0", "previous": "1"}
+    assert bundle["prescriptions"]["data"]["previous"] == sources.previous_for_patient(db, pid)
 
 
 def test_one_change_in_thirty_preserves_original_and_checks_version(ledger):

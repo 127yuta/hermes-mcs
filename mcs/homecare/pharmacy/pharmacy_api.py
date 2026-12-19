@@ -795,7 +795,7 @@ def register_sections(db, ctx, patient_id):
                                          "cooperation/enrollment", "cooperation/cases", "cooperation/events",
                                          "cooperation/profile", "cooperation/contacts", "cooperation/incidents")}
     requests.update({"requirements": {**patient, "month": visits.site_today()[:7]},
-                     "prescriptions": {**patient, "offset": "0"}, "sources": {},
+                     "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
     return homecare_registry.initial_reads(db, ctx, READS, requests)
 
