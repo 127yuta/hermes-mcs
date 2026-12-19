@@ -745,3 +745,27 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-inline-thread > h3 { margin: 0 0 2px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-inline-thread .thread-list { display: grid; gap: 2px; }
 .chat-inline-thread .post { margin: 0; padding-inline: 0; }
+/* Column heading: the name, then the MCS ids and place that tell same-named patients apart. */
+.chat-col-title-button { display: inline-flex; flex-direction: column; max-inline-size: 100%; min-inline-size: 0; }
+.chat-col-name, .chat-col-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-col-sub { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.chat-col-title-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Patient list in the deck: an open column is a quiet outline; the selected one keeps .selected. */
+.patient.open { border-color: var(--line-strong, #c8cdd6); }
+.patient-open-mark { flex-shrink: 0; margin-inline-start: auto; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.patient.selected .patient-open-mark { color: var(--accent-ink); }
+/* Deck notes: a restore that could not find the post, a column that could not open. */
+.chat-restore-note, .chat-deck-notice {
+  margin: 4px 10px 8px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--bg-soft);
+  font-size: var(--fs-s, 0.85em); color: var(--ink);
+}
+/* Switcher sheet sections: all, open, search. */
+.chat-switcher-section { display: flex; flex-direction: column; gap: 4px; }
+.chat-switcher-section + .chat-switcher-section { margin-block-start: 10px; }
+.chat-switcher-section > h3 { margin: 0 0 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--muted); }
+.chat-switcher-text { display: flex; flex-direction: column; min-width: 0; }
+.chat-switcher-name, .chat-switcher-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switcher-sub { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.chat-switcher-search { display: flex; gap: 6px; }
+.chat-switcher-input { flex: 1; min-width: 0; font-size: max(1rem, 16px); }
+.chat-switcher-results { display: flex; flex-direction: column; gap: 4px; }

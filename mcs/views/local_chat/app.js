@@ -326,6 +326,8 @@ function usePendingSnapshot() {
   state.snapshotWarnings = [];
   pendingSnapshot(null);
   snapshotNote();
+  // The chat deck forgets cursors, closed columns and saved posts of the previous generation.
+  if (typeof chatCheckEpoch === "function") chatCheckEpoch();
 }
 async function checkSnapshotGeneration() {
   if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
@@ -490,7 +492,8 @@ function patientList(added = null, follow = false) {
   for (const patient of rows) {
     const button = el("button");
     button.dataset.project = String(patient.project_id);
-    markPatientRow(button, hc.mode === "chats" ? (state.chatCols || []).includes(patient.project_id) : patient.project_id === state.project);
+    if (hc.mode !== "chats") markPatientRow(button, patient.project_id === state.project);
+    else button.className = "patient";  // syncChatRows marks open and selected columns below
     const label = el("span", null, "patient-label"), top = el("span", null, "patient-top");
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
@@ -504,8 +507,9 @@ function patientList(added = null, follow = false) {
     button.onclick = () => {
       // The chat row opens its column even while an update waits: navigating away to the
       // patient timeline is the patients-screen behaviour, not the deck's.
-      if (hc.mode === "chats") toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
-      else if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
+      // The deck moves focus to the column's heading itself.
+      if (hc.mode === "chats") return toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
+      if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
       else selectPatient(patient, {button});
       $("patient-name").focus({preventScroll: true});
     };

@@ -1987,6 +1987,8 @@ async function applyScope(scope) {
     if (!proceed) {scopeNote(); return false;}
   }
   hc.scope = scope; hc.scopeResolved = resolved;
+  // The chat deck drops every patient's reading state, closed columns and saved posts.
+  if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;
   $("scope-name").textContent = [...select.options].find(option => option.value === scope)?.textContent || "全体";
   if (hc.patient != null && !scopeAllowsPatient(hc.patient)) hc.patient = null;
@@ -2766,6 +2768,8 @@ async function initHomecare() {
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
+        // Another operator: the chat deck forgets what the previous one read and saved.
+        if (typeof chatCheckEpoch === "function") chatCheckEpoch();
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
