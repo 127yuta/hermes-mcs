@@ -7320,6 +7320,21 @@ async function checkPrescriptionEntry() {
     assert.match(content(sixty), /上限の60行です/);
     assert.equal(button(sixty, "＋ 薬剤を追加").disabled, true);
     assert.ok(built + typed < 3000, `60-row form build ${built}ms + input ${typed}ms must stay light`);
+
+    // ---- 7. The copy case (#629): one line changed in sixty — the draft builds light and the original stays apart.
+    const copiedLines = lines(60).map((line, index) => ({...line, started_on: null, ended_on: null}));
+    copiedLines[29] = {...copiedLines[29], dose: "1回2錠"};
+    const copyStart = Date.now();
+    const copyForm = run("rxForm")(1, {lines: copiedLines}, () => {}, {id: 7, version: 1, patient: {patient_id: 1, name: "合成 患者", version: 1}});
+    const copyBuilt = Date.now() - copyStart;
+    assert.equal(copyForm.querySelectorAll(".rx-line").length, 60, "every copied row is shown");
+    console.log(`rx-copy-measurement copy_form_build_ms=${copyBuilt} rows=60 changed=1`);
+    assert.ok(copyBuilt < 3000, `60-row copy draft build ${copyBuilt}ms must stay light`);
+    assert.match(content(copyForm), /処方を複製しました/);
+    const doseInputs = [...copyForm.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="dose"]').value);
+    assert.equal(doseInputs[29], "1回2錠", "the one changed line keeps its new dose");
+    assert.equal(doseInputs[0], "1錠", "the other rows keep the copied dose");
+    run("trackEditor")(copyForm, false);
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
