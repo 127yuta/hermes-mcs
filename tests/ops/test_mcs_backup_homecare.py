@@ -2,6 +2,7 @@
 from dataclasses import asdict, replace
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 
@@ -394,14 +395,20 @@ def test_signed_wrong_homecare_inventory_is_rejected(world, monkeypatch):
 
 
 def _drop_added_tables(path):
-    """Shape a synthetic copy like a backup taken before pharmacy migration 0020 added its three tables."""
+    """Shape a synthetic copy like a backup taken before pharmacy migration 0020 added its three tables.
+
+    Later pharmacy migrations are taken out too (their new tables and rows), so the copy stays a
+    contiguous ledger as a real pre-0020 backup is."""
+    later = [sql for number, _name, sql in homecare_store.migrations(pharmacy_module.MODULE.migrations)
+             if number > 20]
+    created = re.findall(r"CREATE TABLE (\w+)", "\n".join(later))
     db = sqlite3.connect(path)
     try:
         with db:
-            for table in ("pharmacy_prescription_prep_members", "pharmacy_prescription_prep_groups",
-                          "pharmacy_prescription_mixes"):
+            for table in (*reversed(created), "pharmacy_prescription_prep_members",
+                          "pharmacy_prescription_prep_groups", "pharmacy_prescription_mixes"):
                 db.execute(f'DROP TABLE "{table}"')
-            db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number=20")
+            db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number>=20")
     finally:
         db.close()
 
