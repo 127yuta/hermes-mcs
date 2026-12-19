@@ -16148,6 +16148,240 @@ async function checkPrescriptionMenusAndPanels() {
   } finally {h.restore();}
 }
 
+// Review (CodeRabbit, second pass) 2026-12-20: taking a drug out is an unsaved change until it is restored or saved; a
+// draft stays a draft when a field is typed back; each saved line keeps how its breakdown was read.
+async function checkPrescriptionRowsAreEdits() {
+  const h = rxWorkspaceHarness();
+  try {
+    const dirty = form => h.run("changedEditors").get(form);
+    const saved = rxPreviousRecord();
+    saved.lines[0].usage_read = "rule";
+    const form = h.run("rxForm")(1, saved, () => {});
+    await settle();
+    assert.equal(dirty(form), undefined, "a prescription just opened has nothing unsaved");
+    const [first, second] = rxRps(form)[0].querySelectorAll(".rx-drug");
+    form.grid.removeRow(second);
+    assert.ok(dirty(form), "a drug taken out is an unsaved change");
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-11-20", issued);
+    h.type(form, saved.issued_on, issued);
+    assert.ok(dirty(form), "typing a field back leaves the drug taken out");
+    form.grid.undo();
+    assert.equal(dirty(form), undefined, "restored: nothing to save");
+    // The lines keep how their breakdowns were read when nothing about the usage changed.
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.updated().at(-1)[1].values.lines.slice(0, 2).map(line => line.usage_read))), ["rule", "manual"],
+      "each line keeps its own usage_read");
+    assert.equal(dirty(form), undefined, "a saved form has nothing unsaved");
+    form.grid.removeRow(rxRps(form)[0].querySelectorAll(".rx-drug")[1]);
+    assert.ok(dirty(form));
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().at(-1)[1].values.lines.filter(line => line.rp_no === 1).length, 1);
+    assert.equal(dirty(form), undefined, "the removal saved, the form is clean");
+    assert.ok(first.isConnected);
+    // A draft read from elsewhere stays unsaved when a field is typed back to how it opened.
+    const draft = h.run("rxForm")(1, null, () => {}, {origin: {kind: "read", label: "合成の読み取り"}});
+    await settle();
+    assert.equal(dirty(draft), "作成中の処方");
+    const draftIssued = draft.querySelector('[name="issued_on"]');
+    h.type(draft, "2026-12-01", draftIssued);
+    h.type(draft, "", draftIssued);
+    assert.equal(dirty(draft), "作成中の処方", "a draft never saved stays unsaved");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, second pass) 2026-12-20: a start typed into an rp stays when the band changes, even if it was the
+// band's date; a drug taken out or a source chosen while 前回Do reads is not overwritten; a used source is not offered
+// again; the original's button says what it does while the panel is open.
+async function checkPrescriptionBandAndDo() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], started = rp.querySelector('[name="started_on"]'), band = form.querySelector('[name="start_all"]');
+    h.type(form, "見本錠A 5mg", rp.querySelector('[name="drug_name"]'));
+    h.type(form, "2026-12-01", started);
+    h.type(form, "2026-12-01", band);
+    h.type(form, "2026-12-02", band);
+    assert.equal(started.value, "2026-12-01", "a start typed into the rp stays, even when it was the band's date");
+    // 前回Do waits for nothing the staff did meanwhile.
+    const previous = rxPreviousRecord();
+    const source = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+      institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
+    let release = null;
+    h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} :
+      new Promise(resolve => {release = () => resolve({items: [previous], more: false});});
+    h.answers["hc/pharmacy/sources"] = {items: [{source_id: 3, name: "合成病院", department: "外科"}], patient_items: [], institutions: []};
+    const removing = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const name = removing.querySelector('[name="drug_name"]');
+    h.type(removing, "見本錠Z 10mg", name);
+    h.type(removing, "見本錠Y 1mg", removing.grid.insertRow(rxRps(removing)[0]).inputs.drug_name);
+    const reading = removing.querySelector(".rx-do").onclick();
+    await settle();
+    removing.grid.removeRow(name.closest(".rx-drug"));
+    release();
+    await reading;
+    await settle();
+    assert.match(content(removing), /前回Do を写していません/, "a drug taken out while 前回Do read is not overwritten");
+    assert.equal(rxRps(removing).length, 1);
+    const picking = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const doing = picking.querySelector(".rx-do").onclick();
+    await settle();
+    const picker = picking.querySelector(".rx-source-picker");
+    const select = picker.querySelector("select");
+    select.value = "3";
+    select.onchange();
+    button(picker, "処方元を入力").onclick();
+    assert.equal(picking.querySelector('[name="institution"]').value, "合成病院");
+    release();
+    await doing;
+    await settle();
+    assert.match(content(picking), /前回Do を写していません/, "a source chosen while 前回Do read is not overwritten");
+    assert.equal(picking.querySelector('[name="institution"]').value, "合成病院");
+    // A used source is not offered again.
+    h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} : {items: [previous], more: false};
+    const once = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const doButton = once.querySelector(".rx-do");
+    await doButton.onclick();
+    await settle();
+    assert.equal(rxRps(once).length > 1, true, "前回Do copied");
+    assert.equal(doButton.disabled, true, "the only source, used, is not offered again");
+    assert.doesNotMatch(content(doButton), /合成クリニック/);
+    // The original: the button closes the panel as soon as it is open, read or not.
+    let files = null;
+    h.answers["hc/files"] = () => new Promise((resolve, reject) => {files = reject;});
+    const open = find(once, node => node.tagName === "button" && node.textContent === "原本を開く");
+    const asked = open.onclick();
+    assert.equal(open.textContent, "原本を閉じる", "an open panel's button closes it");
+    files(new Error("合成の失敗"));
+    await asked;
+    await settle();
+    assert.equal(once.querySelector(".rx-original").hidden, false);
+    assert.equal(open.textContent, "原本を閉じる", "a failed read leaves the panel open and says so on the button");
+    await open.onclick();
+    assert.equal(once.querySelector(".rx-original").hidden, true);
+    assert.equal(open.textContent, "原本を開く");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, second pass) 2026-12-20: a read asked for an older dose is not laid over the new one; an rp whose
+// drugs change decides its kind again; a number's candidate that comes after the staff moved on does not take the focus.
+async function checkPrescriptionReadsFollowDrugs() {
+  const h = rxWorkspaceHarness();
+  try {
+    let hold = true;
+    const waiting = [];
+    h.writes["pharmacy/usage.preview"] = body => {
+      const answer = {ok: true, data: {read: {...h.emptyRead, line_kind: "regular", timings: ["morning"], per_day: 1,
+        daily_quantity: body.dose === "2錠" ? 2 : 1, quantity_unit: "錠"}}};
+      return hold ? new Promise(resolve => waiting.push(() => resolve(answer))) : answer;
+    };
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], row = rp.querySelector(".rx-drug"), usage = rp.querySelector('[name="usage"]');
+    h.type(form, "見本錠A 5mg", row.querySelector('[name="drug_name"]'));
+    h.type(form, "1錠", row.querySelector('[name="dose"]'));
+    h.type(form, "1日1回 朝食後", usage);
+    usage.listeners.blur();
+    h.type(form, "2錠", row.querySelector('[name="dose"]'));
+    hold = false;
+    waiting.shift()();
+    await settle();
+    assert.equal(row.more.daily_quantity.value, "", "the read of the old dose is not laid over the new one");
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().at(-1)[1].values.lines[0].daily_quantity, 2, "the save reads the new dose");
+    // The kind: taking out the drug that made it undecided decides it again; restoring it undoes that.
+    h.answers["hc/pharmacy/drug-search"] = params => ({status: "active", more: 0, items: [String(params.q).startsWith("見本軟膏") ?
+      {name: "見本軟膏S 1%", code: "2640000S1", code_system: "mhlw_medicine", unit: "g", form_code: "6", adopted: true, recent: false, generic: null} :
+      {name: "見本錠K 5mg", code: "2140000K1", code_system: "mhlw_medicine", unit: "錠", form_code: "1", adopted: true, recent: false, generic: null}]});
+    const mixed = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp2 = rxRps(mixed)[0], kind = () => content(rp2.querySelector(".rx-kind"));
+    const pick = async (input, word) => {
+      input.focus();
+      h.type(mixed, word);
+      h.flush();
+      await settle();
+      h.press(mixed, "ArrowDown");
+      h.press(mixed, "Enter");
+      await settle();
+    };
+    const firstRow = rp2.querySelector(".rx-drug");
+    await pick(firstRow.inputs.drug_name, "見本錠");
+    assert.match(kind(), /内服/);
+    const ointment = mixed.grid.insertRow(rp2, firstRow);
+    await pick(ointment.inputs.drug_name, "見本軟膏");
+    assert.equal(ointment.inputs.drug_name.value, "見本軟膏S 1%");
+    assert.doesNotMatch(kind(), /内服/, "two forms decide no kind");
+    mixed.grid.removeRow(ointment);
+    assert.match(kind(), /内服/, "the drug left decides the kind again");
+    mixed.grid.undo();
+    assert.doesNotMatch(kind(), /内服/, "restored, the kind is undecided again");
+    // A number and Enter: the candidate that comes after the staff moved on is taken, the focus is not.
+    let release = null;
+    h.answers["hc/pharmacy/usage-candidates"] = () => new Promise(resolve => {release = () => resolve({items: [{preset_id: 4, number: 4,
+      text: "1日1回 夕食後", line_kind: "regular", timings: ["evening"], per_day: 1, interval_days: null, source: "preset"}], more: 0});});
+    const third = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const usage3 = rxRps(third)[0].querySelector('[name="usage"]');
+    usage3.focus();
+    h.type(third, "4");
+    h.press(third, "Enter");
+    const note = third.querySelector('[name="note"]');
+    note.focus();
+    release();
+    await settle();
+    assert.equal(document.activeElement, note, "the focus stays where the staff went");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, second pass) 2026-12-20: an import too large for one request is not offered; an older file's check
+// never replaces the review of a newer one.
+async function checkUsagePresetsImportLimits() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.answers["hc/pharmacy/usage-presets"] = {items: [], digest: "d".repeat(64)};
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
+    const choose = async (name, text) => {
+      const bytes = new TextEncoder().encode(text);
+      fileInput.files = [{name, size: bytes.length, arrayBuffer: async () => bytes.buffer}];
+      return fileInput.onchange();
+    };
+    const many = Array.from({length: 500}, (_, index) => ({line: index + 1, number: index + 1, text: "合成の長い用法".repeat(7), reading: "", existing: false}));
+    h.writes["pharmacy/usage-preset.preview"] = () => ({ok: true, data: {digest: "e".repeat(64), rows: many}});
+    await choose("大きい.csv", "1,合成\n");
+    await settle();
+    const accept = button(panel, "この内容で取り込む");
+    assert.ok(accept?.disabled, "an import larger than one request is not offered");
+    assert.match(content(panel), /ファイルを2つ以上に分けて/);
+    await accept.onclick?.();
+    assert.equal(h.posts.filter(([path]) => path.endsWith("usage-preset.import")).length, 0, "nothing is sent");
+    // A slow check of an older file never replaces the review of the file chosen after it.
+    let older = null;
+    h.writes["pharmacy/usage-preset.preview"] = body => body.lines[0].startsWith("1,") ?
+      new Promise(resolve => {older = () => resolve({ok: true, data: {digest: "a".repeat(64), rows: [{line: 1, number: 1, text: "合成 古い", reading: "", existing: false}]}});}) :
+      {ok: true, data: {digest: "b".repeat(64), rows: [{line: 1, number: 2, text: "合成 新しい", reading: "", existing: false}]}};
+    const first = choose("古い.csv", "1,合成 古い\n");
+    await settle();
+    await choose("新しい.csv", "2,合成 新しい\n");
+    await settle();
+    older();
+    await first;
+    await settle();
+    assert.match(content(panel), /新しい\.csv/);
+    assert.doesNotMatch(content(panel), /古い\.csv/, "the older file's check is dropped");
+  } finally {h.restore();}
+}
+
 // Design 3.8/3.9: the kind is decided from the master forms, else from the usage; the select appears only when neither
 // decides; a hand choice is marked and kept. The table says 内服, the select 内服（定時）.
 async function checkPrescriptionKindDecision() {
@@ -16498,6 +16732,10 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodFollows", checkPrescriptionPeriodFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrnTotal", checkPrescriptionPrnTotal);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoKeepsTyping", checkPrescriptionDoKeepsTyping);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowsAreEdits", checkPrescriptionRowsAreEdits);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionBandAndDo", checkPrescriptionBandAndDo);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReadsFollowDrugs", checkPrescriptionReadsFollowDrugs);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsImportLimits", checkUsagePresetsImportLimits);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyAndKind", checkPrescriptionDailyAndKind);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   await checkTenantCollabAndNotifications();

@@ -458,3 +458,21 @@ def test_usage_candidates_take_the_six_fields_of_a_usage_field_and_nothing_else(
     assert local_chat_homecare._read_params("pharmacy/usage-candidates", query)["exclude_id"] == "7"
     with pytest.raises(ValueError):
         local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&mystery=a")
+
+
+def test_a_prescription_dated_after_today_is_neither_used_nor_previous(db, presets):
+    """A future issue date is an entry still to come: it counts toward no usage and is no one's previous."""
+    actor = _people(db)["pharmacist"]
+    patient = _patient(db, actor)
+    _prescribe(db, actor, patient, [_line("合成 前の処方の用法", code="D1")], days_ago=10)
+    _prescribe(db, actor, patient, [_line("1日3回 毎食後", code="D1")], days_ago=-3)
+    by_number = {item["number"]: item for item in presets.listing(db, today=TODAY)["items"]}
+    assert by_number[9]["use_count"] == 0, "a prescription dated after today is not counted"
+    found = presets.candidates(db, "", patient_id=patient, code_system="demo", drug_code="D1", rp_index=1, today=TODAY)
+    assert [item["text"] for item in found["items"] if item["source"] == "previous"] == ["合成 前の処方の用法"]
+
+
+def test_preview_refuses_a_line_whose_quote_is_never_closed(db, presets):
+    rows = {row["line"]: row for row in presets.preview(db, ['101,"合成用法', '102,"合成, 用法"'])["rows"]}
+    assert rows[1]["error"] == "columns", "an unclosed quote is not read as two fields"
+    assert rows[2]["text"] == "合成, 用法" and "error" not in rows[2]
