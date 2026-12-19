@@ -18,6 +18,9 @@ import safe_io
 KEYS = (("TYPESAFE_API_KEY", "Jev"), ("MCS_ANTHROPIC_API_KEY", "Anthropic"),
         ("MCS_OPENAI_API_KEY", "OpenAI"))
 
+# 提供元が公開している既知の接頭辞。形式は提供元が変え得るため、合わなくても警告だけにとどめる。
+KNOWN_PREFIXES = {"MCS_ANTHROPIC_API_KEY": "sk-ant-", "MCS_OPENAI_API_KEY": "sk-"}
+
 
 def malformed_key(value: str) -> bool:
     """Whether an API key carries whitespace or a control character, which the env file cannot hold."""
@@ -130,11 +133,23 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
             raise ValueError('env_save_unverified')
 
 
-def _choose(prompt):
+def _format_warning(key, value):
+    """入力されたキーが提供元の既知の形式と合わないときの警告を返します。"""
+    if key == 'MCS_OPENAI_API_KEY' and value.startswith('sk-ant-'):
+        return 'そのキーはAnthropicの形式（sk-ant-で始まる）です。OpenAIの欄に別の提供元のキーを入力しようとしています。'
+    expected = KNOWN_PREFIXES.get(key)
+    if expected is not None and not value.startswith(expected):
+        label = dict(KEYS)[key]
+        return (f'そのキーは{label}の既知の形式（{expected}で始まる）と合いません。'
+                'キーの提供元と転写を確認してください。')
+    return None
+
+
+def _choose(prompt, default='2'):
     while True:
         answer = input(prompt).strip()
         if answer in ('', '1', '2', '0'):
-            return answer or '2'
+            return answer or default
         print('1、2、0 のいずれかを入力してください。')
 
 
@@ -170,10 +185,21 @@ def run(root=None, *, admission=None):
                     with warnings.catch_warnings():
                         warnings.simplefilter('error', getpass.GetPassWarning)
                         value = getpass.getpass(f'{label}のAPIキー（非表示、Ctrl+Cで中止）: ')
-                    if value and not malformed_key(value):
-                        updates[key] = value
-                        break
-                    print('空欄や空白・制御文字は使えません。もう一度入力してください。')
+                    if not value or malformed_key(value):
+                        print('空欄や空白・制御文字は使えません。もう一度入力してください。')
+                        continue
+                    warning = _format_warning(key, value)
+                    if warning is not None:
+                        print(warning)
+                        print('  1) もう一度入力する\n  2) このまま使う\n  0) 中止する')
+                        choice = _choose('選択 [1]: ', default='1')
+                        if choice == '0':
+                            print('APIキーの変更は保存していません。')
+                            return 0
+                        if choice == '1':
+                            continue
+                    updates[key] = value
+                    break
         if not updates:
             print('APIキーは変更していません。')
             return 0
