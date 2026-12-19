@@ -786,7 +786,10 @@ def test_closing_carryover_audits_only_returned_patients(env, recorded_closing, 
     env.server.allowed = allowed
     status, raw = call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)
     answer = json.loads(raw)
-    items = [{"message_id": mid, "project_id": 1 if mid < 200 else 2} for mid in message_ids]
+    # Each post carries the patient name and post time the list shows (unknown stays null), never the body.
+    shown = {100: (1, "合成 花子", 1000), 101: (1, "合成 花子", None), 200: (2, None, None)}
+    items = [dict(zip(("message_id", "project_id", "patient_name", "posted_at_ts"), (mid, *shown[mid])))
+             for mid in message_ids]
     assert status == 200 and answer["items"] == items and answer["count"] == len(items)
     entry, = _closing_access(env, "carryover")
     assert entry["patients"] == projects and entry["outcome"] == "ok"
