@@ -75,8 +75,24 @@ class Element {
       return result;
     };
   }
+  // An event reaches the target's listeners first and then, when it bubbles, each ancestor's, as in a browser.
+  dispatchEvent(event) {
+    if (event.target == null) event.target = this;
+    for (let node = this; node; node = node.parentNode) {
+      event.currentTarget = node;
+      node.listeners?.[event.type]?.(event);
+      if (!event.bubbles || event.propagationStopped) break;
+    }
+    return !event.defaultPrevented;
+  }
   // patient text reaches the page only as textContent, never parsed as HTML
   set innerHTML(value) {throw new Error("innerHTML is not allowed in the local chat UI");}
+}
+// The page's own events (new Event(...)): the type, whether it bubbles, and the two calls a listener may make.
+class StubEvent {
+  constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles); this.cancelable = Boolean(options.cancelable); this.defaultPrevented = false; this.propagationStopped = false; this.target = null;}
+  preventDefault() {if (this.cancelable) this.defaultPrevented = true;}
+  stopPropagation() {this.propagationStopped = true;}
 }
 const nodes = new Map();
 const listeners = {};
@@ -98,7 +114,7 @@ class IntersectionObserverMock {
 function ioFire(target, isIntersecting, test = () => true) {
   for (const observer of [...ioInstances]) if (observer.targets.has(target) && test(observer.options)) observer.callback([{isIntersecting, target}], observer);
 }
-const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
+const sandbox = {document, Node: Element, Event: StubEvent, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
   IntersectionObserver: IntersectionObserverMock, ioIntersects: () => true,
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
@@ -11855,6 +11871,43 @@ function checkReviewViewport() {
   }
 }
 
+// Restored from checkPrescriptionRecipient (origin/main): a draft from this patient's prescription re-reads the patient
+// and stops when the chart changed, and leaving the chart drops its identity. The recipient picker itself is gone (#1084).
+async function checkPrescriptionDraftGuard() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxDraftFrom") !== "function") return;
+  const model = run("hc"), previous = {...model}, api = sandbox.api;
+  const source = {patient_id: 1, name: "合成 元"};
+  const rows = [source, {patient_id: 2, name: "合成 同名", kana: "ゴウセイ"},
+    {patient_id: 12, name: "合成 同名", kana: "ゴウセイ"}, {patient_id: 3, name: "合成 範囲外"}];
+  const requests = [];
+  try {
+    Object.assign(model, {enabled: true, mode: "patients", patientView: "unified", patient: 1, actor: 4,
+      patientIdentity: source, patients: [], people: [], scope: "mine", scopeResolved: {patients: [1, 2, 12], projects: []}});
+    assert.match(run("rxPatient(1)[1]"), /合成 元.*患者ID 1/);
+    sandbox.api = async (kind, args) => {
+      requests.push([kind, args.q, args.scope, args.actor]);
+      if (requests.length === 1) throw new Error("合成の取得失敗");
+      if (kind === "hc/patients") return {items: rows};
+      if (kind === "hc/patient") return {patient: {...rows[1], name: "合成 変更後"}};
+      throw new Error(kind);
+    };
+    const box = run("rxDraftFrom")({patient_id: 1}, () => {});
+    const go = button(box, "下書きを作る");
+    await go.onclick();
+    await go.onclick();
+    assert.match(content(box), /患者の情報が変わりました/);
+    assert.equal(box.querySelector("form"), null);
+    assert.equal(model.patients.length, 0, "recipient lookup does not change the sidebar");
+    assert.equal(model.people.length, 0, "recipient lookup does not replace the shared patient directory");
+    run("hcScreen()");
+    assert.equal(run("rxPatient(1)[1]"), "患者ID 1", "leaving the chart drops its identity");
+  } finally {
+    Object.assign(model, previous);
+    sandbox.api = api;
+  }
+}
+
 // el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
 async function checkElementAttributes() {
   const run = code => vm.runInContext(code, sandbox);
@@ -14913,7 +14966,7 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
     patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [],
     staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
     meta: {qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
-  sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+  sandbox.Event = StubEvent;
   sandbox.AbortController = AbortController;
   sandbox.TextDecoder = TextDecoder;
   sandbox.TextEncoder = TextEncoder;
@@ -15321,6 +15374,11 @@ async function checkPrescriptionUsagePresets() {
     assert.ok(rp.querySelector('[name="timing-evening"]').checked, "the preset fills the times");
     assert.equal(rp.querySelector('[name="per_day"]').value, "1");
     assert.match(content(rp.querySelector(".rx-kind")), /内服/, "the kind follows the preset");
+    h.flush();
+    await settle();
+    assert.equal(JSON.stringify(rp.values().timings), JSON.stringify(["evening"]), "the preset's breakdown stays until the save");
+    assert.equal(rp.values().per_day, 1);
+    assert.equal(rp.values().usage_read, "rule");
     // Kana: the list orders the patient's previous first; the arrow and Enter choose; a hand-typed field stays.
     const second = h.run("rxForm")(1, null, () => {});
     await settle();
@@ -15349,6 +15407,87 @@ async function checkPrescriptionUsagePresets() {
     h.type(third, "合成の用法 週2回");
     h.press(third, "Enter");
     assert.equal(usage3.value, "合成の用法 週2回", "a usage outside the presets is kept as text");
+    // A number and Enter at once: the presets are waited for, then the field goes on (review 2026-12-20).
+    const fourth = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp4 = rxRps(fourth)[0], usage4 = rp4.querySelector('[name="usage"]');
+    usage4.focus();
+    h.type(fourth, "4");
+    h.press(fourth, "Enter");
+    await settle();
+    assert.equal(usage4.value, "1日1回 夕食後", "Enter right after a number takes that preset once the list arrives");
+    assert.equal(rp4.values().per_day, 1);
+    assert.equal(document.activeElement, rp4.querySelector('[name="days"]'), "and then goes on to the days");
+    const fifth = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp5 = rxRps(fifth)[0], usage5 = rp5.querySelector('[name="usage"]');
+    usage5.focus();
+    h.type(fifth, "7");
+    h.press(fifth, "Enter");
+    await settle();
+    assert.equal(usage5.value, "7", "a number no preset has stays as typed");
+    assert.equal(document.activeElement, rp5.querySelector('[name="days"]'));
+  } finally {h.restore();}
+}
+
+// Review 2026-12-20 (critical): an end the screen filled follows the days typed one character at a time and a new start
+// from the band, so the period confirmed with the registration is the one shown; an end typed by hand stays.
+async function checkPrescriptionPeriodFollows() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], start = form.querySelector('[name="start_all"]');
+    const days = rp.querySelector('[name="days"]'), started = rp.querySelector('[name="started_on"]'), ended = rp.querySelector('[name="ended_on"]');
+    h.type(form, "2026-12-20", start);
+    await settle();
+    assert.equal(started.value, "2026-12-20");
+    h.type(form, "1", days);
+    await settle();
+    assert.equal(ended.value, "2026-12-20", "one day ends on the start");
+    h.type(form, "14", days);
+    await settle();
+    assert.equal(ended.value, "2027-01-02", "the end follows the second digit of the days");
+    h.type(form, "2026-12-25", start);
+    await settle();
+    assert.equal(started.value, "2026-12-25");
+    assert.equal(ended.value, "2027-01-07", "the end follows a new start from the band");
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    form.querySelector('[name="drug_name"]').value = "見本錠A 5mg";
+    form.querySelector('[name="usage"]').value = "1日1回 朝食後";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const [[, body]] = h.created();
+    assert.equal(body.confirm_periods, true);
+    assert.equal(body.values.lines[0].ended_on, "2027-01-07", "the registration confirms the end shown");
+    // An end typed by hand is kept when the days change.
+    const second = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp2 = rxRps(second)[0], ended2 = rp2.querySelector('[name="ended_on"]');
+    h.type(second, "2026-12-20", rp2.querySelector('[name="started_on"]'));
+    h.type(second, "2027-01-31", ended2);
+    h.type(second, "14", rp2.querySelector('[name="days"]'));
+    await settle();
+    assert.equal(ended2.value, "2027-01-31", "an end typed by hand stays");
+  } finally {h.restore();}
+}
+
+// Review 2026-12-20: an as-needed total is the count times the dose to the server's precision (1e-6), and an old line
+// opens without a total the screen made up.
+async function checkPrescriptionPrnTotal() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = {prescription_id: 12, patient_id: 1, version: 1, issued_on: "2026-10-01", institution: "合成医院", department: "", prescriber: "",
+      prescription_kind: "", received_at: null, note: "", entry_method: "manual", period_confirmed_at: null, voided_at: null,
+      lines: [{drug_name: "見本散H 50%", dose: "0.0005g", usage: "痛いとき", days: null, times: 2, line_kind: "prn", timings: [], rp_no: 1,
+        total_quantity: null, total_unit: ""}], rp_numbers: [1], prep_groups: [], mixes: []};
+    const form = h.run("rxForm")(1, old, () => {});
+    await settle();
+    const rp = rxRps(form)[0], total = rp.querySelector('[name="total_quantity"]');
+    assert.equal(total.value, "", "opening an old as-needed line fills no total");
+    h.type(form, "3", rp.querySelector('[name="times"]'));
+    assert.equal(total.value, "0.0015", "the total is the count times the dose, not rounded past the server's tolerance");
+    assert.equal(rp.querySelector('[name="total_unit"]').value, "g");
   } finally {h.restore();}
 }
 
@@ -15411,6 +15550,12 @@ async function checkPrescriptionOldData() {
     assert.equal(prn.querySelector('[name="times"]').hidden, false);
     assert.match(content(prn), /回分/);
     assert.match(content(h.run("rxTable")(old.lines)), /10回分/, "the read view says 回分 too");
+    assert.equal(prn.querySelector('[name="total_quantity"]').value, "", "an old as-needed line opens without a made-up total");
+    rxRps(form)[0].querySelector('[name="usage"]').focus();
+    h.press(form, "ArrowDown");
+    await settle();
+    assert.equal(h.reads.filter(([kind]) => kind === "hc/pharmacy/usage-candidates").at(-1)[1].exclude_id, 11,
+      "the prescription being corrected is not offered as its own previous");
     await form.onsubmit({preventDefault() {}});
     await settle();
     const [, body] = h.updated()[0];
@@ -15571,6 +15716,29 @@ async function checkUsagePresetsPanel() {
     assert.equal(imported[1].digest, "e".repeat(64));
     assert.equal(JSON.stringify(imported[1].rows), JSON.stringify([{line: 1, number: 30, text: "1日1回 就寝前", reading: "しゅうしん"}]),
       "only the rows without a problem are imported");
+    // Review 2026-12-20: removed rows come last as the server lists them, and only the rows in use move.
+    h.answers["hc/pharmacy/usage-presets"] = {items: [{...listing.items[2], sort_order: 0}, listing.items[0], listing.items[1]], digest: "f".repeat(64)};
+    const second = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    const include = findAll(second, node => node.tagName === "label" && content(node).includes("外した用法も表示"))[0].querySelector("input");
+    include.checked = true;
+    include.onchange();
+    text = content(second);
+    assert.ok(text.indexOf("1日2回 朝夕食後") < text.indexOf("合成の外した用法"), "a removed preset comes after the ones in use");
+    const rowOf = word => findAll(second, node => node.tagName === "tr" && content(node).includes(word))[0];
+    const moves = row => findAll(row, node => node.tagName === "button" && ["上へ", "下へ"].includes(node.textContent));
+    assert.equal(moves(rowOf("合成の外した用法")).length, 0, "a removed preset does not move");
+    assert.ok(moves(rowOf("1日2回 朝夕食後")).find(node => node.textContent === "下へ").disabled, "the last row in use moves no further down");
+    // A number outside 1–999 is said before anything is sent.
+    await button(second, "＋ 用法を足す").onclick();
+    const adder2 = second.querySelector(".rx-preset-add");
+    h.type(second, "1000", adder2.querySelector('[name="number"]'));
+    h.type(second, "合成の用法", adder2.querySelector('[name="text"]'));
+    const sent = h.posts.length;
+    await adder2.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, sent, "an out-of-range number is not sent");
+    assert.match(content(second), /1〜999/);
   } finally {h.restore();}
 }
 
@@ -15628,7 +15796,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkMcsProfessionals();
   await checkStaleSnapshotBand();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  checkReviewKeyboard(); checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
+  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionDraftGuard(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
   // The workspace checks need the pharmacy scripts; the first pass runs without them.
@@ -15645,6 +15813,8 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPeriodFollows", checkPrescriptionPeriodFollows);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrnTotal", checkPrescriptionPrnTotal);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

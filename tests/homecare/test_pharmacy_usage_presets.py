@@ -426,3 +426,26 @@ def test_routes_read_and_write_through_the_same_checks(db, presets):
     assert found["items"][0] == {**found["items"][0], "text": "合成 前回の用法", "source": "previous"}
     with pytest.raises(ValueError, match="bad_request"):
         pharmacy_api.read(db, "usage-candidates", {"q": "", "rp_index": "x"}, registry=REGISTRY)
+
+
+def test_candidates_leave_out_the_prescription_being_corrected(db, presets):
+    """Correcting a prescription never offers its own usage as the patient's previous one."""
+    actor = _people(db)["pharmacist"]
+    patient = _patient(db, actor)
+    _prescribe(db, actor, patient, [_line("合成 前の処方の用法", code="D1")], days_ago=30)
+    current = _prescribe(db, actor, patient, [_line("合成 直している処方の用法", code="D1")])["prescription_id"]
+    params = {"q": "", "patient_id": str(patient), "code_system": "demo", "drug_code": "D1", "rp_index": "1"}
+    texts = [item["text"] for item in pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY)["items"]
+             if item["source"] == "previous"]
+    assert texts == ["合成 直している処方の用法"]
+    found = pharmacy_api.read(db, "usage-candidates", {**params, "exclude_id": str(current)}, registry=REGISTRY)
+    assert [item["text"] for item in found["items"] if item["source"] == "previous"] == ["合成 前の処方の用法"]
+
+
+def test_usage_candidates_take_the_six_fields_of_a_usage_field_and_nothing_else():
+    """The page sends q, the patient, the drug, the rp position and the prescription being corrected."""
+    import local_chat_homecare
+    query = "q=4&patient_id=1&code_system=demo&drug_code=D1&rp_index=1&exclude_id=7"
+    assert local_chat_homecare._read_params("pharmacy/usage-candidates", query)["exclude_id"] == "7"
+    with pytest.raises(ValueError):
+        local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&mystery=a")
