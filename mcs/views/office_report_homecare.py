@@ -3,9 +3,9 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 import json
 
-import homecare_links
 import pharmacy_expected
-from office_report import average, day_at, middle, ratio
+from office_report import UNREAD, average, day_at, middle, ratio
+from snapshot_access import table_exists
 
 
 def _visit_where(r):
@@ -26,11 +26,7 @@ def _text_day(value):
         return None
 
 
-def _table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
-
-
-def patients(r, db, today):
+def patients(r, db, today, linked):
     people = {p: (status, day_at(created)) for p, status, created in db.execute(
         "SELECT patient_id,status,created_at FROM patients")}
     active = {p for p, (status, _) in people.items() if status == "active"}
@@ -71,13 +67,13 @@ def patients(r, db, today):
           ("施設登録なし（個人宅を含む）", len(active - residents), "人"),
           ("医療保険", len(coverage["medical"]), "人"), ("介護保険", len(coverage["care"]), "人"),
           ("入院中", len(absence["hospital"]), "人"), ("外泊中", len(absence["overnight"]), "人"),
-          ("MCS未連携", len(active - set(homecare_links.current(db))), "人"),
+          ("MCS未連携", len(active - linked), "人"),
           ("30日間に訪問実施記録なし", len(active - recent), "人"),
           ("登録からの平均日数（休止期間を含む）",
            average([(today - people[p][1]).days for p in active if people[p][1] <= today]), "日"))
 
 
-def visits(r, db):
+def visits(r, db, today=None):
     cohort, cohort_args = _visit_where(r)
     args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
     rows = [dict(row) for row in db.execute(
@@ -87,6 +83,12 @@ def visits(r, db):
     done = [v for v in rows if v["status"] == "done"]
     planned = [v for v in rows if v["status"] == "planned"]
     cancelled = len(rows) - len(done) - len(planned)
+    if today is None:
+        import homecare_visits
+        today_str = homecare_visits.site_today()
+    else:
+        today_str = str(today)
+    overdue_planned = sum(v["visit_date"] < today_str for v in planned)
     people = defaultdict(list)
     staff = Counter()
     hours, days, kinds = Counter(), Counter(), Counter()
@@ -104,6 +106,9 @@ def visits(r, db):
     r.trend("訪問中止", (v["visit_date"] for v in rows if v["status"] == "cancelled"))
     emergency = kinds["pharmacy.emergency_visit"] + kinds["pharmacy.emergency_joint"]
     regular = kinds["pharmacy.home_visit"]
+    r.add("訪問の予実対比", ("予定合計（中止を含む）", len(rows)), ("実施", len(done)),
+          ("未実施・予定", len(planned)), ("期日超過（予定のまま）", overdue_planned),
+          ("中止", cancelled), ("達成率（中止を除く）", ratio(len(done), len(done) + len(planned)), "%"))
     r.add("訪問日別の実績", ("登録訪問（中止を含む）", len(rows)), ("現在も予定", len(planned)),
           ("実施", len(done)), ("中止", cancelled), ("実施率", ratio(len(done), len(rows)), "%"),
           ("中止率", ratio(cancelled, len(rows)), "%"), ("実施患者", len(people), "人"),
@@ -135,17 +140,33 @@ def visits(r, db):
 
 
 def documents(r, db, done):
+    cohort, cohort_args = _visit_where(r)
+    base_where = (
+        " WHERE v.visit_date BETWEEN ? AND ? AND v.status='done'"
+        " AND v.kind LIKE 'pharmacy.%' AND v.kind!='pharmacy.delivery'" + cohort
+    )
+    base_args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
     records = {}
-    for rid, vid, state, at in db.execute(
-            "SELECT record_id,visit_id,status,confirmed_at FROM pharmacy_visit_records"):
+    leftover = 0
+    for rid, vid, state, at, lo_text, lo_none in db.execute(
+            "SELECT pr.record_id,pr.visit_id,pr.status,pr.confirmed_at,pr.leftover,pr.leftover_none "
+            "FROM pharmacy_visit_records pr JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            base_args):
         if vid in done:
             records[rid] = (done[vid], state, at)
+            if (lo_text or "").strip() != "" and not lo_none:
+                leftover += 1
     delays = [(day_at(at) - date.fromisoformat(day)).days for day, state, at in records.values()
               if state == "confirmed" and at and str(day_at(at)) >= day]
-    leftover = sum(rid in records for rid, in db.execute(
-        "SELECT record_id FROM pharmacy_visit_records WHERE trim(leftover)!='' AND leftover_none=0"))
     drafts = sum(state == "draft" for _, state, _ in records.values())
-    revised_ids = [rid for rid, in db.execute("SELECT record_id FROM pharmacy_visit_record_revisions") if rid in records]
+    revised_ids = [
+        rid for rid, in db.execute(
+            "SELECT rev.record_id FROM pharmacy_visit_record_revisions rev "
+            "JOIN pharmacy_visit_records pr ON pr.record_id=rev.record_id "
+            "JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            base_args)
+        if rid in records
+    ]
     revision_rows = len(revised_ids)
     revisions = len(set(revised_ids))
     r.trend("訪問記録あり", (day for day, _, _ in records.values()))
@@ -156,11 +177,16 @@ def documents(r, db, done):
           ("実施当日の記録確定率", ratio(delays.count(0), len(done)), "%"),
           ("確定後の訂正版", revision_rows, "版"), ("訂正のある記録", revisions, "件"))
     reported, provided, lags = set(), Counter(), []
-    drafts = pending = 0
+    drafts = pending = report_total = 0
     for rid, recipient, state, day in db.execute(
-            "SELECT record_id,recipient_kind,status,provided_on FROM pharmacy_reports"):
+            "SELECT rep.record_id,rep.recipient_kind,rep.status,rep.provided_on "
+            "FROM pharmacy_reports rep "
+            "JOIN pharmacy_visit_records pr ON pr.record_id=rep.record_id "
+            "JOIN visits v ON v.visit_id=pr.visit_id" + base_where,
+            base_args):
         if rid not in records:
             continue
+        report_total += 1
         reported.add(rid)
         drafts += state == "draft"
         pending += state == "confirmed" and not day
@@ -170,7 +196,8 @@ def documents(r, db, done):
                 lags.append((date.fromisoformat(day) - date.fromisoformat(records[rid][0])).days)
     r.add("報告書・訪問日基準", ("確定記録で報告書なし", sum(
               state == "confirmed" and rid not in reported for rid, (_, state, _) in records.items())),
-          ("報告書あり", len(reported)), ("下書き", drafts), ("確定・提供記録なし", pending),
+          ("報告書あり（訪問記録数）", len(reported)), ("報告書合計（通数）", report_total, "通"),
+          ("下書き", drafts), ("確定・提供記録なし", pending),
           ("医師へ提供", provided["physician"]), ("ケアマネへ提供", provided["caremanager"]),
           ("提供までの平均日数", average(lags), "日"), ("提供までの中央値", middle(lags), "日"))
 
@@ -204,17 +231,22 @@ def forecast(r, db, today):
     last = (next_month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
     # 予測の抽出は翌月末と30日先の遅い方まで。月末直後は30日の窓が翌月末をはみ出すため。
     query_end = max(last, today + timedelta(days=30))
-    rows = [(date.fromisoformat(day), patient, staff, start) for day, patient, staff, start in db.execute(
-        "SELECT visit_date,patient_id,staff_id,start_time FROM visits "
-        "WHERE status='planned' AND visit_date>=? AND visit_date<=?", (str(today), str(query_end)))
-        if r.kind != "staff" or staff == r.value]
+    rows = [(date.fromisoformat(day), patient, staff, start, vid, round_id)
+            for day, patient, staff, start, vid, round_id in db.execute(
+                "SELECT visit_date,patient_id,staff_id,start_time,visit_id,round_id FROM visits "
+                "WHERE status='planned' AND visit_date>=? AND visit_date<=?", (str(today), str(query_end)))
+            if r.kind != "staff" or staff == r.value]
     # 翌月末までを読む指標は、30日の窓用に延長した抽出から該当の日までに絞る
-    slots = Counter((day, staff, start) for day, _, staff, start in rows if staff and start and day <= last)
-    loads = Counter((day, staff) for day, _, staff, _ in rows if staff and day <= last)
+    slots = Counter((day, staff, start) for day, _, staff, start, _, _ in rows if staff and start and day <= last)
+    load_units = defaultdict(set)
+    for day, _, staff, _, vid, round_id in rows:
+        if staff and day <= last:
+            load_units[(day, staff)].add(("r", round_id) if round_id is not None else ("v", vid))
+    loads = {key: len(units) for key, units in load_units.items()}
     targets = {staff: (days.split(","), target) for staff, days, target in db.execute(
         "SELECT staff_id,weekdays,daily_target FROM staff_availability")}
-    daily = Counter(day for day, _, _, _ in rows if next_month <= day <= last)
-    patient_days = Counter((patient, day) for day, patient, _, _ in rows if day <= last)
+    daily = Counter(day for day, _, _, _, _, _ in rows if next_month <= day <= last)
+    patient_days = Counter((patient, day) for day, patient, _, _, _, _ in rows if day <= last)
     r.trend("翌月の予定", daily.elements())
     over_target = sum(n > targets[staff][1] for (day, staff), n in loads.items()
                       if staff in targets and str(day.weekday()) in targets[staff][0])
@@ -222,18 +254,25 @@ def forecast(r, db, today):
                         if staff in targets and str(day.weekday()) in targets[staff][0])
     r.add("訪問予定・今日を除く", *((f"今後{n}日間", sum(tomorrow <= day <= today + timedelta(days=n) for day, *_ in rows))
           for n in (1, 7, 14, 30)), ("翌月の最多訪問日・件数", max(daily.values(), default=0)),
-          ("翌月の担当未定", sum(next_month <= day <= last and staff is None for day, _, staff, _ in rows)),
+          ("翌月の担当未定", sum(next_month <= day <= last and staff is None for day, _, staff, _, _, _ in rows)),
           ("今日から翌月末まで・同一職員の同時刻開始", sum(n > 1 for n in slots.values()), "枠"),
           ("同じ患者に同日の予定が2件以上ある日", sum(n > 1 for n in patient_days.values()), "件"),
           ("勤務曜日の目標超過", over_target, "人日"), ("目標超過の割合・計測できた人日", ratio(over_target, measured_days), "%"))
-    if r.kind:
+    if r.kind not in ("", "staff"):
         return
     # 次回訪問の有無は翌月末までの予測とは別に、上限なく調べる（月またぎの先の予定を「なし」と誤らない）
     staff_where = "AND staff_id=?" if r.kind == "staff" else ""
     upcoming = {patient: date.fromisoformat(day) for patient, day in db.execute(
         "SELECT patient_id,MIN(visit_date) FROM visits WHERE status='planned' AND visit_date>=? "
         + staff_where + " GROUP BY patient_id", (str(today), *([r.value] if r.kind == "staff" else [])))}
-    active = {p for p, in db.execute("SELECT patient_id FROM patients WHERE status='active'")}
+    all_active = {p for p, in db.execute("SELECT patient_id FROM patients WHERE status='active'")}
+    if r.kind == "staff":
+        assigned = {p for p, in db.execute(
+            "SELECT DISTINCT ct.patient_id FROM care_team ct "
+            "WHERE ct.staff_id=? AND ct.ended_at IS NULL", (r.value,))}
+        active = (assigned | set(upcoming)) & all_active
+    else:
+        active = all_active
     ends = {}
     for patient in active:
         expected = pharmacy_expected.expected_next(db, patient)
@@ -254,13 +293,18 @@ def cooperation(r, db):
         WHERE p.status='active'""").fetchone()
     r.add("協力薬局・現在", ("利用患者の登録率", ratio(registered, active), "%"),
           ("契約・説明・文書が揃う登録", ready, "人"), ("登録のうち手続き完了率", ratio(ready, registered), "%"))
-    rows = [dict(row) for row in db.execute(
+    raw_rows = [dict(row) for row in db.execute(
         "SELECT * FROM pharmacy_cooperation_cases WHERE substr(requested_at,1,10) BETWEEN ? AND ?",
         (str(r.start), str(r.end)))]
+    rows = [x for x in raw_rows if (req := _text_day(x.get("requested_at"))) is not None and r.start <= req <= r.end]
     accepted = [x for x in rows if x["status"] in ("accepted", "reported", "settled")]
     reports = [x for x in accepted if x["reported_at"]]
-    delays = [(date.fromisoformat(x["reported_at"][:10]) - date.fromisoformat(x["requested_at"][:10])).days
-              for x in reports if _text_day(x["reported_at"]) and _text_day(x["requested_at"])]
+    delays = []
+    for x in reports:
+        req_day = _text_day(x.get("requested_at"))
+        rep_day = _text_day(x.get("reported_at"))
+        if req_day is not None and rep_day is not None and rep_day >= req_day:
+            delays.append((rep_day - req_day).days)
     r.trend("協力依頼", (x["requested_at"][:10] for x in rows if _text_day(x["requested_at"])))
     r.add("協力薬局・依頼日基準", ("依頼", len(rows)), ("受諾以降", len(accepted)),
           ("登録患者あたりの依頼", round(len(rows) / registered, 2) if registered else None, "件"),
@@ -289,21 +333,34 @@ def cooperation(r, db):
     r.add("協力薬局・受諾までの時間", ("登録から受諾の記録まで・中央値", middle(acceptance), "時間"),
           ("同・90パーセンタイル", None if not acceptance else sorted(acceptance)[int((len(acceptance) - 1) * .9)], "時間"),
           ("時間を計測できた受諾", len(acceptance), "件"))
-    # v1.5.0 pharmacy_cooperation.settlement_amount と同じ式（整数円・切り捨て）。その module は
-    # 台帳と一緒に届くためここでは import できず、入力列は台帳の schema で確定している。
+    try:
+        import pharmacy_cooperation
+        _settlement_fn = pharmacy_cooperation.settlement_amount
+    except ImportError:
+        _settlement_fn = None
+
     def amount(x):
         if x.get("base_amount") is None:
             return None
-        return x["base_amount"] * x.get("rate_percent", 150) // 100 + (x.get("transport_amount") or 0)
+        normalized = {
+            "base_amount": x["base_amount"],
+            "rate_percent": 150 if x.get("rate_percent") is None else x["rate_percent"],
+            "transport_amount": x.get("transport_amount") or 0,
+        }
+        if _settlement_fn is not None:
+            return _settlement_fn(normalized)
+        return normalized["base_amount"] * normalized["rate_percent"] // 100 + normalized["transport_amount"]
     r.add("協力薬局・依頼分の精算", *((label, sum(amount(x) or 0 for x in reports if x["settlement_status"] == key), "円")
           for key, label in (("unconfirmed", "未確認"), ("confirmed", "確認済み"), ("invoiced", "請求済み"), ("paid", "支払済み"))),
           ("金額未確定", sum(amount(x) is None for x in reports)),
           ("交通費の記録額", sum(x["transport_amount"] or 0 for x in reports), "円"))
-    if _table_exists(db, "pharmacy_cooperation_incidents"):
+    if table_exists(db, "pharmacy_cooperation_incidents"):
         incidents = Counter()
         total = 0
         for kind, occurred in db.execute(
-                "SELECT incident_kind,occurred_at FROM pharmacy_cooperation_incidents"):
+                "SELECT incident_kind,occurred_at FROM pharmacy_cooperation_incidents "
+                "WHERE substr(occurred_at,1,10) BETWEEN ? AND ?",
+                (str(r.start), str(r.end))):
             day = _text_day(occurred)
             if day is not None and r.start <= day <= r.end:
                 incidents[kind] += 1
@@ -311,6 +368,127 @@ def cooperation(r, db):
         r.add("協力薬局・インシデント", ("記録", total),
               *((label, incidents[key]) for key, label in (("accident", "事故"), ("near_miss", "ヒヤリハット"),
                                                           ("complaint", "苦情"), ("privacy", "個人情報"))))
+
+
+def collaboration(r, db, today, now_hhmm=None):
+    """Aggregate internal collaboration (tenant_tasks and tenant_messages) without personal names."""
+    if now_hhmm is None:
+        import homecare_visits
+        now_hhmm = homecare_visits.site_now().strftime("%H:%M")
+    has_tasks = table_exists(db, "tenant_tasks")
+    has_messages = table_exists(db, "tenant_messages")
+    if not has_tasks and not has_messages:
+        return
+    period_rows = []
+    if has_tasks:
+        t_where, t_args = "", []
+        if r.kind == "staff":
+            t_where, t_args = " AND assignee_staff_id=?", [r.value]
+        elif r.kind == "patient":
+            t_where, t_args = " AND patient_id=?", [r.value]
+        created = db.execute(
+            "SELECT COUNT(*) FROM tenant_tasks WHERE created_at>=? AND created_at<?" + t_where,
+            [r.lo, r.hi, *t_args]).fetchone()[0]
+        completed = db.execute(
+            "SELECT COUNT(*) FROM tenant_tasks WHERE status='done' AND completed_at>=? AND completed_at<?" + t_where,
+            [r.lo, r.hi, *t_args]).fetchone()[0]
+        period_rows.extend([("タスク作成", created), ("タスク完了", completed)])
+    if has_messages:
+        m_where, m_args = "", []
+        if r.kind == "staff":
+            m_where, m_args = " AND author_staff_id=?", [r.value]
+        elif r.kind == "patient":
+            m_where, m_args = " AND patient_id=?", [r.value]
+        posted, need_res, resolved = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(needs_resolution=1), 0), "
+            "COALESCE(SUM(needs_resolution=1 AND resolved_at IS NOT NULL), 0) "
+            "FROM tenant_messages WHERE archived_at IS NULL AND created_at>=? AND created_at<?" + m_where,
+            [r.lo, r.hi, *m_args]).fetchone()
+        period_rows.extend([("事業所内連絡の投稿", posted), ("要解決の連絡", need_res), ("うち解決済み", resolved)])
+    if period_rows:
+        r.add("事業所内連絡・タスク", *period_rows)
+    if r.kind:
+        return
+    day = str(today)
+    now_rows = []
+    if has_tasks:
+        # The same judgment as the task list, with the date and time of one observation:
+        # a task whose today's due time has passed counts as overdue here too.
+        import homecare_tasks
+        open_c, prog_c, done_c, overdue_c = db.execute(
+            "SELECT COALESCE(SUM(status='open'), 0), COALESCE(SUM(status='in_progress'), 0), "
+            "COALESCE(SUM(status='done'), 0), "
+            f"COALESCE(SUM(status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) "
+            "FROM tenant_tasks t", (day, day, now_hhmm)).fetchone()
+        now_rows.extend([
+            ("タスク・未着手", open_c), ("タスク・進行中", prog_c), ("タスク・完了", done_c),
+            ("タスク・期限超過", overdue_c),
+            ("タスク完了率", ratio(done_c, open_c + prog_c + done_c), "%"),
+        ])
+    if has_messages:
+        unresolved = db.execute(
+            "SELECT COUNT(*) FROM tenant_messages WHERE archived_at IS NULL AND needs_resolution=1 AND resolved_at IS NULL"
+        ).fetchone()[0]
+        unconfirmed = UNREAD
+        if table_exists(db, "tenant_message_mentions") and table_exists(db, "tenant_message_acks"):
+            unconfirmed = db.execute(
+                "SELECT COUNT(DISTINCT m.message_id) FROM tenant_messages m "
+                "JOIN tenant_message_mentions mm ON mm.message_id=m.message_id "
+                "LEFT JOIN tenant_message_acks a ON a.message_id=m.message_id AND a.staff_id=mm.staff_id "
+                "WHERE m.archived_at IS NULL AND a.staff_id IS NULL"
+            ).fetchone()[0]
+        now_rows.extend([("連絡・メンション未確認", unconfirmed), ("連絡・未解決", unresolved)])
+    if now_rows:
+        r.add("事業所内連絡・タスク・現在", *now_rows)
+
+
+def staff_period_load(r, db):
+    """Per-staff period comparison metrics keyed by staff_id (no personal names in report payload)."""
+    cohort, cohort_args = _visit_where(r)
+    args = [r.start.isoformat(), r.end.isoformat(), *cohort_args]
+    visit_units = defaultdict(set)
+    emergency = Counter()
+    staff_ids = set()
+    for vid, sid, kind, round_id in db.execute(
+            "SELECT v.visit_id,v.staff_id,v.kind,v.round_id FROM visits v "
+            "WHERE v.status='done' AND v.visit_date BETWEEN ? AND ?" + cohort,
+            args):
+        staff_ids.add(sid)
+        visit_units[sid].add(("r", round_id) if round_id is not None else ("v", vid))
+        if "emergency" in (kind or ""):
+            emergency[sid] += 1
+    has_records = table_exists(db, "pharmacy_visit_records")
+    records_confirmed = Counter()
+    if has_records:
+        for sid, cnt in db.execute(
+                "SELECT v.staff_id, COUNT(*) FROM pharmacy_visit_records pr "
+                "JOIN visits v ON v.visit_id=pr.visit_id "
+                "WHERE pr.status='confirmed' AND v.status='done' "
+                "AND v.visit_date BETWEEN ? AND ?" + cohort + " GROUP BY v.staff_id",
+                args):
+            staff_ids.add(sid)
+            records_confirmed[sid] = cnt
+    has_tasks = table_exists(db, "tenant_tasks")
+    tasks_done = Counter()
+    if has_tasks and r.kind != "facility":
+        t_where = " AND COALESCE(completed_by, assignee_staff_id)=?" if r.kind == "staff" else ""
+        t_args = [r.lo, r.hi, *([r.value] if r.kind == "staff" else [])]
+        for sid, cnt in db.execute(
+                "SELECT COALESCE(completed_by, assignee_staff_id) AS sid, COUNT(*) FROM tenant_tasks "
+                "WHERE status='done' AND completed_at>=? AND completed_at<?" + t_where + " GROUP BY sid",
+                t_args):
+            staff_ids.add(sid)
+            tasks_done[sid] = cnt
+    rows = []
+    for sid in sorted(staff_ids, key=lambda x: (x is None, x or 0)):
+        rows.append({
+            "staff_id": sid,
+            "visits": len(visit_units[sid]),
+            "emergency": emergency[sid],
+            "records_confirmed": records_confirmed[sid] if has_records else None,
+            "tasks_done": tasks_done[sid] if (has_tasks and r.kind != "facility") else None,
+        })
+    r.add_table("staff_load", rows)
 
 
 def prescriptions(r, db):

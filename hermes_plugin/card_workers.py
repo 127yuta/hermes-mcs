@@ -134,6 +134,19 @@ def _worker_witness(settings, transport, reason):
         _event_logger("mcs_" + transport)("worker_status_failed")
 
 
+def _disable(settings, transport, reason):
+    """Log why this card worker stays off and leave the same reason for doctor."""
+    _event_logger("mcs_" + transport)("worker_disabled", reason=reason)
+    _worker_witness(settings, transport, reason)
+
+
+def _started(supervisor, settings, transport):
+    """Record a spawned supervisor and watch it for an exit with no successor."""
+    _event_logger("mcs_" + transport)("worker_started")
+    _worker_witness(settings, transport, "worker_started")
+    _witness_abandoned(supervisor, settings, transport)
+
+
 def _witness_abandoned(supervisor, settings, transport):
     """The started witness is written when the task spawns; a supervisor
     whose task then ends with no successor (scope lock unavailable, or a
@@ -144,8 +157,7 @@ def _witness_abandoned(supervisor, settings, transport):
 
     def done(task):
         if not task.cancelled() and getattr(supervisor, "abandoned", False):
-            _event_logger("mcs_" + transport)("worker_disabled", reason="worker_start_failed")
-            _worker_witness(settings, transport, "worker_start_failed")
+            _disable(settings, transport, "worker_start_failed")
     add(done)
 
 
@@ -185,8 +197,7 @@ def make_discord_factory(ctx):
         app_id = _id_text(getattr(native, "application_id", None))
         if (user_id is None or user_id != settings["application_id"]
                 or (app_id is not None and app_id != user_id)):
-            _event_logger("mcs_discord")("worker_disabled", reason="application_mismatch")
-            _worker_witness(settings, "discord", "application_mismatch")
+            _disable(settings, "discord", "application_mismatch")
             return None
         _ensure_repo_root()
         from adapters.common import paths
@@ -197,24 +208,19 @@ def make_discord_factory(ctx):
                 or flags.get("interactive") is not True
                 or flags.get("transport", "discord") != "discord"
                 or flags.get("runtime_mode") == "standalone"):
-            _event_logger("mcs_discord")("worker_disabled", reason="route_flags_unready")
-            _worker_witness(settings, "discord", "route_flags_unready")
+            _disable(settings, "discord", "route_flags_unready")
             return None
         settings["route_epoch"] = epoch
         if not _attach_published_routes(settings, "discord", flags):
-            _event_logger("mcs_discord")("worker_disabled", reason="route_binding_unmatched")
-            _worker_witness(settings, "discord", "route_binding_unmatched")
+            _disable(settings, "discord", "route_binding_unmatched")
             return None
         from adapters.discord.tasks import Supervisor
         supervisor = Supervisor(ctx=ctx, bot=native, settings=settings,
                                 log=_event_logger("mcs_discord"))
         if not supervisor.start():
-            _event_logger("mcs_discord")("worker_disabled", reason="worker_start_failed")
-            _worker_witness(settings, "discord", "worker_start_failed")
+            _disable(settings, "discord", "worker_start_failed")
             return None
-        _event_logger("mcs_discord")("worker_started")
-        _worker_witness(settings, "discord", "worker_started")
-        _witness_abandoned(supervisor, settings, "discord")
+        _started(supervisor, settings, "discord")
         return supervisor
     return factory
 
@@ -261,6 +267,13 @@ def _slack_adapter_settings(ctx) -> dict[str, Any] | None:
     return settings
 
 
+def _retrieve_exception(task):
+    """Read a spawned task's exception on completion so asyncio never reports it unretrieved."""
+    if task is not None:
+        task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
+    return task
+
+
 def _start_slack_setup(ctx, native, adapter):
     """Consume only a previously authorized setup intent on this native owner."""
     _ensure_repo_root()
@@ -303,9 +316,7 @@ def _start_slack_setup(ctx, native, adapter):
         raise ValueError('slack_setup_client_unverified')
     client = get_client('', team_id=binding['team_id'])
     task = ctx.spawn_task(consume(root, client, binding), name='mcs-slack-setup')
-    if task is not None:
-        task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
-    return task
+    return _retrieve_exception(task)
 
 
 def _start_slack_channel_diagnostics(ctx, adapter):
@@ -348,9 +359,7 @@ def _start_slack_channel_diagnostics(ctx, adapter):
         classify_channels(client, data, channel_ids, log=_event_logger("mcs_slack")),
         name="mcs-slack-channel-diagnostics",
     )
-    if task is not None:
-        task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
-    return task
+    return _retrieve_exception(task)
 
 
 class _SlackSetupOwner:
@@ -374,6 +383,9 @@ def make_slack_factory(ctx):
         except (OSError, ValueError, ImportError):
             _event_logger("mcs_slack")("worker_disabled", reason="setup_unverified")
 
+        def _setup_owner():
+            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+
         def _non_card_owner():
             diag = None
             try:
@@ -392,35 +404,29 @@ def make_slack_factory(ctx):
             return _non_card_owner()
         if _standalone_owned(settings["data_root"]):
             _event_logger("mcs_slack")("worker_disabled", reason="standalone_owned")
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+            return _setup_owner()
         if not _owner_allowed(ctx, adapter, settings, "slack"):
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+            return _setup_owner()
         _ensure_repo_root()
         from adapters.common import paths
         flags = paths.read_flags(settings["data_root"])
         if flags.get("interactive") is not True \
                 or flags.get("transport") != "slack" \
                 or flags.get("runtime_mode") == "standalone":
-            _event_logger("mcs_slack")("worker_disabled", reason="route_flags_unready")
-            _worker_witness(settings, "slack", "route_flags_unready")
-            return _non_card_owner() if flags.get("runtime_mode") != "standalone" else (
-                _SlackSetupOwner(bootstrap) if bootstrap is not None else None)
+            _disable(settings, "slack", "route_flags_unready")
+            return _non_card_owner() if flags.get("runtime_mode") != "standalone" else _setup_owner()
         # /mcs commands gate on the published route epoch
         settings["route_epoch"] = flags.get("route_epoch")
         if not _attach_published_routes(settings, "slack", flags):
-            _event_logger("mcs_slack")("worker_disabled", reason="route_binding_unmatched")
-            _worker_witness(settings, "slack", "route_binding_unmatched")
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+            _disable(settings, "slack", "route_binding_unmatched")
+            return _setup_owner()
         from adapters.slack.tasks import Supervisor
         supervisor = Supervisor(ctx=ctx, app=native, adapter=adapter,
                                 settings=settings,
                                 log=_event_logger("mcs_slack"))
         if not supervisor.start():
-            _event_logger("mcs_slack")("worker_disabled", reason="worker_start_failed")
-            _worker_witness(settings, "slack", "worker_start_failed")
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
-        _event_logger("mcs_slack")("worker_started")
-        _worker_witness(settings, "slack", "worker_started")
-        _witness_abandoned(supervisor, settings, "slack")
+            _disable(settings, "slack", "worker_start_failed")
+            return _setup_owner()
+        _started(supervisor, settings, "slack")
         return _SlackSetupOwner(bootstrap, supervisor) if bootstrap is not None else supervisor
     return factory

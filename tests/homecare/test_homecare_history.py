@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_history
 import homecare_records
@@ -109,3 +110,130 @@ def test_batch_changes_carry_the_batch_kind(db, world):
     assert not second["more"] and second["items"][0]["version"] == 1
     assert second["items"][0]["batches"] == batches
     assert not any(item["field"] == "備考" for item in second["items"][0]["fields"])
+
+
+def test_audit_log_end_day_at_the_calendar_maximum_does_not_overflow(db, world):
+    """Finding: end_day 9999-12-31 must not overflow datetime.date when the exclusive bound is computed."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    result = homecare_history.audit_log(db, end_day="9999-12-31")
+    assert result["items"], "the visit write is far below the upper bound"
+    bounded = homecare_history.audit_log(db, start_day="2026-06-01", end_day="9999-12-31")
+    assert len(bounded["items"]) == len(result["items"])
+    # A single-day range on the maximum day itself is valid and empty.
+    assert homecare_history.audit_log(db, start_day="9999-12-31", end_day="9999-12-31")["items"] == []
+
+
+def test_audit_kind_prefix_is_a_literal_prefix_not_a_like_pattern(db, world):
+    """Finding: `%`/`_` inside the kind prefix must not widen the match as LIKE wildcards."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    prefix = homecare_history.audit_log(db, kind="visit.")
+    assert prefix["items"], "the plain prefix still matches visit.create"
+    # `v%.` is literal text no real kind starts with; as a LIKE pattern it matched every visit.* row.
+    assert homecare_history.audit_log(db, kind="v%.")["items"] == []
+    assert homecare_history.audit_log(db, kind="v_isit.")["items"] == []
+
+
+def test_audit_pages_do_not_repeat_rows_when_new_events_arrive(db, world):
+    """Finding: OFFSET paging of the audit tab repeats/skips rows as events append; the through cursor pins the boundary."""
+    actor, pid = world
+    for _day in range(3):
+        _visit(db, actor, pid)
+    first = homecare_history.audit_log(db, limit=2)
+    assert len(first["items"]) == 2 and first["more"] and first["through"]
+    first_ids = [item["event_id"] for item in first["items"]]
+    # A new event arrives while the reader moves to the next page.
+    _visit(db, actor, pid)
+    second = homecare_history.audit_log(db, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
+    second_ids = [item["event_id"] for item in second["items"]]
+    assert second_ids, "rows below the first page boundary are still returned"
+    assert not set(first_ids) & set(second_ids), "no row appears on two pages"
+    assert max(second_ids) <= min(first_ids), "page two continues strictly below page one"
+    # A fresh first page still sees the new event.
+    again = homecare_history.audit_log(db, limit=2)
+    assert again["items"][0]["event_id"] > max(first_ids)
+
+
+def test_output_and_device_tabs_pin_the_same_through_boundary(db, world):
+    actor, pid = world
+    import time
+    now = time.time()
+    with homecare_store.transaction(db):
+        for index in range(3):
+            db.execute(
+                "INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                "VALUES(?,?,?,?,?,?,?)", (now + index, actor, "合成帳票", "{}", "print", "standard", 1))
+        db.execute(
+            "INSERT INTO staff_devices(device_key,owner_key,label,mode,staff_id,changed_at) "
+            "VALUES(?,?,?,?,?,?)", ("ab" * 32, "cd" * 32, "合成端末", "personal", actor, now))
+        for index in range(3):
+            db.execute(
+                "INSERT INTO staff_device_events(device_key,mode,staff_id,source,at) VALUES(?,?,?,?,?)",
+                ("ab" * 32, "personal", actor, "合成", now + index))
+    for tab in ("output", "device"):
+        first = homecare_history.audit_log(db, tab=tab, limit=2)
+        assert len(first["items"]) == 2 and first["more"] and first["through"], tab
+        with homecare_store.transaction(db):
+            if tab == "output":
+                db.execute(
+                    "INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                    "VALUES(?,?,?,?,?,?,?)", (now + 9, actor, "合成帳票", "{}", "print", "standard", 1))
+            else:
+                db.execute(
+                    "INSERT INTO staff_device_events(device_key,mode,staff_id,source,at) VALUES(?,?,?,?,?)",
+                    ("ab" * 32, "personal", actor, "合成", now + 9))
+        key = "output_id" if tab == "output" else "event_id"
+        first_ids = [item[key] for item in first["items"]]
+        second = homecare_history.audit_log(
+            db, tab=tab, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
+        second_ids = [item[key] for item in second["items"]]
+        assert second_ids and not set(first_ids) & set(second_ids), tab
+def test_history_routes_check_the_offset_like_other_lists(db, world):
+    """負の数・数字でない値・空の offset は、他の一覧 API と同じ bad_request になる。"""
+    actor, pid = world
+    vid = _visit(db, actor, pid)["visit_id"]
+    routes = {"history/visit": {"id": str(vid)}, "history/patient": {"patient": str(pid)},
+              "history/day": {"date": "2026-06-01"}}
+    for route, params in routes.items():
+        for offset in ("-1", "abc", "", "1.5", str(10**9 + 1)):
+            with pytest.raises(ValueError, match="^bad_request$"):
+                homecare_api.read(db, route, {**params, "offset": offset}, registry=REGISTRY, mcs_patients=list)
+        first = homecare_api.read(db, route, params, registry=REGISTRY, mcs_patients=list)
+        assert len(first["items"]) == 1 and first["offset"] == 50
+        later = homecare_api.read(db, route, {**params, "offset": "1"}, registry=REGISTRY, mcs_patients=list)
+        assert later["items"] == [] and later["offset"] == 51
+
+
+def test_audit_kind_labels_never_show_the_internal_code():
+    assert homecare_history.kind_label("session.revoke_staff") == "全端末ログアウト"
+    assert homecare_history.kind_label("allergy.create") == "アレルギーの登録"
+    assert homecare_history.kind_label("import.mcs_patient.create") == "MCSの患者の登録"
+    assert homecare_history.kind_label("pharmacy.prescription.void") == "薬局の記録の取消し"
+    for unknown in ("synthetic.unheard_of", "nodot", "", None):
+        assert homecare_history.kind_label(unknown) == "その他の操作"
+
+
+def test_audit_kinds_sharing_a_name_are_one_choice_that_reads_them_all(db, world):
+    """Two kinds this version cannot name are both 「その他の操作」: one choice, both read, no code on the list."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    for at, kind in ((5000.0, "synthetic.unheard_of"), (5001.0, "another.unknown_kind")):
+        db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?)",
+                   (at, actor, kind, 1, None, None))
+    whole = homecare_history.audit_log(db)
+    labels = [row["label"] for row in whole["kinds"]]
+    assert labels.count("その他の操作") == 1 and len(labels) == len(set(labels))
+    assert "synthetic.unheard_of" not in json.dumps(whole["kinds"], ensure_ascii=False)
+    other = homecare_history.audit_log(db, label="その他の操作")
+    assert sorted(row["kind"] for row in other["items"]) == ["another.unknown_kind", "synthetic.unheard_of"]
+    visits = homecare_history.audit_log(db, label=homecare_history.kind_label("visit.create"))
+    assert visits["items"] and {row["kind"] for row in visits["items"]} == {"visit.create"}
+    assert homecare_history.audit_log(db, label="合成の存在しない種別")["items"] == []
+    # The exact and prefix kinds keep working as before.
+    assert [row["kind"] for row in homecare_history.audit_log(db, kind="synthetic.unheard_of")["items"]] == ["synthetic.unheard_of"]
+    with pytest.raises(ValueError):
+        homecare_history.audit_log(db, label="あ" * 81)
+    # The browser's read gate lets the name through.
+    import local_chat_homecare
+    assert local_chat_homecare._read_params("audit-log", "kind_label=x")["kind_label"] == "x"

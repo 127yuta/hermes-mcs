@@ -36,6 +36,16 @@ def _transient(exc):
         and exc.error_code != "response_invalid")
 
 
+def _form_id(actor):
+    """The registry key of the actor's DM form in progress."""
+    return "lw-form-" + envelopes.actor_hash(actor)
+
+
+def _pending_form_id(actor):
+    """The registry key of the actor's form waiting for the runner's field list."""
+    return "lw-pending-form-" + envelopes.actor_hash(actor)
+
+
 class Actions:
     def __init__(self, settings, dirs, reg, sender, log, stopping=lambda: False):
         self.settings, self.dirs, self.reg = settings, dirs, reg
@@ -53,12 +63,19 @@ class Actions:
         return any(self._allowed(channel)
                    for channel in routes.channel_ids(self.settings, "lineworks"))
 
+    def _actor(self, user):
+        return f"lineworks:{self.settings['team_id']}:{user}"
+
+    def _channel_epoch(self, channel):
+        """The configured route epoch of a channel id; None for anything else."""
+        return routes.epoch_for_channel(self.settings, channel) if isinstance(channel, str) else None
+
     def _pinned(self, token, actor):
         context = self.reg.token(token)
         if not context or not self._allowed():
             return None
         channel = context.get("channel_id")
-        epoch = routes.epoch_for_channel(self.settings, channel) if isinstance(channel, str) else None
+        epoch = self._channel_epoch(channel)
         if context.get("route_epoch") != epoch:
             return None
         if not routes.owns(self.settings, "lineworks", context):
@@ -83,6 +100,11 @@ class Actions:
         for i, chunk in enumerate(chunks):
             content = buttons(chunk, actions if i == len(chunks) - 1 else [])
             await self._send(content, user)
+
+    async def _say_actions(self, user, head, actions):
+        """Offer actions under one heading, ten buttons per DM (the template's limit)."""
+        for i in range(0, len(actions), 10):
+            await self._say(user, head, actions[i:i + 10])
 
     async def _send(self, content, user):
         # sender_busy and the 429 cooldown/rejection prove nothing was sent, so
@@ -134,7 +156,7 @@ class Actions:
         user = source["userId"]
         if user not in self.settings["allowed_user_ids"] or not self._allowed():
             return
-        actor = f"lineworks:{self.settings['team_id']}:{user}"
+        actor = self._actor(user)
         content = event.get("content") or {}
         postback = content.get("postback") if event["type"] == "message" else event.get("data")
         if not isinstance(postback, str):
@@ -161,8 +183,8 @@ class Actions:
             origin["message_id"] = context["message_id"]
             kind = context["action"]
             name = self._own_name(user)
-            form_id = "lw-form-" + envelopes.actor_hash(actor)
-            pending_id = "lw-pending-form-" + envelopes.actor_hash(actor)
+            form_id = _form_id(actor)
+            pending_id = _pending_form_id(actor)
             if kind in forms.MODAL_ACTIONS or kind == "mytasks" and not name:
                 active, pending = self.reg.modal(form_id), self.reg.modal(pending_id)
                 if active or pending and pending.get('token') != token:
@@ -226,8 +248,7 @@ class Actions:
             await self._say(user, "この操作は無効です。最新のカードでやり直してください。")
             return
         head = context.get("heading") or "操作を選ぶ…"
-        for i in range(0, len(actions), 10):
-            await self._say(user, head, actions[i:i + 10])
+        await self._say_actions(user, head, actions)
 
     async def _summary(self, user, rest):
         """DM「サマリー <scope> [name:名前]」 — the 📊 summary from the
@@ -270,8 +291,8 @@ class Actions:
         await self._say(user, "\n".join(lines))
 
     async def _input(self, user, actor, value):
-        mid = "lw-form-" + envelopes.actor_hash(actor)
-        pending_id = "lw-pending-form-" + envelopes.actor_hash(actor)
+        mid = _form_id(actor)
+        pending_id = _pending_form_id(actor)
         session = self.reg.modal(mid)
         if value == "取消" and self.reg.modal(pending_id):
             self.reg.drop_modal(pending_id)
@@ -429,7 +450,7 @@ class Actions:
                 # Keep current authority pinned independently of the retired button.
                 origin = rec.get("origin") or {}
                 channel = origin.get("channel_id")
-                epoch = routes.epoch_for_channel(self.settings, channel) if isinstance(channel, str) else None
+                epoch = self._channel_epoch(channel)
                 allowed = (self._allowed(channel)
                            and rec.get("route_epoch") == epoch
                            and routes.owns(self.settings, "lineworks", origin)
@@ -437,7 +458,7 @@ class Actions:
             else:
                 allowed = bool(self._pinned(rec["token"], rec["actor"]))
             if user not in self.settings["allowed_user_ids"] \
-                    or rec["actor"] != f"lineworks:{self.settings['team_id']}:{user}" \
+                    or rec["actor"] != self._actor(user) \
                     or not allowed:
                 self.reg.drop_followup(cid)
                 continue
@@ -463,10 +484,10 @@ class Actions:
                 raise
 
     async def _deliver_followup(self, user, rec, result):
-        pending_id = "lw-pending-form-" + envelopes.actor_hash(rec["actor"])
+        pending_id = _pending_form_id(rec["actor"])
         pending = self.reg.modal(pending_id)
         if rec["kind"] == "form" and result.get("modal") and result.get("outcome") == "applied":
-            active = self.reg.modal("lw-form-" + envelopes.actor_hash(rec["actor"]))
+            active = self.reg.modal(_form_id(rec["actor"]))
             if active and active.get('request_id') == rec.get('request_id'):
                 await self._prompt(user, active)
                 return
@@ -482,7 +503,7 @@ class Actions:
                        "definitions": forms.modal_fields(rec["action"], form, self._own_name(user)),
                        "patient_label": (form or {}).get('patient_label', ''),
                        **({"form": form} if rec["action"] == "stamp" else {})}
-            self.reg.put_modal("lw-form-" + envelopes.actor_hash(rec["actor"]), session)
+            self.reg.put_modal(_form_id(rec["actor"]), session)
             self.reg.drop_modal(pending_id)
             await self._prompt(user, session)
             return
@@ -506,13 +527,11 @@ class Actions:
                 for chunk in chunks[:-1]:
                     await self._say(user, chunk)
                 await self._say(user, chunks[-1], navigation[:10])
-                for i in range(10, len(navigation), 10):
-                    await self._say(user, "操作の続き", navigation[i:i + 10])
+                await self._say_actions(user, "操作の続き", navigation[10:])
             else:
                 await self._say(user, message)
             if tasks:
                 actions = [{"type": "message", "label": f"{tr['label']} #{task['request_id']}",
                             "postback": "mcs:a:" + tr["token"]}
                            for task in tasks for tr in (task.get("transitions") or {}).values()]
-                for i in range(0, len(actions), 10):
-                    await self._say(user, "タスクの操作", actions[i:i + 10])
+                await self._say_actions(user, "タスクの操作", actions)

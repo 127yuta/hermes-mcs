@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "タイムラインと投稿の検索結果、返信欄の読込みを高速化",
+  "summary": "ケアボードで投稿を開くときは、スタンプや宛先などを1ページ分まとめて読み込みます。要約を表示できる投稿では、要約がない理由を調べる処理を省きます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "投稿と患者の対応、要約の根拠、情報の新しさは引き続き確認します。削除した投稿の本文や要約は表示しません。",
+    "通常収集で取得したスタンプを表示し、未取得や取得失敗を区別します。別に再取得した情報で置き換えることはありません。"
+  ],
+  "refs": ["mcs/views/mcs_view.py","mcs/views/read_model.py","mcs/views/local_chat_view.py","mcs/core/ledger/message_observations.py","mcs/core/mcs_queries.py","tests/views/test_chat_page_reads.py"]
+}

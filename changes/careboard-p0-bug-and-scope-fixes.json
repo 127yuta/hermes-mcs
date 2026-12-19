@@ -1,0 +1,28 @@
+{
+  "category": "fixed",
+  "title": "ケアボードの操作不具合・権限境界・固定薬局名の既定値を修正",
+  "summary": "巡回画面の「MCSの外で対応済み」が反映されない問題、システム状態画面の項目表記誤り、パスキーボタンのスタイル欠落、薬局モジュール無効時の訪問記録タブ表示、および運用画面の通信・ダイアログ・再描画ガードを修正しました。あわせて、他職員の稼働条件更新・起動スコープ制限時の統計/月次確認参照・運用通知取り下げの管理者制限と、特定薬局名の固定既定値を是正しました。",
+  "upgrade": "追加操作は不要です。常駐ケアボードを利用している場合は、更新後にケアボードを再起動すると新しい画面と権限チェックが反映されます。在宅協力薬局の協力薬局名は今後空欄が既定になるため、新規登録時は画面から入力してください。",
+  "details": [
+    "巡回画面の「MCSの外で対応済み」で submitExternalDoneAction に status と frame を正しく渡すよう修正。",
+    "システム状態画面の hc.routes 表示を「訪問ルートの計算」に修正し、ログイン設定のパスキーボタンへ button-primary を適用。",
+    "薬局モジュールが無効な構成では訪問記録タブ（pharmacy.episode）を非表示にするよう修正。",
+    "運用画面の通知保留一覧取得を workspaceFetch へ統一し、取り下げ理由・確認を reviewAction ダイアログへ移行、ステータス要素の重複生成と画面遷移後の遅延再描画を防止。",
+    "在宅協力薬局の登録・取り込み・インシデント報告から特定薬局名の固定値を撤去し、訪問者名の括弧付き所属表記の除去を汎用化。",
+    "職員の稼働条件更新は本人または管理者のみ許可し、起動スコープ限定時の統計・月次確認APIを project_not_allowed で拒否するよう制限。",
+    "運用通知の取り下げ（notification-retire のシステム通知経路）を管理者のみに制限し、feedback_confirm の homecare.db 読み取り失敗時は storage_unavailable を返すよう修正。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/local_chat/staff.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/operations.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
+    "mcs/homecare/core/homecare_availability.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/ops/local_chat/local_chat_notifications.py"
+  ]
+}

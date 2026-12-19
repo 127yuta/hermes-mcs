@@ -8,16 +8,23 @@ async function loadSections() {
   } catch (error) {fail(error);}
 }
 const searchTab = "@search", requestsTab = "@requests";
+function stopPostSearch() {
+  stopPostLookup();
+  livePostSearch.cancel();
+  state.search?.controller?.abort();
+  state.search = null;
+}
 function clearPostSearch() {
+  stopPostSearch();
   clearSearchError();
-  state.query = ""; state.search = null;
+  state.query = "";
   $("message-search").value = "";
   $("clear-search").hidden = true;
   setSearchOpen(false);
 }
 function showView(key) {
   clearSearchError();
-  if (key === "" && state.query) clearPostSearch();
+  if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
   else setSearchOpen(key === searchTab);
   state.panel = key === searchTab ? "" : key;
   state.panelPage = 0; closeDetail(); loadMain();
@@ -91,23 +98,50 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
-function loadMain() {
+function loadMain(firstPage = null, {live = false} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
+  stopPostSearch();
   viewTabs();
   if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
-  if (timeline) loadTimeline();
+  if (timeline) {
+    disconnectRegisteredObservers();
+    $("panel-view").replaceChildren();
+    return loadTimeline({firstPage});
+  }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel) loadPanel();
-  else loadSearch();
+  else return loadSearch(live);
 }
 function panelNotes(notes) {
   const box = el("div", null, "panel-notes");
-  for (const note of notes) box.append(el("p", note, "state-note"));
+  for (const note of notes) {
+    // Only omit the standalone completion notice. A different status per
+    // room, a later failure or a missing reply must remain visible.
+    if (note === "履歴取得: 完了記録あり" || note === "両室とも　履歴取得: 完了記録あり") continue;
+    box.append(el("p", note, "state-note"));
+  }
+  box.hidden = !box.children.length;
   return box;
 }
+function renderMeasurementsTable(title, rows) {
+  const headers = ["日時", "項目", "値", "単位", "条件", "出典"];
+  const cells = rows.map(row => {
+    const when = row.measured_on || (typeof row.posted_at_ts === "number" ? postTime(row.posted_at_ts) : row.posted_at || row.issued_at || "");
+    const name = row.name || row.label || row.kind || row.key || "測定値";
+    const value = row.value ?? row.raw_value ?? "";
+    const unit = row.unit || "";
+    const condition = row.condition || "";
+    const source = row.message_id ? openPostButton(row.message_id, row) : (row.source || "");
+    return [when, name, value, unit, condition, source];
+  });
+  return registeredTable(title || "測定値", headers, cells, "measurements");
+}
 function renderPanel(view, onPage) {
+  // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
+  // earlier replacement, before construction begins.
+  disconnectRegisteredObservers(true);
   const box = el("div", null, "panel");
   box.append(el("h2", view.title || ""));
   if (view.head?.length) {
@@ -119,12 +153,19 @@ function renderPanel(view, onPage) {
     if (line.startsWith("■")) box.append(el("h3", line.slice(1).trim(), "panel-group-head"));
     else if (line) box.append(el("p", line, "panel-line"));
   }
-  let group;
-  for (const item of view.items || []) {
-    if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
-    box.append(panelItem(item));
+  const measurementRows = Array.isArray(view.measurements) && view.measurements.length ? view.measurements
+    : (view.section === "measurements" || state.panel === "measurements") && Array.isArray(view.items) && view.items.some(item => item && item.value !== undefined)
+      ? view.items : null;
+  if (measurementRows) {
+    box.append(renderMeasurementsTable(view.title || "測定値", measurementRows));
+  } else {
+    let group;
+    for (const item of view.items || []) {
+      if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
+      box.append(panelItem(item));
+    }
   }
-  if (!view.items?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
+  if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
   if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
   if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
@@ -144,19 +185,42 @@ function panelItem(item) {
   if (!item.source && !item.message_id) return row;
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));
-  if (item.message_id) meta.append(openPostButton(item.message_id));
+  if (item.message_id) meta.append(openPostButton(item.message_id, item));
   row.append(meta);
   return row;
 }
-// A close, a different patient or a newer navigation drops a late answer.
-async function openPost(project, message, hit = null) {
-  if (!project || project !== state.project) return;
-  const nav = ++state.navRequest, detail = state.detailRequest;
-  const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
+// The current detail remains usable until a requested post is verified.
+// Cancelling this lookup must not disable an already open thread.
+function stopPostLookup() {
+  const pending = state.postLookup;
+  if (!pending) return;
+  state.postLookup = null;
+  pending.controller?.abort();
+  const {opener, label} = pending;
+  if (opener) {
+    opener.textContent = label;
+    opener.removeAttribute("aria-busy");
+    opener.removeAttribute("aria-disabled");
+  }
+}
+async function openPost(project, message, hit = null, opener = null) {
+  const sourceId = hit?.project_id ?? project;
+  if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
+  if (opener && state.postLookup?.opener === opener) return;
+  stopPostLookup();
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  const lookup = state.postLookup = {controller, opener, label: opener?.textContent};
+  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
+  if (opener) {
+    opener.setAttribute("aria-busy", "true");
+    opener.setAttribute("aria-disabled", "true");
+    opener.textContent = "読込中…";
+  }
   try {
-    const source = await readEvidence(project, message);
-    if (current()) return openDetail(source, {fromEvidence: true, hit});
+    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
+    if (current()) return openDetail(source, {fromEvidence: true, hit, opener});
   } catch (error) {if (current()) fail(error);}
+  finally {if (state.postLookup === lookup) stopPostLookup();}
 }
 function openPostButton(message, hit = null) {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
@@ -165,32 +229,46 @@ function openPostButton(message, hit = null) {
   open.type = "button";
   open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
+  open.setAttribute("aria-expanded", "false");
   open.onclick = () => {
     open.focus({preventScroll: true});
-    return openPost(project, message, hit);
+    return openPost(project, message, hit, open);
   };
   return open;
 }
 // いまの状況: open signals and reply checks beside the timeline, only while the wide right column shows.
 const sideViews = [["signals", "未解消のシグナル"], ["replies", "連絡・返答の確認"]], sideLimit = 5;
 const wideRail = globalThis.matchMedia?.("(min-width: 1200px)");
-function loadSideStatus() {
+function loadSideStatus(previews = null) {
   const request = ++state.sideRequest, project = state.project, rail = $("side-status"), signal = replaceRead("side");
   if (!project || (wideRail && !wideRail.matches)) {state.sideProject = null; rail.replaceChildren(); return Promise.resolve();}
   state.sideProject = project;
-  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, signal));
+  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, previews, signal));
   rail.replaceChildren(el("h2", "いまの状況"), ...cards.map(([box]) => box));
   return Promise.all(cards.map(([, loaded]) => loaded));
 }
-function sideCard(key, title, request, project, signal = null) {
+function sideCard(key, title, request, project, previews = null, signal = null) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
   all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
   body.append(el("p", "読込中…", "side-note"));
   const current = () => request === state.sideRequest && project === state.project;
-  const loaded = api("panel", {project, section: key}, {signal}).then(data => {
+  async function readCard() {
+    if (previews) {
+      const cards = await previews;
+      if (!current()) return;
+      if (cards !== undefined) return cards?.[key];
+    }
+    // A rail opened after a resize, or without a usable context, still has its own reader.
+    const data = await patientApi("panel", {project, section: key}, signal);
     if (!current()) return;
-    const view = data.panel, items = view.items || [];
+    checkPatientRead(project, data);
+    return data.panel;
+  }
+  const loaded = readCard().then(view => {
+    if (!current()) return;
+    if (!view) throw new Error("panel_unavailable");
+    const items = view.items || [];
     // Each item keeps its kind (the signal type or reply group) as a small heading.
     let group;
     body.replaceChildren();
@@ -201,7 +279,7 @@ function sideCard(key, title, request, project, signal = null) {
     if (!items.length) body.append(el("p", view.empty || "表示できる記録はありません。", "side-note"));
     if (items.length > sideLimit || view.more || view.pages > 1) body.append(el("p", "続きは「すべて見る」で表示します。", "side-note"));
     if (view.notes?.length) body.append(panelNotes(view.notes));
-  }, () => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
+  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
@@ -209,6 +287,7 @@ wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.proj
 // next heading (or retry button) only if the reader has stayed with it.
 function startRecordPage(target, label, follow) {
   const main = target === $("panel-view"), scroll = main ? scroller() : $("detail");
+  if (main) disconnectRegisteredObservers();
   const loading = el("p", label, "empty");
   loading.setAttribute("role", "status");
   target.replaceChildren(loading);
@@ -237,10 +316,14 @@ async function loadPanel(follow = false) {
   $("error").hidden = true;
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = registered ? await api("registered", {project}, {signal})
-      : await api("panel", {project, section, page: state.panelPage || null}, {signal});
+    const data = registered ? await patientApi("registered", {project}, signal)
+      : await patientApi("panel", {project, section, page: state.panelPage || null}, signal);
     if (!current()) return;
-    show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
+    if (!registered) checkPatientRead(project, data);
+    // What a partial count in the heading covers, for readers who cannot hover over the chip.
+    const covers = state.countNotes?.project === project ? state.countNotes[section] : null;
+    const view = covers ? {...data.panel, head: [covers, ...(data.panel.head || [])]} : data.panel;
+    show(registered ? renderRegistered(data) : renderPanel(view, page => {
       state.panelPage = page;
       return loadPanel(true);
     }));
@@ -249,32 +332,42 @@ async function loadPanel(follow = false) {
     if (current()) show(readProblem(label, error, () => loadPanel(true)));
   }
 }
-function searchResults(query, data, senders) {
+function searchResults(query) {
   const box = el("section", null, "panel search-results"), title = el("h2", `「${query}」の検索結果`);
-  const total = el("p", null, "result-count"), list = el("div", null, "search-list"), empty = el("p", null, "empty");
-  const scope = el("details", null, "search-range"), notes = el("div"), next = el("button", "続きを検索", "load-more");
-  const heading = el("div", null, "results-heading");
-  title.tabIndex = -1;
-  total.setAttribute("role", "status");
-  heading.append(title);
-  if (data.query_note) heading.append(el("p", data.query_note, "panel-head"));
-  heading.append(total);
-  if (senders?.tagName.toLowerCase() === "section") {
-    const jump = el("button", "投稿者名の一致へ", "text-button");
-    jump.type = "button";
-    jump.onclick = () => {
-      senders.tabIndex = -1; senders.focus({preventScroll: true});
-      senders.scrollIntoView({block: "start"});
-    };
-    heading.append(jump);
-  }
-  const scopeLabel = el("summary", "検索した範囲と取得状況");
-  scope.append(scopeLabel, notes);
-  const feedback = el("div");
-  box.append(heading, empty, scope, list, feedback, next);
-  if (senders) box.append(senders);
+  const total = el("p", "本文・添付を検索中…", "result-count", {role: "status"});
+  const authors = el("span", "投稿者名を検索中…", "result-count", {role: "status"});
+  const heading = el("div", null, "results-heading", title, total, authors);
+  const list = el("div", null, "search-list"), empty = el("p", null, "empty");
+  const scopeLabel = el("summary", "検索した範囲と取得状況"), notes = el("div");
+  const scope = el("details", null, "search-range", scopeLabel, notes);
+  const next = el("button", "続きを検索", "load-more"), feedback = el("div");
+  const sourceError = el("div"), senderError = el("div");
+  empty.hidden = scope.hidden = next.hidden = true;
+  box.append(heading, senderError, sourceError, empty, scope, list, feedback, next);
   $("panel-view").replaceChildren(box);
-  return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: [], senders};
+  return {box, title, total, authors, sourceError, senderError, list, empty, notes, scope, scopeLabel,
+    feedback, more: next, ranges: [], senders: null};
+}
+function showSenderMatches(search, senders) {
+  search.authors.textContent = "";
+  search.authors.hidden = !senders;
+  search.senders = senders;
+  search.namesPending = false;
+  syncSearchEmpty(search);
+  if (!senders) return search.title;
+  const jump = el("button", "投稿者名の一致へ", "text-button", {type: "button"});
+  jump.onclick = () => {
+    senders.tabIndex = -1; senders.focus({preventScroll: true});
+    senders.scrollIntoView({block: "start"});
+  };
+  search.authors.append(jump);
+  search.box.append(senders);
+  return jump;
+}
+function syncSearchEmpty(search) {
+  // The name hits are results too. Keep any gaps in the searched scope visible above them.
+  search.empty.hidden = !search.empty.textContent ||
+    Boolean(search.searched && (search.namesPending || search.senders));
 }
 // A hit count describes only the displayed results. The scope explains anything we could not search.
 function addSourceResults(search, data) {
@@ -282,10 +375,11 @@ function addSourceResults(search, data) {
   const offset = list.children.length;
   list.append(...data.items.map(searchItem));
   total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
-    : `原資料の一致　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""} · 新しい投稿順`;
+    : `本文・添付　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""}`;
   empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
     : `${data.empty || "検索した範囲では見つかりませんでした。"}${data.state === "searched" ? "見つからないことは、記録がないことを意味しません。" : ""}`;
-  empty.hidden = !empty.textContent;
+  search.searched = data.state === "searched";
+  syncSearchEmpty(search);
   ranges.push({notes: data.notes || [], skipped: data.skipped ?? null});
   notes.replaceChildren(...searchNotes(ranges));
   if (data.state === "searched" && data.range_complete === false && !data.next_cursor) notes.append(el("p", "検索した範囲は記録の一部です。", "state-note"));
@@ -297,40 +391,97 @@ function addSourceResults(search, data) {
   scopeLabel.textContent = warning ? `検索範囲 · ${warning}` : "検索した範囲と取得状況";
   scopeLabel.classList.toggle("scope-warning", Boolean(warning));
   scope.hidden = !notes.children.length;
-  if (ranges.length === 1 || !list.children.length) scope.open = !list.children.length;
+  if (ranges.length === 1) scope.open = false;
   search.cursor = data.next_cursor; next.hidden = !data.next_cursor;
   return list.children[offset] || (next.hidden ? total : next);
 }
-async function loadSearch() {
+async function loadSearch(live = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, query = state.query, view = $("panel-view"), signal = replaceRead("main");
+  const request = ++state.mainRequest, project = state.project, query = state.query, signal = replaceRead("main");
   $("error").hidden = true;
   clearSearchError();
-  state.search = null;
-  view.replaceChildren(el("p", "検索中…", "empty"));
-  const sources = (cursor, opts = {}) => api("sources", {project, q: query, cursor}, opts);
-  try {
-    const [data, senders] = await Promise.all([sources(null, {signal}), senderMatches(project, query, signal)]);
-    if (request !== state.mainRequest) return;
-    const search = searchResults(query, data, senders);
-    addSourceResults(search, data);
-    listContinuation(search, () => sources(search.cursor), page => addSourceResults(search, page), "続きを検索できませんでした。", senders);
-    state.search = search;
-    showPanelStart();
-  } catch (error) {
-    if (request !== state.mainRequest) return;
-    const invalid = ["bad_search_filter", "search_query_empty"].includes(error.code);
-    const problem = readProblem("検索できませんでした。", error, invalid ? null : () => loadSearch());
-    problem.id = "search-problem";
-    view.replaceChildren(problem);
-    if (invalid) {
-      $("message-search").setAttribute("aria-invalid", "true");
-      $("message-search").setAttribute("aria-describedby", "search-problem");
-      setSearchOpen(true);
-      $("message-search").focus({preventScroll: true});
+  const search = state.search = searchResults(query);
+  search.namesPending = true;
+  search.live = live;
+  if (globalThis.AbortController) search.controller = new AbortController();
+  const readSignal = combineSignals(signal, search.controller?.signal).signal;
+  const current = () => request === state.mainRequest && project === state.project &&
+    state.search === search && search.box.isConnected && !closingSession;
+  showPanelStart();
+  async function read(kind, cursor) {
+    const page = await patientApi(kind, {project, q: query, cursor}, readSignal);
+    checkPatientRead(project, page);
+    if (page.items.some(row => row.project_id != null && !inCurrentChannel(row.project_id))) {
+      throw new Error("選んだ患者の投稿を照合できませんでした。");
     }
-    showPanelStart();
+    return page;
   }
+  function showSources(data) {
+    if (data.query_note) search.total.before(el("p", data.query_note, "panel-head"));
+    addSourceResults(search, data);
+    listContinuation(search, () => read("sources", search.cursor), page => addSourceResults(search, page),
+      "続きを検索できませんでした。");
+    return search.total;
+  }
+  // Both reads start together. Each can finish, fail and retry without replacing the other list.
+  async function firstPage(kind, validation = null) {
+    if (!current()) return;
+    const sources = kind === "sources";
+    const errorBox = sources ? search.sourceError : search.senderError;
+    const status = sources ? search.total : search.authors;
+    let value, error;
+    try {
+      value = sources ? await read(kind, null) : await senderMatches(cursor => read(kind, cursor), current);
+    } catch (failure) {error = failure;}
+    if (validation) await validation;
+    if (!current()) return;
+    if (sources && ["bad_search_filter", "search_query_empty"].includes(error?.code)) {
+      const problem = readProblem("検索できませんでした。", error);
+      problem.id = "search-problem";
+      state.search = null;
+      $("panel-view").replaceChildren(problem);
+      const input = $("message-search");
+      if (input.value.trim() === query && !search.live) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "search-problem");
+        setSearchOpen(true);
+        input.focus({preventScroll: true});
+      }
+      return;
+    }
+    if (error) search.live = false;
+    const retrying = errorBox.contains(document.activeElement);
+    const otherBox = sources ? search.senderError : search.sourceError;
+    const target = preserveFollowing(scroller(), sources ? search.senders : search.list, () => {
+      errorBox.replaceChildren();
+      status.hidden = !!error;
+      if (!error) return sources ? showSources(value) : showSenderMatches(search, value);
+      if (!sources) {
+        search.namesPending = false;
+        syncSearchEmpty(search);
+      }
+      // One lost connection fails both reads. Say it once and let a single button repeat both.
+      const shared = otherBox.firstElementChild;
+      if (error.code === "connection_failed" && shared?.searchKinds && shared.searchError === error.message) {
+        shared.searchKinds.add(kind);
+        shared.problemLabel.textContent = "検索できませんでした。";
+        return null;
+      }
+      const kinds = new Set([kind]);
+      const problem = readProblem(sources ? "本文・添付を検索できませんでした。" : "投稿者名での検索はできませんでした。",
+        error, () => Promise.all([...kinds].map(name => firstPage(name))));
+      Object.assign(problem, {searchKinds: kinds, searchError: error.message});
+      errorBox.append(problem);
+      return problem.querySelector("button");
+    });
+    if (retrying && target) {
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+    }
+  }
+  const sources = firstPage("sources");
+  // Only the original-source reader validates filter syntax. Do not display name matches for an invalid filter.
+  await Promise.all([sources, firstPage("senders", query.includes(":") ? sources : null)]);
 }
 const skippedKinds = [["ocr_pending", "OCR未完了"], ["body_unavailable", "本文未取得"], ["unclassified", "未分類"]];
 // The server's own note that a range is left; it is true only for the latest range.
@@ -352,13 +503,13 @@ function searchNotes(ranges) {
   if (earlier.length) lines.push(el("p", "これまでに検索した範囲の注記:", "state-note"), ...earlier.map(note => el("p", note, "state-note search-earlier")));
   return lines;
 }
-async function senderMatches(project, query, signal = null) {
+async function senderMatches(load, current) {
   // Sources search covers text only: posts whose sender name contains every search word come from api/senders.
   const box = el("section", null, "sender-matches"), list = el("div"), more = el("button", "続きを表示", "load-more");
   const feedback = el("div");
   more.setAttribute("aria-label", "投稿者名が一致する投稿の続きを表示");
   let cursor = null;
-  const read = (opts = {}) => api("senders", {project, q: query, cursor}, opts);
+  const read = () => load(cursor);
   const append = data => {
     const offset = list.children.length;
     list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
@@ -367,9 +518,14 @@ async function senderMatches(project, query, signal = null) {
     return list.children[offset] || (more.hidden ? box : more);
   };
   try {
-    append(await read({signal}));
+    const data = await read();
+    if (!current()) return null;
+    append(data);
     if (!list.children.length) return null;
-  } catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
+  } catch (error) {
+    if (error.code === "bad_request") return null;
+    throw error;
+  }
   listContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
   box.append(el("h3", "投稿者名が一致する投稿"), list, feedback, more);
   return box;
@@ -380,6 +536,7 @@ function isOcrHit(item) {
 function searchItem(item) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
   const ocr = isOcrHit(item);
+  if (roomSource(item)) meta.append(chip(roomSource(item), "muted"));
   meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
   if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
   if (Array.isArray(item.excerpt)) {
@@ -396,12 +553,15 @@ function searchItem(item) {
 const registeredTones = {complete: "muted", empty: "muted", unknown: "warn", failed: "warn", stale: "warn"};
 function renderRegistered(data) {
   // MCS registered data is its own record, apart from chat: every dataset says whether it was obtained.
+  // Sweep orphaned table observers before the batch: cards are built detached, so a sweep once
+  // construction has begun would disconnect observers of siblings not yet inserted.
+  disconnectRegisteredObservers(true);
   const box = el("div", null, "panel registered");
   box.append(el("h2", "MCS登録データ"), el("p", "MCS の患者情報に登録されたデータです。チャットの投稿とは別の記録です。", "panel-head"));
   if (data.collection_enabled === false && data.collection_reason === "config_missing") box.append(el("p", "設定ファイルがないため、登録データは収集していません。表示は以前に取得した記録だけです。", "state-note"));
   else if (data.collection_enabled === false) box.append(el("p", "登録データの収集は設定で無効になっています。表示は以前に取得した記録だけです。", "state-note"));
   else if (data.collection_enabled !== true) box.append(el("p", "登録データの収集の設定を読み取れません。表示は取得済みの記録だけです。", "state-note"));
-  if (data.state === "unavailable") {box.append(el("p", "このスナップショットは古い形式のため、登録データを読み取れません。", "state-note")); return box;}
+  if (data.state === "unavailable") {box.append(el("p", "保存形式が古いため、登録データを読み取れません。", "state-note")); return box;}
   if (data.state === "not_linked" || !data.datasets?.length) {
     box.append(el("p", "この患者の登録データは取得していません（MCS の医療記録との対応付けを確認できないか、グループのルームです）。", "state-note"));
     return box;
@@ -455,7 +615,19 @@ const registeredReasons = {
   association_unverified: "MCS の医療記録との対応付けを確認できません", cached_session_required: "ログイン情報がないため取得していません",
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
+const registeredObservers = new Set();
+function disconnectRegisteredObservers(onlyDetached = false) {
+  for (const entry of registeredObservers) {
+    if (!onlyDetached || !entry.wrap.isConnected) {
+      entry.observer.disconnect();
+      registeredObservers.delete(entry);
+    }
+  }
+}
 function registeredTable(label, headers, rows, type, dateHint = "") {
+  // The detached-observer sweep belongs to the batch builders (renderRegistered/renderPanel):
+  // sweeping here, mid-construction, would disconnect the observers of sibling tables that are
+  // already built but not yet inserted.
   const {table, body} = rowTable(headers, {label, className: type});
   const wide = type === "measurements" && headers.length > 3;
   if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}
@@ -478,7 +650,13 @@ function registeredTable(label, headers, rows, type, dateHint = "") {
   area.append(hint, wrap);
   if (body.querySelector(".value-absent")) area.append(el("p", "— は表示できる値がない欄です。", "panel-head"));
   if (globalThis.ResizeObserver) {
+    const entry = {observer: null, wrap};
     const observer = new ResizeObserver(() => {
+      if (!wrap.isConnected) {
+        observer.disconnect();
+        registeredObservers.delete(entry);
+        return;
+      }
       const across = wrap.scrollWidth > wrap.clientWidth + 1, down = wrap.scrollHeight > wrap.clientHeight + 1;
       if (across || down) {
         wrap.tabIndex = 0;
@@ -492,6 +670,8 @@ function registeredTable(label, headers, rows, type, dateHint = "") {
       hint.hidden = !across;
       hint.textContent = across ? "残りの列は表を左右に動かして確認できます。" : "";
     });
+    entry.observer = observer;
+    registeredObservers.add(entry);
     observer.observe(wrap); observer.observe(table);
   } else wrap.tabIndex = 0;
   return area;
@@ -567,17 +747,18 @@ function registeredCard(dataset) {
   if (dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
   return box;
 }
-async function showMeds(target, message, request, page = 0) {
+async function showMeds(target, message, request, page = 0, access = null) {
   // Only the latest press for this panel may draw, whichever response arrives last.
   const token = target.medsToken = (target.medsToken || 0) + 1;
-  const current = () => request === state.detailRequest && token === target.medsToken;
+  const current = () => request === state.detailRequest && token === target.medsToken && (!access || access.current());
+  if (!current()) return;
   const show = startRecordPage(target, "薬剤を読込中…", true);
   try {
-    const data = await api("panel", {project: state.project, section: "meds", message, page});
-    if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next)));
-  } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
+    const read = access?.read || api, project = access?.project ?? state.project;
+    const data = await read("panel", {project, section: "meds", message, page});
+    if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next, access)));
+  } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page, access)));}
 }
-$("patient-form").onsubmit = event => {event.preventDefault(); (state.onSearch || loadPatients)();};
 $("more-patients").onclick = () => loadPatients(true);
-$("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"));
+$("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"), $("patients-toggle"));
 $("close-list").onclick = () => shell.openList(false);

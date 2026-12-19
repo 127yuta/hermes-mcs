@@ -7,6 +7,7 @@ import time
 
 import homecare_records as records
 from homecare_store import Conflict, audit
+from mcs_util import positive
 
 STATUSES = {"pending": "確認待ち", "adopted": "採用", "rejected": "不採用"}
 REJECT_REASONS = {"incorrect": "内容が違う", "duplicate": "重複している", "not_needed": "必要ない",
@@ -29,7 +30,7 @@ def propose_tx(db, kind, patient_id, payload, evidence, dedupe_key, *, mechanism
         raise RuntimeError("suggestion write outside transaction")
     if not isinstance(kind, str) or not 1 <= len(kind) <= 60:
         raise records.InvalidFields(["kind"])
-    if patient_id is not None and type(patient_id) is not int:
+    if patient_id is not None and not positive(patient_id):
         raise records.InvalidFields(["patient_id"])
     if not isinstance(dedupe_key, str) or not 8 <= len(dedupe_key) <= 200:
         raise records.InvalidFields(["dedupe_key"])
@@ -53,11 +54,16 @@ def _row(db, suggestion_id):
     return row
 
 
-def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None):
+def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None, allowed_projects=None):
     """Open candidates for the board; rows older than the retention guide stay in the ledger but leave the list."""
     query = ("SELECT s.*, p.name AS patient_name, p.version AS patient_version "
              "FROM suggestions s LEFT JOIN patients p USING(patient_id) WHERE s.status='pending' AND s.created_at>=?")
     args = [time.time() - RETENTION_DAYS * 86400]
+    if allowed_projects is not None:
+        # Filter before pagination. Neither the original evidence nor a post-based dedupe key may escape.
+        query += (" AND (json_extract(s.evidence_json,'$.project_id') IS NULL OR "
+                  "json_extract(s.evidence_json,'$.project_id') IN (SELECT value FROM json_each(?)))")
+        args.append(json.dumps(sorted(allowed_projects)))
     if patient_id is not None:
         query += " AND s.patient_id=?"
         args.append(patient_id)

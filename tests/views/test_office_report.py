@@ -1,7 +1,7 @@
 """Dated office statistics: parser contract, aggregate correctness on a synthetic scene, cooperation stubs.
 
 Synthetic only — a real ledger and its published snapshot, never any live data."""
-from datetime import date
+from datetime import date, datetime
 import json
 import sqlite3
 
@@ -150,7 +150,7 @@ def rows_of(report, title):
 def scene(tmp_path, monkeypatch):
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
     snapshot, homecare = build_scene(tmp_path)
     view = mcs_view.View(snapshot)
     try:
@@ -217,9 +217,31 @@ def test_build_counts_the_synthetic_scene(scene):
     stamps = rows_of(selected, "スタンプ・公開時点の観測")
     assert stamps["観測率"] == (100.0, "%")
     # Nothing but fixed labels, aggregate values and dates: no name from the fixture anywhere.
+    # The one exception is favorite_actors, which names each favorite's registrant by design.
     text = json.dumps(result, ensure_ascii=False)
-    for name in ("合成 花子", "合成 次郎", "合成 患者", "合成 薬剤師", "合成記録", "合成依頼", "合成薬A", "合成医院"):
+    for name in ("合成 花子", "合成 次郎", "合成 患者", "合成記録", "合成依頼", "合成薬A", "合成医院"):
         assert name not in text
+    without_actors = json.dumps({key: value for key, value in result.items() if key != "favorite_actors"},
+                                ensure_ascii=False)
+    assert "合成 薬剤師" not in without_actors
+    assert result["favorite_actors"] == {"訪問日別の実績": "合成 薬剤師"}
+
+
+def test_unpinned_favorite_leaves_the_report(scene):
+    import homecare_api
+    import homecare_catalog
+    import homecare_store
+
+    view, homecare = scene
+    registry = homecare_catalog.registry(("pharmacy",))
+    db = homecare_store.connect(homecare, registry.modules)
+    try:
+        homecare_api.write(db, "statistics.favorite", {"actor": 1, "section": "訪問日別の実績", "favorite": False},
+                           registry=registry, allowed=None)
+    finally:
+        db.close()
+    result = build(scene)
+    assert (result["favorites"], result["favorite_actors"]) == ([], {})
 
 
 def test_build_filters_by_patient(scene):
@@ -235,7 +257,7 @@ def test_build_survives_an_empty_register(tmp_path, monkeypatch):
     import homecare_store
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
     live = tmp_path / "ledger.db"
     store = ledger.Ledger(str(live))
     snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
@@ -301,7 +323,7 @@ def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=N
     """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: today)
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime.fromisoformat(today + "T12:00:00").replace(tzinfo=homecare_visits.SITE_TIME))
     snapshot, homecare = build_scene(tmp_path)
     if mutate_snapshot is not None:
         db = sqlite3.connect(str(snapshot))
@@ -355,6 +377,10 @@ def test_unobserved_stamps_report_unavailable_not_zero(tmp_path, monkeypatch):
     assert direction["送信"] == (None,)
     assert direction["受信"] == (None,)
     assert direction["スタンプのみ"] == (None,)
+    # The unread rows are named apart from a figure with no denominator, which stays a plain null.
+    unread = result["selected"]["unavailable"]["本人のスタンプと自局返信"]
+    assert {"送信", "受信", "スタンプのみ", "いずれも記録なし"} <= set(unread)
+    assert "受信した投稿の割合" not in unread and direction["受信した投稿の割合"] == (None, "%")
 
 
 def test_withdrawn_attachments_are_not_counted(tmp_path, monkeypatch):
@@ -442,6 +468,9 @@ def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monke
     result = build_mutated(base, monkeypatch)
     cards = rows_of(result["selected"], "通知・期間内の確認操作")
     assert cards["カード"] == (0,)
+    assert "通知・期間内の確認操作" not in result["selected"]["unavailable"]
+    # A measured empty period has nothing to take a median of: null, and not named unread.
+    assert cards["確認までの中央値"] == (None, "時間")
 
     def mutate(db):
         db.execute("DROP TABLE notification_cards")
@@ -453,6 +482,8 @@ def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monke
     cards = rows_of(result["selected"], "通知・期間内の確認操作")
     assert cards["カード"] == (None,)
     assert cards["確認までの中央値"] == (None, "時間")
+    assert result["selected"]["unavailable"]["通知・期間内の確認操作"] == [
+        "カード", "確認までの中央値", "1時間以内", "3時間以内", "6時間以内", "24時間以内"]
 
 
 def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeypatch):
@@ -469,3 +500,106 @@ def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeyp
     # 102と101はメンションなしと観測済みなので判定できる。100はstationメンションがあり自局不明で判定不能
     assert posts["本人・自局宛の記録"] == (0,)
     assert posts["本人・自局宛を判定できない記録"] == (1,)
+
+
+def test_organization_name_with_comma_counts_as_one_choice(tmp_path, monkeypatch):
+    """A single organization whose name carries the separator stays countable as itself."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, org in [(100, "Clinic, Inc."), (101, "Clinic")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), "医師", org, "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        # The exact name counts only its own posts; a bare token still matches everything carrying it.
+        result = office_report.build(view, homecare, office_report.options(
+            "start=2026-12-01&end=2026-12-07&filter=organization&value=Clinic, Inc."))
+        posts = rows_of(result["selected"], "投稿・削除済みを除く")
+        assert posts["投稿"] == (1,), "the comma-carrying single name must not split into two tokens"
+        result = office_report.build(view, homecare, office_report.options(
+            "start=2026-12-01&end=2026-12-07&filter=organization&value=Clinic"))
+        posts = rows_of(result["selected"], "投稿・削除済みを除く")
+        assert posts["投稿"] == (2,), "the token still matches every post that carries it"
+    finally:
+        view.close()
+
+
+def test_multi_organization_sender_matches_each_organization_token(tmp_path, monkeypatch):
+    """A sender affiliated with multiple organizations (stored comma-joined) must match each single token."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, org in [(100, "A病院, 合成医院"), (101, "A病院"), (102, "別の医院")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), "医師", org, "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        for token, expected in [("A病院", 2), ("合成医院", 1), ("別の医院", 1)]:
+            result = office_report.build(view, homecare, office_report.options(
+                "start=2026-12-01&end=2026-12-07&filter=organization&value=" + token))
+            posts = rows_of(result["selected"], "投稿・削除済みを除く")
+            assert posts["投稿"] == (expected,), token
+    finally:
+        view.close()
+
+
+def test_underscore_in_a_profession_is_a_literal_character(tmp_path, monkeypatch):
+    """"_" and "%" in a chosen name must not act as wildcards for other names."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, prof in [(100, "Care_Lead"), (101, "CareXLead"), (102, "Care%Lead"), (103, "CareYYLead")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), prof, "A病院", "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        for token in ("Care_Lead", "Care%25Lead"):
+            result = office_report.build(view, homecare, office_report.options(
+                "start=2026-12-01&end=2026-12-07&filter=profession&value=" + token))
+            posts = rows_of(result["selected"], "投稿・削除済みを除く")
+            assert posts["投稿"] == (1,), token
+    finally:
+        view.close()

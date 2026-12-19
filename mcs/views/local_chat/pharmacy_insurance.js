@@ -99,11 +99,11 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
   return form;
 }
 
-function coveragePeriods(patientId, current, refreshRequirements) {
+function coveragePeriods(patientId, current, refreshRequirements, readPart = api) {
   const content = el("div", null, "coverage-periods");
   for (const insurance of [true, false]) {
     const title = insurance ? "保険" : "回数の例外", read = insurance ? "coverages" : "count-exceptions";
-    const part = pharmacyPart(title, current, () => api(`hc/pharmacy/${read}`, {patient: patientId}), (data, reload) => {
+    const part = pharmacyPart(title, current, () => readPart(`hc/pharmacy/${read}`, {patient: patientId}), (data, reload) => {
       const today = siteToday(), active = data.items.find(row => periodStatus(row, today) === "適用中");
       const status = insurance ? (active ? coverageLabel(active, data) : "未登録") : (active ? "あり" : "登録なし");
       const lead = el("div", null, "period-current",

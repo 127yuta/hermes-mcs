@@ -149,7 +149,7 @@ def _needs_cloud_scan(scan, cloud_scan):
             and scan.get('_source_meta', {}).get('local_fallback') is not True)
 
 
-def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
+def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, *, read=None):
     """Recover a whole-patient publication's cohort only if its original signature still verifies."""
     cutoff = doc.get('as_of')
     if (meta.get('published') is not True or meta.get('source_scope') is not None
@@ -159,7 +159,7 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
             or not any((s.get('first_seen') or 0) > cutoff for s in snapshot['sources'])):
         return None
     prior = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False,
-        route=_publication_route(cfg, meta) or snapshot['route'], cutoff=cutoff)
+        route=_publication_route(cfg, meta) or snapshot['route'], cutoff=cutoff, read=read)
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
@@ -181,7 +181,7 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
             db.rollback()
 
 
-def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None):
+def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
     cloud_scanned = (not snapshot["route"]["provider"] or all(
@@ -224,27 +224,27 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     if source_keys is None and meta.get('source_scope') is not None:
         try:
             published_snapshot = patient_context_refresh_sources._snapshot(
-                db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=meta['source_scope'])
+                db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=meta['source_scope'], read=read)
             snapshots[patient_context_refresh_sources._source_scope(meta['source_scope'])] = published_snapshot
             publication = _inference_coverage(db, pid, cfg, published_snapshot,
                 read_proof=proof_for(published_snapshot, cfg) if proof_for is not None else None,
-                proof_for=proof_for)
+                proof_for=proof_for, read=read)
         except (ValueError, TypeError):
             pass
     else:
         try:
-            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot)
+            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, read=read)
             if prior is not None:
                 publication = _inference_coverage(db, pid, cfg, prior,
-                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for)
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for, read=read)
         except (ValueError, TypeError):
             pass
-    progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
+    progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
     # A display reader that pinned this snapshot to the overview's own earlier scan generation
     # judges that overview on its route; the runtime route never accepts it as current.
     prior = (snapshot["contract"] != patient_context_refresh_state._contract()
              and snapshot["contract"] == meta.get("contract"))
-    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot)
+    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
     current = (meta.get("summary_checked") is True and overview_bound
@@ -445,7 +445,7 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
         if recorded_scope is not None and tuple(recorded_scope) == keys:
             try:
                 selected = patient_context_refresh_sources._snapshot(
-                    db, pid, cfg or {}, hydrate=False, route=snapshot['route'],
+                    db, pid, cfg if cfg is not None else {}, hydrate=False, route=snapshot['route'],
                     source_keys=recorded_scope, read=read)
             except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
                 return False
@@ -458,7 +458,7 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
         return False
     try:
         pinned = patient_context_refresh_sources._snapshot(
-            db, pid, cfg or {}, hydrate=False, route=route,
+            db, pid, cfg if cfg is not None else {}, hydrate=False, route=route,
             source_keys=meta.get('source_scope'), read=read)
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
         return False
@@ -505,16 +505,23 @@ def context_view_input(db, pid, *, cfg=None):
 def context_view_read(db, pid, *, cfg=None):
     """Read published context and runtime coverage on one borrowed SQLite snapshot."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
-        context = _context_view_input(db, pid, cfg=cfg, proof_for=proof_for)
-        current = patient_context_refresh_sources._snapshot(db, pid, cfg or {}, hydrate=False)
-        coverage = _inference_coverage(db, pid, cfg or {}, current,
-                                       read_proof=proof_for(current, cfg or {}), proof_for=proof_for)
+        # Only the shallow originals are shared. Each route still signs its own scope and
+        # checks its own scan proofs. A recorded observation must witness every query.
+        shown = patient_context_refresh_state._shown(db, pid)
+        settings = cfg or {}
+        read = None
+        if shown[1] and getattr(db, 'read_witness', None) is None:
+            read = patient_context_refresh_sources._read_sources(db, pid, settings)
+        context = _context_view_input(db, pid, cfg=cfg, proof_for=proof_for, shown=shown, read=read)
+        current = patient_context_refresh_sources._snapshot(db, pid, settings, hydrate=False, read=read)
+        coverage = _inference_coverage(db, pid, settings, current, read=read,
+                                       read_proof=proof_for(current, settings), proof_for=proof_for)
         return context, coverage
 
 
-def _context_view_input(db, pid, *, cfg, proof_for):
+def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     """Read published source-current prose; additions are shown as unreflected."""
-    doc, meta = patient_context_refresh_state._shown(db, pid)
+    doc, meta = shown if shown is not None else patient_context_refresh_state._shown(db, pid)
     if not doc or meta.get("published") is not True:
         return None
     if cfg is not None and not all(patient_context_refresh_state.options(cfg).values()):
@@ -525,21 +532,26 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     pinned = _publication_route(cfg, meta, prior=True)
     if pinned is None:
         return None
+    # A reader without settings accepts the stored model above, then uses default source settings.
+    if not cfg:
+        cfg = read["cfg"] if read is not None else {}
     try:
         source_keys = patient_context_refresh_sources._source_scope(meta.get('source_scope'))
-        current = patient_context_refresh_sources._snapshot(db, pid, cfg or {}, hydrate=False, route=pinned, source_keys=source_keys)
+        current = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=pinned,
+                                                           source_keys=source_keys, read=read)
     except (ValueError, TypeError):
         return None
     if current["source_sig"] != meta.get("source_sig"):
         try:
-            current = _legacy_publication_snapshot(db, pid, cfg or {}, doc, meta, current)
+            current = _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read)
         except (ValueError, TypeError):
             return None
         if current is None:
             return None
     # The pinned publication route can differ from the runtime route.
-    proof = proof_for(current, cfg or {})
-    if not _inference_coverage(db, pid, cfg or {}, current, read_proof=proof, proof_for=proof_for)["publication_eligible"]:
+    proof = proof_for(current, cfg)
+    if not _inference_coverage(db, pid, cfg, current, read_proof=proof,
+                               proof_for=proof_for, read=read)["publication_eligible"]:
         return None
     if patient_context_refresh_state._out_of_scope(current) or current["scope"].get("is_archived"):
         return None
@@ -593,7 +605,7 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     return {**doc, "facts": list(by_id.values()), "historical_facts": list(historical.values()),
             "temporal_view": projection,
             "coverage": {**patient_context_refresh_sources._coverage(db, pid, current["sources"], current["route"], list(by_id.values()),
-                cfg=cfg or {}, read_proof=proof),
+                cfg=cfg, read_proof=proof),
             "unreflected_since": as_of,
             "unreflected": unreflected,
             "source_coverage": current.get('source_coverage'),
@@ -1243,25 +1255,43 @@ def _extraction_qc_ready(db, pid, policy, *, deadline=None, message_id=None, mes
     return True
 
 
-def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False):
+def _intake_check(db):
+    """Use one index check for a read snapshot. Always read live root markers."""
+    import semantic_intake_hold
+    import semantic_intake_unstored
+
+    if db.in_transaction:
+        # has_held_root includes unstored markers in the same snapshot.
+        return semantic_intake_hold.SeedReader(db).has_held_root
+
+    def check(pid, root):
+        # A stand-alone call can see a new failure after the first check.
+        return (semantic_intake_hold.has_held_root(db, pid, root)
+                or semantic_intake_unstored.has_unstored_root(db, pid, root))
+
+    return check
+
+
+def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False,
+                   intake_check=None):
     # locally produced summaries are judged by the supplied config's local
     # model, never by a host configuration read per message
     import semantic_transport
     with semantic_transport.config_model_scope(cfg):
         return _message_ready_scoped(ledger, row, cfg, policy, deadline=deadline,
-                                     attachment_mode=attachment_mode, material=material)
+                                     attachment_mode=attachment_mode, material=material,
+                                     intake_check=intake_check)
 
 
-def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode, material):
-    import semantic_intake_hold
-    import semantic_intake_unstored
+def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode, material,
+                          intake_check=None):
     import semantic_policy
     import semantic_store
     db, pid, mid = ledger.db, row['project_id'], row['message_id']
     if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
         return False
     root = row['parent_id'] or mid
-    if semantic_intake_hold.has_held_root(db, pid, root) or semantic_intake_unstored.has_unstored_root(db, pid, root):
+    if (intake_check or _intake_check(db))(pid, root):
         return False
     empty = row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == ''
     # Nonempty summary-enabled members carry their own bound audit proof below;
@@ -1329,20 +1359,17 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
         **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {})) in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped')
 
 
-def _ocr_parent_ready(db, row, *, deadline):
+def _ocr_parent_ready(db, row, *, deadline, intake_check=None):
     """Parent gates that still apply to a selected OCR original: the parent
     message must exist, stay permitted and undeleted, and carry no intake
     hold. The parent's own chat extraction state never gates the page; its
     clinical extraction readiness is judged by the source itself."""
-    import semantic_intake_hold
-    import semantic_intake_unstored
     if (row is None or row['body_state'] == 'deleted'
             or row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')
             or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline):
         return False
     root = row['parent_id'] or row['message_id']
-    return not (semantic_intake_hold.has_held_root(db, row['project_id'], root)
-                or semantic_intake_unstored.has_unstored_root(db, row['project_id'], root))
+    return not (intake_check or _intake_check(db))(row['project_id'], root)
 
 
 def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
@@ -1363,6 +1390,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
     pending = {row[0] for row in db.execute(f'SELECT m.message_id FROM messages m WHERE m.project_id=? '
         f'AND (({extract_llm.pending_pred(db, include_thin=False)}) OR EXISTS ({extract_llm._hold_sql()}))', (pid,))}
     ocr_invalid = attachment_ocr.config_error(cfg)
+    intake_check = _intake_check(db)
     checked, ocr_parents, keys = {}, {}, []
     for source in snapshot['sources']:
         patient_context_refresh_sources._scan_check(db)
@@ -1374,7 +1402,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
             if source.get('source') == 'attachment_ocr':
                 if mid not in ocr_parents:
                     ocr_parents[mid] = (not ocr_invalid
-                        and _ocr_parent_ready(db, rows.get(mid), deadline=deadline))
+                        and _ocr_parent_ready(db, rows.get(mid), deadline=deadline, intake_check=intake_check))
                 if not ocr_parents[mid]:
                     continue
             else:
@@ -1383,7 +1411,8 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
                     checked[mid] = (mid in rows and mid not in pending
                         and attachments['mode'] != 'invalid'
                         and _message_ready(ledger, rows[mid], cfg, policy, deadline=deadline,
-                                           attachment_mode=attachments['mode'], material=True)
+                                           attachment_mode=attachments['mode'], material=True,
+                                           intake_check=intake_check)
                         and (policy['mode'] == 'off' or policy['extract_qc'] != 'annotate'
                              or _extraction_qc_ready(db, pid, policy, deadline=deadline, message_id=mid)))
                 if not checked[mid]:
@@ -1441,10 +1470,11 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
             "SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
             "LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?" + selected_sql,
             params).fetchall()
+        intake_check = _intake_check(db)
         for row in rows:
             if not _message_ready(ledger, row, cfg, policy, deadline=deadline,
                                   attachment_mode=snapshot['attachment_coverage']['mode'],
-                                  material=material):
+                                  material=material, intake_check=intake_check):
                 return False
         if material:
             ocr_mids = sorted({source.get('parent_message_id') for source in snapshot['sources']
@@ -1455,7 +1485,8 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
                     "JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=? "
                     "AND m.message_id IN (SELECT value FROM json_each(?))",
                     (pid, json.dumps(ocr_mids)))}
-                if any(not _ocr_parent_ready(db, parents.get(mid), deadline=deadline) for mid in ocr_mids):
+                if any(not _ocr_parent_ready(db, parents.get(mid), deadline=deadline, intake_check=intake_check)
+                       for mid in ocr_mids):
                     return False
         if (policy["mode"] != "off" and policy["extract_qc"] == "annotate"
                 and not _extraction_qc_ready(db, pid, policy, deadline=deadline,

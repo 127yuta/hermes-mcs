@@ -118,6 +118,27 @@ def test_optional_piece_repair_reserves_the_later_initial_call(monkeypatch):
     assert any(item["text"] == "頭痛" for item in result["symptoms"])
 
 
+def test_nested_splits_reserve_only_unpaid_first_calls(monkeypatch):
+    saved = {"1:0": {"symptoms": []}, "1:1:1": {"_quality_status": "pending"}, 2: {"symptoms": []}}
+    splits = {1: 2, "1:1": 1, 3: 2}
+    planned = []
+    plan_chunks = extract_llm_engine.plan_chunks
+
+    def count(source, size):
+        planned.append((source, size))
+        return plan_chunks(source, size)
+
+    monkeypatch.setattr(extract_llm_engine, "plan_chunks", count)
+    roots = ["AAAA", "BCDE", "FGHI", "JKLM"]
+    # Only D and both halves of JKLM still need a first call after the first root.
+    assert list(extract_llm_engine._piece_plan(roots, saved, splits)) == [
+        (0, "AAAA", 0, 3), (1, "BCDE", 4, 2), (2, "FGHI", 8, 2), (3, "JKLM", 12, 0)]
+    assert sorted(planned) == [("BCDE", 2), ("DE", 1), ("JKLM", 2)]
+    assert list(extract_llm_engine._piece_plan(
+        ["BC", "DE"], saved, splits, parent=1, start=4, remaining=2)) == [
+        ("1:0", "BC", 4, 3), ("1:1", "DE", 6, 2)]
+
+
 def test_pending_quality_checkpoint_reuses_the_first_inference_after_restart(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     body = PREFIX + "本人の血圧120/80です。"

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import stat
@@ -27,6 +28,7 @@ from mcs_config import TAILNET_HOST, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
+import safe_io
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
@@ -89,7 +91,9 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/external.preview": local_chat_requests.external_preview,
                "api/ops/external.confirm": local_chat_requests.confirm,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
-               "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
+               "api/ops/notification-retire.confirm": local_chat_notifications.confirm,
+               "api/ops/notify-level.preview": local_chat_requests.notify_level_preview,
+               "api/ops/notify-level.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 # How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
 # generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
@@ -102,7 +106,8 @@ ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "c
 # The read-only workspace exposes the snapshot, plus the two staff session operations.
 # New features must opt in explicitly. Never infer write permission from a staff role.
 SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
-                                 "sections", "drugs", "generation"}
+                                 "sections", "drugs", "drug-search", "search-all", "digest", "generation",
+                                 "chats"}
 
 
 def reader_route(route, *, write):
@@ -150,7 +155,117 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
-SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
+CSRF_KEY_BYTES = 32
+
+
+def _read_private_key(path):
+    """The key bytes of a regular, private file of this user, else None. Never echo them."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_nlink != 1 or info.st_size != CSRF_KEY_BYTES):
+            return None
+        data = os.read(fd, CSRF_KEY_BYTES + 1)
+        return data if len(data) == CSRF_KEY_BYTES else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _drop_leftover_link(path):
+    """Remove the temporary name a crash between link and unlink left on the key file, and nothing else.
+
+    Only this module's own pattern in the same folder, a regular file of this user that is the very same
+    inode as the key, and only when that is the key's single extra link. Never follows a link."""
+    try:
+        key = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISREG(key.st_mode) or key.st_uid != os.getuid() or key.st_nlink != 2:
+        return
+    prefix, suffix = path.name + ".", ".tmp"
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return
+    for name in names:
+        token = name[len(prefix):-len(suffix)]
+        if (not name.startswith(prefix) or not name.endswith(suffix) or len(token) != 16
+                or token.strip("0123456789abcdef")):
+            continue
+        leftover = path.parent / name
+        try:
+            info = os.lstat(leftover)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and (info.st_dev, info.st_ino) == (key.st_dev, key.st_ino)):
+                os.unlink(leftover)
+        except OSError:
+            continue
+
+
+def _load_resident_csrf_key(socket_path, scope):
+    """Return ``(csrf_key, fell_back)`` for the resident workspace.
+
+    ``fell_back`` is True when the shared key file could not be read or created and an ephemeral
+    per-launch key had to be used instead."""
+    path = Path(socket_path).with_name(Path(socket_path).name + ".csrf")
+    secret = _read_private_key(path)
+    if secret is None:
+        _drop_leftover_link(path)
+        secret = _read_private_key(path)
+    if secret is None:
+        tmp = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                # A short write must never reach the fixed name: readers reject a truncated
+                # key forever and the publisher never replaces an existing one.
+                if os.write(fd, secrets.token_bytes(CSRF_KEY_BYTES)) != CSRF_KEY_BYTES:
+                    raise OSError("incomplete_csrf_key_write")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            # A hard link publishes the complete file and never replaces an existing one.
+            os.link(tmp, path)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        _drop_leftover_link(path)
+        secret = _read_private_key(path)
+    if secret is None:
+        return secrets.token_urlsafe(32), True
+    return hmac.digest(secret, ("hermes-mcs/local-chat/csrf/v1\0" + scope).encode(), "sha256").hex(), False
+
+
+def resident_csrf_key(socket_path, scope):
+    """The CSRF key of the resident workspace, the same for every launch.
+
+    A restart (an update, a crash or a reboot) used to refuse the first save of every open page.
+    The browser only ever sees an HMAC of this key bound to its HttpOnly session cookie and role.
+    An open page compares the session's build to notice an update. The file sits next to the private
+    socket, in the directory _prepare_unix_socket already checked. Without a usable file each launch
+    has its own key. A leftover temporary link (a crash, or another launch between its link and unlink)
+    is removed first, so the shared key is used again instead of a key per launch."""
+    return _load_resident_csrf_key(socket_path, scope)[0]
+
+
+# One workspace reopen per session and minute. The tab itself holds no state: the enrollment
+# page is forbidden browser storage, and the SameSite=Strict cookie loop this breaks would
+# otherwise spin as fast as the redirect round-trips. Server memory only; a restart simply
+# allows one reopen, which the next bounce throttles again.
+RESUME_GAP_SECONDS = 60.0
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "facility-board", "people", "search-all", "digest",
+                          "chats"})
 _GEN_CACHE_LOCK = threading.Lock()
 _GEN_CACHE: dict[tuple, dict] = {}
 
@@ -179,6 +294,9 @@ def _generation_meta(snapshot):
                 _GEN_CACHE.clear()
             _GEN_CACHE[sig] = dict(meta)
     return meta
+
+
+_NO_LAUNCH_SCOPE = object()
 
 
 class _Flight:
@@ -219,40 +337,85 @@ def single_flight(key, compute, deadline):
     return flight.result
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
+    # Only the chats feed continues its replies separately; an empty value is never "the first page".
+    replies_cursor = hc.one_param(params, "replies_cursor")
+    if replies_cursor is not None and (route != "chats" or not replies_cursor or cursor):
+        raise ValueError("bad_arguments")
     text = hc.one_param(params, "q", "")
     if len(text) > local_chat_view.QUERY_LIMIT:
         raise ValueError("bad_query")
+    partial_id = hc.one_param(params, "partial_id")
+    if partial_id is not None and (route not in ("patients", "people") or partial_id != "1" or not text.strip()):
+        raise ValueError("bad_arguments")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
+    messages = hc.one_param(params, "messages")
+    if messages is not None and (route != "evidence" or message is not None or text or cursor):
+        raise ValueError("bad_arguments")
     item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
-    sort = hc.one_param(params, "sort", "activity")
+    default_sort = "name" if route == "people" else "activity"
+    sort = hc.one_param(params, "sort", default_sort)
     kinds = hc.one_param(params, "kinds")
+    badge = hc.one_param(params, "badge")
+    if badge is not None and (route != "followups" or badge not in ("counts", "page") or cursor
+                              or badge == "counts" and kinds is not None):
+        raise ValueError("bad_arguments")
     filter_value = hc.one_param(params, "filter", "")
     station = hc.one_param(params, "station", "")
     item_id = hc.one_param(params, "id")
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
+    side = hc.one_param(params, "side")
+    if side is not None and (route != "context" or side != "1"):
+        raise ValueError("bad_arguments")
+    days_raw = hc.one_param(params, "days")
+    if days_raw is not None:
+        if route != "digest" or not (days_raw.isascii() and days_raw.isdigit()) or not 1 <= int(days_raw) <= 7:
+            raise ValueError("bad_arguments")
+        days = int(days_raw)
+    else:
+        days = 1
+    limit_raw = hc.one_param(params, "limit")
+    if limit_raw is not None:
+        if (route != "search-all" or not (limit_raw.isascii() and limit_raw.isdigit())
+                or not 1 <= int(limit_raw) <= local_chat_view.SEARCH_ALL_LIMIT):
+            raise ValueError("bad_arguments")
+        search_limit = int(limit_raw)
+    else:
+        search_limit = 50
+    facility = hc.one_param(params, "facility")
+    if facility is not None and (route != "facility-board" or not facility.isascii() or not facility.isdigit()
+                                 or len(facility) > 19 or not 0 < int(facility) < 2**63):
+        raise ValueError("bad_arguments")
+    focus = hc.one_param(params, "focus")
+    if focus is not None:
+        if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
+                or station or not focus.isascii() or not focus.isdigit() or len(focus) > 19 or not 0 < int(focus) < 2**63):
+            raise ValueError("bad_arguments")
+        focus = int(focus)
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
     if (scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all"
             or item_id is not None and route != "item"):
         raise ValueError("bad_arguments")
-    if scope != "all" and route in ("board", "people") and patient_ids is None:
+    if scope != "all" and route in ("board", "facility-board", "people") and patient_ids is None:
+        raise ValueError("bad_scope")
+    if badge and scope != "all" and (launch_scope is _NO_LAUNCH_SCOPE or patient_ids is None or allowed is None):
         raise ValueError("bad_scope")
     since = None if since is None else int(since)
     filters = [part for part in filter_value.split(",") if part]
     if item is not None and route != "item":
         raise ValueError("bad_arguments")
-    if route != "patients" and sort != "activity" or kinds is not None and route != "followups" \
-            or (filter_value or station) and route != "patients":
+    if route not in ("patients", "people") and (sort != default_sort or filter_value or station) \
+            or kinds is not None and route != "followups":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
@@ -262,8 +425,11 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
         return _generation_meta(snapshot)
-    if route in ("summaries", "followups", "board"):
-        if project is not None or message is not None or text:
+    if route in ("summaries", "followups", "board", "facility-board", "digest"):
+        if project is not None or message is not None or text or (route == "digest" and cursor):
+            raise ValueError("bad_arguments")
+    elif route in ("search-all", "drug-search"):
+        if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
     elif route == "item":
         if project is not None or message is not None or text or cursor:
@@ -271,6 +437,11 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     elif route == "people":
         if project is not None or message is not None:
             raise ValueError("bad_arguments")
+    elif route == "chats":
+        if message is not None or text or (project is not None and not (project.isascii() and project.isdigit())):
+            raise ValueError("bad_arguments")
+        # A number from here on: the channel holds below compare it with the scope's room IDs.
+        project = None if project is None else int(project)
     elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
@@ -281,27 +452,65 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         local_chat_view.require_project(project, allowed)
     view = View(snapshot)
     try:
+        if route in ROOM_ROUTES or route == "chats":
+            view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed, project=project)
+        if messages is not None:
+            return local_chat_view.review_posts(view, allowed, project, messages)
         if route == "patients":
             # Reloads of the same list (same generation, arguments and resolved scope) share one read.
             deadline = time.monotonic() + LIST_DEADLINE_S
             key = ("patients", str(snapshot), view.meta["generation_id"], query,
-                   None if allowed is None else frozenset(allowed))
-            return single_flight(key, lambda: local_chat_view.patients(
-                view, allowed, query=text, cursor=cursor, sort=sort, filters=filters, station=station,
-                deadline=deadline), deadline)
+                   None if allowed is None else frozenset(allowed),
+                   None if homecare_path is None else str(homecare_path))
+
+            def read_patients():
+                with hc.directory_snapshot(homecare_path) as db:
+                    return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
+                                                    filters=filters, station=station, focus=focus, homecare_db=db,
+                                                    partial_id=partial_id == "1", deadline=deadline)
+
+            return single_flight(key, read_patients, deadline)
+        if route in ("people", "board", "facility-board"):
+            with hc.directory_snapshot(homecare_path) as db:
+                if route == "facility-board":
+                    if db is None:
+                        raise ValueError("bad_request")
+                    import facility_board
+                    if facility is None:
+                        return facility_board.facility_summaries(view, db, allowed, patient_ids=patient_ids)
+                    return facility_board.facility_board(view, db, int(facility), allowed, patient_ids=patient_ids)
+                if route == "board":
+                    import patient_board
+                    return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
+                if db is None:
+                    raise ValueError("bad_request")
+                import patient_directory
+                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
+                                                partial_id=partial_id == "1", sort=sort, filters=filters,
+                                                station=station)
         if route == "followups":
-            return local_chat_view.followups(view, allowed, cursor=cursor,
-                                             kinds=None if kinds is None else kinds.split(","))
+            import followup_items
+            if badge == "counts":
+                result = {"snapshot": view.meta, **followup_items.count_summary(view, allowed)}
+            else:
+                result = local_chat_view.followups(view, allowed, cursor=cursor,
+                                                   kinds=None if kinds is None else kinds.split(","))
+            if badge and scope != "all" and result["computed"]:
+                try:
+                    result["outside"] = followup_items.outside_urgent(view, authorized=launch_scope, selected=allowed)
+                except sqlite3.Error:
+                    result["outside"] = None  # An unavailable advisory count must not hide the selected items.
+            return result
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
-        if route == "board":
-            import patient_board
-            db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
-            try:
-                return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
-            finally:
-                if db is not None:
-                    db.close()
+        if route == "digest":
+            return local_chat_view.digest(view, allowed, days=days)
+        if route == "chats":
+            return local_chat_view.chats(view, allowed, project=project, cursor=cursor, replies_cursor=replies_cursor)
+        if route == "search-all":
+            return local_chat_view.search_all(view, allowed, text, limit=search_limit)
+        if route == "drug-search":
+            return local_chat_view.drug_search(view, text)
         if route == "item" and item_id is not None:
             if cursor:
                 raise ValueError("bad_arguments")
@@ -318,15 +527,6 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             local_chat_view.require_project(row["project_id"], allowed)
             return {"snapshot": view.meta, "project_id": row["project_id"],
                     "message_id": row["message_id"], "item_id": item}
-        if route == "people":
-            if homecare_path is None:
-                raise ValueError("bad_request")
-            db = homecare_store.connect_readonly(homecare_path)
-            try:
-                import patient_directory
-                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
-            finally:
-                db.close()
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -345,7 +545,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.panel(view, allowed, project, section, page=page, role=role,
                                          message_id=int(message) if message else None, since=since)
         return local_chat_view.read(view, allowed, route, project, query=text,
-                                   cursor=cursor, message_id=int(message) if message else None)
+                                    cursor=cursor, message_id=int(message) if message else None, side=side == "1")
     finally:
         view.close()
 
@@ -355,19 +555,31 @@ def read_subject(route, query, result=None):
     names or, for the patient list, every room the answer showed, and whether it carried a search term."""
     params = parse_qs(query, max_num_fields=10)
     searched = bool(params.get("q"))
-    if route == "patients":
-        return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
-    if route in ("followups", "board", "people"):
+    if route == "digest":
+        return None, list((result or {}).get("project_ids") or ()), False
+    if route in ("search-all", "chats"):
+        # A chats page also shows replies whose room has no root on it (or a replies-only page).
+        rows = [*(result or {}).get("items", ()), *(result or {}).get("replies", ())]
+        projects = [row["project_id"] for row in rows if row.get("project_id") is not None]
+        return None, list(dict.fromkeys(projects)), searched
+    if route in ("patients", "followups", "board", "facility-board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
-        return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+        if route == "patients" and result.get("focused"):
+            rows.append(result["focused"])
+        projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
+        return None, list(dict.fromkeys(projects)), searched
     if route == "item":
         project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
         return project, [] if project is None else [project], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
+    if result and result.get("project_ids"):
+        return project, result["project_ids"], searched
+    if result and route in ("evidence", "thread", "attachments", "panel", "registered"):
+        project = result.get("project_id", project)
     return project, [] if project is None else [project], searched
 
 
@@ -406,6 +618,11 @@ class DenialRecords:
             self._recorded.pop((login, reason, surface), None)
 
 
+STATUS_FILENAME = "local_chat_status.json"
+STATUS_INTERVAL_S = 30
+SERVICE_TICK_SECONDS = 1.0
+
+
 class ChatServer(ThreadingHTTPServer):
     """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
     access logging and the same read-only route restrictions. A login-restricted (personal) workspace is
@@ -428,6 +645,7 @@ class ChatServer(ThreadingHTTPServer):
             raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
         self.https_identity = https_identity
         self.https_probe = None
+        self.https_gateway = None
         self.ceremonies = passkeys.Ceremonies() if https_identity else None
         self.read_only = read_only
         self.viewer_login = viewer_login.strip().lower() if viewer_login is not None else None
@@ -438,16 +656,34 @@ class ChatServer(ThreadingHTTPServer):
         if socket_path is not None and not resident:
             raise ValueError("socket_path needs resident mode")
         self.tailnet_host = tailnet_host
+        # A non-secret label of the screen code. An open page compares it to see that the service was updated.
+        self.build = None
         if tailnet_host:
-            local_chat_assets.resident_page()
+            self.build = local_chat_assets.build_hash()
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
+        self.status_path = self.access_log_dir / STATUS_FILENAME if resident else None
+        self.started_at = time.time()
+        self._status_lock = threading.Lock()
+        self._resume_lock = threading.Lock()
+        self.resume_marks = {}
+        self._next_status_at = 0.0
+        self._import_failures = 0
+        self._import_failing_since = None
+        self._http_5xx = 0
+        self._handler_errors = 0
+        self._service_errors = 0
+        self._service_stop = threading.Event()
+        self._service_thread_lock = threading.Lock()
+        self._service_thread = None
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
-        # Writes carry this per-launch value in a header that a cross-site page cannot read or set.
+        # Writes carry this value in a header that a cross-site page cannot read or set. It changes on every
+        # launch of a loopback URL; the resident workspace keeps it across launches (resident_csrf_key).
         self.csrf = secrets.token_urlsafe(32)
+        self.csrf_key_fallback = False
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
         # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
@@ -457,13 +693,149 @@ class ChatServer(ThreadingHTTPServer):
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
         self.live_ledger = None if live_ledger is None else Path(live_ledger)
         if self.homecare is not None:
+            import patient_brief
+            patient_brief.prepare_reader()
             homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
         if resident:
             self.address_family = socket.AF_UNIX
             _prepare_unix_socket(self.socket_path)
+            self.csrf, self.csrf_key_fallback = _load_resident_csrf_key(
+                self.socket_path, f"{tailnet_host}\0{https_identity or ''}")
             super().__init__(str(self.socket_path), ChatHandler)
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
+        self.patient_import = hc.PatientImport(self)
+        try:
+            self.patient_import.refresh()
+        except Exception:
+            # The first import is the same service boundary as later passes: unexpected input must
+            # not keep the login screen itself from starting. The service thread retries it.
+            self.record_service_error()
+        self.write_status(force=True)
+
+    def record_http_5xx(self):
+        with self._status_lock:
+            self._http_5xx += 1
+
+    def record_import_outcome(self, ok, now=None):
+        """Count one decided patient-import attempt. A status write itself decides nothing,
+        so a certificate renewal or a heartbeat never counts the same failure twice."""
+        now = time.time() if now is None else now
+        with self._status_lock:
+            if ok:
+                self._import_failures = 0
+                self._import_failing_since = None
+            elif not hc.snapshot_unpublished(self.snapshot):
+                # Before the first publication there is nothing to import: not a failure.
+                self._import_failures += 1
+                if self._import_failing_since is None:
+                    self._import_failing_since = now
+
+    def status_snapshot(self, now=None):
+        """Non-PHI operational status for local_chat_status.json (codes, timestamps and counts only)."""
+        now = time.time() if now is None else now
+        gateway = self.https_gateway
+        tls_info = gateway.tls_status() if gateway is not None else {
+            "state": "disabled", "not_after": None, "last_renew_at": None,
+            "last_error": None, "consecutive_failures": 0}
+        with self._status_lock:
+            state_name = (self.patient_import.state or {}).get("state", "waiting")
+            return {
+                "version": 1,
+                "pid": os.getpid(),
+                "started_at": self.started_at,
+                "heartbeat_at": now,
+                "mode": "direct_https" if self.https_identity else "serve",
+                "read_only": bool(self.read_only),
+                "build": self.build,
+                "csrf_key_fallback": bool(self.csrf_key_fallback),
+                "patient_import": {
+                    "state": state_name,
+                    "consecutive_failures": self._import_failures,
+                    "failing_since": self._import_failing_since,
+                },
+                "tls": tls_info,
+                "recent_errors": {
+                    "http_5xx": self._http_5xx,
+                    "handler_errors": self._handler_errors,
+                    "service_errors": getattr(self, "_service_errors", 0),
+                },
+            }
+
+    def write_status(self, *, force=False):
+        """Atomically publish non-PHI runtime status to data/local_chat_status.json."""
+        if self.status_path is None:
+            return False
+        mono = time.monotonic()
+        if not force and mono < self._next_status_at:
+            return False
+        payload = self.status_snapshot()
+        self._next_status_at = mono + STATUS_INTERVAL_S
+        try:
+            safe_io.atomic_publish_text(str(self.status_path), json.dumps(payload, ensure_ascii=False))
+        except OSError:
+            return False
+        return True
+
+    def record_service_error(self):
+        """Count one failed background-service pass without patient data."""
+        with self._status_lock:
+            self._service_errors += 1
+
+    def service_actions(self):
+        """socketserver's accept-loop hook stays empty; database work never runs beside accept()."""
+
+    def run_service_pass(self):
+        """Run one import/notification pass; a failed step is counted and neither the other step nor later passes stop."""
+        before = (self.patient_import.state or {}).get("state")
+        try:
+            self.patient_import.refresh()
+        except Exception:
+            self.record_service_error()
+        try:
+            hc.background_sync(self)
+        except Exception:
+            self.record_service_error()
+        after = (self.patient_import.state or {}).get("state")
+        try:
+            self.write_status(force=after != before)
+        except Exception:
+            self.record_service_error()
+
+    def _service_loop(self):
+        while not self._service_stop.wait(SERVICE_TICK_SECONDS):
+            try:
+                self.run_service_pass()
+            except Exception:
+                # The passes guard their own steps; this backstop guards the loop itself.
+                self.record_service_error()
+
+    def start_service_thread(self):
+        """Run background actions independently of the HTTP accept loop."""
+        with self._service_thread_lock:
+            thread = self._service_thread
+            if thread is not None and thread.is_alive():
+                return thread
+            self._service_stop.clear()
+            thread = threading.Thread(target=self._service_loop, name="mcs-local-chat-service", daemon=True)
+            self._service_thread = thread
+            thread.start()
+            return thread
+
+    def stop_service_thread(self, timeout=2.0):
+        """Ask the background pass to stop; a long database operation is not allowed to hang shutdown."""
+        self._service_stop.set()
+        with self._service_thread_lock:
+            thread = self._service_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+
+    def serve_forever(self, poll_interval=0.5):
+        self.start_service_thread()
+        try:
+            return super().serve_forever(poll_interval)
+        finally:
+            self.stop_service_thread()
 
     def server_bind(self):
         TCPServer.server_bind(self)
@@ -484,6 +856,7 @@ class ChatServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
     def server_close(self):
+        self.stop_service_thread()
         super().server_close()
         if self.socket_path is not None and self._socket_identity is not None:
             try:
@@ -501,7 +874,8 @@ class ChatServer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         # No request paths, patient data or exceptions in console logs.
-        pass
+        with self._status_lock:
+            self._handler_errors += 1
 
 
 def etag_matches(header, etag):
@@ -513,6 +887,15 @@ def etag_matches(header, etag):
 
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
+
+    # On a direct Tailscale TLS connection (one device), a page load reuses a few connections instead of
+    # a new handshake and peer lookup per file. Each request is still authorized from its own cookie, and
+    # the approval and session are read again from the ledger. Only the verified peer is reused, for a
+    # bounded time. Serve's shared upstream connection is never kept open.
+    protocol_version = "HTTP/1.1"
+    KEEPALIVE_IDLE = 2
+    KEEPALIVE_AGE = 30
+    KEEPALIVE_REQUESTS = 100
 
     verified_peer = None
     device_policy = None
@@ -527,17 +910,62 @@ class ChatHandler(BaseHTTPRequestHandler):
                            and _peer_uid(self.request) == 0)
         super().setup()
 
+    def handle(self):
+        started, served = time.monotonic(), 0
+        while True:
+            gateway = getattr(self.server, "https_gateway", None)
+            if gateway is not None and gateway.stopped.is_set():
+                return
+            served += 1
+            # Decide before answering, so the last response of a connection says so.
+            self._reusable = (self.verified_peer is not None and served < self.KEEPALIVE_REQUESTS
+                              and time.monotonic() - started < self.KEEPALIVE_AGE)
+            self._answered = False
+            self.handle_one_request()
+            if self.close_connection or not self._answered:
+                return
+            # An idle browser connection releases its worker and the shared connection slot quickly.
+            self.request.settimeout(self.KEEPALIVE_IDLE)
+
+    def parse_request(self):
+        # The short wait applies only between requests. Bodies and answers keep the regular limit.
+        self.request.settimeout(10)
+        return super().parse_request()
+
+    def _keeps_connection(self, status):
+        """Only a successful read without a request body, on a reusable connection, stays open."""
+        if not getattr(self, "_reusable", False) or status >= 400 or self.command not in ("GET", "HEAD"):
+            return False
+        # An unread body would be parsed as the next request.
+        return (self.headers.get("Content-Length", "0").strip() == "0"
+                and "Transfer-Encoding" not in self.headers and "Expect" not in self.headers)
+
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
     def log_message(self, *_args):
         pass
 
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
+        # A write may leave an unread body, and a refusal makes the browser start over on a fresh connection.
+        self._answered = True
+        if status >= 500:
+            recorder = getattr(self.server, "record_http_5xx", None)
+            if callable(recorder):
+                recorder()
+        if not self._keeps_connection(status):
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
+        # RFC 9110 §8.6: a 304 carries no Content-Length unless it equals the 200
+        # answer's length. An empty body never does, so the header is omitted.
+        streamed = hasattr(data, "read")
+        if status != 304:
+            self.send_header("Content-Length", str(data.length if streamed else len(data)))
+        if getattr(self, "close_connection", True):
+            self.send_header("Connection", "close")
         for name, value in headers:
             self.send_header(name, value)
-        self.send_header("Cache-Control", "no-store")
+        if not any(name.lower() == "cache-control" for name, _ in headers):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -545,15 +973,29 @@ class ChatHandler(BaseHTTPRequestHandler):
         enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
         scripts = ENROLL_SCRIPT_HASH if enrollment else ""
         styles = ENROLL_STYLE_HASH if enrollment else ""
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
-                         "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
-                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-                         + ("; sandbox" if mime == "application/pdf" else ""))
+        if not any(name.lower() == "content-security-policy" for name, _ in headers):
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
+                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
+                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                             + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
         try:
-            self.wfile.write(data)
+            if streamed:
+                written = 0
+                try:
+                    while chunk := data.read(262144):
+                        self.wfile.write(chunk)
+                        written += len(chunk)
+                    if written != data.length:
+                        self.close_connection = True
+                finally:
+                    close = getattr(data, "close", None)
+                    if callable(close):
+                        close()
+            else:
+                self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
+            self.close_connection = True
 
     def _accepts_gzip(self):
         encodings = self.headers.get_all("Accept-Encoding") or ()
@@ -574,10 +1016,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         """A JSON error carrying one fixed code."""
         self._json(status, {"error": code}, compress=False)
 
+    def _cookie_header(self):
+        cookies = self.headers.get_all("Cookie") or ()
+        return "; ".join(cookies) if cookies else None
+
     def _csrf_token(self):
         if not self.server.tailnet_host:
             return self.server.csrf
-        return hc.browser_csrf(self.server.csrf, hc.session_cookie(self.headers.get("Cookie")), self.user)
+        return hc.browser_csrf(self.server.csrf, hc.session_cookie(self._cookie_header()), self.user)
 
     def _csrf_matches(self):
         values = self.headers.get_all("X-MCS-CSRF") or []
@@ -633,21 +1079,46 @@ class ChatHandler(BaseHTTPRequestHandler):
             return logins[0].strip().lower() or None
         return None
 
+    def _conflicting_content_length(self):
+        """RFC 9112 §6.3: duplicated lengths are one framing only when every decimal value agrees."""
+        values = set()
+        for header in self.headers.get_all("Content-Length") or []:
+            for part in header.split(","):
+                part = part.strip()
+                if part:
+                    # Compared as normalized digit strings: int() would raise past the
+                    # conversion digit limit on a hostile length, and a length of leading
+                    # zeros is still one decimal value.
+                    if part.isascii() and part.isdigit():
+                        part = part.lstrip("0") or "0"
+                    values.add(part)
+        return len(values) > 1
+
     def _route(self, *, write=False):
         """The route after the capability prefix, or None once a refusal was sent.
 
         A resident request needs a verified transport and, outside the login exchange, an active
         staff session. On approved shared PCs these are intentionally separate identities."""
+        if self._conflicting_content_length():
+            # A mis-framed request is rejected before dispatch and the connection closed;
+            # reading it as either length could desynchronize every request after it.
+            self._send(400)
+            return None
         local, resident = f"127.0.0.1:{self.server.server_port}", self.server.tailnet_host
         identity = getattr(self.server, "https_identity", None)
         authority = remote_authority(resident, identity if self.verified_peer else None) if resident else local
         page_origin = ("https://" if resident else "http://") + authority
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
+        # A link in another site (a browser chat app) opens only the login page. Its script then checks
+        # the session with a same-origin request. No other cross-site request reaches a route.
+        landing = bool(resident and not write and self.headers.get_all("Sec-Fetch-Site") == ["cross-site"]
+                       and self.headers.get_all("Sec-Fetch-Mode") == ["navigate"]
+                       and self.headers.get_all("Sec-Fetch-Dest") == ["document"] and self.command == "GET")
         if (host != [authority] or origin not in (None, page_origin)
                 or len(self.headers.get_all("Origin") or []) > 1
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") and not landing
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
             if not resident and host in ([f"localhost:{self.server.server_port}"], ["localhost"]):
                 self._send(
@@ -667,6 +1138,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
+        if landing and route not in ("", "enroll"):
+            self._send(403)
+            return None
         if resident:
             # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
             if not self.verified_peer and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
@@ -696,7 +1170,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self._send(403)
                 return None
             try:
-                header = self.headers.get("Cookie")
+                # The landing never resolves or refreshes a session, whatever cookie a browser sends.
+                header = None if landing else self._cookie_header()
                 if peer:
                     self.device_policy, self.user = hc.direct_session(
                         self.server, header, peer, signing_out=write and route == "api/hc/session.signout",
@@ -709,6 +1184,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             except (OSError, sqlite3.Error, RuntimeError):
                 self._send(503)
+                return None
+            if landing:
+                self._enrollment(200)
                 return None
             # Only the sign-in flow can answer without an active staff session.
             auth_exchange = write and peer and route in passkeys.ROUTES and not self.server.read_only
@@ -740,6 +1218,32 @@ class ChatHandler(BaseHTTPRequestHandler):
         page = DEVICE_PAGES[self.device_policy.mode] if self.device_policy else ENROLL_PAGE
         self._send(status, page, "text/html; charset=utf-8")
 
+    def _resume_allowed(self):
+        """Whether this personal session may reopen the workspace without a new sign-in, recording
+        the attempt when it may. None when reopening is out of scope anyway (no valid personal
+        session), so the answer carries no signal an unauthenticated probe could use."""
+        if not (self.server.tailnet_host and self.user and self.device_policy
+                and self.device_policy.mode == "personal"):
+            return None
+        cookie = hc.session_cookie(self._cookie_header())
+        if not cookie:
+            return None
+        key = hc.screen_id(cookie)
+        now = time.monotonic()
+        with self.server._resume_lock:
+            marks = self.server.resume_marks
+            last = marks.get(key)
+            if last is not None and now - last < RESUME_GAP_SECONDS:
+                return False
+            # Only a reopen the browser is told to make is recorded; a throttled check leaves
+            # the window where it is, so the next minute can try again. Entries older than the
+            # gap are dead weight and dropped with each write.
+            marks[key] = now
+            for stale, stamp in list(marks.items()):
+                if now - stamp >= RESUME_GAP_SECONDS:
+                    del marks[stale]
+            return True
+
     def _session(self):
         if self.server.tailnet_host and self.user is None:
             # pre-authentication the answer carries neither the CSRF token nor any record
@@ -748,12 +1252,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         device = {}
         if self.device_policy and self.user:
             # Stable across a service restart, changes on every new login. Never a bearer credential.
-            cookie = hc.session_cookie(self.headers.get("Cookie"))
+            cookie = hc.session_cookie(self._cookie_header())
             device["device"] = {"mode": self.device_policy.mode,
                                 "session": hc.screen_id(cookie),
                                 "has_passkey": self.user.get("has_passkey", bool(self.device_policy.shared)),
                                 "idle_seconds": self.user.get("idle_seconds"),
                                 "can_register": self.user.get("can_register", False)}
+        if self.user and not reader:
+            device["round_batch"] = local_chat_rounds.batch_limits(self)
         return {**device, "csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
@@ -764,6 +1270,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
+                "build": getattr(self.server, "build", None),
                 "snapshot_ready": not hc.snapshot_unpublished(getattr(self.server, "snapshot", None)),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
@@ -778,13 +1285,23 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # static assets are part of the authenticated surface in resident mode
                 self._send(403)
                 return
-            self._send(200, *local_chat_assets.content(
-                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", [])))
+            data, mime, headers = local_chat_assets.content(
+                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []))
+            etag = dict(headers).get("ETag")
+            if etag and etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send(304, b"", mime, tuple(h for h in headers if h[0] != "Content-Encoding"))
+            else:
+                self._send(200, data, mime, headers)
         elif route == "enroll" and self.server.tailnet_host:
             self._enrollment(200)
         elif route == "api/session":
             # Never compress responses carrying per-session CSRF secrets (BREACH defense-in-depth).
-            self._json(200, self._session(), compress=False)
+            session = self._session()
+            if "resume" in parse_qs(query, keep_blank_values=True):
+                allowed = self._resume_allowed()
+                if allowed is not None:
+                    session["resume"] = allowed
+            self._json(200, session, compress=False)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
@@ -803,8 +1320,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.statistics(self, query)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
+        elif route == "api/ops/requests-all":
+            local_chat_requests.read_all(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
+        elif route == "api/mcs-attachment":
+            local_chat_files.mcs_attachment(self, query)
         elif route == "api/hc/file":
             # files have no existence outside the resident mode: a normal launch cannot even probe them
             if not self.server.tailnet_host:
@@ -862,7 +1383,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if scope == "mine" and actor is not None:
                     params["actor"] = str(actor)
                 resolved = homecare_api.read(
-                    db, "scope", params, registry=self.server.homecare_registry,
+                    db, "scope", params, registry=self.server.homecare_registry, allowed=allowed,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 projects = set(resolved["projects"])
                 patients = set(resolved["patients"])
@@ -871,14 +1392,18 @@ class ChatHandler(BaseHTTPRequestHandler):
                     raise ValueError("actor_required")
                 resolved = homecare_api.read(
                     db, "scope", {"scope": "mine", "actor": str(actor)},
-                    registry=self.server.homecare_registry,
+                    registry=self.server.homecare_registry, allowed=allowed,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 mine = set(resolved["projects"])
                 projects = mine if projects is None else projects & mine
-            if "unlinked" in filter_values:
+                if route == "people":
+                    assigned = set(resolved["patients"])
+                    patients = assigned if patients is None else patients & assigned
+            if "unlinked" in filter_values and route != "people":
                 import homecare_links
-                candidates = {row["project_id"] for row in hc.mcs_patients(self.server.snapshot, allowed)}
-                unlinked = candidates - set(homecare_links.current(db).values())
+                rooms = hc.mcs_patients(self.server.snapshot, allowed)
+                candidates = {row["project_id"] for row in rooms}
+                unlinked = candidates - {row["project_id"] for row in homecare_links.current_rows(db, rooms=rooms)}
                 projects = unlinked if projects is None else projects & unlinked
         finally:
             db.close()
@@ -892,10 +1417,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _mcs(self, route, query):
         try:
+            if route in ROOM_ROUTES or route in SCOPED_VIEWS:
+                hc.refresh_import(self.server)
             allowed, patients = self._read_scope(route, query, self.server.allowed)
             result = response(self.server.snapshot, allowed, route, query,
                               homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                              patient_ids=patients)
+                              patient_ids=patients, launch_scope=self.server.allowed)
+            if route == "people" and hasattr(self.server, "patient_import"):
+                result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:
@@ -920,7 +1449,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._error(503, "snapshot_unavailable")
         else:
             # The catalogue routes and the generation probe carry no patient record.
-            if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
+            if route in ("sections", "drugs", "drug-search", "generation") or self._recorded(route, query, result):
                 if route == "generation":
                     etag = '"' + result["generation_id"] + '"'
                     if etag_matches(self.headers.get("If-None-Match"), etag):
@@ -980,13 +1509,60 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if route == "api/hc/session.signout":
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
-                    body["session"] = hc.session_cookie(self.headers.get("Cookie"))
+                    body["session"] = hc.session_cookie(self._cookie_header())
             hc.handle(self, "POST", route[7:], body=body)
 
 
 # Codes the direct-TLS start can fail with; any other failure is recorded as https_start_failed.
 HTTPS_START_CODES = frozenset({"unavailable_personal_https", "certificate_unavailable", "invalid_tunnel",
                                "tunnel_unavailable", "invalid_address", "not_tailnet"})
+
+
+@contextmanager
+def _install_sigterm(on_sigterm):
+    """Register a graceful SIGTERM handler on the main thread and restore the prior handler on exit.
+
+    The handler itself only writes one byte to a non-blocking pipe. A Python signal handler runs
+    in the main thread between bytecodes — possibly while that very thread holds a non-reentrant
+    lock, such as the condition lock inside Event.wait(). Calling Event.set() or Thread.start()
+    there would wait on a lock the interrupted execution itself holds and deadlock the shutdown.
+    A daemon reader performs ``on_sigterm`` in its own ordinary thread context instead."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(write_fd, False)
+
+    def _handle(_signum, _frame):
+        try:
+            os.write(write_fd, b"\x00")
+        except OSError:
+            # A full pipe means the stop was already requested; a closed one means it finished.
+            pass
+
+    def _pump():
+        try:
+            while os.read(read_fd, 4096):
+                try:
+                    on_sigterm()
+                except Exception:
+                    # A failed translation must not kill the reader: the next signal retries.
+                    pass
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=_pump, daemon=True)
+    reader.start()
+    previous = signal.signal(signal.SIGTERM, _handle)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        # Closing the write side ends the reader's blocking read with EOF. Joining before the
+        # read side closes keeps the fd valid for the whole of the reader's lifetime.
+        os.close(write_fd)
+        reader.join(timeout=5)
+        os.close(read_fd)
 
 
 def exit_record(reason):
@@ -1139,8 +1715,20 @@ def main(argv=None):
         if server.https_identity:
             import tailnet_https
             from remote_access_setup import tailscale_cli
+            stop_event = threading.Event()
+            sigterm = threading.Event()
+
+            def _stop_https():
+                sigterm.set()
+                stop_event.set()
+
             try:
-                reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+                server.start_service_thread()
+                try:
+                    with _install_sigterm(_stop_https):
+                        reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler, stop_event=stop_event)
+                finally:
+                    server.stop_service_thread()
             except (OSError, ValueError, RuntimeError) as exc:
                 exit_record(str(exc) if isinstance(exc, ValueError) and str(exc) in HTTPS_START_CODES
                             else "https_start_failed")
@@ -1149,7 +1737,7 @@ def main(argv=None):
                 exit_record("interrupted")
                 return
             # The listeners closed: launchd starts the agent again and re-resolves the pinned identity.
-            exit_record(reason or "https_stopped")
+            exit_record(reason or ("sigterm" if sigterm.is_set() else "https_stopped"))
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
@@ -1165,8 +1753,17 @@ def main(argv=None):
             print("この Mac で次の専用 URL を開いてください（localhost ではなく 127.0.0.1 の URL をそのまま開いてください）。"
                   "この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)
+        shutting_down = threading.Event()
+
+        def _stop_server():
+            if not shutting_down.is_set():
+                shutting_down.set()
+                # server.shutdown() waits for serve_forever() and must not run inside the signal handler thread.
+                threading.Thread(target=server.shutdown, daemon=True).start()
+
         try:
-            server.serve_forever()
+            with _install_sigterm(_stop_server):
+                server.serve_forever()
         except KeyboardInterrupt:
             pass
 

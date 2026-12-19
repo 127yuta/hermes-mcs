@@ -218,10 +218,12 @@ def _primary_assessment(run, mid, rows):
     try:
         prev, previous = semantic_store._primary_assessment_history(
             ledger.db, pid, mid, fp, policy, rows=rows)
+        # Read once: nothing between the two validations below writes the ledger.
+        prefiltered = (prev is not None and prev["meta"].get("skipped") == "prefilter_no_signal"
+                       and semantic_store._verified_prefilter(ledger, pid, mid))
         valid = (prev is None or (semantic_store._valid_primary_assessment(
             prev["content"], prev["meta"], prev["model"], mid, fp, policy, scfg,
-            prefiltered=(prev["meta"].get("skipped") == "prefilter_no_signal"
-                         and semantic_store._verified_prefilter(ledger, pid, mid)))
+            prefiltered=prefiltered)
             and semantic_store._valid_primary_history(prev["content"], prev["meta"], previous, mid, fp, policy, scfg)))
         if not valid and prev is not None:
             # Rows written while JEV_MODEL pinned a different model kept the
@@ -231,9 +233,7 @@ def _primary_assessment(run, mid, rows):
             in_use = jev.model_in_use(scfg)
             if in_use != jev.JEV_MODEL and prev["model"] == jev.JEV_MODEL and semantic_store._valid_primary_assessment(
                     prev["content"], dict(prev["meta"], model=in_use), in_use,
-                    mid, fp, policy, scfg,
-                    prefiltered=(prev["meta"].get("skipped") == "prefilter_no_signal"
-                                 and semantic_store._verified_prefilter(ledger, pid, mid))):
+                    mid, fp, policy, scfg, prefiltered=prefiltered):
                 prev, valid = None, True
     except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         valid = False
@@ -366,6 +366,13 @@ def _medication_details(run, mid, facts):
     return None
 
 
+def _skipped_coverage(reason):
+    """A fresh SKIPPED coverage outcome for a Jev skip ``reason``."""
+    return {"status": "SKIPPED", "evaluated": False, "choice": None,
+            "confidence": None, "failure_reason": reason,
+            "findings": [{"code": "source_fact_coverage_unevaluated"}]}
+
+
 def _source_fact_coverage(run, member, mid, facts):
     """Evaluate (or reuse) whether the facts cover the source; STOP when the pass must stop."""
     ledger, scfg, pid, fp, policy = run.ledger, run.scfg, run.pid, run.fp, run.policy
@@ -379,9 +386,7 @@ def _source_fact_coverage(run, member, mid, facts):
     if not coverage or not coverage.get("evaluated"):
         from semantic_audit import evaluate_source_fact_coverage
         if run.jev_skip is not None:
-            coverage = {"status": "SKIPPED", "evaluated": False, "choice": None,
-                        "confidence": None, "failure_reason": run.jev_skip,
-                        "findings": [{"code": "source_fact_coverage_unevaluated"}]}
+            coverage = _skipped_coverage(run.jev_skip)
         else:
             coverage = evaluate_source_fact_coverage(
                 run.jev_client, member["body_original"], facts, run.deadline,
@@ -389,9 +394,7 @@ def _source_fact_coverage(run, member, mid, facts):
             reason = semantic_audit_rules.jev_skip_reason(getattr(run.jev_client, "last_error", None))
             if not coverage["evaluated"] and reason is not None:
                 run.skip_jev(reason, "coverage_skip")
-                coverage = {"status": "SKIPPED", "evaluated": False, "choice": None,
-                            "confidence": None, "failure_reason": reason,
-                            "findings": [{"code": "source_fact_coverage_unevaluated"}]}
+                coverage = _skipped_coverage(reason)
         run.guard("coverage_result")
         # an identical unevaluated re-run is a durable wait, not new
         # information — record the outcome once (FIX-SD1)

@@ -13,6 +13,7 @@ from homecare_records import InvalidFields, calendar_date, record_id, require_ac
 from homecare_store import audit
 from homecare_store import connect as connect_store
 from homecare_store import transaction
+from mcs_util import positive
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
@@ -176,14 +177,10 @@ def clean(data, kind):
     raise ValueError("bad_format")
 
 
-def add_tx(db, values, content, *, actor):
-    """The checked file registration inside a caller's transaction; identical content is stored once."""
-    if not db.in_transaction:
-        raise RuntimeError("file write outside transaction")
+def _validate_add_fields(values):
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     bad = []
-    require_actor(db, actor)
     patient_id = record_id(values.get("patient_id"))
     if patient_id is None:
         bad.append("patient_id")
@@ -196,15 +193,42 @@ def add_tx(db, values, content, *, actor):
         bad.append("taken_on")
     if bad:
         raise InvalidFields(sorted(set(bad)))
+    return patient_id, kind, title, taken_on
+
+
+def _prepare_add(db, values, content, *, actor):
+    require_actor(db, actor)
+    patient_id, kind, title, taken_on = _validate_add_fields(values)
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
     cleaned, fmt, orientation = clean(content, kind)
     live = db.execute(
-        "SELECT count(*) AS n FROM patient_files WHERE patient_id=? AND withdrawn_at IS NULL", (patient_id,)).fetchone()["n"]
+        "SELECT count(*) AS n FROM patient_files WHERE patient_id=? AND withdrawn_at IS NULL",
+        (patient_id,)).fetchone()["n"]
     if live >= MAX_PER_PATIENT:
         raise ValueError("too_many_files")
     digest = hashlib.sha256(cleaned).hexdigest()
     root = root_for(db)
+    return patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root
+
+
+def add_tx(db, values, content, *, actor, _prepared=None):
+    """The checked file registration inside a caller's transaction; identical content is stored once."""
+    if not db.in_transaction:
+        raise RuntimeError("file write outside transaction")
+    if _prepared is None:
+        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepare_add(
+            db, values, content, actor=actor)
+    else:
+        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepared
+        require_actor(db, actor)
+        if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
+            raise ValueError("not_found")
+        live = db.execute(
+            "SELECT count(*) AS n FROM patient_files WHERE patient_id=? AND withdrawn_at IS NULL",
+            (patient_id,)).fetchone()["n"]
+        if live >= MAX_PER_PATIENT:
+            raise ValueError("too_many_files")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
         raise ValueError("disk_full")
@@ -242,9 +266,10 @@ def _store(root, digest, data):
 
 
 def add(db, values, content, *, actor):
-    """Register one photo or document of a patient; embedded metadata is stripped before storing."""
+    """Register a patient photo or document; metadata is stripped outside the write lock, bytes inside it."""
+    prepared = _prepare_add(db, values, content, actor=actor)
     with transaction(db):
-        return add_tx(db, values, content, actor=actor)
+        return add_tx(db, values, content, actor=actor, _prepared=prepared)
 
 
 def of_patient(db, patient_id, *, include_withdrawn=False):
@@ -261,7 +286,7 @@ def withdraw_tx(db, file_id, *, actor):
     if not db.in_transaction:
         raise RuntimeError("file write outside transaction")
     require_actor(db, actor)
-    if type(file_id) is not int:
+    if not positive(file_id):
         raise InvalidFields(["file_id"])
     row = db.execute("SELECT * FROM patient_files WHERE file_id=?", (file_id,)).fetchone()
     if row is None or row["withdrawn_at"] is not None:
@@ -278,7 +303,18 @@ def withdraw(db, file_id, *, actor):
         return withdraw_tx(db, file_id, actor=actor)
 
 
-def serve_tx(db, file_id, *, actor):
+def serve(db, file_id, *, actor):
+    """``(row, bytes)`` of one file with its view recorded; content is read and verified outside the write lock."""
+    require_actor(db, actor)
+    row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    content = read_verified(root_for(db), row["sha256"], row["size"])
+    with transaction(db):
+        return serve_tx(db, file_id, actor=actor, _content=content)
+
+
+def serve_tx(db, file_id, *, actor, _content=None):
     """``(row, bytes)`` of one file with its view recorded; when the record cannot be written, nothing is served."""
     if not db.in_transaction:
         raise RuntimeError("file read outside transaction")
@@ -286,9 +322,16 @@ def serve_tx(db, file_id, *, actor):
     row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    content = read_verified(root_for(db), row["sha256"], row["size"])
+    content = read_verified(root_for(db), row["sha256"], row["size"]) if _content is None else _content
     audit(db, actor, "file.view", file_id, None, {"patient_id": row["patient_id"]})
     return dict(row), content
+
+
+_TEMP_SUFFIXES = (".tmp", ".part", ".partial")
+
+
+def _is_temp_entry(name: str) -> bool:
+    return name.startswith(".") or name.endswith(_TEMP_SUFFIXES)
 
 
 def check(db, root):
@@ -307,6 +350,8 @@ def check(db, root):
     orphans = 0
     if Path(root).is_dir():
         for entry in os.listdir(root):
+            if _is_temp_entry(entry):
+                continue
             if entry not in known:
                 orphans += 1
     return {"missing_content": missing, "size_mismatch": wrong, "orphan_content": orphans}

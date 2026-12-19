@@ -93,6 +93,13 @@ def _directory(parent, name, *, private=False):
         raise ValueError("provider_directory_invalid")
     return fd
 
+def _optional_directory(parent, name, *, private=False):
+    """``_directory``, or None when ``name`` does not exist."""
+    try:
+        return _directory(parent, name, private=private)
+    except FileNotFoundError:
+        return None
+
 def _read_file(parent, name, *, private=True, limit=CONFIG_MAX_BYTES):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -157,6 +164,13 @@ def _provider_namespace(data_fd):
                 names.add(name)
     return frozenset(names)
 
+def _read_back(parent, name, raw, limit):
+    """Snapshot of the file just published, refusing it unless it holds exactly ``raw``."""
+    actual, snapshot = _read_file(parent, name, limit=limit)
+    if actual != raw:
+        raise ValueError("provider_readback_failed")
+    return snapshot
+
 def _write_new(parent, name, raw, *, limit=CONFIG_MAX_BYTES):
     fd = create_exclusive(name, 0o600, dir_fd=parent)
     with fdopen_owned(fd, "wb") as stream:
@@ -165,10 +179,7 @@ def _write_new(parent, name, raw, *, limit=CONFIG_MAX_BYTES):
         stream.flush()
         os.fsync(stream.fileno())
     os.fsync(parent)
-    actual, snapshot = _read_file(parent, name, limit=limit)
-    if actual != raw:
-        raise ValueError("provider_readback_failed")
-    return snapshot
+    return _read_back(parent, name, raw, limit)
 
 def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, limit):
     if raw is not None:
@@ -194,10 +205,7 @@ def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, 
     os.unlink(temporary, dir_fd=stage_fd)
     os.fsync(stage_fd)
     os.fsync(parent)
-    actual, snapshot = _read_file(parent, name, limit=limit)
-    if actual != raw:
-        raise ValueError("provider_readback_failed")
-    return snapshot
+    return _read_back(parent, name, raw, limit)
 
 def _directory_anchor(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_uid)

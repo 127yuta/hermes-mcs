@@ -1,35 +1,52 @@
 "use strict";
 // Wire the MCS controls here. initHomecare resolves the session and screen before opening any record.
-function closeOtherMenu(restore = false) {
-  const menu = $("hc-modes").querySelector(".nav-other");
+function closeDetailsMenu(menu, restore = false) {
   if (!menu?.open) return false;
   menu.open = false;
   if (restore) menu.querySelector("summary").focus();
   return true;
 }
+function closeOtherMenu(restore = false) {
+  return closeDetailsMenu($("hc-modes").querySelector(".nav-other"), restore);
+}
+function closeAccountMenu(restore = false) {
+  return closeDetailsMenu($("hc-account"), restore);
+}
+function closeViewerMenu(restore = false) {
+  return closeDetailsMenu($("viewer-tools"), restore);
+}
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
-  if (closeOtherMenu(true)) return;
+  if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
   else if ($("detail").classList.contains("open")) closeDetail();
+  else if (typeof chatEscape === "function") chatEscape(event);
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
+  if (!event.target.closest(".hc-account")) closeAccountMenu();
+  if (!event.target.closest(".viewer-account")) closeViewerMenu();
 });
 // Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
 $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
-$("show-context").onclick = () => {
+function togglePatientContext() {
   const context = $("patient-context");
+  const details = context.querySelector(".context-records");
+  if (details?.dataset.compact) {
+    details.open = !details.open;
+    if (!details.open) return;
+  }
   const target = context.querySelector(".context-brief, summary, button") || context;
   if (target === context) context.tabIndex = -1;
   target.focus({preventScroll: true});
   target.scrollIntoView({block: "start"});
-};
+}
+$("show-context").onclick = togglePatientContext;
 // Keep the same controls and search value while docking the switcher by the name on small screens.
 const compactHeader = globalThis.matchMedia?.("(max-width: 699px)");
 function setSearchOpen(open) {
@@ -67,18 +84,12 @@ const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
   if (!wideBoard) return;
   const mode = document.body.dataset.mode;
-  const head = $("page-head"), scope = $("hc-scope-bar"), actions = $("heading-actions");
-  const directory = document.body.dataset.directory;
-  const ledger = mode === "patients" && document.body.dataset.view !== "mcs";
-  const dock = mode === "today" || mode === "collab" || directory || (wideBoard.matches && ledger);
+  const head = $("page-head"), actions = $("heading-actions");
   const active = document.activeElement;
-  if (dock) {
-    if (scope.parentNode !== head) $("refresh").before(scope);
-  } else if (scope.parentNode === head) $("site-header").append(scope);
   if (wideBoard.matches && mode === "collab") {
-    if (actions.parentNode !== head) scope.before(actions);
+    if (actions.parentNode !== head) $("refresh").before(actions);
   } else if (actions.parentNode === head) $("read-only").before(actions);
-  if (document.activeElement !== active && (scope.contains(active) || actions.contains(active))) {
+  if (document.activeElement !== active && actions.contains(active)) {
     active.focus({preventScroll: true});
   }
 }
@@ -125,8 +136,12 @@ function recordHeading(title, identity) {
 }
 // Keep the patient name visible. If enlarged labels or several notices leave
 // too little space for a post, let the background move with the page, too.
+// Touch tablets always read that way: the rows below the main navigation scroll
+// away and an on-screen keyboard covers less of a post. Wide desktop windows keep columns.
+const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 1199px) and (min-height: 601px) and (any-pointer: coarse)");
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  const directoryTools = $("directory-tools"), patientForm = $("patient-form");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
@@ -144,20 +159,32 @@ if (globalThis.ResizeObserver) {
     // can scroll away, and short windows need space to read more than a few lines.
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
-    const controls = reading && compact ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const height = controls ? controls.offsetHeight - prefix : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const pinned = height && innerHeight - navHeight - heading - height >= Math.max(144, 6 * font) ? controls : null;
+    const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
+    const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
+    const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
+    // A tablet's navigation and bell sit above the name, so they stay too. On a
+    // touch screen, the record tabs and search stay below the name.
+    const site = $("site-header").offsetHeight, stuck = flow && touchTablet?.matches ? site : 0;
+    const controls = reading && (compact || stuck) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    const height = controls ? controls.offsetHeight - prefix : 0;
+    const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
       if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
-    setHeight("--name-height", heading);
-    setHeight("--patient-heading", heading + (pinned ? height : 0));
+    setHeight("--site-height", site);
+    // Offsets from the top of the viewport: the name row, then the pinned rows below it.
+    setHeight("--head-top", stuck);
+    setHeight("--name-height", stuck + heading);
+    setHeight("--patient-heading", stuck + heading + (pinned ? height : 0));
+    body.classList.toggle("pin-site", Boolean(stuck));
     setHeight("--patient-tabs-prefix", prefix);
-    const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
-    const flow = reading && (compact || innerHeight <= 600 || room < 16 * font);
+    const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
+    const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
+    body.classList.toggle("pin-directory", Boolean(pinTools));
+    setHeight("--directory-pin", pinTools ? toolsHeight : 0);
     for (const row of [bar, sub]) {
       if (row.classList.contains("pinned") === (pinned === row)) continue;
       keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
@@ -204,7 +231,7 @@ if (globalThis.ResizeObserver) {
     area.addEventListener("scroll", () => {capture ??= setTimeout(remember, 60);}, {passive: true});
   }
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of [...blocks, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
+  for (const block of [...blocks, directoryTools, patientForm, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
   const headingText = new MutationObserver(scheduleFit);
   for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
     headingText.observe($(id), {childList: true});
@@ -216,13 +243,88 @@ function clearSearchError(input = $("message-search")) {
     input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
   }
 }
-for (const input of [$("message-search"), $("patient-search")]) input.oninput = () => clearSearchError(input);
+function searchPosts(query, live = false) {
+  if (!state.project || closingSession) return;
+  // Enter just after an incremental result confirms that same search, including its pending reads.
+  if (!live && state.search?.live && query === state.query && !state.panel) {
+    state.search.live = false;
+    return;
+  }
+  state.query = query;
+  $("clear-search").hidden = !query;
+  state.panel = "";
+  closeDetail();
+  return loadMain(null, {live});
+}
+$("message-search").oninput = () => {
+  clearSearchError();
+  if (state.search && $("message-search").value.trim() !== state.query) stopPostSearch();
+};
+const livePostSearch = bindDebouncedSearch($("message-search"),
+  () => state.panel ? "" : state.search || !state.query ? state.query : null,
+  query => searchPosts(query, true), {delay: 140, enabled: () => !!state.project && !closingSession});
+// A Japanese IME can commit with compositionend and no further input event.
+function previewPatientSearch(event) {
+  const input = $("patient-search");
+  clearSearchError(input);
+  if (event?.isComposing) return;
+  syncPatientIdOption();
+  return $("patients").querySelector(".directory-feedback")?.directory?.preview(input.value.trim());
+}
+$("patient-search").oninput = previewPatientSearch;
+$("patient-search").addEventListener("compositionend", previewPatientSearch);
+// MCS is paged. Filtering only the rows on screen would hide matches beyond the first page.
+function remotePatientPreview() {
+  if (closingSession) return false;
+  const kind = document.body.dataset.listKind;
+  if (kind === "mcs") return true;
+  // A failed or overlong query has no directory index. Resume on the next valid edit.
+  return (kind === "unified" || (kind === "hc" && [...$("patient-search").value.trim()].length <= LEDGER_SEARCH_LIMIT))
+    && !$("patients").getAttribute("aria-busy") && !$("patients").querySelector(".directory-feedback");
+}
+const previewMcsPatients = () => loadPatients(false, {selection: "none", live: true});
+const livePatientSearch = bindDebouncedSearch($("patient-search"),
+  () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
+  () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
+  {delay: 120, enabled: remotePatientPreview});
+// Arrow keys move focus only. Opening a record still takes a separate click or Enter.
+$("patient-browser").addEventListener("keydown", event => {
+  if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      livePatientSearch.composing() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const list = $("patients"), search = $("patient-search"), down = event.key === "ArrowDown";
+  if (list.getAttribute("aria-busy") || (document.body.dataset.listKind === "mcs" &&
+      (listedQuery == null || !samePatientQuery(listedQuery)))) return;
+  let target;
+  if (event.target === search && down) target = list.querySelector(".patient");
+  else if (list.contains(event.target) && event.target.matches(".patient")) {
+    const row = down ? event.target.nextElementSibling : event.target.previousElementSibling;
+    if (row?.matches(".patient")) target = row;
+    else if (!down) target = search;
+  }
+  if (!target) return;
+  event.preventDefault();
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "nearest", inline: "nearest"});
+});
+$("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
+$("patient-form").onsubmit = event => {
+  event.preventDefault();
+  if (event.isComposing || livePatientSearch.composing()) return;
+  livePatientSearch.cancel();
+  // Explicit Search can dismiss a software keyboard without selecting a
+  // patient. Keep focus inside the drawer and leave the query intact.
+  const input = $("patient-search"), sidebar = $("sidebar");
+  if (document.activeElement === input && sidebar.contains(input) &&
+      (sidebar.classList.contains("fit-viewport") || globalThis.matchMedia?.("(pointer: coarse)").matches)) {
+    $("patient-form").querySelector(".search-submit").focus({preventScroll: true});
+  }
+  return submitPatientSearch();
+};
 $("message-form").onsubmit = event => {
   event.preventDefault();
-  state.query = $("message-search").value.trim();
-  $("clear-search").hidden = !state.query;
-  state.panel = "";
-  closeDetail(); loadMain();
+  if (livePostSearch.composing()) return;
+  livePostSearch.cancel();
+  return searchPosts($("message-search").value.trim());
 };
 $("clear-search").onclick = () => {
   clearPostSearch();
@@ -231,15 +333,21 @@ $("clear-search").onclick = () => {
 };
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
-$("refresh").onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true});
+$("refresh").onclick = () => leaveEditors(document.body, () => {
+  // The chat deck keeps its columns, positions and reading state across a refresh.
+  if (hc.mode === "chats" && typeof refreshChatDeck === "function") {refreshChatDeck(); return;}
+  location.reload();
+}, {reloading: true});
 function applyPatientFilters() {
-  if (document.body.dataset.listKind !== "mcs") return;
-  loadPatients();
+  const kind = document.body.dataset.listKind;
+  if (kind === "unified") loadHcPatients({searchMode: "input"});
+  else if (kind === "mcs") loadPatients(false, {selection: "none"});
+  else return;
   writeScreenHash();
 }
 for (const id of ["patient-sort", "patient-filter", "patient-station"]) $(id).onchange = applyPatientFilters;
 $("reset-filters").onclick = () => {
-  $("patient-sort").value = "activity";
+  $("patient-sort").value = document.body.dataset.listKind === "unified" ? "name" : "activity";
   $("patient-filter").value = ""; $("patient-station").value = "";
   applyPatientFilters();
   $("patient-sort").focus();

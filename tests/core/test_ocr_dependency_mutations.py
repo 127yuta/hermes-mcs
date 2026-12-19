@@ -21,6 +21,29 @@ def _assert_lost(led, key, before):
     assert 'invalid_dependency_proof' not in proof['coverage']['reasons']
 
 
+@pytest.mark.parametrize('state', ['downloaded', 'pruned'])
+def test_capture_checks_only_possible_ocr_sources(tmp_path, monkeypatch, state):
+    led, key = seeded(tmp_path)
+    try:
+        checked = []
+        current = ocr.current
+
+        def tracked(db, attachment_id, *args, **kwargs):
+            checked.append(attachment_id)
+            return current(db, attachment_id, *args, **kwargs)
+
+        monkeypatch.setattr(ocr, 'current', tracked)
+        with led.db:
+            led.db.execute("UPDATE attachments SET state=? WHERE attachment_id=1", (state,))
+            led.db.executemany("INSERT INTO attachments(message_id,file_id,state) VALUES(10,?,?)",
+                               [(s, s) for s in ('pending', 'failed', 'withdrawn', 'withheld')])
+            captured = ocr.capture_dependencies_tx(led.db, message_id=10)
+        assert set(checked) == {1}
+        assert [item['source_key'] for _, item in captured] == [key]
+    finally:
+        led.close()
+
+
 @pytest.mark.parametrize('mutation', ['delete', 'withdraw', 'download', 'failure'])
 def test_ledger_mutation_captures_ocr_before_old_binding_disappears(tmp_path, mutation):
     led, key = seeded(tmp_path)

@@ -117,7 +117,7 @@ def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audit
     row = patient(db, actor["staff_id"])
     enrollment = cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "preparing"},
                                              actor=actor["staff_id"])
-    assert enrollment["backup_pharmacy_name"] == "八幡薬剤師会薬局" and enrollment["version"] == 1
+    assert enrollment["backup_pharmacy_name"] == "" and enrollment["version"] == 1
     with pytest.raises(records.InvalidFields) as error:
         cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active",
                                          "note": "x" * 501}, actor=actor["staff_id"], expected_version=1)
@@ -141,6 +141,24 @@ def test_manual_enrollment_case_and_settlement_are_validated_versioned_and_audit
     assert "pharmacy.cooperation.enrollment.create" in kinds
     assert "pharmacy.cooperation.case.create" in kinds
     assert kinds[-1] == "pharmacy.cooperation.case.update" and kinds.count("pharmacy.cooperation.case.update") == 2
+
+
+def test_a_blank_enrollment_backup_pharmacy_uses_the_configured_default(db):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    key = "pharmacy.cooperation.default_backup_pharmacy_name"
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,version,updated_by,updated_at,created_at) "
+               "VALUES(?,?,?,1,?,?,?)", (key, "pharmacy", '\"合成協力薬局\"', actor["staff_id"], 1.0, 1.0))
+    created = cooperation.save_enrollment(db, {"patient_id": row["patient_id"]}, actor=actor["staff_id"])
+    assert created["backup_pharmacy_name"] == "合成協力薬局"
+    # An explicit value wins, and an update that clears the field is never re-filled.
+    explicit = patient(db, actor["staff_id"], name="合成 次郎")
+    made = cooperation.save_enrollment(db, {"patient_id": explicit["patient_id"], "backup_pharmacy_name": "個別薬局"},
+                                       actor=actor["staff_id"])
+    assert made["backup_pharmacy_name"] == "個別薬局"
+    cleared = cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "backup_pharmacy_name": ""},
+                                          actor=actor["staff_id"], expected_version=created["version"])
+    assert cleared["backup_pharmacy_name"] == ""
 
 
 def test_template_classifier_recognizes_all_shared_templates():
@@ -657,12 +675,14 @@ def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     try:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=15").fetchone() is not None
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=17").fetchone() is not None
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=18").fetchone() is not None
         enrollment = db.execute("SELECT * FROM pharmacy_cooperation_enrollments").fetchone()
         assert enrollment["status"] == "active" and enrollment["ended_on"] is None
         case = db.execute("SELECT * FROM pharmacy_cooperation_cases").fetchone()
         assert case["status"] == "reported" and case["service_category"] == "unknown"
         event = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE message_id=501").fetchone()
         assert event["template_no"] == 4 and event["body_text"] == "合成の報告"
+        assert event["source_karte_id"] is None
         db.execute("INSERT INTO pharmacy_cooperation_events(patient_id,project_id,message_id,template_no,event_kind,match_state,"
                    "body_text,parsed_json,imported_at) VALUES(?,?,?,?,?,?,?,?,?)",
                    (row["patient_id"], 11, 502, 8, "direct_contact", "linked", "合成の直接連絡", "{}", now))
@@ -913,7 +933,8 @@ def test_a_snippet_template_waits_for_the_complete_body_behind_the_checkpoint(db
     assert first["last_message_id"] == 1 and first["imported"] == 0 and first["pending"] == 1
     pending = db.execute("SELECT * FROM pharmacy_cooperation_pending_messages").fetchall()
     assert [dict(item) for item in pending] == [
-        {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000}]
+        {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000,
+         "source_karte_id": None}]
     assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
 
     ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))

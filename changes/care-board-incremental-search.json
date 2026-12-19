@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "MCSの患者と投稿を入力しながら検索",
+  "summary": "MCSの患者名や投稿の一部を入力すると、検索ボタンを押す前に一覧が絞り込まれます。日本語の変換中は検索を待ちます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者は表示中のページ以降も含め、閲覧できる範囲から探します。入力中に候補が1人になっても、自動では開きません。",
+    "投稿の本文、読み取り済みの添付の文字、投稿者名を同時に検索します。語句を変えたり患者を切り替えたりすると、古い検索を取り消します。",
+    "投稿者名だけが一致したときの「一致なし」の表示を省きました。検索できなかった範囲は引き続き表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

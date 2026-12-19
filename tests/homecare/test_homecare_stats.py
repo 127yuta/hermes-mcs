@@ -72,6 +72,26 @@ def test_counts_follow_the_ledger(world):
     assert result["records"]["memo_missing"] == 1
 
 
+def test_task_overdue_counts_include_earlier_today_due_times(world):
+    import homecare_stats
+    import homecare_tasks
+
+    db, actor, _pid = world
+    day = "2026-01-12"
+    made = {}
+    for key, due_date, due_time in (
+            ("earlier", day, "09:00"), ("timeless", day, ""), ("later", day, "11:00"), ("yesterday", "2026-01-11", "")):
+        made[key] = homecare_tasks.create(db, {"title": f"合成タスク{key}", "assignee_staff_id": actor,
+                                               "due_date": due_date, "due_time": due_time}, actor=actor)["task_id"]
+    db.execute("UPDATE tenant_tasks SET status='in_progress' WHERE task_id IN (?,?)",
+               (made["later"], made["yesterday"]))
+    result = homecare_stats.overview(db, REGISTRY, today=day, now_hhmm="10:00")
+    tasks = result["collaboration"]["tasks"]
+    assert tasks["overdue"] == 2
+    assignee = next(row for row in tasks["by_assignee"] if row["staff_id"] == actor)
+    assert assignee["overdue"] == 2
+
+
 def test_patient_holes_follow_team_and_visits(world):
     import homecare_team
 
@@ -79,11 +99,15 @@ def test_patient_holes_follow_team_and_visits(world):
     day = "2026-01-12"
     result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (1, 1)
+    # The lists behind the counts name the same patients, so the screen can open each one.
+    assert [row["patient_id"] for row in result["patients"]["no_next_patients"]] == [pid]
+    assert [row["patient_id"] for row in result["patients"]["no_team_patients"]] == [pid]
     homecare_team.assign(db, REGISTRY, pid, actor, "pharmacy.primary_pharmacist", expected_assignments=[], actor=actor)
     homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                           "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
     result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (0, 0)
+    assert result["patients"]["no_next_patients"] == result["patients"]["no_team_patients"] == []
 
 
 def test_memos_reduce_the_missing_count(world):

@@ -1,0 +1,26 @@
+{
+  "category": "added",
+  "title": "テナント管理（職員稼働予定・端末/パスキー個別失効・監査ログ・関係機関管理・退職前チェック）を強化",
+  "summary": "職員の稼働予定編集、承認済み端末・パスキー・有効セッションの一覧閲覧と理由付き個別失効、管理者向けの監査ログ閲覧・CSV出力、関係機関の編集・無効化ディレクトリ、退職前チェック、個人宅スコープからの終了患者除外、共用PC無操作ロック30秒前カウントダウン警告、FIDO2セキュリティキーのCBOR拡張互換性を追加しました。",
+  "upgrade": "追加操作は不要です。既存のDBスキーマのまま利用できます。",
+  "details": [
+    "職員詳細に「稼働予定」タブを追加し、本人または管理者が稼働曜日・時間帯・1日の目安件数を編集可能にした。",
+    "承認済み端末・登録済みパスキー（上限10件表示）・有効セッションの一覧読取りAPI（api/hc/staff-security）と、理由・監査記録付きの個別失効API（passkey.revoke / session.revoke）およびUIを追加した。",
+    "管理者限定の監査ログAPI（api/hc/audit-log: 監査イベント・出力履歴・端末イベント）と、フィルタ・ページング・数式インジェクション対策付きCSV出力を備えた閲覧画面を追加した。",
+    "外部事業所の更新・無効化API（organization.update / organization-contact.update）、連絡先の必須項目・電話形式検証、無効事業所の紐付け防止、関係機関管理ディレクトリUIを追加した。",
+    "退職処理前の残存予定・未完了タスク・当番・外部IDチェックと同時終了オプション、個人宅スコープからの終了患者除外、共用PC無操作ロック30秒前の警告バナー、WebAuthn CBORパーサの配列・null拡張読飛ばしを追加した。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_organizations.py",
+    "mcs/homecare/core/homecare_devices.py",
+    "mcs/homecare/core/homecare_passkeys.py",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_history.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/ops/local_chat/local_chat_webauthn.py",
+    "mcs/views/local_chat/staff.js",
+    "mcs/views/local_chat/organizations.js",
+    "mcs/views/local_chat/resident_session.js"
+  ]
+}

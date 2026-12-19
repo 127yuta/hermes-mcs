@@ -3,8 +3,8 @@
 function openComposerPatients(host, currentId, choose) {
   const actor = hc.actor, scope = hc.scope;
   const dialog = el("dialog", null, "action-review patient-lookup", {"aria-label": "関連患者を選ぶ"});
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・台帳ID",
-    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・台帳IDで検索"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・患者ID",
+    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・患者IDで検索"});
   const close = el("button", null, "text-button", {type: "button", onclick: () => dialog.close(), "aria-label": "閉じる"}, icon("close"));
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "患者の候補"});
   const status = el("p", "", "state-note", {role: "status"});
@@ -37,7 +37,7 @@ function openComposerPatients(host, currentId, choose) {
         const item = el("button", null, "lookup-row", {type: "button", "aria-pressed": String(row.patient_id === currentId)},
           el("span", null, "", el("strong", row.name), row.kana && el("small", row.kana)),
           row.status !== "active" ? chip(PATIENT_STATUS[row.status], "muted") : null,
-          el("span", "台帳ID " + row.patient_id, "lookup-id"));
+          el("span", "患者ID " + row.patient_id, "lookup-id"));
         item.onclick = () => {
           if (!active() || lookup !== search.value.trim()) return;
           choose(row); dialog.close();
@@ -126,9 +126,9 @@ function composerPatient(value, changed) {
       if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
     } catch {if (!current()) return;}
     finally {restoring = false;}
-    text.textContent = "台帳ID " + id + " を確認できません。選び直す";
+    text.textContent = "患者ID " + id + " を確認できません。選び直す";
   }
-  if (id) text.textContent = "台帳ID " + id + " を確認中…";
+  if (id) text.textContent = "患者ID " + id + " を確認中…";
   else display(null);
   return {node, pick, restore, reset() {++request; display(null);},
     get value() {return id;}, get ready() {return verified && (!id || active());},
@@ -263,6 +263,29 @@ function freshTaskDraft() {
     assignee: "", dueDate: siteToday(), dueTime: ""};
 }
 
+// core.tasks.default_due_days is the office's explicitly saved default lead time. Only a stored
+// value (version > 0) inside its declared range applies; the schema fallback and invalid values
+// keep the long-standing initial due date (today), and a failed read is retried on the next open.
+let taskDueDaysRead = null;
+function taskDueDays() {
+  if (!taskDueDaysRead) {
+    taskDueDaysRead = api("hc/settings", {module: "core"}).then(data => {
+      const entry = data?.settings?.["core.tasks.default_due_days"];
+      const days = entry?.value;
+      if (entry && Number.isInteger(entry.version) && entry.version > 0
+          && Number.isInteger(days) && days >= 1 && days <= 90) return days;
+      return null;
+    }).catch(() => {
+      taskDueDaysRead = null;
+      return null;
+    });
+  }
+  return taskDueDaysRead;
+}
+function resetTaskDueDaysCache() {
+  taskDueDaysRead = null;
+}
+
 function taskEditor(draft, patient, changed) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
   const assignee = el("select", null, "", {name: "assignee"}, new Option("未割当", ""),
@@ -273,7 +296,7 @@ function taskEditor(draft, patient, changed) {
   const date = el("input", null, "", {name: "due_date", type: "date"});
   const time = el("input", null, "", {name: "due_time", type: "time"});
   const steps = el("textarea", null, "", {name: "checklist", rows: 2, maxLength: 1500, placeholder: "1行に1項目"});
-  const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・引き継ぎメモ"});
+  const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・申し送りメモ"});
   const menu = composerMenu(TASK_TEMPLATES, tpl => {
     if (!title.value.trim()) title.value = tpl.title;
     steps.value = (steps.value.trim() ? steps.value.trimEnd() + "\n" : "") + tpl.checklist;
@@ -319,6 +342,7 @@ function composeContext(preset) {
   if (preset.projectId) parts.push("MCS ID " + preset.projectId);
   if (preset.mcsMessageId) parts.push("投稿 #" + preset.mcsMessageId);
   if (preset.sourceMessageId) parts.push("元のメッセージ #" + preset.sourceMessageId);
+  if (preset.contextNote) parts.push(preset.contextNote);
   return parts.join(" · ");
 }
 
@@ -340,6 +364,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (task) {
       initial.detail = preset.defaultDetail || "";
       initial.dueDate = preset.dueDate || siteToday();
+      initial.dueTime = preset.dueTime || "";
     } else {
       initial.needsResolution = Boolean(preset.needsResolution);
       initial.channel = preset.channel || (related ? "patient" : "general");
@@ -353,9 +378,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const submit = el("button", null, "button button-primary", {type: "submit"},
     icon(task ? "task" : "chat"), el("span", task ? "タスクを作成" : "送信"));
   const status = el("p", "", "state-note", {role: "alert", tabIndex: -1});
+  const resend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   const badge = chip("下書きあり", "info");
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
-  const patient = related ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
+  const patient = preset?.patientId ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -382,7 +408,12 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!quick) discard.hidden = !modified;
     editor.hints?.();
     if (status.textContent !== (draft.error || "")) status.textContent = draft.error || "";
-    submit.disabled = Boolean(draft.pending || draft.uncertain && same(draft.uncertain, payload(raw())));
+    // A keyed uncertain send owns the composer until the same key resolves it: a different
+    // post would drop the only handle that can confirm or deduplicate the first one. The
+    // resend stays visible regardless of the current input because it resends that original.
+    const keyed = Boolean(draft.uncertain && draft.uncertainKey);
+    submit.disabled = Boolean(draft.pending || keyed || submit.dataset.expired === "1");
+    resend.hidden = !(keyed && !draft.pending);
   }
   function changed() {
     if (!active()) return;
@@ -399,14 +430,19 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!active() || draft.pending) return;
     if (quick) {owner.close(); return;}
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
-    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null});
+    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
+    delete submit.dataset.expired;
     editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
 
-  async function send(current, values) {
+  async function send(current, values, reuseKey = null) {
+    const startedAt = Date.now();
+    const op = kind + ".create";
+    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
+    const body = key ? {values, request_key: key} : {values};
     try {
-      const data = await hcPost(kind + ".create", {values}, {quiet: true,
+      const data = await hcPost(op, body, {quiet: true,
         verify: result => Number.isSafeInteger(result?.record?.[kind + "_id"]) && result.record[kind + "_id"] > 0});
       if (active()) Object.assign(draft, raw());
       const edited = Object.keys(current).some(key => !same(draft[key], current[key]));
@@ -417,16 +453,25 @@ function buildComposer(kind, {onCreated, preset = null}) {
         Object.assign(draft, initial);
       }
       if (!quick) trackPageDraft(draft, edited, caption);
-      draft.uncertain = null; draft.error = "";
+      draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null; draft.error = "";
       return {saved: true, record: data?.record, edited};
     } catch (err) {
-      if (err.code === "outcome_unknown") {
+      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
         draft.uncertain = values;
-        draft.error = task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
-          : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。";
+        draft.uncertainKey = key && !err.requestKeyUnused ? key : null;
+        draft.uncertainAt = draft.uncertainKey ? (draft.uncertainAt ?? startedAt) : null;
+        draft.error = draft.uncertainKey
+          ? (task ? "作成結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
+            : "送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。")
+          : (task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
+            : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。");
       } else if (err.fields?.includes("mentions")) {
+        draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
         draft.error = "宛先を確認してください。個別連絡にはほかの在籍職員を指定します。";
-      } else draft.error = err.message || "保存できませんでした。";
+      } else {
+        if (err.requestKeyUnused) {draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;}
+        draft.error = err.message || "保存できませんでした。";
+      }
       return {saved: false};
     } finally {
       draft.pending = null;
@@ -437,11 +482,13 @@ function buildComposer(kind, {onCreated, preset = null}) {
     const controls = quick ? setFormControlsLocked(form, true) : null;
     setButtonBusy(submit, true, sending);
     discard.disabled = true;
+    resend.disabled = true;
     const result = await pending;
     if (!active()) return;
     if (quick) setFormControlsLocked(form, false, controls);
     setButtonBusy(submit, false);
     discard.disabled = false;
+    resend.disabled = false;
     if (!result.saved) {refresh(); status.focus(); return;}
     editor.fill(draft);
     if (!draft.patientId) patient?.reset();
@@ -458,9 +505,29 @@ function buildComposer(kind, {onCreated, preset = null}) {
     onCreated?.(result.record || null);
   }
 
-  form.onsubmit = event => {
+  resend.onclick = () => {
+    if (!active() || draft.pending || !draft.uncertain || !draft.uncertainKey || !notifEnabled()) return;
+    if (draft.uncertainAt && Date.now() - draft.uncertainAt > RESEND_WINDOW_MS) {
+      // Past the server's retention the key is gone, so a resend would store a second copy.
+      draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
+      submit.dataset.expired = "1";
+      draft.error = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      refresh();
+      return;
+    }
+    const current = raw();
+    draft.error = ""; status.textContent = "";
+    draft.pending = send(current, draft.uncertain, draft.uncertainKey);
+    return observe(draft.pending);
+  };
+
+  form.onsubmit = async event => {
     event.preventDefault();
     if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    // A pristine due date is upgraded from the office settings; sending before that answer
+    // arrives would store the initial placeholder instead of the configured default.
+    if (dueDateReady) await dueDateReady;
+    if (!active() || draft.pending || submit.disabled) return;
     const current = raw();
     const problem = patient && !patient.ready ? [patient.pick, "関連患者を確認してください。"] : editor.problem(current);
     if (problem) {
@@ -475,20 +542,38 @@ function buildComposer(kind, {onCreated, preset = null}) {
   };
   for (const box of editor.shortcuts) bindCtrlEnterSubmit(box, form);
 
+  // The office's configured lead time upgrades only a pristine initial date. Anything the
+  // operator typed, a template set, or a preset (visit context) supplied is left untouched.
+  function upgradeDefaultDueDate() {
+    if (!task || preset?.dueDate) return null;
+    const baseline = initial.dueDate;
+    return taskDueDays().then(days => {
+      if (!days || !active()) return;
+      const date = shiftDay(siteToday(), days);
+      if (!date || date === baseline) return;
+      const input = form.querySelector('[name="due_date"]');
+      if (!input || input.value !== baseline || draft.dueDate !== baseline) return;
+      input.value = date;
+      draft.dueDate = initial.dueDate = date;
+      refresh();
+    }).catch(() => {});
+  }
+  const dueDateReady = upgradeDefaultDueDate();
+
   if (quick) {
     const context = composeContext(preset);
     const head = el("div", null, "review-header", el("h2", caption),
       context ? el("p", context, "review-subject") : null,
       preset.fromDirect ? el("p", "このタスクは事業所内で共有されます。", "compose-audience") : null);
     form.append(el("div", null, "review-details", head, el("div", null, "review-content", editor.fields)),
-      el("div", null, "review-actions", status, help, discard, submit));
+      el("div", null, "review-actions", status, resend, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
     owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
     owner.showModal(); editor.first.focus();
   } else {
     const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);
-    form.append(editor.fields, el("div", null, "collab-form-actions", submit, help, discard, status));
+    form.append(editor.fields, el("div", null, "collab-form-actions", submit, resend, help, discard, status));
     owner.append(summary, form);
     let open = owner.open;
     owner.addEventListener("toggle", () => {
@@ -497,6 +582,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
         if (task && !draft.pending && !dirty()) {
           draft.dueDate = initial.dueDate = siteToday();
           editor.fill(draft);
+          upgradeDefaultDueDate();
         }
         patient?.restore();
       }
@@ -516,4 +602,32 @@ function openQuickMessageDialog(preset = {}) {
 
 function openQuickTaskDialog(preset = {}) {
   if (notifEnabled()) buildComposer("task", {preset, onCreated: preset.onCreated});
+}
+
+// Quick task creation from a planned or recorded visit: patient, due date and visit context
+// are prefilled, and the rest of the dialog behaves exactly like every other quick task.
+function openVisitTaskDialog(visit, {onCreated = null} = {}) {
+  const date = typeof visit.visit_date === "string" ? visit.visit_date : "";
+  const when = [date ? longDay(date) : "", visit.start_time || ""].filter(Boolean).join(" ");
+  const context = [when && `訪問 ${when}`, visit.kind ? kindLabel(visit.kind) : ""].filter(Boolean).join("・");
+  // A past visit keeps the usual initial due date (today); the visit day is still named in the context line.
+  const upcoming = date && date >= siteToday();
+  openQuickTaskDialog({
+    patientId: visit.patient_id,
+    patientName: visit.patient_name,
+    dueDate: upcoming ? date : "",
+    dueTime: upcoming ? (visit.start_time || "") : "",
+    contextNote: context,
+    onCreated,
+  });
+}
+
+function visitQuickTaskButton(visit, {onCreated = null} = {}) {
+  const who = ledgerIdentity(visit.patient_name, visit.patient_id);
+  return el("button", null, "button visit-task-open", {
+    type: "button",
+    title: `${who}の訪問からタスクを作成`,
+    "aria-label": `${who}の訪問からタスクを作成`,
+    onclick: () => openVisitTaskDialog(visit, {onCreated}),
+  }, icon("task"), el("span", "タスク作成"));
 }

@@ -224,27 +224,52 @@ def _measurement_list(db, project_id, measurement):
             "items": rows, "notes": [], "empty": note, "page": 0, "pages": 1}
 
 
+def patient_visit_cards(db, project_id, sections, *, cfg, reply_statuses=None, **options):
+    """Read one visit's cards together. Discard checked sources before another patient or request."""
+    from patient_read_scope import read_snapshot
+
+    if reply_statuses is not None:
+        # Replies use only the coverage and reflection time of this room's background.
+        # The actual request rows still come from the live reply projection below.
+        import patient_context_view as views
+        if tuple(sections) != ("replies",) or project_id not in reply_statuses:
+            raise ValueError("bad_arguments")
+        sources = {views.evidence: reply_statuses[project_id]}
+        return [_patient_context_list(db, project_id, "replies", cfg=cfg, sources=sources, **options)]
+    if len(sections) == 1:
+        return [patient_context_list(db, project_id, sections[0], cfg=cfg, **options)]
+    with read_snapshot(db, "patient_visit_cards", "patient_context_read_changed"):
+        sources = {}
+        return [_patient_context_list(db, project_id, key, cfg=cfg, sources=sources, **options)
+                for key in sections]
+
+
 def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                           intervention_history=False, intervention_cursor=None, keep_message_id=False,
-                          since_label="前回の表示依頼", evidence=None, talk=None, care=None):
+                          since_label="前回の表示依頼", sources=None, evidence=None, talk=None, care=None):
     """Private patient-context views as source-bound rows: each row keeps the original
     quotes and one compact source line (when · who · which post); consecutive items of
     one post in one group share that line. Every row carries project_id so the
     transports' scope filter keeps them."""
     import patient_context_view as views
+
+    def read(reader):
+        if sources is None:
+            return reader(db, project_id, cfg=cfg)
+        if reader not in sources:
+            sources[reader] = reader(db, project_id, cfg=cfg)
+        return sources[reader]
+
     ev = ({"coverage": {}} if section == "care_events" else evidence if evidence is not None
-          else views.evidence(db, project_id, cfg=cfg))
+          else read(views.evidence))
     shared_care = care
-    care = (shared_care if shared_care is not None else views.care_events(db, project_id, cfg=cfg)) if section in (
-        "background", "timeline", "previsit") else None
+    care = ((shared_care if shared_care is not None else read(views.care_events))
+            if section in ("background", "timeline", "previsit") else None)
     rows, head = [], []
     year = datetime.fromtimestamp(now, JST).year if isinstance(now, (int, float)) else None
 
     def stamp(at):   # the day is enough to find the post; the year only when it is not this year
         return at.strftime("%m/%d" if at.year == year else "%Y/%m/%d")
-
-    def stamp_time(at):
-        return stamp(at) + at.strftime(" %H:%M")
 
     def posted_at(item):   # the post time from posted_at_ts, else from an ISO 'at'; None when neither
         ts = item.get("posted_at_ts")
@@ -322,7 +347,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                     except (TypeError, ValueError, OverflowError, OSError):
                         event_time = None
                     label = REPLY_LABELS.get(event.get("reply_state"), "内容未確認")
-                    labels.append(f"{stamp_time(event_time) if event_time else '日時未確認'} {label}"
+                    labels.append(f"{_stamp_time(event_time, now) if event_time else '日時未確認'} {label}"
                                   + ("（同時刻）" if event.get("same_time_unordered") else ""))
                 if len(events) > 20:
                     labels.append(f"他{len(events) - 20}件")
@@ -344,8 +369,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                              **({"url": link} if link else {})})
 
     def add_deleted(items):
-        add([{"message_id": d["message_id"], "at": "削除を確認 " + stamp_time(datetime.fromtimestamp(
-            d["observed_at"], JST))} for d in items], "削除された記録")
+        add([{"message_id": d["message_id"], "at": "削除を確認 " + _stamp_time(datetime.fromtimestamp(
+            d["observed_at"], JST), now)} for d in items], "削除された記録")
 
     if section == "background":
         view = views.role_order(views.background(ev), role)
@@ -375,7 +400,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         head.append(order)
     elif section == "changes":
         view = views.changes(db, ev, since)
-        stamped = stamp_time(datetime.fromtimestamp(since, JST)) if since else None
+        stamped = _stamp_time(datetime.fromtimestamp(since, JST), now) if since else None
         head.append("初回（直近7日）: " + stamped + "から" if first_view and stamped
                     else f"{since_label}: " + (stamped or "初回"))
         for key, label in DISCOVERY_LABELS:
@@ -384,9 +409,12 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         add_deleted(view["by_discovery"]["deleted"])
     elif section in ("previsit", "handoff"):
         if section == "previsit":
-            view = (views.previsit(db, ev, now, intervention_history=True,
-                                   intervention_cursor=intervention_cursor, talk=talk)
-                    if intervention_history else views.previsit(db, ev, now, talk=talk))
+            options = {"visit_sources": sources} if sources is not None else {}
+            if talk is not None:
+                options["talk"] = talk
+            if intervention_history:
+                options.update(intervention_history=True, intervention_cursor=intervention_cursor)
+            view = views.previsit(db, ev, now, **options)
         else:
             view = views.handoff(db, ev)
         recent = view.get("recent", {})
@@ -540,8 +568,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         for document in view.get("referral_documents", []):
             add([item for item in document["fields"] if item["field"] in HEADER_FIELDS], "紹介状の基本情報")
     else:
-        view = ((talk if talk is not None else views.replies(db, project_id)) if section == "replies"
-                else views.timeline(ev))
+        view = ((talk if talk is not None else views.visit_replies(db, project_id, sources))
+                if section == "replies" else views.timeline(ev))
         # one group whose heading would only repeat the view title
         add(view["items"], "")
     if care is not None:

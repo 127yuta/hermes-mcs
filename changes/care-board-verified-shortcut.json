@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者からMCSを開くときに最新の紐付けを確認",
+  "summary": "患者情報からMCSの記録を開くときに、選んだ患者と部屋の紐付けを確認します。紐付けが解除されていた場合は元の部屋の投稿を表示せず、患者一覧から選び直せます。",
+  "upgrade": "追加の操作は不要です。閲覧範囲、通知、既読化、承認の条件は変わりません。",
+  "details": [
+    "投稿を開くときに確認するのは、選んだ患者の部屋です。閲覧範囲が変わっていなければ、すでに開いている患者一覧を引き続き使えます。",
+    "患者ID、部屋の種類、医療者側と患者側の部屋の組み合わせ、投稿元を照合します。照合が終わるまで、再読み込み用のURLには部屋IDを含めません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/relationships.js"
+  ]
+}

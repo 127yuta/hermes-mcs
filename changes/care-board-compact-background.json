@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "MCSの投稿を読みやすくするため、補足を「背景」に集約",
+  "summary": "分類別の記録がないという説明と、患者名の下や投稿末尾に出ていたデータ時点の表示を省きました。「背景」を開くと、表示データの時点や取得状況を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "記録や連携サマリーは、引き続き投稿の上から開けます。取得失敗と新着データの案内も残しました。",
+    "背景の読み込み中も開閉でき、再試行後は背景を開いたまま、見出しからキーボード操作を続けられます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/style.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

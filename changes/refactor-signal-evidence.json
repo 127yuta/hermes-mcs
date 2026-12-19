@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "依頼と服薬の確認候補を抽出する条件を整理",
+  "summary": "応答や服薬の確認候補を選ぶときに、現在有効な投稿と抽出項目を同じ条件で照合します。対象期間、宛先、除外条件、通知の設定は変わりません。",
+  "upgrade": "追加操作は不要です。意味の解釈を変えないため、候補の再承認は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "薬剤師宛の依頼と薬局から医師への照会は引き続き応答を待つ期間を設け、他職種宛の処方関連依頼には新しい投稿も含めます。",
+    "本人の現在の服薬に関する記述を照合し、服薬していない旨の記述と、処方の変更を区別します。"
+  ],
+  "refs": [
+    "mcs/core/medication_queries.py", "mcs/signals/signal_detectors.py",
+    "mcs/signals/signal_evidence_queries.py", "mcs/notify/notify_urgent.py"
+  ]
+}

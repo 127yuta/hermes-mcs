@@ -75,3 +75,37 @@ def test_mcs_activity_counts_recent_professions_inside_the_launch_scope(tmp_path
 
     assert answer["projects"] == [1]
     assert answer["narrow"] == [] and answer["unmeasured"]["no_posts"] == 0
+
+
+def test_batch_pending_scan_never_initializes_rooms_hidden_behind_a_full_batch(tmp_path):
+    """A busy room filling the shared scan limit must not cost its quiet neighbors their baseline scan."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE messages(message_id INTEGER, project_id INTEGER, sender_id TEXT, sender_name TEXT,"
+                 " posted_at_ts REAL, body_text TEXT, body_state TEXT)")
+    conn.execute("CREATE TABLE patients(project_id INTEGER, patient_name TEXT)")
+    conn.executemany("INSERT INTO patients VALUES(?,?)", [(1, "合成 花子"), (2, "合成 次郎")])
+    # Room 1 alone overfills the shared batch; room 2's newer post never reaches the limited scan.
+    rows = [(100 + n, 1) for n in range(1, 103)] + [(300, 2)]
+    conn.executemany("INSERT INTO messages VALUES(?,?,?,?,?,?,'full')",
+                     [(mid, pid, "9001", "合成 職員", 1000.0 + mid, "合成") for mid, pid in rows])
+    view = SimpleNamespace(db=conn)
+
+    pending, baselines = hc._batch_pending_messages(view, {1, 2}, {}, global_last_id=100, fs_col="0.0", batch_limit=100)
+
+    assert len(pending) == 101, "the shared scan is capped"
+    assert all(int(row["project_id"]) == 1 for row in pending), "the busy room fills the whole limited scan"
+    assert baselines.get(1) == (0.0, 100), "the seen room still advances from the global cursor"
+    assert 2 not in baselines, "a room hidden behind the limit stays untracked instead of skipping its pending posts"
+
+    # Once the scan comes back whole, a room whose posts all predate the cursor
+    # initializes at its latest message instead of rescanning forever.
+    conn.execute("INSERT INTO patients VALUES(3,'合成 三郎')")
+    conn.execute("INSERT INTO messages VALUES(50,3,'9001','合成 職員',900.0,'合成','full')")
+    quiet, baselines = hc._batch_pending_messages(view, {2, 3}, {}, global_last_id=100, fs_col="0.0", batch_limit=100)
+    assert 3 in baselines and baselines[3] == (0.0, 50), "a room without newer posts initializes at its latest message"
+    assert baselines.get(2) == (0.0, 100), "a room whose newer posts were all scanned starts tracking at the cursor"
+    conn.close()

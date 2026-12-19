@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "在宅ケアボードの並行読書き性能と世代キャッシュのスレッドセーフ性を改善",
+  "summary": "複数端末から同時に在宅ケアボード・患者画面を閲覧しても、DB接続時の不要な再ハッシュやセッション読取りごとの書込みロック待ち・ファイルI/O中のロック占有・世代キャッシュ競合による遅延や取りこぼしが起きにくくなります。また、職員の管理者権限変更時に既存セッションを失効できる経路と、ファイル整合チェックで一時ファイルを孤立ファイルとして誤計上しない動作を備えました。",
+  "upgrade": "追加操作は不要です。既定のキャッシュ上限（世代キャッシュ最大2世代、患者一覧の識別・返信キャッシュ各最大512件、セッション最終利用時刻の書込み間隔60秒）が自動的に適用されます。",
+  "details": [
+    "homecare_store.py でマイグレーション定義のキャッシュキーを (ファイル名, st_mtime_ns, st_size) に変更し、同一プロセス内の同一 inode かつ同一マイグレーション署名のDB再接続時は再マイグレーションと PRAGMA journal_mode=WAL を省略する。",
+    "homecare_sessions.py の resolve() を通常読取り優先に変更し、無効・期限切れセッションや直近更新済みセッションでの不要な BEGIN IMMEDIATE 書込みを削減する。revoke_on_staff_change() に admin_changed によるセッション失効を追加する。",
+    "homecare_files.py の add() と serve() で画像サニタイズ・SHA-256計算・コンテンツ読書きを書込みトランザクション外へ移し、check() でドット始まりの一時ファイルや .tmp/.part/.partial を orphan_content から除外する。",
+    "generation_store.py に最大2世代保持とロック保護 API（get/set/get_or_set/set_bounded/update）を追加し、patient_context_view.py（既存キー再登録時の余分な追い出し修正を含む）と local_chat_view.py（identity/replies/reply-stats/reply-counts の上限512件設定）の全参照を移行する。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_store.py",
+    "mcs/homecare/core/homecare_sessions.py",
+    "mcs/homecare/core/homecare_files.py",
+    "mcs/views/generation_store.py",
+    "mcs/views/patient_context_view.py",
+    "mcs/views/local_chat_view.py"
+  ]
+}

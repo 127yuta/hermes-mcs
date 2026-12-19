@@ -1,11 +1,13 @@
 """台帳のお知らせ: 保存する記録ではなく、台帳の今の状態から読むたびに計算する。確認済みの事実だけを残す。"""
 from __future__ import annotations
 
+import sqlite3
 import time
 
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
 from homecare_visits import site_today
+from mcs_util import positive
 
 # The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
@@ -14,19 +16,21 @@ RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない",
 
 def _overdue(db, registry, today):
     """Planned visits whose day has passed, one notice per visit."""
+    visit_kinds = getattr(registry, "visit_kinds", {}) if registry is not None else {}
     rows = db.execute(
         "SELECT visit_id, patient_id, kind, visit_date FROM visits WHERE status='planned' AND visit_date<?",
         (today,)).fetchall()
     return [{"rule": "core.overdue_visit", "module": "core", "patient_id": row["patient_id"],
              "key": f"visit:{row['visit_id']}", "visit_id": row["visit_id"],
-             "due": row["visit_date"], "detail": f"{registry.visit_kinds.get(row['kind'], '訪問')}の予定が残っています"}
+             "due": row["visit_date"], "detail": f"{visit_kinds.get(row['kind'], '訪問')}の予定が残っています"}
             for row in rows]
 
 
 def _no_next(db, registry, today, actives):
     """Active patients without a next planned visit, counted per module's visit-kind prefix."""
     # core.other is the overflow kind, not a care relationship: it suppresses the notice but never creates affinity.
-    modules = [module for module in registry.modules if module.visit_kinds and module.name != "core"]
+    reg_modules = getattr(registry, "modules", ()) if registry is not None else ()
+    modules = [module for module in reg_modules if module.visit_kinds and module.name != "core"]
     single = len(modules) <= 1
     # Only the kinds each patient has and has planned from today on are read, never every visit row.
     planned = db.execute("SELECT DISTINCT patient_id, kind FROM visits WHERE status='planned' AND visit_date>=?",
@@ -53,8 +57,91 @@ def _no_next(db, registry, today, actives):
     return out
 
 
-def compute(db, registry, today):
+def _module_rules(registry):
+    """Rule metadata declared by core and enabled modules."""
+    rules = {code: {"label": rule["label"], "priority": rule["priority"]} for code, rule in RULES.items()}
+    if registry is None:
+        return rules
+    for module in getattr(registry, "modules", ()):
+        declared = getattr(module, "notices", None)
+        if not isinstance(declared, dict):
+            continue
+        for code, meta in declared.items():
+            if not isinstance(code, str) or not code.startswith(f"{module.name}."):
+                continue
+            if isinstance(meta, dict):
+                label = meta.get("label") if isinstance(meta.get("label"), str) else code
+                priority = meta.get("priority") if meta.get("priority") in ("high", "normal") else "normal"
+            else:
+                label = meta if isinstance(meta, str) else code
+                priority = "normal"
+            rules[code] = {"label": label, "priority": priority}
+    return rules
+
+
+def _module_notices(db, registry, today):
+    """Safely collect notices from enabled occupation modules' notices hooks."""
+    if registry is None:
+        return []
+    out = []
+    for module in getattr(registry, "modules", ()):
+        if getattr(module, "name", None) == "core":
+            continue
+        hook = getattr(getattr(module, "api", None), "notices", None)
+        if not callable(hook) and callable(getattr(module, "notices", None)):
+            hook = module.notices
+        if not callable(hook):
+            continue
+        declared = getattr(module, "notices", None)
+        declared_dict = declared if isinstance(declared, dict) else {}
+        try:
+            items = hook(db, today)
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError):
+            continue
+        if not isinstance(items, (list, tuple)):
+            continue
+        prefix = f"{module.name}."
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            rule = item.get("rule")
+            if not isinstance(rule, str) or not rule.startswith(prefix):
+                continue
+            if declared_dict and rule not in declared_dict:
+                continue
+            patient_id = item.get("patient_id")
+            if type(patient_id) is not int or patient_id <= 0:
+                continue
+            key = item.get("key")
+            if not isinstance(key, str) or not key:
+                continue
+            meta = declared_dict.get(rule)
+            default_label = meta.get("label") if isinstance(meta, dict) else meta
+            default_priority = meta.get("priority") if isinstance(meta, dict) else "normal"
+            priority = item.get("priority", default_priority)
+            if priority not in ("high", "normal"):
+                priority = "normal"
+            label = item.get("label") if isinstance(item.get("label"), str) and item["label"] else (
+                default_label if isinstance(default_label, str) and default_label else rule)
+            visit_id = item.get("visit_id")
+            out.append({
+                "rule": rule,
+                "module": module.name,
+                "patient_id": patient_id,
+                "key": key,
+                "visit_id": visit_id if type(visit_id) is int else None,
+                "due": item.get("due") if isinstance(item.get("due"), str) else "",
+                "detail": item.get("detail") if isinstance(item.get("detail"), str) else "",
+                "priority": priority,
+                "label": label,
+                "notice_id": f"{module.name}:{rule}:{key}",
+            })
+    return out
+
+
+def compute(db, registry=None, today=None):
     """Every live notice of the ledger, computed in a fixed number of queries regardless of patient count."""
+    today = today or site_today()
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
     rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives)
@@ -63,6 +150,7 @@ def compute(db, registry, today):
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"
+    rows.extend(_module_notices(db, registry, today))
     return rows
 
 
@@ -90,12 +178,15 @@ def listing(db, registry, today, *, include_acked=False):
     for row in rows:
         ack = acks.get(row["notice_id"])
         (acked if ack else items).append({**row, **({"ack": ack} if ack else {})})
+    rules = _module_rules(registry)
+    for row in rows:
+        if row["rule"] not in rules:
+            rules[row["rule"]] = {"label": row["label"], "priority": row["priority"]}
     result = {"items": items,
               "counts": {"high": sum(1 for row in items if row["priority"] == "high"),
                          "normal": sum(1 for row in items if row["priority"] == "normal"),
                          "acked": len(acked)},
-              "rules": {code: {"label": rule["label"], "priority": rule["priority"]}
-                        for code, rule in RULES.items()}}
+              "rules": rules}
     if include_acked:
         result["acked_items"] = acked
     return result
@@ -151,7 +242,7 @@ def unack_tx(db, ack_id, *, actor):
     if not db.in_transaction:
         raise RuntimeError("notice write outside transaction")
     require_actor(db, actor)
-    if type(ack_id) is not int:
+    if not positive(ack_id):
         raise InvalidFields(["ack_id"])
     row = db.execute("SELECT * FROM notice_acks WHERE ack_id=?", (ack_id,)).fetchone()
     if row is None or row["unacked_at"] is not None:
@@ -183,8 +274,7 @@ def counts(db, registry, today, *, staff_id=None):
     for row in rows:
         if row["notice_id"] in acks:
             continue
-        rule = RULES[row["rule"]]
-        entry = out.setdefault(row["rule"], {"rule": row["rule"], "label": rule["label"],
-                                             "priority": rule["priority"], "count": 0})
+        entry = out.setdefault(row["rule"], {"rule": row["rule"], "label": row["label"],
+                                             "priority": row["priority"], "count": 0})
         entry["count"] += 1
     return sorted(out.values(), key=lambda entry: (order.get(entry["priority"], 2), entry["rule"]))

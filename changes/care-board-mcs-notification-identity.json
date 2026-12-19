@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "MCSの部屋と患者の対応が変わったときに以前の担当者への通知を停止",
+  "summary": "MCSの部屋が別のカルテに移った場合や、どの患者の部屋か確定できない場合は、以前の患者の担当者にその部屋の投稿を振り分けません。ケアボードが変更を取り込む前も、患者一覧、訪問予定、患者別の投稿集計に古い対応付けを使いません。",
+  "upgrade": "追加の操作は不要です。共有先、当番、緊急時の通知、収集範囲、既読化の設定は変わりません。",
+  "details": [
+    "施設別のまとめは、対象の部屋すべてで入居者の施設を確認できる場合に限ります。ユニット名は全員が同じユニットに入居している場合だけ表示します。",
+    "他職種を選ぶときや訪問実績の候補を作るときにも、閲覧できる範囲で部屋の重複やカルテの変更を確認します。対応を確認できない部屋の投稿は使いません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_links.py","mcs/notify/notify_assignment.py","mcs/notify/notify_homecare.py","mcs/notify/notify_batch.py","mcs/notify/notify_render.py","mcs/ops/local_chat/local_chat_homecare.py","mcs/views/office_report.py","mcs/views/patient_directory.py","mcs/views/patient_board.py","tests/views/test_patient_channels.py","tests/notify/test_mcs_channel_delivery.py","tests/homecare/test_mcs_professionals.py"]
+}

@@ -10,7 +10,7 @@ import cloud_client
 import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
-    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_account_rejection,
+    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _bound_rows_by_kind, _confirmed_account_rejection,
     _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta,
     _reserve_valid, _settled, _stored_reservation, _unbilled, _unbilled_refusal, reservation_evidence,
     result_evidence_error, usage_cost)
@@ -165,7 +165,7 @@ def _never_sent(result, settled):
 
 
 def _confirmed_rejection(result, settled, model):
-    # A known rejection permits another attempt while retaining its reserved cost.
+    # Retry eligibility is independent of whether accounting retained the reserved cost.
     return (_never_sent(result, settled)
             or result.get('http_class') == 'http_429' and result.get('error_kind') == 'rate_limited'
             and result.get('usage') is None or _confirmed_account_rejection(result, model))
@@ -233,9 +233,9 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
         for row in rows:
             reservation = _receipt_meta(row['meta'])
             maximum = _reserve_valid(reservation, row)
-            results = _matching_bound_rows(ledger, KINDS[1], reservation['reservation_id'])
-            dispositions = _matching_bound_rows(ledger, 'cloud_usage_disposition',
-                                                reservation['reservation_id'])
+            bound = _bound_rows_by_kind(ledger, (KINDS[1], 'cloud_usage_disposition'),
+                                        reservation['reservation_id'])
+            results, dispositions = bound[KINDS[1]], bound['cloud_usage_disposition']
             # Reasons surfaced below are proven by checks recover_response
             # already performs; a bare ValueError from the shared settlement
             # proof stays an ambiguous receipt, never permission to resend.

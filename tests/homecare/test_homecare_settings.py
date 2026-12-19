@@ -1,9 +1,11 @@
 """System settings: schema-declared keys, atomic multi-key writes, versions, rights and audit — synthetic only."""
 import json
+from contextlib import closing, contextmanager
 
 import pytest
 
 import homecare_catalog
+import homecare_api
 import homecare_modules
 import homecare_records
 import homecare_settings
@@ -29,6 +31,28 @@ def staff(db):
 def _update(db, actor, changes, *, reason="運用の決定", admin=True, resident=True):
     with homecare_store.transaction(db):
         return homecare_settings.update_tx(db, REGISTRY, actor, changes, reason=reason, admin=admin, resident=resident)
+
+
+@pytest.mark.parametrize("field,error", [("admin", "admin_required"), ("active", "actor_required")])
+def test_settings_check_the_current_actor_inside_the_write(db, staff, tmp_path, monkeypatch, field, error):
+    admin, other = staff
+    db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (other,))
+    body = {"actor": admin, "reason": "synthetic", "changes": [
+        {"key": "core.schedule.show_staff_names", "value": False, "expected_version": 0}]}
+
+    @contextmanager
+    def change_before_write(conn):
+        with closing(homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules, migrate=False)) as writer:
+            writer.execute(f"UPDATE staff SET {field}=0 WHERE staff_id=?", (admin,))
+        with homecare_store.transaction(conn):
+            yield conn
+
+    monkeypatch.setattr(homecare_api, "transaction", change_before_write)
+    with pytest.raises(ValueError, match=error):
+        homecare_api.write(db, "settings.update", body, registry=REGISTRY, allowed=None)
+    assert not db.execute("SELECT 1 FROM homecare_settings").fetchone()
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='settings.update'").fetchone()
+    assert not db.in_transaction
 
 
 def test_defaults_merge_and_versions(db, staff):
@@ -80,6 +104,40 @@ def test_type_range_and_enum_validation(db, staff):
             _update(db, admin, [change])
 
 
+def test_a_missing_value_key_never_clears_a_setting(db, staff):
+    admin, _ = staff
+    key = "core.office.lat"
+    _update(db, admin, [{"key": key, "value": 35.6812, "expected_version": 0}])
+    # Only key and version: a malformed change must be refused, not read as a clearing null.
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _update(db, admin, [{"key": key, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) == 35.6812
+    # An explicit null is the deliberate clear and stays available.
+    _update(db, admin, [{"key": key, "value": None, "expected_version": 1}])
+    assert homecare_settings.value(db, REGISTRY, key) is None
+
+
+def test_huge_integers_are_invalid_fields_not_a_crash(db, staff):
+    admin, _ = staff
+    key = "core.office.lat"
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _update(db, admin, [{"key": key, "value": 10 ** 400, "expected_version": 0}])
+    assert homecare_settings.value(db, REGISTRY, key) is None
+    # Within range integers still store.
+    _update(db, admin, [{"key": key, "value": 35, "expected_version": 0}])
+    assert homecare_settings.value(db, REGISTRY, key) == 35
+
+
+def test_office_coordinates_survive_a_hand_edited_out_of_range_store(db, staff):
+    admin, _ = staff
+    _update(db, admin, [{"key": "core.office.lat", "value": 35.6812, "expected_version": 0},
+                        {"key": "core.office.lon", "value": 139.7671, "expected_version": 0}])
+    assert homecare_settings.office_coordinates(db, REGISTRY) == (35.6812, 139.7671)
+    # A ledger edited outside the validated path can hold anything: the read degrades to None.
+    db.execute("UPDATE homecare_settings SET value_json=? WHERE key='core.office.lat'", (str(10 ** 400),))
+    assert homecare_settings.office_coordinates(db, REGISTRY) is None
+
+
 def test_security_sensitive_settings_need_admin_and_resident(db, staff):
     admin, plain = staff
     key = "core.security.normal_mode_write_level"
@@ -99,3 +157,15 @@ def test_reason_is_required_and_audit_keeps_before_after(db, staff):
     row = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='settings.update'").fetchone()
     before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
     assert before["value"] == 7 and after["value"] == 3 and after["reason"] == "試験の理由"
+
+
+def test_settings_history_read_requires_an_administrator(db, staff):
+    admin, plain = staff
+    _update(db, admin, [{"key": "core.tasks.default_due_days", "value": 3, "expected_version": 0}], reason="試験の理由")
+    with pytest.raises(ValueError, match="admin_required"):
+        homecare_api.read(db, "settings-history", {"actor": str(plain), "limit": "50"}, registry=REGISTRY)
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "settings-history", {"limit": "50"}, registry=REGISTRY)
+    result = homecare_api.read(db, "settings-history", {"actor": str(admin), "limit": "50"}, registry=REGISTRY)
+    assert result["items"] and result["items"][0]["key"] == "core.tasks.default_due_days"
+    assert result["items"][0]["before"] == 7 and result["items"][0]["after"] == 3

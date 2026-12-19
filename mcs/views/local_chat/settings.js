@@ -1,0 +1,294 @@
+"use strict";
+// Office settings editor, audit history and non-secret JSON export.
+// Server checks admin/resident permissions, types, ranges and optimistic versions on every write.
+const SETTING_MODULE_LABELS = {core: "共通設定", pharmacy: "薬局設定"};
+const SETTING_ENUM_LABELS = {
+  read_only: "閲覧のみ",
+  nonclinical_write: "非臨床の記録まで",
+  clinical_draft: "臨床の下書きまで",
+};
+
+function formatSettingValue(value, meta = null) {
+  if (value == null || value === "") return "未設定";
+  if (typeof value === "boolean") return value ? "有効" : "無効";
+  if (meta?.type === "enum" && Object.hasOwn(SETTING_ENUM_LABELS, value)) return SETTING_ENUM_LABELS[value];
+  return String(value);
+}
+
+function settingControl(key, meta, disabled) {
+  const id = `hc-setting-${++recordControlId}`;
+  let control;
+  if (meta.type === "bool") {
+    control = el("input", null, "", {id, name: key, type: "checkbox", checked: Boolean(meta.value), disabled});
+  } else if (meta.type === "enum") {
+    const choices = (meta.enum || []).map(v => [v, SETTING_ENUM_LABELS[v] || String(v)]);
+    control = pickList(choices);
+    control.id = id; control.name = key; control.value = meta.value ?? meta.default ?? "";
+    control.disabled = disabled;
+  } else if (meta.type === "int" || meta.type === "number") {
+    const attrs = {
+      id, name: key, type: "number",
+      step: meta.type === "int" ? "1" : "any",
+      inputMode: meta.type === "int" ? "numeric" : "decimal",
+      value: meta.value == null ? "" : String(meta.value),
+      disabled,
+    };
+    if (meta.min != null) attrs.min = String(meta.min);
+    if (meta.max != null) attrs.max = String(meta.max);
+    if (meta.nullable) attrs.placeholder = "未設定";
+    else attrs.required = true;
+    control = el("input", null, "", attrs);
+  } else if (meta.format === "date") {
+    control = el("input", null, "", {id, name: key, type: "date", value: meta.value || "", disabled});
+  } else if (meta.multiline) {
+    control = el("textarea", null, "", {id, name: key, rows: 3, maxLength: meta.max_length || 500, value: meta.value || "", disabled});
+  } else {
+    control = el("input", null, "", {id, name: key, type: "text", maxLength: meta.max_length || 500, value: meta.value || "", disabled});
+  }
+  return control;
+}
+
+function readSettingControl(control, meta) {
+  if (meta.type === "bool") return {ok: true, value: Boolean(control.checked)};
+  if (meta.type === "int" || meta.type === "number") {
+    const raw = control.value.trim();
+    if (raw === "") {
+      if (meta.nullable) return {ok: true, value: null};
+      return {ok: false, message: "数値を入力してください。"};
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || (meta.type === "int" && !Number.isInteger(parsed))) {
+      return {ok: false, message: meta.type === "int" ? "整数で入力してください。" : "数値で入力してください。"};
+    }
+    if (meta.min != null && parsed < meta.min) return {ok: false, message: `${meta.min}以上で入力してください。`};
+    if (meta.max != null && parsed > meta.max) return {ok: false, message: `${meta.max}以下で入力してください。`};
+    return {ok: true, value: parsed};
+  }
+  if (meta.type === "enum") {
+    return (meta.enum || []).includes(control.value) ? {ok: true, value: control.value} : {ok: false, message: "選択肢から選んでください。"};
+  }
+  const text = control.value;
+  if (meta.format === "date" && text !== "" && !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(text)) {
+    return {ok: false, message: "YYYY-MM-DD の形式で入力してください。"};
+  }
+  if (meta.max_length != null && text.length > meta.max_length) {
+    return {ok: false, message: `${meta.max_length}文字以内で入力してください。`};
+  }
+  return {ok: true, value: text};
+}
+
+function exportSettingsJson(settings) {
+  const payload = {
+    exported_at: new Date().toISOString(),
+    settings: Object.fromEntries(Object.entries(settings).map(([key, meta]) => [key, {
+      module: meta.module, label: meta.label, value: meta.value, default: meta.default,
+      version: meta.version, implemented: meta.implemented !== false,
+    }])),
+  };
+  const json = JSON.stringify(payload, null, 2);
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return json;
+  const blob = new Blob([json], {type: "application/json;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const link = el("a", "", "", {href: url, download: `homecare-settings-${siteToday()}.json`});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL?.(url), 1000);
+  return json;
+}
+
+function settingsHistoryCard(initial, settings, current) {
+  const box = el("div", null, "settings-history");
+  const {table, body} = rowTable(["日時", "操作者", "項目", "変更前", "変更後", "理由"], {label: "設定の変更履歴"});
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const moreBox = el("div", null, "settings-history-more");
+  const appendItems = items => {
+    for (const row of items) {
+      const meta = settings[row.key] || null;
+      body.append(plainRow([
+        Number.isFinite(row.at) ? postTime(row.at) : "時刻未取得",
+        row.actor || "仕組み",
+        row.label || row.key,
+        formatSettingValue(row.before, meta),
+        formatSettingValue(row.after, meta),
+        row.reason || "—",
+      ]));
+    }
+  };
+  const setupMore = (hasMore, offset) => {
+    moreBox.replaceChildren();
+    if (!hasMore) return;
+    const btn = el("button", "さらに前の履歴を表示", "button", {type: "button"});
+    btn.onclick = async () => {
+      btn.disabled = true;
+      status.textContent = "履歴を読み込んでいます…";
+      try {
+        const next = await api("hc/settings-history", {actor: hc.actor, limit: 50, offset: String(offset)});
+        if (!current()) return;
+        appendItems(next.items || []);
+        status.textContent = "";
+        setupMore(Boolean(next.more), next.offset || offset + 50);
+      } catch (error) {
+        if (!current()) return;
+        btn.disabled = false;
+        status.textContent = error.message || "履歴を読み込めませんでした。";
+      }
+    };
+    moreBox.append(btn);
+  };
+  if (initial.admin_required) {
+    box.append(el("p", "設定の変更履歴は管理者のみ確認できます。", "hc-quiet"));
+  } else if (initial.error) {
+    box.append(el("p", "設定の変更履歴を読み込めませんでした。", "state-note"));
+  } else if (!initial.items?.length) {
+    box.append(el("p", "設定の変更履歴はまだありません。", "hc-quiet"));
+  } else {
+    appendItems(initial.items);
+    setupMore(Boolean(initial.more), initial.offset || initial.items.length);
+    box.append(table, status, moreBox);
+  }
+  return card("設定の変更履歴", [box], {wide: true});
+}
+
+async function showOfficeSettings() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
+  officeLoading("settings");
+  let data, history;
+  try {
+    data = await api("hc/settings");
+  } catch {
+    if (current()) officeReadProblem("settings");
+    return;
+  }
+  const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
+  if (isAdmin) {
+    try {
+      history = await api("hc/settings-history", {actor: hc.actor, limit: 50});
+    } catch {
+      history = {error: true, items: [], more: false};
+    }
+  } else {
+    history = {admin_required: true, items: [], more: false};
+  }
+  if (!current()) return;
+
+  const settings = data.settings || {};
+  const reload = () => leaveEditors(form, () => showOfficeSettings());
+  const actions = recordActions("事業所の設定", () => showOfficeSettings());
+  const form = el("form", null, "settings-form", actions.box);
+  const controls = new Map();
+
+  const intro = el("div", null, "settings-intro");
+  if (!hc.actor) {
+    intro.append(el("p", "閲覧専用で表示しています。設定を変更するには、管理者の操作者を選んでください。", "state-note"), operatorPrompt());
+  } else if (!isAdmin) {
+    intro.append(el("p", "閲覧専用で表示しています。設定を変更できるのは管理者のみです。", "state-note"));
+  } else {
+    intro.append(el("p", "変更した項目だけをまとめて保存します。保存時に前後差分を確認し、変更理由を記録します。", "hc-quiet"));
+  }
+  const exportBtn = el("button", "設定をJSONで書き出す", "button", {
+    type: "button",
+    onclick: () => exportSettingsJson(settings),
+  });
+  intro.append(el("div", null, "settings-tools", exportBtn));
+
+  const byModule = new Map();
+  for (const [key, meta] of Object.entries(settings)) {
+    const mod = meta.module || "core";
+    if (!byModule.has(mod)) byModule.set(mod, []);
+    byModule.get(mod).push([key, meta]);
+  }
+
+  const cards = [];
+  for (const [mod, entries] of byModule) {
+    const list = el("div", null, "settings-list");
+    for (const [key, meta] of entries) {
+      const residentBlocked = Boolean(meta.resident_required && !hc.resident);
+      const editable = isAdmin && !residentBlocked;
+      const control = settingControl(key, meta, !editable);
+      controls.set(key, {control, meta, editable});
+      const badges = el("span", null, "chips");
+      if (meta.implemented === false) badges.append(chip("保存可・今後の版で動作連携予定", "muted"));
+      if (meta.security_sensitive) badges.append(chip("安全設定", "warn"));
+      if (meta.resident_required) badges.append(chip("事業所の画面でのみ変更", "muted"));
+      if (meta.clinical) badges.append(chip("薬学設定", "info"));
+
+      const label = el("label", meta.label, "settings-label", {htmlFor: control.id});
+      const row = el("div", null, "settings-row",
+        el("div", null, "settings-head", label, badges),
+        el("div", null, "settings-input", control));
+      const notes = [];
+      if (meta.description) notes.push(meta.description);
+      if (residentBlocked && isAdmin) notes.push(HC_ERRORS.resident_required);
+      notes.push(`既定値: ${formatSettingValue(meta.default, meta)}`);
+      row.append(el("p", notes.join(" / "), "hc-quiet"));
+      list.append(row);
+    }
+    cards.push(card(SETTING_MODULE_LABELS[mod] || mod, [list], {wide: true}));
+  }
+
+  const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
+  const resetBtn = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
+  const formBar = el("div", null, "hc-actions settings-actions", saveBtn, resetBtn);
+  actions.controls.append(intro, ...cards, ...(isAdmin ? [formBar] : []));
+
+  const resetGuard = guardForm(form, "事業所の設定", dirty => {
+    saveBtn.disabled = !dirty;
+    resetBtn.disabled = !dirty;
+  });
+
+  resetBtn.onclick = () => {
+    for (const {control, meta} of controls.values()) {
+      if (meta.type === "bool") control.checked = Boolean(meta.value);
+      else control.value = meta.value == null ? "" : String(meta.value);
+      control.setCustomValidity?.("");
+    }
+    resetGuard();
+  };
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!isAdmin) return;
+    const changes = [];
+    const diffFields = [];
+    for (const [key, {control, meta, editable}] of controls) {
+      if (!editable) continue;
+      control.setCustomValidity?.("");
+      const parsed = readSettingControl(control, meta);
+      if (!parsed.ok) {
+        control.setCustomValidity?.(parsed.message);
+        control.reportValidity?.();
+        control.focus();
+        return;
+      }
+      if (parsed.value !== meta.value) {
+        changes.push({key, value: parsed.value, expected_version: meta.version});
+        diffFields.push([meta.label, `${formatSettingValue(meta.value, meta)} → ${formatSettingValue(parsed.value, meta)}`]);
+      }
+    }
+    if (!changes.length) {
+      actions.message.textContent = "変更された設定はありません。";
+      return;
+    }
+    actions.submit({
+      op: "settings.update",
+      body: reason => ({changes, reason}),
+      review: {
+        title: "事業所の設定を変更",
+        fields: diffFields,
+        description: "変更は事業所全体に反映され、変更履歴に記録されます。",
+        reason: {label: "変更の理由（必須）", limit: 200},
+        accept: `${changes.length}件の設定を保存`,
+      },
+      saved: `${changes.length}件の事業所設定を保存しました。`,
+      clearDraft: () => {
+        resetGuard();
+        globalThis.resetTaskDueDaysCache?.();
+      },
+    });
+  };
+
+  hcMain(officePage("settings", form, settingsHistoryCard(history, settings, current)));
+  return reload;
+}

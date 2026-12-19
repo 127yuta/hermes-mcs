@@ -4,8 +4,8 @@ function buildingReview(patientId, candidate, reload) {
   const reply = flag => flag ? "同じ建物" : "別の建物";
   const recorded = candidate.confirmed != null;
   const button = el("button", recorded ? "回答を確認・修正" : "住所を見て確認", "button", {type: "button"});
-  const {box, controls, submit} = recordActions(`${candidate.name}（台帳ID ${candidate.patient_id}）との建物の確認`, reload);
-  const info = el("div", null, "building-person", el("strong", `${candidate.name}（台帳ID ${candidate.patient_id}）`));
+  const {box, controls, submit} = recordActions(`${candidate.name}（患者ID ${candidate.patient_id}）との建物の確認`, reload);
+  const info = el("div", null, "building-person", el("strong", `${candidate.name}（患者ID ${candidate.patient_id}）`));
   info.append(el("span", recorded ? `前回の回答　${reply(candidate.confirmed)}　${(candidate.confirmed_at || "").slice(0, 10)}` : "未確認",
     recorded ? "hc-quiet" : "hc-caution"));
   controls.append(info, button);
@@ -52,20 +52,23 @@ function requirementFacts(req) {
   if (rest.length) totals.append(el("p", "月の集計対象外", "hc-quiet"),
     kv(rest.map(([kind, count]) => [kindLabel(kind), `${count}回`])));
   const filing = req.filing;
+  const distanceText = req.distance_km != null ? `${req.distance_km} km` :
+    req.office_coordinates_configured === false ? "未設定（事業所設定で座標を登録すると表示）" :
+    acquisitionLabel("not_fetched");
   summary.append(totals, kv([[`${req.month}-01 時点の例外`, req.has_count_exception ? "あり" : "登録なし"],
     ["届出の記録", filing.filed ? ["届出済み", filing.filed_on, filing.destination].filter(Boolean).join(" ・ ") : "届出済みの記録なし。状況を要確認"],
-    ["薬局からの直線距離", req.distance_km == null ? acquisitionLabel("not_fetched") : `${req.distance_km} km`]]));
+    ["薬局からの直線距離", distanceText]]));
   if (filing.needs_review) summary.append(el("p", "届出の見直し日は未登録です。", "hc-quiet"));
   return summary;
 }
 
-function pharmacyRequirements(patientId, current) {
+function pharmacyRequirements(patientId, current, readPart = api) {
   const title = "算定の確認";
   let month = siteToday().slice(0, 7);
   const picker = el("input", null, "", {type: "month", value: month, name: "check_month", required: true});
   const change = el("button", "この月を確認", "button", {type: "submit"});
   const choose = el("form", null, "hc-inline requirement-month", reviewField("集計する月", picker), change);
-  const part = pharmacyPart(title, current, () => api("hc/pharmacy/requirements", {patient: patientId, month}), ({requirements: req}, reload) => {
+  const part = pharmacyPart(title, current, () => readPart("hc/pharmacy/requirements", {patient: patientId, month}), ({requirements: req}, reload) => {
     const view = el("div", null, "requirement-list",
       el("h4", `${req.month} の確認事項`),
       el("p", "月の回数は目安です。届出の状況と算定できるかを、職員が確認します。", "hc-quiet"),

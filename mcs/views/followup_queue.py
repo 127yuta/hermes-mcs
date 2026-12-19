@@ -9,6 +9,7 @@ import signal_store
 from addressee import addressed_to_us
 from message_metadata import mentions_own_station, mentions_self
 from message_observations import get_message_metadata
+from snapshot_access import table_exists
 from stamp_format import others_reaction_count
 
 
@@ -29,11 +30,6 @@ STALE_ALERT_D = 3
 UNREAD = object()
 
 
-def _has_table(db, name: str) -> bool:
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                           (name,)).fetchone())
-
-
 def _has_column(db, table: str, column: str) -> bool:
     return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
 
@@ -42,7 +38,7 @@ def initial_history_ids(db, rows) -> set:
     """Initial-import history message IDs among ``rows`` (safe on minimal stub schemas)."""
     if not rows:
         return set()
-    has_meta = _has_table(db, "message_metadata")
+    has_meta = table_exists(db, "message_metadata")
     has_cohort = _has_column(db, "patients", "initial_import")
     if not has_meta and not has_cohort:
         return set()
@@ -301,8 +297,7 @@ def rx_period_rows(latest, ok, archived, today, ahead):
 
 def self_reaction_counts(db, since, until, keep=None) -> tuple:
     """Count current self reactions on posts whose capture observation is in the window."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                      "AND name='message_metadata'").fetchone():
+    if not table_exists(db, "message_metadata"):
         return 0, {}
     rows = db.execute(
         "SELECT x.message_id,m.project_id FROM message_metadata x "

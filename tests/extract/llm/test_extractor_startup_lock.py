@@ -30,7 +30,7 @@ def test_resident_waits_for_real_lock_then_opens_ledger(tmp_path, monkeypatch, c
     real_acquire = writer_lock.acquire_run_lock
     owner = real_acquire(path)
     assert owner is not None
-    ledger = object()
+    ledger = SimpleNamespace(close=lambda: None)
     waiting = threading.Event()
     opened = []
 
@@ -313,7 +313,7 @@ def test_loaded_source_digest_is_checked_under_lock(tmp_path, monkeypatch, damag
     lock = str(tmp_path / "digest.lock")
     real_acquire = writer_lock.acquire_run_lock
     monkeypatch.setattr(writer_lock, "acquire_run_lock", lambda: real_acquire(lock))
-    ledger, opened = object(), []
+    ledger, opened = SimpleNamespace(close=lambda: None), []
 
     def construct(_):
         assert real_acquire(lock) is None
@@ -391,7 +391,7 @@ def test_waiter_continues_after_lock_owner_process_exits(tmp_path, monkeypatch):
         monkeypatch.setattr(extract_llm_runner, '_writer_current', extract_llm._writer_current)
         monkeypatch.setattr(extract_llm_selection, '_writer_current', extract_llm._writer_current)
         monkeypatch.setattr(extract_llm_source_contract, '_writer_current', extract_llm._writer_current)
-        ledger, result = object(), []
+        ledger, result = SimpleNamespace(close=lambda: None), []
         monkeypatch.setattr(extract_llm, "Ledger", lambda _: ledger)
         monkeypatch.setattr(extract_llm_resident, 'Ledger', extract_llm.Ledger)
         worker = threading.Thread(target=lambda: result.append(
@@ -410,3 +410,19 @@ def test_waiter_continues_after_lock_owner_process_exits(tmp_path, monkeypatch):
             owner.stdout.close()
         if worker is not None:
             worker.join(5)
+
+
+def test_resident_ledger_is_closed_when_its_opened_event_cannot_be_written(monkeypatch):
+    closed = []
+    ledger = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(extract_llm_resident, "_resident_source_state", lambda: ())
+    monkeypatch.setattr(extract_llm_resident, "_writer_current_diagnostic", lambda **_: True)
+    monkeypatch.setattr(extract_llm_resident, "_open_current_ledger", lambda **_: ledger)
+
+    def broken_print(*_args, **_kwargs):
+        raise BrokenPipeError("stderr closed")
+
+    monkeypatch.setattr(extract_llm_resident, "print", broken_print, raising=False)
+    with pytest.raises(BrokenPipeError):
+        extract_llm_resident._open_resident_ledger(time.monotonic() + 5)
+    assert closed == [True]

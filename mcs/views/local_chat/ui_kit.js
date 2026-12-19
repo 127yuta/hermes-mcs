@@ -1,7 +1,49 @@
 "use strict";
 // Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
 const $ = id => document.getElementById(id);
-const fmt = (ts, options = {}) => ts == null ? "時刻未取得" : new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options});
+// A conversion can start while a previous keystroke is still waiting. Never read an IME's unfinished text.
+function bindDebouncedSearch(input, current, apply, {delay = 220, enabled = () => true} = {}) {
+  let pending = null, composing = false;
+  function cancel() {
+    if (pending != null) globalThis.clearTimeout?.(pending);
+    pending = null;
+  }
+  function flush() {
+    cancel();
+    if (composing || !input.isConnected || !enabled()) return;
+    const next = input.value.trim();
+    if (next !== current()) return apply(next);
+  }
+  function schedule(event) {
+    cancel();
+    if (composing || event?.isComposing || !enabled()) return;
+    const next = input.value.trim();
+    if (next === current()) return;
+    if (!next || !globalThis.setTimeout) return flush();
+    const timer = setTimeout(() => {
+      if (pending === timer && input.value.trim() === next) flush();
+    }, delay);
+    pending = timer;
+  }
+  input.addEventListener("compositionstart", () => {composing = true; cancel();});
+  input.addEventListener("compositionend", () => {composing = false; schedule();});
+  input.addEventListener("input", schedule);
+  flush.cancel = cancel;
+  flush.composing = () => composing;
+  return flush;
+}
+// Reuse the small set of format descriptions across rows, never the patient values or formatted text.
+const timeFormats = new Map();
+function fmt(ts, options) {
+  if (ts == null) return "時刻未取得";
+  const date = new Date(ts * 1000);
+  if (!Number.isFinite(date.getTime())) return "時刻未取得";
+  // The default includes seconds. Intl.DateTimeFormat without fields would return only the date.
+  const key = JSON.stringify(options);
+  if (!options || key === "{}") return date.toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"});
+  if (!timeFormats.has(key)) timeFormats.set(key, new Intl.DateTimeFormat("ja-JP", {timeZone: "Asia/Tokyo", ...options}));
+  return timeFormats.get(key).format(date);
+}
 function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 // A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
 const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
@@ -9,6 +51,7 @@ const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
 const postTime = ts => fmt(ts, {...(ts != null && jstYear(ts * 1000) !== jstYear(Date.now()) ? {year: "numeric"} : {}), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
 const shortDate = ts => fmt(ts, jstYear(ts * 1000) === jstYear(Date.now()) ? {month: "numeric", day: "numeric"} : {year: "numeric", month: "numeric", day: "numeric"});
 // `attrs` sets properties (value, type, name, required) or, when the element has no such property, plain attributes (maxlength).
+const BLOCKED_EL_PROPS = new Set(["innerhtml", "outerhtml", "srcdoc", "insertadjacenthtml", "onload", "onerror"]);
 function el(tag, text, cls, ...rest) {
   // 4番目以降は子か属性の対象。要素（tagName のあるもの）は子としてappendし、素のオブジェクトは属性として扱う。
   const node = document.createElement(tag);
@@ -18,7 +61,16 @@ function el(tag, text, cls, ...rest) {
     if (item == null) return;
     if (Array.isArray(item)) {for (const entry of item) put(entry); return;}
     if (typeof item === "object" && item.tagName !== undefined) {node.append(item); return;}
-    if (typeof item === "object") {for (const [key, value] of Object.entries(item)) {if (key in node) node[key] = value; else node.setAttribute(key, value);} return;}
+    if (typeof item === "object") {
+      for (const [key, value] of Object.entries(item)) {
+        const lower = key.toLowerCase();
+        if (BLOCKED_EL_PROPS.has(lower) || (/^on[a-z]/.test(lower) && typeof value !== "function")) {
+          throw new TypeError(`Blocked unsafe property in el(): ${key}`);
+        }
+        if (key in node) node[key] = value; else node.setAttribute(key, value);
+      }
+      return;
+    }
     node.append(String(item));
   };
   for (const item of rest) put(item);
@@ -120,33 +172,71 @@ function fitReview(details, header, content) {
   fit();
   return observer;
 }
-function fitReviewViewport(dialog) {
+// Keyboards can shrink and pan the visible area without resizing the page.
+// Leave ordinary layout changes to CSS and never follow a pinch-zoom gesture.
+function watchVisibleArea(update) {
   const view = globalThis.visualViewport;
-  if (!view || !dialog.querySelector("input, textarea, select")) return;
+  if (!view) return;
   const sync = () => {
-    // A software keyboard can shrink only the visual viewport. Let pinch zoom pan normally.
     const height = Math.floor(view.height);
     const gap = innerHeight - height;
-    if (view.scale !== 1 || height <= 0 || gap <= 1) {
+    if (view.scale !== 1 || height <= 0 || gap <= 1) return update(null);
+    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
+    update({height, top, bottom: gap - top});
+  };
+  const watch = new AbortController();
+  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
+  watch.signal.addEventListener("abort", () => update(null), {once: true});
+  sync();
+  return watch;
+}
+function fitReviewViewport(dialog) {
+  if (!dialog.querySelector("input, textarea, select")) return;
+  return watchVisibleArea(area => {
+    if (!area) {
       dialog.style.removeProperty("--review-space");
       dialog.style.insetBlock = "";
       return;
     }
-    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
-    dialog.style.insetBlock = `${top}px ${gap - top}px`;
-    dialog.style.setProperty("--review-space", `${Math.max(1, height - 8)}px`);
-  };
-  const watch = new AbortController();
-  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
-  sync();
-  return watch;
+    dialog.style.insetBlock = `${area.top}px ${area.bottom}px`;
+    dialog.style.setProperty("--review-space", `${Math.max(1, area.height - 8)}px`);
+  });
 }
+// One elapsed time per operation for this page only. Never retain input, patient IDs, or responses.
+const batchTimes = {};
+const batchNow = () => globalThis.performance?.now() ?? Date.now();
+function batchDuration(ms, estimate = true) {
+  if (estimate && ms < 1000) return "1秒未満";
+  const seconds = estimate ? Math.ceil(ms / 1000) : Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  return (estimate ? "約" : "") + (minutes ? `${minutes}分` : "") + (rest || !minutes ? `${rest}秒` : "");
+}
+function batchEstimate(title, ...steps) {
+  return el("p", null, "batch-estimate", el("strong", title), ...steps.map(text => el("span", text)));
+}
+async function batchStep(status, label, task) {
+  const start = batchNow(), clock = el("span", "", "batch-clock", {role: "timer", "aria-live": "off"});
+  status.textContent = label;
+  status.append(clock);
+  const timer = globalThis.setInterval?.(() => {
+    if (!clock.isConnected) {clearInterval(timer); return;}
+    clock.textContent = `　${batchDuration(batchNow() - start, false)}経過`;
+  }, 1000);
+  try {return await task();}
+  finally {
+    if (timer != null) clearInterval(timer);
+    clock.remove();
+  }
+}
+
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
-function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
+let reviewSequence = 0;
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
+  const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
-  heading.id = "action-review-title";
+  heading.id = `action-review-title-${seq}`;
   dialog.setAttribute("aria-labelledby", heading.id);
   // Keep the patient visible while the operator scrolls through evidence or fills in a reason.
   const header = el("div", null, "review-header", heading);
@@ -154,7 +244,7 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
   if (typeof patient === "string" && patient && patient.length <= 48) {
     const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
-    const identity = el("p", subject, "review-subject", {id: "action-review-subject"});
+    const identity = el("p", subject, "review-subject", {id: `action-review-subject-${seq}`});
     header.append(identity);
     dialog.setAttribute("aria-describedby", identity.id);
     fields = fields.slice(medicalId ? 2 : 1);
@@ -162,6 +252,7 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
   const evidence = el("div", null, "review-content");
   details.append(evidence);
+  if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
   evidence.append(...controls);
@@ -301,12 +392,19 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   };
   return strip;
 }
+// Redrawing a tab strip discards the button that held keyboard focus. Capture whether focus is
+// inside the strip before the swap; the returned function puts it on the replacement's selected
+// tab, so manual-activation arrow keys keep working (WAI-ARIA). The first draw holds nothing.
+function captureTabStripFocus(container) {
+  const held = Boolean(container?.querySelector(".tabs")?.contains(document.activeElement));
+  return strip => {if (held) strip?.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});};
+}
 // Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
 let panelSequence = 0;
-function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
+function tabbedPanels(items, initial, {label = "表示の切替", onSelect = null} = {}) {
   const wrap = el("div", null, "tabbed-panels"), panels = new Map();
   let current = initial;
-  const select = key => {
+  const select = (key, notify = true) => {
     current = key;
     [...strip.children].forEach((button, index) => {
       const chosen = items[index][0] === key;
@@ -314,6 +412,7 @@ function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
       button.tabIndex = chosen ? 0 : -1;
     });
     for (const [name, panel] of panels) panel.hidden = name !== key;
+    if (notify) onSelect?.(key);
   };
   const strip = tabs(items.map(([key, title]) => [key, title]), initial, select, {label});
   wrap.append(strip);
@@ -330,7 +429,7 @@ function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
     panels.set(key, panel);
     wrap.append(panel);
   }
-  select(initial);
+  select(initial, false);
   return {node: wrap, select, current: () => current};
 }
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
@@ -400,7 +499,8 @@ function bindReadButton(button, read, current = null) {
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
   message.setAttribute("role", "alert");
-  message.append(el("p", label));
+  notice.problemLabel = el("p", label);
+  message.append(notice.problemLabel);
   if (error?.message) message.append(el("p", error.message));
   notice.append(message);
   if (retry) {
@@ -410,7 +510,7 @@ function readProblem(label, error, retry) {
   }
   return notice;
 }
-function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
 // A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
@@ -465,13 +565,153 @@ async function workspaceFetch(route, options = {}) {
     headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
   const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
-  let reply = await send();
+  let reply = await reachServer(send, read);
   if (scoped && signal(reply) === "refresh") {
-    if (await checkResidentSession() && read) reply = await send();
+    if (await checkResidentSession() && read) reply = await reachServer(send, read);
   }
   // A refusal for a single record or action must not discard the reader's other work.
-  if (signal(reply) === "required") closeResidentScreen();
+  // Only this answer ends the login; a shared PC also drops its local unlock value.
+  if (signal(reply) === "required") endResidentSession();
   return reply;
+}
+
+// One connection state for every request. An update restart or a dropped network is said once, in a band
+// that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
+const connection = {lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
+const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
+function scheduleReconnect() {
+  if (!connection.lost || closingSession || connection.timer || document.hidden) return;
+  connection.timer = setTimeout(reconnect, connection.delay || connectionRetryMs);
+}
+async function reachServer(send, read) {
+  let reply;
+  try {reply = await send();}
+  catch (error) {
+    if (error?.name === "TimeoutError") {
+      connection.timeouts += 1;
+      if (connection.timeouts >= 2) connectionFailed(read);
+    } else if (error?.name !== "AbortError") {
+      connection.timeouts = 0;
+      connectionFailed(read);
+    }
+    throw error;
+  }
+  connection.timeouts = 0;
+  // A proxy in front answers 502/504 while the board itself is stopped.
+  if (reply.status === 502 || reply.status === 504) connectionFailed(read);
+  else connectionRestored();
+  return reply;
+}
+function connectionBand(text, ...actions) {
+  let band = $("connection-band");
+  if (!band) {
+    band = el("div", null, "connection-band", {id: "connection-band", role: "status"});
+    $("error").before(band);
+  }
+  band.replaceChildren(el("p", text), ...actions);
+  band.hidden = false;
+  return band;
+}
+function hideConnectionBand() {
+  const band = $("connection-band");
+  if (band && !connection.newer) band.hidden = true;
+}
+// The band says whose side lost the connection when the browser knows, and offers one try now.
+function waitingBand() {
+  if (connection.newer) return;
+  const offline = globalThis.navigator?.onLine === false;
+  const retry = el("button", "今すぐ再試行", "button", {type: "button"});
+  retry.onclick = () => retryConnection(retry);
+  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。つながると自動で読み直します。"
+    : "接続を待っています。つながると自動で読み直します。", retry);
+}
+async function retryConnection(button) {
+  if (!connection.lost || closingSession || button.disabled) return;
+  button.disabled = true;
+  clearTimeout(connection.timer);
+  connection.timer = null;
+  connection.delay = connectionRetryMs;
+  try {await reconnect();} finally {
+    button.disabled = false;
+    if (connection.lost && !connection.newer) waitingBand();
+  }
+}
+function connectionFailed(read) {
+  if (read) connection.missedRead = true;
+  if (connection.lost) return;
+  connection.lost = true;
+  connection.delay = connectionRetryMs;
+  waitingBand();
+  scheduleReconnect();
+}
+async function reconnect() {
+  connection.timer = null;
+  if (!connection.lost || closingSession || document.hidden) return;
+  // The session answer carries no patient rows and names the running build.
+  try {
+    if (hc.resident && hc.user) await checkResidentSession({fresh: true});
+    else await api("session");
+  } catch { /* Still unreachable: try again below. */ }
+  if (connection.lost && !closingSession && !connection.timer) {
+    connection.delay = Math.min(connectionMaxRetryMs, (connection.delay || connectionRetryMs) * 2);
+    scheduleReconnect();
+  }
+}
+function connectionRestored() {
+  if (!connection.lost) return;
+  connection.lost = false;
+  connection.delay = connectionRetryMs;
+  if (connection.timer) clearTimeout(connection.timer);
+  connection.timer = null;
+  const missed = connection.missedRead;
+  connection.missedRead = false;
+  // The reply that proved the connection is answered first; the screen follows after it.
+  setTimeout(() => afterReconnect(missed), 0);
+}
+document.addEventListener?.("visibilitychange", () => {
+  if (!document.hidden && connection.lost && !closingSession && !connection.timer) {
+    connection.delay = connectionRetryMs;
+    reconnect();
+  }
+});
+// The browser's own word on the network: say it at once and, when it is back, ask without waiting for the timer.
+globalThis.addEventListener?.("offline", () => {if (connection.lost) waitingBand();});
+globalThis.addEventListener?.("online", () => {
+  if (!connection.lost || closingSession || document.hidden) return;
+  waitingBand();
+  clearTimeout(connection.timer);
+  connection.timer = null;
+  connection.delay = connectionRetryMs;
+  reconnect();
+});
+function afterReconnect(missed) {
+  if (connection.lost || closingSession) return;
+  if (!missed || connection.newer) return hideConnectionBand();
+  // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
+  if (!hasEditors(document.body) && !pageDrafts.size && !readingSnapshot()) {
+    hideConnectionBand();
+    return Promise.resolve(rereadScreen()).catch(fail);
+  }
+  const again = el("button", "もう一度読み込む", "button", {type: "button"});
+  again.onclick = () => leaveEditors(document.body, () => {hideConnectionBand(); return rereadScreen();}).catch(fail);
+  connectionBand("接続が戻りました。入力中の内容はそのまま残しています。", again);
+}
+function rereadScreen() {
+  $("error").hidden = true;
+  if (typeof restoreScreenFromHash === "function" && document.body.dataset.mode) return restoreScreenFromHash();
+  // The first screen never opened, so nothing on it can be lost.
+  location.reload();
+}
+// The first session answer names the build this page came with. A different one after a restart
+// means the scripts on this page are older than the server.
+function noteServerBuild(build) {
+  if (typeof build !== "string" || !build) return;
+  if (connection.build == null) {connection.build = build; return;}
+  if (build === connection.build || connection.newer) return;
+  connection.newer = true;
+  const reload = el("button", "再読み込み", "button", {type: "button"});
+  reload.onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true}).catch(fail);
+  connectionBand("ケアボードが新しい版に更新されました。「再読み込み」を押すと新しい版で開きます。", reload);
 }
 
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.

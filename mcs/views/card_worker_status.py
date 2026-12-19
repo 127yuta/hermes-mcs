@@ -14,6 +14,7 @@ import time
 import environment_diagnostics
 import mcs_util
 from safe_io import atomic_write
+from snapshot_access import table_exists
 
 VERSION = '2026-10-30.1'
 REASONS = frozenset({'worker_started', 'profile_mismatch', 'owner_unverified',
@@ -219,9 +220,7 @@ def diagnose(root, cfg, *, probe_data=False, repair=True):
             with closing(sqlite3.connect(ledger.resolve().as_uri() + '?mode=ro', uri=True,
                                          timeout=1)) as db:
                 db.set_progress_handler(lambda: 1, 100_000)
-                table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                   "AND name='notification_restore_holds'").fetchone()
-                hold = bool(table and db.execute(
+                hold = bool(table_exists(db, 'notification_restore_holds') and db.execute(
                     "SELECT 1 FROM notification_restore_holds WHERE released_at IS NULL LIMIT 1"
                 ).fetchone())
         except (OSError, ValueError, sqlite3.Error):

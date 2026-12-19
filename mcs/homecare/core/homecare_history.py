@@ -1,5 +1,10 @@
-"""予定の変更の履歴の読取り: 監査の記録を、訪問・患者・日・職員ごとに読む。書込みは一切しない。"""
+"""予定の変更の履歴と管理者向け監査ログの読取り: 書込みは一切しない。"""
+import datetime
 import json
+
+import homecare_records as records
+
+_JST = datetime.timezone(datetime.timedelta(hours=9))
 
 # 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
@@ -9,11 +14,63 @@ FIELD_LABELS = {
 KIND_LABELS = {
     "visit.create": "予定の登録", "visit.update": "予定の変更",
     "visit_batch.apply": "まとめての操作", "visit_batch.revert": "まとめての操作の取り消し",
+    "staff.create": "職員の登録", "staff.update": "職員の変更",
+    "patient.create": "患者の登録", "patient.update": "患者の変更",
+    "availability.update": "稼働予定の変更",
+    "duty.create": "当番の登録", "duty.end": "当番の終了",
+    "identity.create": "外部IDの登録", "identity.end": "外部IDの終了",
+    "session.enroll": "端末の初回登録", "session.signout": "ログアウト",
+    "session.revoke": "端末の個別ログアウト", "session.revoke_staff": "全端末ログアウト",
+    "passkey.register": "パスキーの登録", "passkey.login": "パスキーでログイン",
+    "passkey.revoke": "パスキーの失効",
+    "organization.create": "関係機関の登録", "organization.update": "関係機関の変更",
+    "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
+    "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
+    "settings.update": "設定の変更",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",
     "core.proposal": "提案の確定", "core.reassign": "振り直し", "core.revert": "取り消し",
 }
+# 個別の語がない種別は「対象の操作」と組み立て、内部の種別コードを画面に出さない。
+_KIND_NOUNS = {
+    "absence": "不在", "allergy": "アレルギー", "availability": "稼働予定", "bookmark": "ブックマーク",
+    "building": "建物", "care_plan": "ケアプラン", "care_team": "ケアチーム", "check": "確認項目",
+    "condition": "病名", "core": "基本データ", "duty": "当番", "external_visit": "他事業所の訪問",
+    "facility": "施設", "facility_contact": "施設の連絡先", "facility_unit": "施設のユニット", "file": "ファイル",
+    "followup_item": "確認項目", "handover": "申し送り", "identity": "外部ID", "import.mcs_channel": "MCSの部屋",
+    "import.mcs_patient": "MCSの患者", "keyperson": "キーパーソン", "meeting": "会議", "monthly": "月の実績",
+    "notice": "お知らせ", "notification": "通知", "notification_prefs": "通知の設定", "organization": "関係機関",
+    "patient": "患者", "patient_professional": "専門職の紐付け", "preferences": "表示の設定", "report": "報告書",
+    "residency": "入居", "route": "訪問ルート", "series": "繰り返しの予定", "staff": "職員",
+    "staff_duty": "当番", "staff_event": "職員の予定", "staff_identity": "外部ID", "statistics": "統計",
+    "suggestion": "提案", "tenant_message": "連絡", "tenant_task": "依頼", "visit_record": "訪問記録",
+    "visit_round": "巡回", "pharmacy": "薬局の記録",
+}
+_KIND_VERBS = {
+    "create": "登録", "update": "変更", "end": "終了", "start": "開始", "confirm": "確定", "revise": "改訂",
+    "assign": "割当て", "dismiss": "非表示", "restore": "戻し", "add": "追加", "remove": "解除", "view": "閲覧",
+    "withdraw": "取下げ", "mark": "記録", "record": "記録", "import": "取込み", "none": "「なし」の記録",
+    "deactivate": "無効化", "reorder": "並べ替え", "delete": "削除", "ack": "確認", "unack": "確認の取消し",
+    "snooze": "一時停止", "profile": "基本情報の変更", "review": "確認", "plan": "作成", "favorite": "お気に入り",
+    "accept": "採用", "propose": "提案", "reject": "見送り", "archive": "保管", "pin": "固定", "react": "反応",
+    "unreact": "反応の取消し", "resolve": "解決", "comment": "コメント", "checklist": "チェック項目の変更",
+    "bulk_update": "まとめての変更", "draft": "下書き", "provided": "提供の記録", "correct": "訂正", "link": "紐付け",
+    "void": "取消し", "merge": "統合", "unmerge": "統合の取消し", "backfill": "補完", "apply_failed": "反映の失敗",
+    "answer_document": "回答書の作成", "transfer_discharge": "退院時の引継ぎ", "transfer_first_visit": "初回訪問の引継ぎ",
+}
+
+
+def kind_label(kind):
+    """The staff-facing name of an audit kind; an unknown one never shows its internal code."""
+    if kind in KIND_LABELS:
+        return KIND_LABELS[kind]
+    noun_key, _, verb = str(kind or "").rpartition(".")
+    noun = _KIND_NOUNS.get(noun_key) or _KIND_NOUNS.get(noun_key.partition(".")[0])
+    action = _KIND_VERBS.get(verb)
+    return f"{noun}の{action}" if noun and action else "その他の操作"
+
+
 SYSTEM_ACTOR_LABEL = "仕組み"
 
 
@@ -38,7 +95,7 @@ def _row(entry):
         else:
             fields.append({"field": label, "before": None if before is None else before.get(key),
                            "after": None if after is None else after.get(key)})
-    return {"at": entry["at"], "kind": entry["kind"], "kind_label": KIND_LABELS.get(entry["kind"], entry["kind"]),
+    return {"at": entry["at"], "kind": entry["kind"], "kind_label": kind_label(entry["kind"]),
             "actor": entry["actor_name"] if entry["actor_name"] else SYSTEM_ACTOR_LABEL,
             "entity_id": entry["entity_id"], "fields": fields,
             "version": (after or {}).get("version"), "visit_date": (after or {}).get("visit_date"),
@@ -115,3 +172,197 @@ def of_batch(db, batch_id):
             "kind": batch["kind"] if batch else None,
             "kind_label": BATCH_KIND_LABELS.get(batch["kind"], batch["kind"]) if batch else None,
             "visits": [row[0] for row in visits]}
+
+
+def _day_bounds(start_day, end_day):
+    """Convert optional JST YYYY-MM-DD bounds to (start_ts, end_exclusive_ts)."""
+    start_ts = end_ts = None
+    if start_day:
+        if not records.calendar_date(start_day):
+            raise records.InvalidFields(["start_day"])
+        d = datetime.date.fromisoformat(start_day)
+        start_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp()
+    if end_day:
+        if not records.calendar_date(end_day):
+            raise records.InvalidFields(["end_day"])
+        d = datetime.date.fromisoformat(end_day)
+        # One day is exactly 86400 seconds in the fixed JST offset; adding a day to the date itself
+        # would overflow at the calendar maximum (9999-12-31).
+        end_ts = datetime.datetime(d.year, d.month, d.day, tzinfo=_JST).timestamp() + 86400
+    if start_ts is not None and end_ts is not None and end_ts <= start_ts:
+        raise records.InvalidFields(["start_day", "end_day"])
+    return start_ts, end_ts
+
+
+def _audit_summary(entry):
+    before = json.loads(entry["before_json"]) if entry["before_json"] else None
+    after = json.loads(entry["after_json"]) if entry["after_json"] else None
+    parts = []
+    if isinstance(after, dict):
+        reason = after.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            parts.append(f"理由: {reason.strip()}")
+        if "revoked" in after and isinstance(after["revoked"], int):
+            parts.append(f"終了したログイン: {after['revoked']}件")
+        if "sessions_revoked" in after and isinstance(after["sessions_revoked"], int) and after["sessions_revoked"]:
+            parts.append(f"連動してログアウトした端末: {after['sessions_revoked']}件")
+    if isinstance(before, dict) and isinstance(after, dict):
+        changed = [k for k in sorted(set(before) | set(after))
+                   if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
+        if changed:
+            labels = [FIELD_LABELS.get(k, k) for k in changed[:8]]
+            suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""
+            parts.append("変更: " + "・".join(labels) + suffix)
+    return " ／ ".join(parts)
+
+
+def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_day=None, limit=50, offset=0,
+              through=None, label=None):
+    """Administrator read view across audit_events, output_events and staff_device_events.
+
+    ``label`` narrows the audit tab to every kind shown under that staff-facing name, so several kinds
+    that share a name (two unknown ones are both "その他の操作") are one choice; ``kinds`` lists each name once.
+
+    All three tables are append-only, so paging pins the newest row of the first page in ``through``
+    (the same cursor pattern as ``of_patient``): rows appended while the reader pages down never shift
+    the boundary, and no row appears twice or is skipped. ``offset`` still pages inside the pinned set."""
+    if tab not in ("audit", "output", "device"):
+        raise ValueError("bad_request")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("bad_request")
+    if type(offset) is not int or not 0 <= offset <= 10**9:
+        raise ValueError("bad_request")
+    if through is not None and (type(through) is not int or through <= 0):
+        raise ValueError("bad_request")
+    start_ts, end_ts = _day_bounds(start_day, end_day)
+
+    if tab == "audit":
+        clauses, params = [], []
+        labelled = {}
+        for (code,) in db.execute("SELECT DISTINCT kind FROM audit_events ORDER BY kind"):
+            labelled.setdefault(kind_label(code), []).append(code)
+        if label:
+            if not isinstance(label, str) or len(label) > 80:
+                raise records.InvalidFields(["kind_label"])
+            codes = labelled.get(label, [])
+            clauses.append(f"a.kind IN ({','.join('?' for _ in codes)})" if codes else "0")
+            params.extend(codes)
+        if kind:
+            if not isinstance(kind, str) or len(kind) > 80:
+                raise records.InvalidFields(["kind"])
+            if kind.endswith("."):
+                # A trailing dot asks for the prefix family; the text is literal, never a LIKE pattern.
+                clauses.append("substr(a.kind, 1, ?) = ?")
+                params.extend((len(kind), kind))
+            else:
+                clauses.append("a.kind=?")
+                params.append(kind)
+        if staff_id is not None:
+            clauses.append("a.actor_staff_id=?")
+            params.append(staff_id)
+        if start_ts is not None:
+            clauses.append("a.at>=?")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("a.at<?")
+            params.append(end_ts)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        if through is None:
+            through = db.execute(f"SELECT MAX(a.event_id) FROM audit_events a WHERE {where}",
+                                 tuple(params)).fetchone()[0]
+        rows = []
+        if through is not None:
+            rows = db.execute(
+                "SELECT a.event_id, a.at, a.actor_staff_id, a.kind, a.entity_id, a.before_json, a.after_json, "
+                "s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
+                f"WHERE {where} AND a.event_id<=? ORDER BY a.at DESC, a.event_id DESC LIMIT ? OFFSET ?",
+                (*params, through, limit + 1, offset),
+            ).fetchall()
+        items = [{
+            "event_id": r["event_id"],
+            "at": r["at"],
+            "kind": r["kind"],
+            "kind_label": kind_label(r["kind"]),
+            "actor_staff_id": r["actor_staff_id"],
+            "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
+            "entity_id": r["entity_id"],
+            "summary": _audit_summary(r),
+        } for r in rows[:limit]]
+        kinds = [{"label": label} for label in labelled]
+        return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+                "kinds": kinds, "through": through}
+
+    if tab == "output":
+        clauses, params = [], []
+        if staff_id is not None:
+            clauses.append("o.actor_staff_id=?")
+            params.append(staff_id)
+        if start_ts is not None:
+            clauses.append("o.at>=?")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("o.at<?")
+            params.append(end_ts)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        if through is None:
+            through = db.execute(f"SELECT MAX(o.output_id) FROM output_events o WHERE {where}",
+                                 tuple(params)).fetchone()[0]
+        rows = []
+        if through is not None:
+            rows = db.execute(
+                "SELECT o.output_id, o.at, o.actor_staff_id, s.name AS actor_name, o.report, o.scope_json, "
+                "o.format, o.fieldset, o.row_count FROM output_events o "
+                "LEFT JOIN staff s ON s.staff_id=o.actor_staff_id "
+                f"WHERE {where} AND o.output_id<=? ORDER BY o.at DESC, o.output_id DESC LIMIT ? OFFSET ?",
+                (*params, through, limit + 1, offset),
+            ).fetchall()
+        items = [{
+            "output_id": r["output_id"],
+            "at": r["at"],
+            "actor_staff_id": r["actor_staff_id"],
+            "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
+            "report": r["report"],
+            "scope_json": r["scope_json"],
+            "format": r["format"],
+            "fieldset": r["fieldset"],
+            "row_count": r["row_count"],
+        } for r in rows[:limit]]
+        return {"tab": "output", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+                "through": through}
+
+    clauses, params = [], []
+    if staff_id is not None:
+        clauses.append("e.staff_id=?")
+        params.append(staff_id)
+    if start_ts is not None:
+        clauses.append("e.at>=?")
+        params.append(start_ts)
+    if end_ts is not None:
+        clauses.append("e.at<?")
+        params.append(end_ts)
+    where = " AND ".join(clauses) if clauses else "1=1"
+    if through is None:
+        through = db.execute(f"SELECT MAX(e.event_id) FROM staff_device_events e WHERE {where}",
+                             tuple(params)).fetchone()[0]
+    rows = []
+    if through is not None:
+        rows = db.execute(
+            "SELECT e.event_id, e.device_key, d.label AS device_label, e.mode, e.staff_id, s.name AS staff_name, "
+            "e.source, e.at FROM staff_device_events e "
+            "LEFT JOIN staff_devices d ON d.device_key=e.device_key "
+            "LEFT JOIN staff s ON s.staff_id=e.staff_id "
+            f"WHERE {where} AND e.event_id<=? ORDER BY e.at DESC, e.event_id DESC LIMIT ? OFFSET ?",
+            (*params, through, limit + 1, offset),
+        ).fetchall()
+    items = [{
+        "event_id": r["event_id"],
+        "at": r["at"],
+        "device_key": r["device_key"],
+        "device_label": r["device_label"] or "",
+        "mode": r["mode"],
+        "staff_id": r["staff_id"],
+        "staff_name": r["staff_name"] or "",
+        "source": r["source"],
+    } for r in rows[:limit]]
+    return {"tab": "device", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,
+            "through": through}

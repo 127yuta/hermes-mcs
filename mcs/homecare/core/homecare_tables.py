@@ -12,6 +12,10 @@ _NO_AUDIT_KIND = "no dedicated audit kind in the write paths; audit coverage is 
 _PREDATES_TIMESTAMPS = "predates the created_at/updated_at convention; recorded as a deviation, not rewritten"
 _NO_UPDATED_AT = "predates the updated_at convention; recorded as a deviation, not rewritten"
 
+# Migrations 0042 and 0045 were applied to deployed ledgers before the index naming rule; renaming
+# an index needs a new migration, so the original names stay recorded here.
+_APPLIED_INDEX_NAMES = "index names predate the naming rule and are already applied to deployed ledgers"
+
 TABLES = {
     # The operational audit trail itself.
     "audit_events": Table(AUDIT),
@@ -57,6 +61,7 @@ TABLES = {
     # Written once; immutable or constrained by triggers.
     "output_events": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
+    "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
     "visit_batches": Table(APPEND_ONLY,
@@ -68,6 +73,8 @@ TABLES = {
                                  note="written once and never mutated in code, but the guarding triggers were "
                                       "never added — a hardening candidate"),
     # Rows owned by a parent entity; the parent's version and audit cover them.
+    "mcs_patient_channels": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
+    "patient_professionals": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "care_team": Table(CHILD),
     "facility_units": Table(CHILD),
     "followup_item_marks": Table(CHILD,
@@ -101,4 +108,6 @@ TABLES = {
     "patient_locations": Table(PROJECTION),
     "facility_locations": Table(PROJECTION),
     "notification_sync_state": Table(PROJECTION),
+    # Answered create requests kept for a day so a resent form returns the same answer.
+    "write_requests": Table(PROJECTION),
 }

@@ -31,7 +31,7 @@ def settings(cfg) -> dict | None:
     return {"routes": mapping, "shared": shared if shared in _SHARED else "keep"}
 
 
-def assignee_staff_ids(hc, project_id, *, office_default: bool = True) -> list:
+def assignee_staff_ids(hc, project_id, *, office_default: bool = True, mcs_db=None) -> list:
     """Active care-team staff of the patient(s) linked to this MCS project.
 
     A patient with no care-team rows at all is every pharmacist's patient (the
@@ -41,7 +41,7 @@ def assignee_staff_ids(hc, project_id, *, office_default: bool = True) -> list:
     default out and returns only explicit active care-team rows.
     """
     import homecare_links
-    patient_ids = homecare_links.patients_of(hc, project_id)
+    patient_ids = homecare_links.patients_of(hc, project_id, mcs_db=mcs_db)
     if not patient_ids:
         return []
     out = []
@@ -66,7 +66,7 @@ def assignee_staff_ids(hc, project_id, *, office_default: bool = True) -> list:
     return sorted(out)
 
 
-def assigned_route_id(cfg, project_id, *, office_default: bool = True) -> str | None:
+def assigned_route_id(cfg, project_id, *, office_default: bool = True, mcs_db=None) -> str | None:
     """The route id of the first care-team assignee reachable for this project, or None.
 
     ``office_default=False`` counts only an explicit care team, not the office default
@@ -76,7 +76,7 @@ def assigned_route_id(cfg, project_id, *, office_default: bool = True) -> str | 
         return None
 
     def query(hc):
-        staff_ids = assignee_staff_ids(hc, project_id, office_default=office_default)
+        staff_ids = assignee_staff_ids(hc, project_id, office_default=office_default, mcs_db=mcs_db)
         if not staff_ids:
             return None
         routes = _route_for_staff(hc, stg, staff_ids)
@@ -131,7 +131,7 @@ def duty_route_ids(cfg, now=None) -> list[str]:
     return notify_homecare.read(query, [])
 
 
-def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
+def audience_route_ids(cfg, project_id, *, now=None, mcs_db=None) -> list[str] | None:
     """Route ids that may currently carry this patient's thread updates, or None.
 
     The audience is the default route plus the current assignee's and duty routes.
@@ -147,7 +147,7 @@ def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
         import datetime
         from mcs_queries import JST
         ids = {"default"}
-        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id)):
+        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id, mcs_db=mcs_db)):
             ids.add(route_id)
         local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
         minute = local.hour * 60 + local.minute
@@ -181,7 +181,7 @@ def shared_batch_audience_route_ids(cfg, now=None) -> list[str] | None:
     return notify_homecare.read(query, None)
 
 
-def card_may_update(cfg, card) -> bool:
+def card_may_update(cfg, card, *, mcs_db=None) -> bool:
     """Whether this card's route is still in the patient's audience.
 
     Only non-default routes ever leave the audience; unknown resolution is in-audience.
@@ -202,13 +202,13 @@ def card_may_update(cfg, card) -> bool:
     if groups is not None and len(groups) > 1:
         audience = shared_batch_audience_route_ids(cfg)
     else:
-        audience = audience_route_ids(cfg, pid)
+        audience = audience_route_ids(cfg, pid, mcs_db=mcs_db)
     if audience is None:
         return True
     return route_id in audience
 
 
-def _assignee_routes(cfg, project_id) -> list[dict]:
+def _assignee_routes(cfg, project_id, *, mcs_db=None) -> list[dict]:
     """Every route the patient's current assignees can be reached on, in order."""
     stg = settings(cfg)
     if stg is None or not stg["routes"] or not isinstance(project_id, int) or project_id <= 0:
@@ -216,7 +216,7 @@ def _assignee_routes(cfg, project_id) -> list[dict]:
 
     def query(hc):
         out = []
-        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id)):
+        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id, mcs_db=mcs_db)):
             route = notify_scope.route_by_id(cfg, route_id)
             if route is not None:
                 out.append(route)
@@ -225,7 +225,7 @@ def _assignee_routes(cfg, project_id) -> list[dict]:
     return notify_homecare.read(query, [])
 
 
-def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
+def routes_for_event(cfg, project_id, *, always_pass: bool, mcs_db=None) -> list[dict]:
     """Canonical routes this event fans out to, default route first.
 
     Assignees present: their routes lead; the default route stays as a copy while
@@ -235,7 +235,7 @@ def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
     default = notify_scope.default_route(cfg)
     stg = settings(cfg)
     out = []
-    assignees = _assignee_routes(cfg, project_id) if stg is not None else []
+    assignees = _assignee_routes(cfg, project_id, mcs_db=mcs_db) if stg is not None else []
     if assignees:
         out.extend(assignees)
         if always_pass or stg["shared"] == "keep":

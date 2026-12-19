@@ -1,6 +1,7 @@
 """ケアボードの巡回確認操作（preview・confirm）を認証済み職員だけに提供する。"""
 import json
 import math
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -8,24 +9,23 @@ from urllib.parse import parse_qs
 
 import mcs_requests
 import round_batch_guard
-from mcs_util import payload_hash, positive, valid_hash
+from local_chat_requests import signed_command_error, staff_actor
+from mcs_util import canonical, payload_hash, positive, valid_hash
 
 # How far back the post-receipt overlay reads; snapshots are republished well within this.
 MARKS_LOOKBACK_S = 24 * 3600
 FIELDS = frozenset({"project_id", "message_id", "state"})
 WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_id"})
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
+MAX_BATCH_ITEMS = 100
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
+_COMMANDS = ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
     "assigned": "巡回画面で「担当する」を選択",
     "deferred_to_summary": "巡回画面で「まとめへ回す」を選択",
     "external_done": "巡回画面で「MCSの外で対応済み」を選択",
 }
-
-
-def _actor(handler):
-    return f"homecare:{handler.user['staff_id']}"
 
 
 def _input_error(server, body):
@@ -67,12 +67,12 @@ def _payload(handler, view, body):
     source = _source(view, body["project_id"], body["message_id"])
     if "confirmation_command_id" in body:
         return {"version": 1, "cmd": "ops.round_confirmation_withdraw", "command_id": str(uuid.uuid4()),
-                "actor": _actor(handler), "human_confirmed": True,
+                "actor": staff_actor(handler), "human_confirmed": True,
                 "project_id": body["project_id"], "message_id": body["message_id"],
                 "confirmation_command_id": body["confirmation_command_id"],
                 "reason": "巡回画面で「やり直す」を選択"}
     return {"version": 1, "cmd": "ops.round_confirmation", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True,
+            "actor": staff_actor(handler), "human_confirmed": True,
             "project_id": body["project_id"], "message_id": body["message_id"],
             "state": body["state"], "source_hash": source["content_hash"],
             "reason": REASONS[body["state"]]}
@@ -86,11 +86,32 @@ def _batch_input_error(server, body):
     if server.allowed is not None and body["project_id"] not in server.allowed:
         return "project_not_allowed"
     ids = body.get("item_ids")
-    if not isinstance(ids, list) or not ids or len(ids) > 100 or len(set(ids)) != len(ids):
+    if not isinstance(ids, list) or not ids or len(ids) > MAX_BATCH_ITEMS:
         return "bad_item_ids"
-    if any(not isinstance(item_id, str) or not item_id for item_id in ids):
+    if any(not isinstance(item_id, str) or not item_id for item_id in ids) or len(set(ids)) != len(ids):
         return "bad_item_ids"
     return None
+
+
+def _batch_entry(message_id, source_hash, command_id):
+    return {"message_id": message_id, "source_hash": source_hash, "entry_command_id": command_id}
+
+
+def _batch_command(handler, project_id, entries, command_id):
+    return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": command_id,
+            "actor": staff_actor(handler), "human_confirmed": True, "project_id": project_id,
+            "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
+
+
+def batch_limits(handler):
+    """Byte budget for this staff member. Only the decimal project and message IDs vary in size."""
+    placeholder = str(uuid.UUID(int=0))
+    header = canonical(_batch_command(handler, 0, [], placeholder))
+    entry = canonical(_batch_entry(0, "0" * 64, placeholder))
+    # Exclude the project placeholder and allow for the missing comma before the first entry.
+    # For each entry the one-byte message placeholder instead accounts for its comma.
+    return {"max_items": MAX_BATCH_ITEMS, "budget": mcs_requests.MAX_COMMAND_BYTES - len(header) + 2,
+            "entry_bytes": len(entry)}
 
 
 def _batch_payload(handler, view, body):
@@ -112,11 +133,11 @@ def _batch_payload(handler, view, body):
         if forbidden:
             raise ValueError(forbidden)
         source = _source(view, row["project_id"], row["message_id"])
-        entries.append({"message_id": row["message_id"], "source_hash": source["content_hash"],
-                        "entry_command_id": str(uuid.uuid4())})
-    return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True, "project_id": body["project_id"],
-            "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
+        entries.append(_batch_entry(row["message_id"], source["content_hash"], str(uuid.uuid4())))
+    payload = _batch_command(handler, body["project_id"], entries, str(uuid.uuid4()))
+    if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
+        raise ValueError("command_too_large")
+    return payload
 
 
 def preview(handler, body):
@@ -154,15 +175,12 @@ def preview(handler, body):
 
 
 def _confirmation_error(handler, body):
-    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
-        return "bad_confirmation"
-    payload, supplied = body["payload"], body["payload_hash"]
-    if not valid_hash(supplied) or payload_hash(payload) != supplied:
-        return "payload_hash_mismatch"
-    if payload.get("cmd") not in ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw"):
-        return "invalid_command"
-    if payload.get("actor") != _actor(handler):
-        return "actor_mismatch"
+    error = signed_command_error(handler, body, _COMMANDS)
+    if error is not None:
+        return error
+    payload = body["payload"]
+    if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
+        return "command_too_large"
     error = mcs_requests.validate(payload)
     if error:
         return error
@@ -215,8 +233,7 @@ def confirm(handler, body):
         handler._error(503, "access_log_unavailable")
         return
     try:
-        inbox = handler.server.cmd_int if handler.server.cmd_int is not None else handler.server.command_inbox
-        receipt = mcs_requests.enqueue(payload, str(inbox))
+        receipt = mcs_requests.enqueue(payload, str(command_inbox(handler.server)))
     except (OSError, ValueError):
         handler._audit("command", payload["cmd"], project_id=payload["project_id"], outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
@@ -224,12 +241,29 @@ def confirm(handler, body):
     handler._json(200, {"operation": "round", "phase": "confirm", "receipt": receipt})
 
 
+def command_inbox(server):
+    """The inbox the round commands are queued to: the resident intake (cmd_int) when wired, else command_inbox.
+
+    The closing command (ops.daily_close) is not a cmd_int command: local_chat_closing queues it to
+    command_inbox and checks that inbox with local_chat_requests._gate."""
+    return server.cmd_int if server.cmd_int is not None else server.command_inbox
+
+
+def open_readonly_sqlite(path):
+    """Open a SQLite file strictly read-only via a resolved file:// URI with a short busy timeout."""
+    if path is None:
+        return None
+    db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=1)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def local_gate(handler, *, write=False):
-    """The resident authenticated-staff gate shared by the round operation endpoints."""
+    """The resident authenticated-staff gate of the round endpoints and the closing reads (history, carryover)."""
     server = handler.server
     if not server.tailnet_host:
         return 404
-    inbox = server.cmd_int if server.cmd_int is not None else server.command_inbox
+    inbox = command_inbox(server)
     if handler.user is None or inbox is None or not inbox.is_dir():
         return 403
     if write and not handler._csrf_ok():
@@ -284,6 +318,13 @@ def _receipt_confirmations(db, ids, since):
             [value for key, value in sorted(withdrawn.items()) if key[0] in ids])
 
 
+def _audit_marks(handler, projects):
+    projects = sorted({project for project in projects if type(project) is int})
+    batch_size = 100
+    return all(handler._audit("view", "round_marks", patients=projects[start:start + batch_size], outcome="ok")
+               for start in range(0, len(projects) or 1, batch_size))
+
+
 def marks(handler, query):
     """Current unwithdrawn round confirmations for requested message ids, read from the live ledger.
 
@@ -291,14 +332,19 @@ def marks(handler, query):
     actor and time only, never message text.
     """
     denied = local_gate(handler)
-    if denied:
-        handler._send(denied)
+    if denied or handler.server.live_ledger is None:
+        handler._send(denied or 404)
         return
-    parsed = parse_qs(query or "")
-    raw = (parsed.get("message_ids") or [""])[0]
     try:
-        ids = sorted({int(part) for part in raw.split(",") if part})
-        since = float((parsed.get("since") or [""])[0])
+        parsed = parse_qs(query or "", keep_blank_values=True, max_num_fields=4)
+        if (set(parsed) != {"message_ids", "since"}
+                or any(len(values) != 1 or not values[0] for values in parsed.values())):
+            raise ValueError("bad_request")
+        parts = parsed["message_ids"][0].split(",")
+        if not parts or any(not part or not part.isascii() or not part.isdigit() for part in parts):
+            raise ValueError("bad_request")
+        ids = sorted({int(part) for part in parts})
+        since = float(parsed["since"][0])
     except ValueError:
         handler._error(400, "bad_request")
         return
@@ -308,9 +354,15 @@ def marks(handler, query):
     # The overlay only bridges the gap to the next snapshot; an older ``since`` reads no further back.
     since = max(since, time.time() - MARKS_LOOKBACK_S)
     try:
-        db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
-        db.row_factory = sqlite3.Row
+        db = open_readonly_sqlite(handler.server.live_ledger)
         try:
+            owners = {row["message_id"]: row["project_id"] for row in db.execute(
+                "SELECT message_id,project_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),))}
+            if handler.server.allowed is not None and any(
+                    mid not in owners or owners[mid] not in handler.server.allowed for mid in ids):
+                handler._error(403, "project_not_allowed")
+                return
             rows, withdrawn = _receipt_confirmations(db, set(ids), since)
         finally:
             db.close()
@@ -320,6 +372,10 @@ def marks(handler, query):
     if handler.server.allowed is not None and any(
             row["project_id"] not in handler.server.allowed for row in (*rows, *withdrawn)):
         handler._error(403, "project_not_allowed")
+        return
+    projects = (*owners.values(), *(row["project_id"] for row in (*rows, *withdrawn)))
+    if not _audit_marks(handler, projects):
+        handler._error(503, "access_log_unavailable")
         return
     grouped = {mid: [] for mid in ids}
     for row in rows:

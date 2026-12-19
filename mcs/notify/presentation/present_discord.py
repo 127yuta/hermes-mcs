@@ -5,6 +5,14 @@ adapters/discord/cards.py. Shared safety stays in notify_cards/adapters.
 """
 from __future__ import annotations
 
+from notify_card_budget import (
+    MAX_TOTAL_TEXT as FACE_TEXT_MAX,
+    blocks_cost,
+    divider_cost,
+    footer_cost,
+    original_cost as _original_cost,
+    subtext_cost,
+)
 from discord_escape import escape_md
 
 
@@ -61,39 +69,18 @@ BODY_ON_FACE = False
 FACE_STAMPS = True
 # Rows that do not fit the face remain on their post in the companion thread.
 STAMP_DETAILS = True
-FACE_TEXT_MAX = 4000          # adapters/common/spec.py MAX_TOTAL_TEXT
 CHAT_BODY_ON_FACE = True
 FACE_ORIGINAL_MAX = 3990      # one TextDisplay minus the "> " quote prefix
 BLOCK_MAX = 36                # conservative under spec MAX_COMPONENTS=40
 
 
-def _original_cost(original: str) -> int:
-    """Rendered cost of one face original: the ``-# 原文`` marker line
-    plus each ``> ``-quoted line — twin of adapters/common/spec.py's
-    face_posts text accounting and face_text_cost below (tests pin the
-    three equal)."""
-    return 9 + len(original) + 3 * original.count("\n")
-
-
 def face_text_cost(parts, face_posts=()) -> int:
-    """The text adapters/common/spec.validate charges for this face:
-    the same per-item costs, plus each face stamp line and original
-    (twin of its _containers_cost/_footer_cost text half; tests pin the
-    two equal)."""
-    n = sum(len(ln) + 4 for c in parts.get("footer") or [] if c["type"] == "text"
-            for ln in c["text"].splitlines())
-    for c in parts["containers"]:
-        if c["type"] == "quote":
-            n += sum(len(line) + 3 for line in c["text"].splitlines())
-        elif c["type"] in ("heading", "text"):
-            n += len(c["text"]) + 4
-        elif c["type"] == "field":
-            n += len(c["name"]) + len(c["value"]) + 6
+    """Plan the Discord face with the same text accounting as the receiving worker."""
+    n = blocks_cost(parts["containers"]) + footer_cost(parts.get("footer") or [])
     if parts.get("section_divider_version") == 1:
-        n += 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in parts["containers"])
-    return (n + sum(len(ln) + 4 for p in face_posts for ln in p["stamps"])
-            + sum(_original_cost(p["original"]) for p in face_posts
-                  if p.get("original")))
+        n += divider_cost(parts["containers"])
+    return (n + sum(subtext_cost(line) for post in face_posts for line in post["stamps"])
+            + sum(_original_cost(post["original"]) for post in face_posts if post.get("original")))
 
 
 def face_block_count(parts, face_posts=(), *, slots=0) -> int:

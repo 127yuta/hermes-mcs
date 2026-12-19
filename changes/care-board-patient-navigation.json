@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者一覧からチャットと訪問記録を開く時間を短縮",
+  "summary": "MCSの患者一覧を使う場合は、次のページ以降にいる患者も最初の一覧と一緒に取得します。「訪問・業務」では患者情報と訪問記録を一度の通信で表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "医療者側と患者側の部屋の組み合わせを、閲覧できる範囲で一時表にまとめます。一覧の並び順やページ送り、閲覧記録の対象は変わりません。",
+    "一覧から取得した直後は、未解消シグナルと返信確認の件数をそのまま使います。表示中の一覧から患者を選び直したときは、最新の件数を取得します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_api.py","mcs/ops/mcs_local_chat.py","mcs/views/local_chat/app.js","mcs/views/local_chat/homecare.js","mcs/views/local_chat_view.py","mcs/views/patient_channel_view.py","mcs/views/scope_temp.py","tests/views/test_patient_channels.py","tests/homecare/test_patient_initial_reads.py","tests/views/local_chat_dom_checks.js"]
+}

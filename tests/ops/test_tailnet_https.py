@@ -4,6 +4,7 @@ from email.message import Message
 import io
 import json
 import socket
+import ssl
 import sys
 from types import SimpleNamespace
 
@@ -19,6 +20,12 @@ V4, V6 = "100.99.7.1", "fd7a:115c:a1e0::1"
 LOCAL = client.Device(HOST, LOGIN, 17, "node-a", (V4, V6), 12)
 
 
+def test_client_context_requires_tls_1_2_or_newer():
+    context = tls.client_context()
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+
+
 @pytest.mark.parametrize("available", [False, True])
 def test_listener_bounds_the_wait_before_dispatching_a_worker(monkeypatch, available):
     from unittest.mock import Mock
@@ -30,7 +37,7 @@ def test_listener_bounds_the_wait_before_dispatching_a_worker(monkeypatch, avail
     # Exercise the same release path deterministically, without a real socket or a timed sleep.
     monkeypatch.setattr(tls.socketserver.ThreadingTCPServer, "process_request", tls.Listener.finish_request)
     server.process_request("synthetic", None)
-    capacity.acquire.assert_called_once_with(timeout=1.0)
+    capacity.acquire.assert_called_once_with(timeout=0.1)
     assert handled == (["synthetic"] if available else [])
     assert closed == ([] if available else ["synthetic"])
     assert capacity.release.call_count == int(available)
@@ -376,6 +383,107 @@ def test_macos_listener_state_before_and_after_listen(monkeypatch, family, ip):
     assert not server.listening(ip)
 
 
+def _status(**self_changes):
+    node = {"DNSName": HOST + ".", "UserID": 17, "ID": "node-a", "TailscaleIPs": [V4, V6]} | self_changes
+    return {"BackendState": "Running", "Self": node, "User": {"17": {"ID": 17, "LoginName": LOGIN}},
+            "TailscaleIPs": [V4, V6], "CertDomains": [HOST], "MagicDNSSuffix": "example-tailnet.ts.net"}
+
+
+@pytest.mark.parametrize("answer,stops", [
+    (_answer(_status()), False),                                           # unchanged: served
+    (None, False),                                                         # time limit or failed start
+    (SimpleNamespace(returncode=1, stdout=""), False),                    # tailscaled not answering
+    (SimpleNamespace(returncode=0, stdout="not json"), False),
+    (_answer(_status() | {"BackendState": "Starting"}), False),
+    (_answer(_status() | {"BackendState": "NeedsLogin"}), True),           # signed out
+    (_answer(_status(Expired=True)), True),                                # node key expired
+    (_answer(_status(Tags=["tag:server"])), True),
+    (_answer(_status() | {"CertDomains": []}), True),
+    (_answer(_status(TailscaleIPs=[V4])), True),
+    (_answer(_status() | {"TailscaleIPs": [V4, "100.99.7.2"]}), True),
+])
+def test_only_an_answered_change_of_this_mac_stops_the_listeners(monkeypatch, answer, stops):
+    """A Tailscale answer that this Mac is no longer the pinned device stops serving, so launchd resolves it
+    again. A missing answer refuses only the connection at hand and keeps the listeners."""
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=False, viewer_login=LOGIN)
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    monkeypatch.setattr(client, "tunnel", lambda ips: 12)
+    status = [answer]
+    monkeypatch.setattr(client, "run", lambda cli, *argv, **kw: status[0] if argv[0] == "status" else _answer({}))
+    clock = [1000.0]
+    monkeypatch.setattr(tls.time, "monotonic", lambda: clock[0])
+    gateway = tls.Gateway("stub", server, LOCAL, None)
+    served = gateway.current()
+    assert gateway.stopped.is_set() is stops
+    assert served is (answer == _answer(_status()))
+    if not stops:
+        # once the burst window passes, the next check asks again and serves when the pinned device answers
+        status[0] = _answer(_status())
+        clock[0] += 3
+        assert gateway.current() and not gateway.stopped.is_set()
+
+
+def test_unreadable_interfaces_are_unconfirmed_and_setup_still_sees_none(monkeypatch):
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    monkeypatch.setattr(client, "run", lambda cli, *argv, **kw: _answer(_status()) if argv[0] == "status" else None)
+    with pytest.raises(client.Unconfirmed):
+        client.current_device("stub", HOST)
+    assert client.device("stub", HOST) is None
+    monkeypatch.setattr(client, "run", lambda *a, **kw: None)
+    with pytest.raises(client.Unconfirmed):
+        client.current_device("stub", HOST)
+    assert client.device("stub", HOST) is None
+
+
+def test_a_link_in_another_site_opens_only_the_login_page(monkeypatch):
+    """A browser chat app's link is a cross-site navigation. It gets the patient-free login page, never a session."""
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity,
+                             viewer_login=LOGIN, read_only=False, access_log_dir=None)
+    seen = []
+
+    def session(_server, header, _peer, **kw):
+        seen.append(header)
+        return chat.hc.homecare_devices.Policy("personal", 7, 1), {"staff_id": 7, "name": "合成 職員"} if header else None
+
+    monkeypatch.setattr(chat.hc, "direct_session", session)
+    navigation = [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+
+    def request(path="/", extra=(), method="GET", login=LOGIN, replace_rows=None):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers, req.command = server, path, Message(), method
+        req.verified_peer, req.serve_peer = _peer(login), False
+        req.rfile = io.BytesIO(b"")
+        rows = replace_rows if replace_rows is not None else navigation
+        for name, value in [("Host", AUTHORITY), ("Cookie", f"{chat.hc.SESSION_COOKIE}=synthetic-session"),
+                            *rows, *extra]:
+            req.headers[name] = value
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_POST() if method == "POST" else req.do_GET()
+        return sent[0]
+
+    for path in ("/", "/enroll", "/?t=synthetic-code"):
+        answer = request(path)
+        assert answer[0] == 200 and answer[1] is chat.DEVICE_PAGES["personal"]
+    # The cookie a browser may still attach is never resolved or refreshed by the landing.
+    assert seen == [None, None, None]
+    refused = [request("/api/session"), request("/workspace.js"), request("/api/patients"),
+               request(method="POST", extra=[("Origin", "https://" + AUTHORITY), ("Content-Length", "0")]),
+               request(extra=[("Origin", "https://evil.invalid")]),
+               request(login="other@example.invalid"), request(login=None),
+               request(replace_rows=[navigation[0], navigation[1], ("Sec-Fetch-Dest", "iframe")]),
+               request(replace_rows=[navigation[0], ("Sec-Fetch-Mode", "cors"), navigation[2]]),
+               request(replace_rows=[navigation[0], navigation[2]]),
+               request(replace_rows=[*navigation, navigation[0]]),
+               request(replace_rows=[("Sec-Fetch-Site", "same-site"), *navigation[1:]])]
+    assert [answer[0] for answer in refused] == [403] * len(refused)
+    assert not any(page in answer for answer in refused for page in (chat.ENROLL_PAGE, *chat.DEVICE_PAGES.values()))
+    # A same-origin navigation still resolves the session as before.
+    seen.clear()
+    assert request("/enroll", replace_rows=[("Sec-Fetch-Site", "same-origin")])[0] == 200
+    assert seen == [f"{chat.hc.SESSION_COOKIE}=synthetic-session"]
+
+
 def test_device_tells_an_unanswered_service_from_another_device(monkeypatch):
     node = {"DNSName": HOST + ".", "UserID": 17, "ID": "node-a", "TailscaleIPs": [V4, V6]}
     status = {"BackendState": "Running", "Self": node, "User": {"17": {"ID": 17, "LoginName": LOGIN}},
@@ -481,3 +589,91 @@ def test_the_exit_record_is_one_json_line_with_a_fixed_code(capsys):
     assert captured.out == ""
     assert [json.loads(line) for line in captured.err.splitlines()] == [
         {"event": "local_chat_exit", "reason": "tailnet_unanswered"}]
+
+
+def test_transient_tunnel_glitches_are_unconfirmed_not_device_changes(monkeypatch):
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    # Missing utun entry (e.g. immediately after wake) -> Unconfirmed, not None
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout="lo0: flags=8049<UP>\n"))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+    # utun exists but is not yet UP -> Unconfirmed
+    down = f"utun3: flags=8050<POINTOPOINT>\n\tinet {V4} --> {V4}\n\tinet6 {V6} prefixlen 48\n"
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=down))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+    # utun disappears before if_nametoindex resolves -> Unconfirmed
+    up = f"utun3: flags=8051<UP,POINTOPOINT>\n\tinet {V4} --> {V4}\n\tinet6 {V6} prefixlen 48\n"
+    monkeypatch.setattr(client, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=up))
+    monkeypatch.setattr(socket, "if_nametoindex", lambda _name: (_ for _ in ()).throw(OSError("gone")))
+    with pytest.raises(client.Unconfirmed):
+        client.tunnel([V4, V6])
+
+
+def test_gateway_capacity_and_certificate_renewal_status(gateway, monkeypatch):
+    g = gateway.gateway
+    assert tls.MAX_CONNECTIONS == 64
+    assert tls.Listener.request_queue_size == 64
+    assert g.capacity._value == 64
+    writes = []
+    g.workspace.write_status = lambda *, force=False: writes.append(force)
+    # Trigger renewal failure
+    monkeypatch.setattr(tls, "certificate", lambda *a: (_ for _ in ()).throw(ValueError("certificate_unavailable")))
+    g._record_cert_renewal(error="certificate_unavailable")
+    st = g.tls_status()
+    assert st["state"] == "renewal_failed" and st["last_error"] == "certificate_unavailable"
+    assert st["consecutive_failures"] == 1 and writes == [True]
+    # Recovery resets failure state
+    g._record_cert_renewal(context="synthetic-context-2")
+    st2 = g.tls_status()
+    assert st2["state"] == "ok" and st2["last_error"] is None and st2["consecutive_failures"] == 0
+    assert writes == [True, True]
+
+
+def test_multiple_cookie_headers_are_joined_consistently(writable):
+    req = chat.ChatHandler.__new__(chat.ChatHandler)
+    req.server, req.path, req.headers = writable, "/api/session", Message()
+    req.verified_peer, req.serve_peer = _peer(LOGIN), False
+    req.headers["Host"] = AUTHORITY
+    req.headers["Cookie"] = "other=1"
+    req.headers["Cookie"] = f"{chat.hc.SESSION_COOKIE}=synthetic-session"
+    sent = []
+    req._send = lambda *args: sent.append(args)
+    req.do_GET()
+    assert sent[0][0] == 200
+    payload = json.loads(sent[0][1])
+    assert payload["authenticated"] if "authenticated" in payload else payload["user"]["staff_id"] == 7
+    assert payload["csrf"] == writable.browser_csrf
+
+
+def test_build_hash_changes_when_html_css_or_js_changes(monkeypatch):
+    import local_chat_assets
+    base = {"": (b"<html>1</html>", b""), "workspace.css": (b"body{}", b""), "workspace.js": (b"1;", b"")}
+    monkeypatch.setattr(local_chat_assets, "resident_page", lambda: base)
+    h0 = local_chat_assets.build_hash()
+    for key, val in (("", b"<html>2</html>"), ("workspace.css", b"body{color:red}"), ("workspace.js", b"2;")):
+        mutated = {**base, key: (val, b"")}
+        monkeypatch.setattr(local_chat_assets, "resident_page", lambda m=mutated: m)
+        assert local_chat_assets.build_hash() != h0
+
+
+def test_health_watch_local_chat_status_integration(tmp_path):
+    import health_watch
+    obs = {"status": "ok", "state_reasons": []}
+    # Absent file: no warning in environments without care-board
+    health_watch._apply_local_chat(obs, str(tmp_path), now=1000.0)
+    assert obs["status"] == "ok" and obs["state_reasons"] == []
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    status_file = data_dir / "local_chat_status.json"
+    status_file.write_text(json.dumps({
+        "version": 1,
+        # Only a fresh heartbeat makes the recorded states current evidence.
+        "heartbeat_at": 995.0,
+        "tls": {"state": "renewal_failed", "last_error": "certificate_unavailable"},
+        "patient_import": {"state": "unavailable", "consecutive_failures": 3, "failing_since": 600.0},
+    }))
+    health_watch._apply_local_chat(obs, str(tmp_path), now=1000.0)
+    assert obs["status"] == "degraded"
+    assert "local_chat_tls_renewal_failed" in obs["state_reasons"]
+    assert "local_chat_patient_import_failed" in obs["state_reasons"]

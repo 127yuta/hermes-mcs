@@ -70,6 +70,11 @@ def _coalesced_event(event, key, values):
     return values
 
 
+def _history_reason(error):
+    reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
+    return reason if type(reason) is str and reason in _HISTORY_ERROR_REASONS else None
+
+
 def _history_read_error(phase, error, *, observation=None):
     try:
         if type(phase) is not str or phase not in ("recover_response", "request_send_block_reason"):
@@ -96,9 +101,7 @@ def _history_read_error(phase, error, *, observation=None):
                     values[key] = (value if type(value) is str and value in allowed else
                                    'observation_unknown' if key == 'primary_reason' else 'unknown')
         if isinstance(error, ValueError):
-            reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
-            values["error_reason"] = (reason if type(reason) is str
-                                      and reason in _HISTORY_ERROR_REASONS else "ValueError")
+            values["error_reason"] = _history_reason(error) or "ValueError"
         if isinstance(error, sqlite3.Error):
             code = cloud_backlog._exception_observation(error).get("sqlite_errorcode")
             values["sqlite_primary_code"] = code & 0xff if type(code) is int else "unknown"
@@ -128,22 +131,47 @@ def _send_blocked(reason):
         pass
 
 
-def _current_cloud_settings():
+def _live_config():
+    cfg = load_config()
+    if not isinstance(cfg, dict) or not cfg:
+        raise CloudObservationIncomplete("cloud_config_unverified")
+    return cfg
+
+
+def _read_settings(resolve):
     try:
-        cfg = load_config()
-        if not isinstance(cfg, dict) or not cfg:
-            raise CloudObservationIncomplete("cloud_config_unverified")
-        return resolve_cloud_settings(cfg)
+        return resolve(_live_config())
     except CloudFallback:
         raise
     except Exception:
         raise CloudObservationIncomplete("cloud_config_unverified") from None
 
 
-# One fresh-snapshot retry of a transiently busy history read is a bounded
-# probe: its sqlite wait stays far under the connection's busy timeout, and
-# the retry is skipped unless the unit still has the probe's cost to spare.
-_TRANSIENT_READ_RETRY_S = 1.0  # pre-check margin scale only; the lock wait itself is the connection's own busy timeout
+def _current_cloud_settings():
+    return _read_settings(resolve_cloud_settings)
+
+
+_TRANSIENT_READ_RETRY_S = 1.0  # margin only, the connection retains its own lock timeout
+
+
+def _sqlite_busy(error):
+    return getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _read_with_busy_retry(ledger, read, deadline):
+    """Allow one fresh snapshot on the same connection after a transient lock."""
+    try:
+        return read(ledger)
+    except sqlite3.OperationalError as first:
+        # An open transaction might see its old snapshot. Reopening the path
+        # might see another file. Only retry in autocommit on the original DB.
+        if (not _sqlite_busy(first) or ledger.db.in_transaction
+                or time.monotonic() + 2 * _TRANSIENT_READ_RETRY_S >= deadline):
+            raise
+        retried = read(ledger)
+        if time.monotonic() >= deadline:
+            raise first
+        return retried
 
 
 def _after_send_code(metadata):
@@ -181,8 +209,7 @@ def _save_result(save):
         try:
             return save()
         except sqlite3.OperationalError as error:
-            busy = getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            if not busy:
+            if not _sqlite_busy(error):
                 raise
 
 
@@ -190,14 +217,90 @@ def reservation_may_hold_paid_work(db, row):
     """Whether a reservation row is not proven to hold no paid work with the provider."""
     from types import SimpleNamespace
     ledger = SimpleNamespace(db=db)
-    if (cloud_request_guard._proven_unsent(ledger, row)
-            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
+    if cloud_request_guard.proven_no_paid_work(ledger, row):
         return False
     try:
         meta = mcs_util.strict_json(row["meta"])
     except (TypeError, ValueError, RecursionError, OverflowError):
         return True
     return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
+
+
+class _HistoryScopes:
+    """Reconstruct possible contract scopes for one unit, newest reservation first.
+
+    A reproducible scope can recover an answer even when it cannot make a
+    new request. Only resolve_contract at send time decides the latter.
+    """
+
+    def __init__(self, cfg, route, purpose):
+        self.cfg = cfg
+        self.route = route
+        self.purpose = purpose
+        self._current = {}
+        self._unpinned = None
+
+    def _scope(self, pin):
+        if pin is None:
+            return None
+        state = cloud_profile_contract.resolve_contract(
+            self.cfg, pin, route=self.route, purpose=self.purpose, root=HOME, wait=False)
+        if state.settings is None:
+            return None
+        return cloud_policy.scope_generation({**self.cfg, "cloud_llm": state.settings}, pin)
+
+    def _pin(self, provider, stored):
+        if self.route == "patient_context" and stored is not None:
+            recorded = cloud_profile_contract.contract_provider(stored, route=self.route, purpose=self.purpose)
+            if recorded is None or recorded != provider:
+                # An explicit, unreadable pin is not a legacy reservation.
+                raise CloudObservationIncomplete("cloud_profile_unverified")
+            pin = {name: dict(stored[name]) for name in cloud_profile_contract.route_purposes(self.route)}
+            return pin, self._scope(pin)
+        if provider is None:
+            return None, None
+        if provider not in self._current:
+            pin = cloud_profile_contract.route_contract(
+                self.cfg, {"provider": provider}, route=self.route, purpose=self.purpose, root=HOME)
+            self._current[provider] = pin, self._scope(pin)
+        return self._current[provider]
+
+    def candidates(self, meta, model):
+        """Yield (scope, shape) in recovery order. Rebuild legacy pins only on a miss."""
+        if self._unpinned is None:
+            settings = resolve_cloud_settings(self.cfg)
+            self._unpinned = (settings.get("provider"),
+                              cloud_policy.scope_generation({**self.cfg, "cloud_llm": settings}, None))
+        primary, unpinned_scope = self._unpinned
+        provider = cloud_usage_accounting.model_provider(model)
+        fields = {"model": model, "effort": meta.get("effort"), "profile": meta.get("profile"),
+                  "max_tokens": meta.get("max_tokens")}
+        selection = None
+        if self.route == "patient_context" and provider is not None and provider == primary:
+            selection = cloud_profile_contract.contract_selection(
+                {"provider": provider, **fields}, provider, self.purpose)
+
+        # Validate an explicit pin before considering even an unpinned candidate.
+        stored = meta.get("pin")
+        pin, scope = self._pin(provider, stored)
+        yield unpinned_scope, ("unpinned", selection)
+        if scope is not None:
+            yield scope, ("pinned", pin)
+
+        if stored is not None or provider is None or self.route != "patient_context":
+            return
+        # A pre-pin reservation may match one historical combination of
+        # profiles. A candidate still needs an exact input-binding digest.
+        seen = {mcs_util.payload_hash(pin)} if scope is not None else set()
+        for legacy in cloud_profile_contract.legacy_route_contracts(
+                provider, route=self.route, purpose=self.purpose, **fields):
+            digest = mcs_util.payload_hash(legacy)
+            if digest in seen:
+                continue
+            seen.add(digest)
+            scope = self._scope(legacy)
+            if scope is not None:
+                yield scope, ("pinned", legacy)
 
 
 def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message_id, owner, raw_binding):
@@ -219,35 +322,12 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')=? AND "
             "json_extract(meta,'$.unit_key')=? END ORDER BY artifact_id DESC",
             (cloud_usage_record.KINDS[0], project_id, message_id, route, unit_key)).fetchall()
-        rows = [row for row in rows if not cloud_request_guard._proven_unsent(ledger, row)
-                and not cloud_request_guard._proven_unpaid_rejection(ledger, row)]
+        rows = [row for row in rows if not cloud_request_guard.proven_no_paid_work(ledger, row)]
     if not rows:
         return None
-    scopes = {}
-
-    def unpinned_shape():
-        if None not in scopes:
-            settings = resolve_cloud_settings(cfg)
-            scopes[None] = (settings.get("provider"),
-                            cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None))
-        return scopes[None]
-
-    def pinned_shape(provider):
-        if provider not in scopes:
-            pin = cloud_profile_contract.route_contract(cfg, {"provider": provider},
-                                                        route=route, purpose=purpose, root=HOME)
-            if pin is None:
-                scopes[provider] = None
-            else:
-                state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose,
-                                                                root=HOME, wait=False)
-                if state.settings is None:
-                    scopes[provider] = None
-                else:
-                    scopes[provider] = (pin, cloud_policy.scope_generation(
-                        {**cfg, "cloud_llm": state.settings}, pin))
-        return scopes[provider]
-
+    scopes = _HistoryScopes(cfg, route, purpose)
+    attachment = (route == "reextract" and message_id is None and isinstance(owner, dict)
+                  and owner.get("source_type") == "attachment_ocr")
     source = None
     source_read = False
     for row in rows:
@@ -260,88 +340,183 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         recorded = meta.get("input_binding")
         if not isinstance(recorded, str):
             continue
-        unpinned_provider, unpinned_gen = unpinned_shape()
-        candidates = [(None, unpinned_gen, None)]
-        provider = cloud_usage_accounting.model_provider(
-            meta.get("model") if isinstance(meta.get("model"), str) else row["model"])
-        recorded_selection = (
-            cloud_profile_contract.contract_selection(
-                {"provider": provider,
-                 "model": meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
-                 "effort": meta.get("effort"), "profile": meta.get("profile"),
-                 "max_tokens": meta.get("max_tokens")},
-                provider, purpose)
-            if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
-        stored = meta.get("pin")
-        purposes = dict(cloud_profile_contract._ROUTE_PURPOSES).get(route, ())
-        if (route == "patient_context" and isinstance(stored, dict) and set(stored) == set(purposes)
-                and all(isinstance(stored[name], dict)
-                        and set(stored[name]) == set(cloud_profile_contract.CONTRACT_FIELDS)
-                        for name in purposes)
-                and len({stored[name].get("provider") for name in purposes}) == 1
-                and next(iter({stored[name].get("provider") for name in purposes})) == provider):
-            # Row-level evidence: the exact contract this reservation was written under.
-            # The configuration's own resolution cannot reproduce it once the profiles
-            # have moved on; the stored pin can. Only the scope is reproduced here --
-            # whether the contract may still send is resolve_contract's judgment.
-            stored_pin = {name: dict(stored[name]) for name in purposes}
-            state = cloud_profile_contract.resolve_contract(cfg, stored_pin, route=route, purpose=purpose,
-                                                            root=HOME, wait=False)
-            if state.settings is not None:
-                candidates.append((provider, cloud_policy.scope_generation(
-                    {**cfg, "cloud_llm": state.settings}, stored_pin), stored_pin))
-        elif provider is not None:
-            shape = pinned_shape(provider)
-            if shape is not None:
-                candidates.append((provider, shape[1], shape[0]))
-        def match_candidate(scope, candidate_pin):
-            nonlocal source, source_read
+        model = meta.get("model") if isinstance(meta.get("model"), str) else row["model"]
+        for scope, shape in scopes.candidates(meta, model):
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
-                return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
-            if (route == 'reextract' and message_id is None and isinstance(owner, dict)
-                    and owner.get('source_type') == 'attachment_ocr'):
-                if not source_read:
-                    from attachment_cloud_identity import occurrence
-                    candidate = {'route': route, 'project_id': project_id, 'message_id': None,
-                                 'unit_key': unit_key, 'owner': owner}
-                    found = occurrence(ledger.db, candidate)
-                    source = found[0] if found is not None else False
-                    source_read = True
-                if source is not None and source is not False:
-                    from attachment_cloud_identity import compatible_receipt
-                    if compatible_receipt(ledger.db, meta, source, scope):
-                        return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
-            return None
-
-        for _provider, scope, candidate_pin in candidates:
-            matched = match_candidate(scope, candidate_pin)
-            if matched is not None:
-                return matched
-        if stored is None and provider is not None and route == "patient_context":
-            # Pre-pin reservations carry no stored pin; reconstruct their historical contract
-            # from the row's recorded model/effort/profile and the provider's finite profiles,
-            # accepting a candidate only on an exact input-binding digest match.
-            seen_pins = {mcs_util.payload_hash(candidate_pin)
-                         for _provider, _scope, candidate_pin in candidates if candidate_pin is not None}
-            for legacy_pin in cloud_profile_contract.legacy_route_contracts(
-                    provider, route=route, purpose=purpose,
-                    model=meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
-                    effort=meta.get("effort"), profile=meta.get("profile"),
-                    max_tokens=meta.get("max_tokens")):
-                pin_hash = mcs_util.payload_hash(legacy_pin)
-                if pin_hash in seen_pins:
-                    continue
-                seen_pins.add(pin_hash)
-                state = cloud_profile_contract.resolve_contract(
-                    cfg, legacy_pin, route=route, purpose=purpose, root=HOME, wait=False)
-                if state.settings is None:
-                    continue
-                matched = match_candidate(
-                    cloud_policy.scope_generation({**cfg, "cloud_llm": state.settings}, legacy_pin),
-                    legacy_pin)
-                if matched is not None:
-                    return matched
+                return shape
+            if not attachment:
+                continue
+            if not source_read:
+                from attachment_cloud_identity import occurrence
+                candidate = {"route": route, "project_id": project_id, "message_id": None,
+                             "unit_key": unit_key, "owner": owner}
+                found = occurrence(ledger.db, candidate)
+                source = found[0] if found is not None else None
+                source_read = True
+            if source is not None and source is not False:
+                from attachment_cloud_identity import compatible_receipt
+                if compatible_receipt(ledger.db, meta, source, scope):
+                    return shape
     return None
+
+
+def _resolve_pin(cfg, pin, route, purpose):
+    """Read live send authority and the stored request shape independently."""
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
+    stored = pin.get(purpose) if isinstance(pin, dict) else None
+    saved = (cloud_profile_contract.contract_selection(dict(stored), stored.get("provider"), purpose)
+             if isinstance(stored, dict) else None)
+    return state, saved
+
+
+def _pin_refusal(live, pin, state):
+    """Classify a pinned contract's stop without choosing a replacement provider."""
+    provider = next((item.get("provider") for item in pin.values() if isinstance(item, dict)), None)
+    loss = cloud_request_guard.terminal_loss_code(
+        live, root=HOME, provider=provider, settings=state.settings, key_present=bool(state.key))
+    if loss is not None or type(state.reason) is not str:
+        return loss
+    if state.reason in cloud_send_admission.REFUSAL_CODES:
+        return state.reason
+    if state.reason in ("contract_invalid", "contract_changed", "cost_limit_required"):
+        return "profile_invalid"
+    if state.reason == "provider_review_unverified":
+        return "transfer_review_unreadable"
+    if state.reason == "key_unverified" and provider is not None:
+        module = provider_registry.provider_module(provider)
+        problem = cloud_policy.private_env_problem(module.KEY_ENV, HOME) if module is not None else None
+        if problem in cloud_send_admission.REFUSAL_CODES:
+            return problem
+    return None
+
+
+class _UnitGuard:
+    """Recheck the original grant before sending or adopting a paid answer."""
+
+    def __init__(self, unit, changed_scope, current, dispatch_current, updater, *, fixed_selection):
+        self.unit = unit
+        self.ledger, self.route, self.purpose = unit.ledger, unit.route, unit.purpose
+        self.pin, self.project_id, self.deadline = unit.pin, unit.project_id, unit.deadline
+        self.changed_scope = changed_scope
+        self.current = current
+        self.dispatch_current = dispatch_current
+        self.updater = updater
+        self.fixed_selection = fixed_selection
+        self.reserved_caps = {}
+
+    def _pinned(self, live, *, inference):
+        state, saved = _resolve_pin(live, self.pin, self.route, self.purpose)
+        if state.state == "usable":
+            return state.settings, state.key, state.selection
+        code = _pin_refusal(live, self.pin, state)
+        if inference:
+            if code is None:
+                raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+            self.unit._refuse("pre_send", code)
+            raise CloudFallback("cloud_send_blocked")
+        # Recovery makes no transfer. A paid answer remains readable if we
+        # can reproduce its original scope, even if new sends have stopped.
+        recovered = state.selection or saved
+        if state.settings is None or recovered is None:
+            raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+        return state.settings, state.key, recovered
+
+    def current_settings(self):
+        if self.pin is None:
+            return _current_cloud_settings()
+        return _read_settings(lambda live: self._pinned(live, inference=True)[0])
+
+    def _live_profile(self, live, inference):
+        if live.get("provider_unavailable"):
+            # A provider-file mismatch is not an owner's stop.
+            raise CloudObservationIncomplete("cloud_provider_unverified")
+        if isinstance(live.get("cloud_llm"), dict) and live["cloud_llm"].get("mode") == "off":
+            self.unit._refuse("pre_send", "mode_off")
+            self.unit._denial_proven = True
+            raise CloudFallback("cloud_unit_changed")
+        if self.pin is not None:
+            now, live_key, chosen = self._pinned(live, inference=inference)
+        else:
+            now = resolve_cloud_settings(live)
+            chosen, errors = cloud_profile_contract.resolve_runtime_profile(
+                live, route=self.route, purpose=self.purpose, root=HOME, ledger=self.ledger)
+            # Use the key of this unit's provider, even if auto would now choose another.
+            live_key = cloud_policy.provider_key(self.unit.selection.get("provider"), HOME)
+        loss = cloud_request_guard.terminal_loss_code(
+            live, root=HOME, provider=self.unit.selection.get("provider"), settings=now,
+            key_present=bool(live_key))
+        if loss is not None and inference:
+            self.unit._refuse("pre_send", loss)
+            raise CloudFallback("cloud_send_blocked")
+        if self.pin is None and (errors or chosen is None) and loss is None:
+            raise CloudObservationIncomplete("cloud_profile_unverified")
+        if not live_key and loss is None:
+            raise CloudObservationIncomplete("cloud_key_unverified")
+        return now, live_key, chosen
+
+    def _refresh_selection(self, chosen, inference):
+        # Transient prices may change. The client and body require the same
+        # provider and model contract. Historical selections stay fixed.
+        selected = self.unit.selection
+        if self.fixed_selection or dict(chosen) == dict(selected) or chosen["provider"] != selected["provider"]:
+            return
+        keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
+        if all(chosen.get(k) == selected.get(k) for k in keys):
+            self.unit.selection = chosen
+        elif inference:
+            raise CloudObservationIncomplete("cloud_profile_changed")
+
+    def _admit_send(self, now):
+        # Only a new POST (including a retry) needs a live owner, time and budget.
+        try:
+            waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= self.deadline
+                       or cloud_send_admission.tightened(self.reserved_caps, cloud_send_admission.caps(now))
+                       or cloud_policy.setting_block_reason(now)
+                       or cloud_policy.block_reason(self.ledger, now, self.route, self.project_id,
+                                                    model=self.unit.model, owner=self.unit.owner))
+        except Exception:
+            raise CloudObservationIncomplete("cloud_admission_unverified") from None
+        if waiting:
+            raise CloudObservationIncomplete("cloud_admission_unavailable")
+
+    def _checkpoint(self):
+        try:
+            allowed = self.dispatch_current() is True
+        except Exception:
+            allowed = False
+        if not allowed:
+            self.unit._refuse("pre_send", "checkpoint_unverified")
+            raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
+
+    def __call__(self, *, inference=True):
+        if self.unit.final_disposition is not None:
+            # Restoring the old source or scope cannot revive a discarded answer.
+            raise CloudFallback("cloud_unit_changed")
+        try:
+            live = _live_config()
+            now, live_key, chosen = self._live_profile(live, inference)
+            changed = self.changed_scope(now, live_key)
+            denied = changed or writer_lock.updater_state() != self.updater or self.updater[0]
+            if denied:
+                try:
+                    if not cloud_policy.in_scope(now, self.route, self.project_id):
+                        self.unit._refuse("pre_send", self.unit._blocked_code("scope", live))
+                except Exception:
+                    pass   # naming the stop never changes the refusal
+            else:
+                self._refresh_selection(chosen, inference)
+                if inference:
+                    self._admit_send(now)
+                denied = not self.current()
+        except CloudFallback:
+            raise
+        except Exception:
+            raise CloudObservationIncomplete("cloud_guard_unverified") from None
+        if denied:
+            self.unit._denial_proven = changed
+            raise CloudFallback("cloud_unit_changed")
+        if inference and self.dispatch_current is not None:
+            self._checkpoint()
 
 
 class CloudInferenceUnit:
@@ -355,68 +530,10 @@ class CloudInferenceUnit:
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
-        def pinned(live, inference=True):
-            # A pinned unit (cloud_profile_contract.route_contract) sends only under its own contract:
-            # the settings, key and selection come from resolve_contract alone, never from
-            # whichever provider the configuration prefers now.
-            state = cloud_profile_contract.resolve_contract(live, pin, route=route, purpose=purpose, root=HOME)
-            pin_contract = dict(pin[purpose]) if isinstance(pin, dict) and isinstance(pin.get(purpose), dict) else None
-            pin_selection = (cloud_profile_contract.contract_selection(pin_contract, pin_contract.get("provider"), purpose)
-                             if pin_contract is not None else None)
-            if state.state != "usable":
-                pin_provider = next((contract.get("provider") for contract in pin.values()
-                                     if isinstance(contract, dict)), None)
-                loss = cloud_request_guard.terminal_loss_code(
-                    live, root=HOME, provider=pin_provider, settings=state.settings,
-                    key_present=bool(state.key))
-                code = loss
-                if code is None and type(state.reason) is str:
-                    if state.reason in cloud_send_admission.REFUSAL_CODES:
-                        code = state.reason
-                    elif state.reason in ("contract_invalid", "contract_changed", "cost_limit_required"):
-                        code = "profile_invalid"
-                    elif state.reason == "provider_review_unverified":
-                        code = "transfer_review_unreadable"
-                    elif state.reason == "key_unverified" and pin_provider is not None:
-                        module = provider_registry.provider_module(pin_provider)
-                        problem = (cloud_policy.private_env_problem(module.KEY_ENV, HOME)
-                                   if module is not None else None)
-                        if problem in cloud_send_admission.REFUSAL_CODES:
-                            code = problem
-                if inference:
-                    if code is None:
-                        raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
-                    refuse("pre_send", code)
-                    raise CloudFallback("cloud_send_blocked")
-                # Recovery performs no external transfer. A paid answer may still be read
-                # whenever its historical scope can be reproduced, even though the current
-                # configuration no longer offers new sends under this contract.
-                recovery_selection = state.selection or pin_selection
-                if state.settings is None or recovery_selection is None:
-                    raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
-                return state.settings, state.key, recovery_selection
-            return state.settings, state.key, state.selection
-
-        def current_settings():
-            # every new attempt (retry, repair, next chunk) is judged under the settings in force now
-            if pin is None:
-                return _current_cloud_settings()
-            try:
-                live = load_config()
-                if not isinstance(live, dict) or not live:
-                    raise CloudObservationIncomplete("cloud_config_unverified")
-                return pinned(live)[0]
-            except CloudFallback:
-                raise
-            except Exception:
-                raise CloudObservationIncomplete("cloud_config_unverified") from None
-        self._current_settings = current_settings
-
-        def answer_current(contract):
-            # A prior answer of this request is judged under the configuration in force now.
-            return cloud_profile_contract.answer_current(load_config(), contract, route=route,
-                                                         purpose=purpose, root=HOME)
-        self._answer_current = answer_current
+        self.ledger = ledger
+        self.route, self.project_id, self.unit_key = route, project_id, unit_key
+        self.purpose = purpose
+        self._profile_cfg = raw_cfg
         history = None
         if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
             # Caller selections describe new work. A matching reservation takes precedence
@@ -430,49 +547,17 @@ class CloudInferenceUnit:
                 ledger, cfg, route=route, purpose=purpose, project_id=project_id,
                 unit_key=unit_key, message_id=message_id, owner=owner,
                 raw_binding=input_binding), result=True)
-        history_selection = None
-        if history is not None and history[0] == "pinned":
-            pin = history[1]
-        elif history is not None:
-            pin = None   # paid unpinned work keeps the scope its answers are bound to
-            history_selection = history[1] if len(history) > 1 else None
-        if pin is None:
-            settings = resolve_cloud_settings(cfg)
-            key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
-            resolved = selection
-            if history_selection is not None:
-                # Reconstruct the pre-pin reservation's recorded model/effort/profile so
-                # saved answers remain recoverable even after default profiles change.
-                resolved = history_selection
-            elif history is not None:
-                # Recreate the original scope without distribution *or* failover.
-                resolved, _ = cloud_profile_contract.profile_for_settings(
-                    cfg, settings, route=route, purpose=purpose)
-            elif resolved is None:
-                resolved, _ = cloud_profile_contract.resolve_profile(
-                    cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True,
-                    distribution_key=(route, project_id if route == "patient_context" else unit_key))
-            if pin is None and resolved is not None and history is None and resolved["provider"] != settings["provider"]:
-                # Another provider took over for a stopped one or leads this unit's
-                # distribution (resolve_profile): the unit sends under that provider's
-                # own contract, settings and key, as a pinned unit does.
-                pin = cloud_profile_contract.route_contract(raw_cfg, resolved, route=route, purpose=purpose, root=HOME)
-                if pin is None:
-                    raise CloudFallback("cloud_profile_invalid")
-        if pin is not None:
-            state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
-            pin_contract = dict(pin[purpose]) if isinstance(pin, dict) and isinstance(pin.get(purpose), dict) else None
-            pin_selection = (cloud_profile_contract.contract_selection(pin_contract, pin_contract.get("provider"), purpose)
-                             if pin_contract is not None else None)
-            # Not usable now: the guard refuses before any recovery or send. The pin itself,
-            # never the caller's preference for new work, is the fallback shape of this unit.
-            settings, key, resolved = state.settings, state.key, state.selection or pin_selection or selection
-        if resolved is None or settings is None:
-            raise CloudFallback("cloud_profile_invalid")
-        self.pin = pin
-        self.selection = resolved
-        self.purpose = purpose
-        self._profile_cfg = raw_cfg
+        settings, key, history_selection = self._bind_profile(cfg, pin, selection, history)
+        # Keep the approved route, scope and profile fixed for the callbacks.
+        pin, resolved = self.pin, self.selection
+        refuse = self._refuse
+
+        def answer_current(contract):
+            # A prior answer of this request is judged under the configuration in force now.
+            return cloud_profile_contract.answer_current(load_config(), contract, route=route,
+                                                         purpose=purpose, root=HOME)
+        self._answer_current = answer_current
+
         self._cache_heads = cache_heads
         cfg = {**cfg, "cloud_llm": settings}
         self.model = resolved["model"]
@@ -491,7 +576,6 @@ class CloudInferenceUnit:
         self.input_binding = input_binding
         self._input_binding = lambda: (mcs_util.payload_hash([self.input_binding, scope])
                                       if self.input_binding is not None else None)
-        self.route, self.project_id, self.unit_key = route, project_id, unit_key
         self._possibly_sent = False
         self._unresolved = False
         self._billed = False
@@ -501,7 +585,6 @@ class CloudInferenceUnit:
         self._verified_repeat = False
         self._effect_started = False
         self.discard_reason = discard_reason
-        self.ledger = ledger
         self.deadline = deadline
         self.discarded = False
         self.final_disposition = None
@@ -515,120 +598,24 @@ class CloudInferenceUnit:
         # ``changed`` proves the unit's input changed; without it every denial closes the unit.
         self._changed = changed
         self._denial_proven = False
-        self._unbilled = []
+        self._retryable_rejections = []
 
-        reserved_caps = {}
+        def changed_scope(now, live_key):
+            # Compare to the original approval. Keep the key out of the guard's fields.
+            return (live_key != key or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
+                    or not cloud_policy.in_scope(now, route, project_id))
 
-        def refuse(stage, code):
-            if stage == "after_send" and code is None:
-                self.refusal = None   # a clean answer
-                return
-            # A sent attempt carries the outcome of its call; a later pre-send stop in the same
-            # call (a retry refused at reservation) does not replace it.
-            if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
-                return
-            self.refusal = (stage, code if code in cloud_send_admission.REFUSAL_CODES else "unknown")
-        self._refuse = refuse
-
-        def guard(*, inference=True):
-            # A denial observed after the response is sticky for this unit:
-            # restoring the old source/scope cannot make its response current.
-            if self.final_disposition is not None:
-                raise CloudFallback("cloud_unit_changed")
-            try:
-                live = load_config()
-                if not isinstance(live, dict) or not live:
-                    raise CloudObservationIncomplete('cloud_config_unverified')
-                if live.get('provider_unavailable'):
-                    # A provider-file mismatch is not the owner's stop: hold, keep any response.
-                    raise CloudObservationIncomplete('cloud_provider_unverified')
-                if isinstance(live.get('cloud_llm'), dict) and live['cloud_llm'].get('mode') == 'off':
-                    refuse('pre_send', 'mode_off')
-                    self._denial_proven = True
-                    raise CloudFallback('cloud_unit_changed')
-                if pin is not None:
-                    now, live_key, chosen = pinned(live, inference=inference)
-                else:
-                    now = resolve_cloud_settings(live)
-                    chosen, errors = cloud_profile_contract.resolve_runtime_profile(
-                        live, route=route, purpose=purpose, root=HOME, ledger=ledger)
-                    # The unit never migrates providers: judge the key of the
-                    # provider its selection carries, not the provider auto
-                    # would choose now.
-                    live_key = cloud_policy.provider_key(self.selection.get('provider'), HOME)
-                loss = cloud_request_guard.terminal_loss_code(
-                    live, root=HOME, provider=self.selection.get('provider'), settings=now,
-                    key_present=bool(live_key))
-                # Terminal loss ends new sends (and their retries), but a paid
-                # result that already arrived is still judged by scope, not the clock.
-                if loss is not None and inference:
-                    refuse('pre_send', loss)
-                    raise CloudFallback('cloud_send_blocked')
-                if pin is None and (errors or chosen is None) and loss is None:
-                    raise CloudObservationIncomplete('cloud_profile_unverified')
-                if not live_key and loss is None:
-                    raise CloudObservationIncomplete('cloud_key_unverified')
-                # The run window gates each new POST (retries included); a result that
-                # already arrived is still judged only by scope, not by the clock.
-                # The unit keeps its provider: a changed profile of the same provider is
-                # adopted below; another provider's selection never is (that provider's key
-                # and contract are not this unit's). A pinned unit's live selection differs
-                # at most in its price table.
-                changed_scope = (live_key != key
-                                 or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
-                                 # A paid result is kept while its scope holds, even if the send window closes.
-                                 or not cloud_policy.in_scope(now, route, project_id))
-                denied = (changed_scope or writer_lock.updater_state() != updater
-                          or updater[0])
-                if denied:
-                    try:
-                        if not cloud_policy.in_scope(now, route, project_id):
-                            refuse('pre_send', self._blocked_code('scope', live))
-                    except Exception:
-                        pass   # naming the stop never changes the refusal
-                if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
-                        and chosen["provider"] == self.selection["provider"]):
-                    contract_keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
-                    same_contract = all(chosen.get(k) == self.selection.get(k) for k in contract_keys)
-                    if same_contract:
-                        self.selection = chosen
-                    elif inference:
-                        # self.client and the request body were built for self.selection; a changed
-                        # model/effort/max_tokens/profile must start a fresh unit instead of mutating in place.
-                        raise CloudObservationIncomplete("cloud_profile_changed")
-                if not denied and inference:
-                    try:
-                        waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= deadline
-                                   or cloud_send_admission.tightened(reserved_caps, cloud_send_admission.caps(now)) or cloud_policy.setting_block_reason(now)
-                                   or cloud_policy.block_reason(ledger, now, route, project_id, model=self.model, owner=self.owner))
-                    except Exception:
-                        raise CloudObservationIncomplete("cloud_admission_unverified") from None
-                    if waiting:
-                        raise CloudObservationIncomplete("cloud_admission_unavailable")
-                denied = denied or not current()
-            except CloudObservationIncomplete:
-                raise
-            except CloudFallback:
-                raise
-            except Exception:
-                raise CloudObservationIncomplete("cloud_guard_unverified") from None
-            if denied:
-                self._denial_proven = changed_scope
-                raise CloudFallback("cloud_unit_changed")
-            if inference and dispatch_current is not None:
-                try:
-                    allowed = dispatch_current() is True
-                except Exception:
-                    allowed = False
-                if not allowed:
-                    refuse('pre_send', 'checkpoint_unverified')
-                    raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
+        guard = _UnitGuard(self, changed_scope, current, dispatch_current, updater,
+                           fixed_selection=history_selection is not None)
+        self._current_settings = guard.current_settings
         self.guard = lambda: dispatch(guard)
+
         def commit_guard():
             dispatch(lambda: guard(inference=False), result=True)
             for child in self._children:
                 child.commit_guard()
         self.commit_guard = commit_guard
+
         def spawn_quality_repair():
             self._effect_started = True   # a started repair is work, even before its child sends
             if route != "reextract" or purpose != "backlog":
@@ -650,19 +637,20 @@ class CloudInferenceUnit:
             self._children.append(child)
             return child
         self.spawn_quality_repair = spawn_quality_repair
+
         def reserve(body, timeout):
             self._effect_started = True   # before anything can commit and then fail to return
             # every new attempt (retry, repair, next chunk) is judged against the
             # budget in force now, not the one the unit started under
             try:
-                current_cfg = {"cloud_llm": current_settings()}
+                current_cfg = {"cloud_llm": guard.current_settings()}
                 current_caps = cloud_send_admission.caps(current_cfg["cloud_llm"])
             except CloudFallback:
                 raise
             except Exception:
                 raise CloudObservationIncomplete("cloud_config_unverified") from None
-            reserved_caps.clear()
-            reserved_caps.update(current_caps)
+            guard.reserved_caps.clear()
+            guard.reserved_caps.update(current_caps)
             hook = {"on_reserved_tx": on_reserved_tx} if on_reserved_tx is not None else {}
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
@@ -682,49 +670,15 @@ class CloudInferenceUnit:
                     refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]))
                 raise
         self.reserve = lambda body, timeout: (reserve_dispatch or dispatch)(lambda: reserve(body, timeout))
+
         def record(reservation, metadata, *, answer=None):
-            # The callback also settles a reservation rejected before sending.
-            # Capture the other cases before owner-thread dispatch: acquiring the
-            # owner or saving accounting can fail after the HTTP attempt.
-            not_sent = metadata.get("http_class") == "not_sent"
-            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
-            if not not_sent:
-                billed = self._billed
-                self.possibly_sent = True
-                if cloud_usage_accounting._confirmed_account_rejection(metadata, self.model):
-                    self._billed = billed   # the provider's account stop billed nothing
-                # Named before the write: saving a 200 without usage raises.
-                refuse("after_send", _after_send_code(metadata))
+            rejected = self._observe_attempt(metadata)
+
             def write():
-                try:
-                    guard(inference=False)
-                except CloudObservationIncomplete:
-                    # Unknown readiness does not prove the paid response lost its scope.
-                    outcome = dict(metadata)
-                except CloudFallback:
-                    if unbilled or not self._proven_change():
-                        # Nothing billed to close, or no proof the answer went stale:
-                        # keep it recoverable instead of closing the unit for good.
-                        outcome = dict(metadata)
-                    else:
-                        if self.final_disposition is None:
-                            self.final_disposition = discard_reason() if discard_reason else "discarded_scope"
-                        outcome = {**metadata, "disposition": self.final_disposition}
-                else:
-                    outcome = dict(metadata)
+                outcome = self._result_outcome(guard, metadata, rejected, discard_reason)
                 value = _save_result(lambda: cloud_usage_record.record_result(ledger, reservation, outcome,
                     **({"answer": answer} if answer is not None else {})))
-                if (isinstance(metadata.get('http_class'), str)
-                        and re.fullmatch(r'http_[1-5][0-9]{2}', metadata['http_class'])
-                        # A 200 without usage is charged at the maximum and unsettled in the
-                        # receipts: the unit stays held like a send with no response.
-                        and not (metadata['http_class'] == 'http_200' and metadata.get('usage') is None)):
-                    self._unresolved = False
-                if unbilled:
-                    self._unbilled.append(reservation)
-                self.completed_reservations.append(reservation)
-                if answer is not None:
-                    self.answered_reservations.append(reservation)
+                self._complete_attempt(reservation, metadata, rejected, answer)
                 return value
             return dispatch(write, result=True)
         self.result = record
@@ -736,6 +690,96 @@ class CloudInferenceUnit:
             client_args["wait_fn"] = lambda delay: transport(time.sleep, delay)
         client = provider_registry.PROVIDER_MODULES[resolved["provider"]].client_class()
         self.client = client(key, model=self.model, effort=resolved["effort"], **client_args)
+
+    def _bind_profile(self, cfg, pin, selection, history):
+        """Prefer paid history to caller choices. Distribute only new work."""
+        route, purpose = self.route, self.purpose
+        history_selection = None
+        if history is not None and history[0] == "pinned":
+            pin = history[1]
+        elif history is not None:
+            pin = None   # paid unpinned work keeps the scope its answers are bound to
+            history_selection = history[1] if len(history) > 1 else None
+        if pin is None:
+            settings = resolve_cloud_settings(cfg)
+            key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
+            resolved = selection
+            if history_selection is not None:
+                # Reconstruct the pre-pin reservation's recorded model/effort/profile so
+                # saved answers remain recoverable even after default profiles change.
+                resolved = history_selection
+            elif history is not None:
+                # Recreate the original scope without distribution *or* failover.
+                resolved, _ = cloud_profile_contract.profile_for_settings(
+                    cfg, settings, route=route, purpose=purpose)
+            elif resolved is None:
+                resolved, _ = cloud_profile_contract.resolve_profile(
+                    cfg, route=route, purpose=purpose, root=HOME, ledger=self.ledger, ordered=True,
+                    distribution_key=(route, self.project_id if route == "patient_context" else self.unit_key))
+            if resolved is not None and history is None and resolved["provider"] != settings["provider"]:
+                # Another provider took over for a stopped one or leads this unit's
+                # distribution (resolve_profile): the unit sends under that provider's
+                # own contract, settings and key, as a pinned unit does.
+                pin = cloud_profile_contract.route_contract(
+                    self._profile_cfg, resolved, route=route, purpose=purpose, root=HOME)
+                if pin is None:
+                    raise CloudFallback("cloud_profile_invalid")
+        if pin is not None:
+            state, saved = _resolve_pin(cfg, pin, route, purpose)
+            # The guard will still check whether this historical shape may send.
+            settings, key, resolved = state.settings, state.key, state.selection or saved or selection
+        if resolved is None or settings is None:
+            raise CloudFallback("cloud_profile_invalid")
+        self.pin, self.selection = pin, resolved
+        return settings, key, history_selection
+
+    def _refuse(self, stage, code):
+        if stage == "after_send" and code is None:
+            self.refusal = None   # a clean answer
+            return
+        # A sent attempt carries the outcome of its call; a later pre-send stop in the same
+        # call (a retry refused at reservation) does not replace it.
+        if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
+            return
+        self.refusal = (stage, code if code in cloud_send_admission.REFUSAL_CODES else "unknown")
+
+    def _observe_attempt(self, metadata):
+        """Remember a possible send even if owner dispatch or the accounting write fails."""
+        not_sent = metadata.get("http_class") == "not_sent"
+        rejected = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
+        if not not_sent:
+            billed = self._billed
+            self.possibly_sent = True
+            if cloud_usage_accounting._confirmed_account_rejection(metadata, self.model):
+                self._billed = billed   # this attempt adds no charge to any previous ones
+            self._refuse("after_send", _after_send_code(metadata))
+        return rejected
+
+    def _result_outcome(self, guard, metadata, rejected, discard_reason):
+        """Only discard an answer on a proven change, never on a failed observation."""
+        try:
+            guard(inference=False)
+        except CloudObservationIncomplete:
+            pass
+        except CloudFallback:
+            if not rejected and self._proven_change():
+                if self.final_disposition is None:
+                    self.final_disposition = discard_reason() if discard_reason else "discarded_scope"
+                return {**metadata, "disposition": self.final_disposition}
+        return dict(metadata)
+
+    def _complete_attempt(self, reservation, metadata, rejected, answer):
+        """Publish completion only after the accounting receipt has been saved."""
+        status = metadata.get("http_class")
+        # A 200 without usage is still unsettled, like a send with no response.
+        if (isinstance(status, str) and re.fullmatch(r"http_[1-5][0-9]{2}", status)
+                and not (status == "http_200" and metadata.get("usage") is None)):
+            self._unresolved = False
+        if rejected:
+            self._retryable_rejections.append(reservation)
+        self.completed_reservations.append(reservation)
+        if answer is not None:
+            self.answered_reservations.append(reservation)
 
     def _blocked_code(self, reason, cfg=None, *, settings=None):
         """A send-block code named for the classifier; ``cfg`` is the raw configuration the stop
@@ -756,8 +800,8 @@ class CloudInferenceUnit:
         """Append the unit's final disposition without mutating financial results."""
         for child in self._children:
             child.discard()
-        # A not-sent or confirmed-rejected reservation billed nothing and stays retryable.
-        reservations = [r for r in self.completed_reservations if r not in self._unbilled]
+        # A not-sent or confirmed-rejected reservation stays retryable, regardless of its cost.
+        reservations = [r for r in self.completed_reservations if r not in self._retryable_rejections]
         if not reservations or self.discarded:
             return
         def write():
@@ -877,6 +921,99 @@ class CloudInferenceUnit:
             return self.client.body(prompt, tokens, prefix)
         return self.client.body(prompt, tokens, prefix, response_format=response_format)
 
+    def _history_denial(self, refusal):
+        # An unreadable history cannot rule out an earlier paid send.
+        self._refuse("history", refusal if type(refusal) is str else "unknown")
+        self.possibly_sent = True
+        return cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
+
+    def _recover_answer(self, request, observation, http_deadline):
+        if self.input_binding is None:
+            cloud_usage_record._observe_recovery(observation, "skipped_binding")
+            return None
+        self.commit_guard()
+
+        def read_once(ledger):
+            body = self._body(*request)
+            return cloud_usage_record.recover_response(ledger, route=self.route,
+                project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
+                input_binding=self._input_binding(),
+                request_fp=mcs_util.payload_hash(body),
+                logical_request_fp=cloud_request_guard._logical_request_fp(body),
+                model=self.selection["model"], effort=self.selection.get("effort"),
+                owner=self.owner, scope=self.scope,
+                **({"observation": observation} if observation is not None else {}))
+
+        try:
+            return _read_with_busy_retry(self.ledger, read_once, http_deadline)
+        except cloud_client.CloudNotSent:
+            raise
+        except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
+            _history_read_error("recover_response", error)
+            raise self._history_denial(_history_reason(error)) from None
+
+    def _adopt_answer(self, saved):
+        self._effect_started = True   # a recovered paid answer is used
+        evidence, answer = saved
+        answer["reused_response"] = True
+        self.possibly_sent = True
+        self._unresolved = False
+        self.refusal = None
+        # Adoption and validation each use the last reservation of their list.
+        reservation = evidence['reservation']
+        for history in (self.completed_reservations, self.answered_reservations):
+            if reservation in history:
+                history.remove(reservation)
+            history.append(reservation)
+        return answer
+
+    def _check_send_history(self, request, observation):
+        judged = {}
+
+        def send_block_reason():
+            # An exact recovery miss is not proof of no prior send: old
+            # envelopes and incomplete receipts use the reservation guard.
+            self.commit_guard()
+            try:
+                judged["cloud_llm"] = self._current_settings()
+                return cloud_policy.request_send_block_reason(self.ledger,
+                    {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
+                    route=self.route, project_id=self.project_id, message_id=self.message_id,
+                    unit_key=self.unit_key, owner=self.owner, selection=self.selection,
+                    input_binding=self._input_binding(), answer_current=self._answer_current)
+            except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
+                _history_read_error("request_send_block_reason", error, observation=observation)
+                # Only the guard's own classification names the stop; any other
+                # error (a locked database, say) may be gone by the next pass.
+                refusal = getattr(error, "history_refusal", None)
+                blocked_error = self._history_denial(refusal)
+                if getattr(error, "verified_repeat", False) is True:
+                    self._verified_repeat = True
+                blocked_error.history_refusal = refusal if type(refusal) is str else None
+                blocked_error.retry_cap_reached = getattr(error, "retry_cap_reached", False) is True
+                raise blocked_error from None
+
+        blocked = self.dispatch(send_block_reason, result=True)
+        if blocked:
+            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
+            # Only a history-checked fresh request may use caller local fallback.
+            self.commit_guard()
+            _send_blocked(blocked)
+            raise CloudFallback("cloud_send_blocked")
+
+    def _send_fresh(self, request, http_deadline):
+        prompt, tokens, prefix, response_format = request
+        capacity = self._current_settings()["max_concurrency"]
+        self._effect_started = True   # admission to new request work
+        with cloud_backlog.request_slot(HOME, capacity) as held:
+            if not held:
+                self._refuse("pre_send", "cloud_capacity")
+                raise CloudBusy("cloud_capacity")
+            return self.client.complete(prompt, deadline=http_deadline, max_tokens=tokens,
+                before_attempt=self.guard, reserve_fn=self.reserve, after_result=self.result,
+                cache_prefix=prefix,
+                **({"response_format": response_format} if response_format is not None else {}))
+
     def __call__(self, prompt, *, deadline, max_tokens, response_schema=None, schema_name=None, **unused):
         """Answer ``prompt``; ``response_schema`` (the local JSON schema named ``schema_name``)
         is sent as structured output when the selected profile sends schemas."""
@@ -893,120 +1030,15 @@ class CloudInferenceUnit:
             selected_tokens = self.selection["max_tokens"]
             tokens = max_tokens if selected_tokens is None else selected_tokens
             response_format = self._response_format(response_schema, schema_name)
-            self._last_request = (prompt, tokens, prefix, response_format)
-            def recover():
-                if self.input_binding is None:
-                    cloud_usage_record._observe_recovery(observation, 'skipped_binding')
-                    return None
-                self.commit_guard()
-                def read_once(ledger_view):
-                    body = self._body(prompt, tokens, prefix, response_format)
-                    return cloud_usage_record.recover_response(ledger_view, route=self.route,
-                        project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
-                        input_binding=self._input_binding(),
-                        request_fp=mcs_util.payload_hash(body),
-                        logical_request_fp=cloud_request_guard._logical_request_fp(body),
-                        model=self.selection["model"], effort=self.selection.get("effort"),
-                        owner=self.owner, scope=self.scope,
-                        **({'observation': observation} if observation is not None else {}))
-                try:
-                    try:
-                        return read_once(self.ledger)
-                    except sqlite3.OperationalError as first:
-                        # Only a locked database may be gone one snapshot later; every
-                        # other failure classifies below. The retry re-reads on the SAME
-                        # owner connection: file identity is intrinsic to the connection
-                        # (a path reopened elsewhere could be a replaced, divergent
-                        # database), and outside a transaction each statement is its own
-                        # fresh snapshot, so the retry genuinely observes a new snapshot.
-                        # Nothing about the connection is mutated. The lock wait can run
-                        # up to the connection's busy timeout regardless of the remaining
-                        # budget, so a result that arrives past the deadline is discarded
-                        # into the same hold as a failed read — correctness never depends
-                        # on how long the wait took.
-                        if (getattr(first, "sqlite_errorcode", 0) & 0xff
-                                not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-                                or self.ledger.db.in_transaction
-                                or time.monotonic() + 2 * _TRANSIENT_READ_RETRY_S >= http_deadline):
-                            raise
-                        retried = read_once(self.ledger)
-                        if time.monotonic() >= http_deadline:
-                            raise first
-                        return retried
-                except cloud_client.CloudNotSent:
-                    raise
-                except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
-                    _history_read_error("recover_response", error)
-                    # Only a reason recover_response proves names the stop; a read error
-                    # (a locked database, say) may be gone by the next pass.
-                    reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
-                    self._refuse("history", reason if type(reason) is str and reason in _HISTORY_ERROR_REASONS
-                                 else "unknown")
-                    # An unreadable recovery history cannot prove no prior
-                    # paid send: hold the unit like a blocked send check.
-                    self.possibly_sent = True
-                    raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
-            saved = self.dispatch(recover, result=True)
-            if saved is not None and _terminal_loss(self) is not None:
-                # Terminal cloud loss ends the unit instead of newly adopting
-                # cloud work after the loss; the settled request is superseded.
-                saved = None
-            if saved is not None:
-                self._effect_started = True   # a recovered paid answer is used
-                evidence, answer = saved
-                answer["reused_response"] = True
-                self.possibly_sent = True
-                self._unresolved = False
-                self.refusal = None
-                # Adoption and validation each use the last reservation of their list.
-                reservation = evidence['reservation']
-                for history in (self.completed_reservations, self.answered_reservations):
-                    if reservation in history:
-                        history.remove(reservation)
-                    history.append(reservation)
+            request = (prompt, tokens, prefix, response_format)
+            self._last_request = request
+            saved = self.dispatch(lambda: self._recover_answer(request, observation, http_deadline), result=True)
+            # After terminal loss the settled request is superseded, not newly adopted.
+            if saved is not None and _terminal_loss(self) is None:
+                answer = self._adopt_answer(saved)
             else:
-                judged = {}
-                def send_block_reason():
-                    # An exact recovery miss is not proof of no prior send: old
-                    # envelopes and incomplete receipts use the reservation guard.
-                    self.commit_guard()
-                    try:
-                        judged["cloud_llm"] = self._current_settings()
-                        return cloud_policy.request_send_block_reason(self.ledger,
-                            {"cloud_llm": judged["cloud_llm"]}, self._body(prompt, tokens, prefix, response_format),
-                            route=self.route, project_id=self.project_id, message_id=self.message_id,
-                            unit_key=self.unit_key, owner=self.owner, selection=self.selection,
-                            input_binding=self._input_binding(), answer_current=self._answer_current)
-                    except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
-                        _history_read_error("request_send_block_reason", error, observation=observation)
-                        # Only the guard's own classification names the stop; any other
-                        # error (a locked database, say) may be gone by the next pass.
-                        refusal = getattr(error, "history_refusal", None)
-                        self._refuse("history", refusal if type(refusal) is str else "unknown")
-                        self.possibly_sent = True
-                        if getattr(error, "verified_repeat", False) is True:
-                            self._verified_repeat = True
-                        blocked_error = cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
-                        blocked_error.history_refusal = refusal if type(refusal) is str else None
-                        blocked_error.retry_cap_reached = getattr(error, "retry_cap_reached", False) is True
-                        raise blocked_error from None
-                blocked = self.dispatch(send_block_reason, result=True)
-                if blocked:
-                    self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))
-                    # Only a history-checked fresh request may use caller local fallback.
-                    self.commit_guard()
-                    _send_blocked(blocked)
-                    raise CloudFallback("cloud_send_blocked")
-                capacity = self._current_settings()["max_concurrency"]
-                self._effect_started = True   # admission to new request work
-                with cloud_backlog.request_slot(HOME, capacity) as held:
-                    if not held:
-                        self._refuse("pre_send", "cloud_capacity")
-                        raise CloudBusy("cloud_capacity")
-                    answer = self.client.complete(prompt, deadline=http_deadline, max_tokens=tokens,
-                        before_attempt=self.guard, reserve_fn=self.reserve, after_result=self.result,
-                        cache_prefix=prefix,
-                        **({"response_format": response_format} if response_format is not None else {}))
+                self._check_send_history(request, observation)
+                answer = self._send_fresh(request, http_deadline)
             self.commit_guard()
             return answer
         except CloudObservationIncomplete:
@@ -1015,14 +1047,11 @@ class CloudInferenceUnit:
             if str(error) == "cloud_unit_changed":
                 self.discard()
             raise
-        except writer_lock.RunLockLost:
-            raise
-        except cloud_client.CloudNotSent:
+        except (writer_lock.RunLockLost, cloud_client.CloudNotSent):
             raise
         except Exception as exc:
             # Client errors contain fixed categories; no remote body enters local errors.
             raise CloudFallback("cloud_unit_failed") from exc
-
 
 
 def _account_stop_refusal(refusal):

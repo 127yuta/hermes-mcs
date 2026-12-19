@@ -5,10 +5,13 @@ import time
 
 import homecare_devices as devices
 from homecare_store import audit, transaction
+from mcs_util import positive
 
 SESSION_TTL = 14 * 86400          # fixed, documented in LOCAL_CHAT.md
 ENROLLMENT_TTL = 1800             # single-use link, 30 minutes
 TOKEN_BYTES = 32
+LAST_USED_TOUCH_INTERVAL = 60     # seconds between personal-session last_used_at writes
+SHARED_TOUCH_INTERVAL = 30        # seconds between shared-PC last_used_at writes when deadline unchanged
 
 
 def _digest(raw: str) -> str:
@@ -32,7 +35,7 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, peer=N
         # it authorizes credential creation only, never a patient session.
         with transaction(db):
             policy = devices.policy(db, peer)
-            if (first_admin or type(staff_id) is not int or policy.mode == "new"
+            if (first_admin or not positive(staff_id) or policy.mode == "new"
                     or not policy.shared and staff_id != policy.staff_id
                     or not db.execute("SELECT 1 FROM staff WHERE active=1 AND staff_id=?", (staff_id,)).fetchone()):
                 raise ValueError("enrollment_staff_invalid")
@@ -42,7 +45,7 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, peer=N
             raise ValueError("enrollment_not_first")
     else:
         row = db.execute("SELECT tailscale_login, active FROM staff WHERE staff_id=?",
-                         (staff_id,)).fetchone() if type(staff_id) is int else None
+                         (staff_id,)).fetchone() if positive(staff_id) else None
         if row is None or not row["active"]:
             raise ValueError("enrollment_staff_invalid")
         login = row["tailscale_login"]
@@ -84,6 +87,16 @@ def create_session(db, staff_id: int, login: str, now=None, *, peer=None, passke
     return raw
 
 
+def _load_session(db, digest: str, login: str, now: float):
+    return db.execute(
+        "SELECT x.*, s.name, s.admin, s.tailscale_login AS staff_login FROM staff_sessions x "
+        "JOIN staff s USING(staff_id) WHERE session_hash=? AND s.active=1 AND x.tailscale_login=? "
+        "AND x.revoked_at IS NULL AND x.expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?) "
+        "AND (passkey_hash IS NULL OR EXISTS(SELECT 1 FROM staff_passkeys p WHERE "
+        "p.credential_hash=x.passkey_hash AND p.staff_id=x.staff_id AND p.revoked_at IS NULL))",
+        (digest, login, now, now)).fetchone()
+
+
 def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
     """Verify both the transport and the member. Polls never extend the shared PC idle deadline."""
     if not isinstance(raw, str) or not raw or not isinstance(login, str) or not login.strip():
@@ -91,56 +104,81 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
     now = _now(now)
     login = login.strip().lower()
     digest = _digest(raw)
-    with transaction(db):
-        row = db.execute(
-            "SELECT x.*, s.name, s.admin, s.tailscale_login AS staff_login FROM staff_sessions x "
-            "JOIN staff s USING(staff_id) WHERE session_hash=? AND s.active=1 AND x.tailscale_login=? "
-            "AND x.revoked_at IS NULL AND x.expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?) "
-            "AND (passkey_hash IS NULL OR EXISTS(SELECT 1 FROM staff_passkeys p WHERE "
-            "p.credential_hash=x.passkey_hash AND p.staff_id=x.staff_id AND p.revoked_at IS NULL))",
-            (digest, login, now, now)).fetchone()
-        if row is None:
+    row = _load_session(db, digest, login, now)
+    if row is None:
+        return None
+    shared = row["idle_deadline"] is not None
+    if not shared and row["staff_login"] != login:
+        return None
+    if peer is None:
+        if shared or row["device_key"] is not None:
             return None
-        shared = row["idle_deadline"] is not None
-        if not shared and row["staff_login"] != login:
+    else:
+        if peer.login != login:
             return None
-        if peer is None:
-            if shared or row["device_key"] is not None:
+        if row["device_key"] is None:
+            # Preserve live sessions across the migration without extending their lifetime.
+            if shared or not peer.personal_owner:
                 return None
-        else:
-            if peer.login != login:
-                return None
-            if row["device_key"] is None:
-                # Preserve live sessions across the migration without extending their lifetime.
-                if shared or not peer.personal_owner:
+            with transaction(db):
+                row = _load_session(db, digest, login, now)
+                if row is None or row["idle_deadline"] is not None or row["staff_login"] != login:
                     return None
-                try:
-                    devices.bind_personal(db, peer, row["staff_id"], now, legacy=True)
-                except ValueError:
+                if row["device_key"] is None:
+                    try:
+                        devices.bind_personal(db, peer, row["staff_id"], now, legacy=True)
+                    except ValueError:
+                        return None
+                    db.execute("UPDATE staff_sessions SET device_key=? WHERE session_hash=?", (peer.key, digest))
+                elif row["device_key"] != peer.key:
                     return None
-                db.execute("UPDATE staff_sessions SET device_key=? WHERE session_hash=?", (peer.key, digest))
-            elif row["device_key"] != peer.key:
-                return None
-            policy = devices.policy(db, peer)
-            if (policy.shared != shared or shared and not row["passkey_hash"]
-                    or not shared and policy.staff_id != row["staff_id"]):
-                return None
-        result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
-        if shared:
-            deadline = row["idle_deadline"]
-            if activity:
-                # Batched browser input may report an earlier interaction, never one in the future.
-                if type(delay_ms) is not int or not 0 <= delay_ms <= 1000 * devices.SHARED_IDLE:
-                    raise ValueError("activity_invalid")
-                deadline = min(row["expires_at"], max(deadline, now + devices.SHARED_IDLE - delay_ms / 1000))
-                db.execute("UPDATE staff_sessions SET idle_deadline=?, last_used_at=? WHERE session_hash=?",
-                           (deadline, now, digest))
-            result["idle_seconds"] = min(row["expires_at"], deadline) - now
-        else:
-            db.execute("UPDATE staff_sessions SET last_used_at=? WHERE session_hash=?", (now, digest))
-            if peer:
-                result["can_register"] = now - row["created_at"] < ENROLLMENT_TTL
-        return result
+        elif row["device_key"] != peer.key:
+            return None
+        policy = devices.policy(db, peer)
+        if (policy.shared != shared or shared and not row["passkey_hash"]
+                or not shared and policy.staff_id != row["staff_id"]):
+            return None
+    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
+    last_used = row["last_used_at"]
+    if shared:
+        deadline = row["idle_deadline"]
+        if activity:
+            # Batched browser input may report an earlier interaction, never one in the future.
+            if type(delay_ms) is not int or not 0 <= delay_ms <= 1000 * devices.SHARED_IDLE:
+                raise ValueError("activity_invalid")
+            new_deadline = min(row["expires_at"], max(deadline, now + devices.SHARED_IDLE - delay_ms / 1000))
+            if new_deadline > deadline or last_used is None or now - last_used >= SHARED_TOUCH_INTERVAL:
+                with transaction(db):
+                    # Overlapping activity from two tabs must never shorten the deadline:
+                    # the comparison belongs to the value stored now, not the row read above.
+                    cur = db.execute(
+                        "UPDATE staff_sessions SET "
+                        "idle_deadline=CASE WHEN idle_deadline IS NULL OR idle_deadline<? THEN ? ELSE idle_deadline END, "
+                        "last_used_at=MAX(COALESCE(last_used_at, ?), ?) "
+                        "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>? AND idle_deadline>? "
+                        "RETURNING idle_deadline",
+                        (new_deadline, new_deadline, now, now, digest, now, now))
+                    stored = cur.fetchone()
+                    if stored is None:
+                        return None
+                    # A losing race keeps the newer stored deadline: the answer must reflect
+                    # what is stored, not this request's own stale computation.
+                    if stored["idle_deadline"] is not None:
+                        new_deadline = stored["idle_deadline"]
+            deadline = new_deadline
+        result["idle_seconds"] = min(row["expires_at"], deadline) - now
+    else:
+        if last_used is None or now - last_used >= LAST_USED_TOUCH_INTERVAL:
+            with transaction(db):
+                cur = db.execute(
+                    "UPDATE staff_sessions SET last_used_at=MAX(COALESCE(last_used_at, ?), ?) "
+                    "WHERE session_hash=? AND revoked_at IS NULL AND expires_at>?",
+                    (now, now, digest, now))
+                if cur.rowcount == 0:
+                    return None
+        if peer:
+            result["can_register"] = now - row["created_at"] < ENROLLMENT_TTL
+    return result
 
 
 def revoke_staff(db, staff_id: int, now=None) -> int:
@@ -166,6 +204,16 @@ def revoke_session(db, raw, *, staff_id=None, now=None) -> bool:
         params.append(staff_id)
     cur = db.execute(f"UPDATE staff_sessions SET revoked_at=? WHERE {clause}", (now, *params))
     return cur.rowcount > 0
+
+
+def mark_current(db, sessions, raw):
+    """Flag the requester's own row in a session list. Only a boolean leaves the server, never the hash."""
+    row = None
+    if isinstance(raw, str) and raw:
+        row = db.execute("SELECT rowid FROM staff_sessions WHERE session_hash=?", (_digest(raw),)).fetchone()
+    for item in sessions:
+        item["current"] = row is not None and item.get("session_id") == row[0]
+    return sessions
 
 
 def _invitation(db, digest, login, now, peer):
@@ -238,9 +286,10 @@ def redeem(db, raw, login, *, registry, name=None, now=None, peer=None):
     return raw_session, {"staff_id": staff["staff_id"], "name": staff["name"], "admin": bool(staff["admin"])}
 
 
-def revoke_on_staff_change(db, staff_id: int, *, active: bool, login_changed: bool, actor, now=None) -> None:
-    """Sessions die with the identity they prove: disablement or a login change revokes them all."""
-    if active and not login_changed:
+def revoke_on_staff_change(db, staff_id: int, *, active: bool, login_changed: bool,
+                           admin_changed: bool = False, actor, now=None) -> None:
+    """Sessions die with the identity they prove: disablement, a login change or an admin change revokes them all."""
+    if active and not login_changed and not admin_changed:
         return
     now = _now(now)
     count = revoke_staff(db, staff_id, now)

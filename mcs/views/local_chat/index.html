@@ -35,6 +35,7 @@
   <script src="suggestions.js" defer></script>
   <script src="schedule_checks.js" defer></script>
   <script src="office_status.js" defer></script>
+  <script src="settings.js" defer></script>
   <script src="monthly_outputs.js" defer></script>
   <script src="recipient_output.js" defer></script>
   <script src="statistics.js" defer></script>
@@ -60,6 +61,7 @@
   <script src="collab.js" defer></script>
   <script src="collab_composer.js" defer></script>
   <script src="collab_feed.js" defer></script>
+  <script src="chat.js" defer></script>
 </head>
 <body data-mode="patients" data-view="mcs" data-list-kind="none">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -84,6 +86,8 @@
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M7 4h10l-1.5 6 2.5 3H6l2.5-3L7 4Z"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h3m5 0h8"/><circle cx="15" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/><path d="M9 12h6"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M15 8l4 4-4 4M19 12H9"/></symbol>
     <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1Z"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></symbol>
@@ -109,59 +113,79 @@
           <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
           <span id="notif-badge" class="notif-badge" hidden>0</span>
         </button>
-        <label class="hc-actor"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span class="sr-only">操作者</span><select id="hc-actor"></select></label>
+        <div id="hc-scope-bar" class="hc-scope-bar" hidden>
+          <label class="hc-scope">
+            <span>患者の範囲</span>
+            <span class="scope-choice">
+              <svg class="icon scope-icon" aria-hidden="true"><use href="#i-patients"/></svg>
+              <span id="scope-name" aria-hidden="true"></span>
+              <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+              <select id="hc-scope"></select>
+            </span>
+          </label>
+        </div>
+        <details id="hc-account" class="hc-account" hidden>
+          <summary class="hc-account-summary" aria-label="操作者と設定">
+            <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
+            <span id="hc-account-name">操作者</span>
+            <svg class="icon account-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </summary>
+          <div class="hc-account-menu" role="group" aria-label="操作者と設定のメニュー">
+            <label class="hc-actor"><span>操作者</span><select id="hc-actor"></select></label>
+            <div class="account-menu-divider" aria-hidden="true"></div>
+            <button id="account-settings" type="button"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>設定</button>
+            <button id="account-system" type="button"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg>システムの状態</button>
+            <button id="account-login" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>ログイン設定</button>
+            <button id="account-logout" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>ログアウト</button>
+          </div>
+        </details>
       </div>
-      <button id="staff-session" type="button" hidden></button>
       <span id="local-badge" class="local-badge" hidden>この端末のみ</span>
-      <div id="viewer-tools" hidden>
-        <span id="viewer-name"></span>
-        <button id="viewer-devices" type="button" aria-haspopup="dialog">端末を追加</button>
-        <button id="viewer-session" type="button" aria-describedby="viewer-name" aria-haspopup="dialog">サインアウト</button>
-      </div>
-    </div>
-    <div id="hc-scope-bar" class="hc-scope-bar" hidden>
-      <label class="hc-scope">
-        <span>患者の範囲</span>
-        <span class="scope-choice">
-          <span id="scope-name" aria-hidden="true"></span>
-          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
-          <select id="hc-scope"></select>
+      <details id="viewer-tools" class="viewer-account" hidden>
+        <summary id="viewer-name"></summary>
+        <span class="viewer-menu" role="group" aria-label="利用者メニュー">
+          <button id="viewer-devices" type="button" aria-haspopup="dialog">端末を追加</button>
+          <button id="viewer-session" type="button" aria-describedby="viewer-name" aria-haspopup="dialog">ログアウト</button>
         </span>
-      </label>
-      <span id="scope-outside" class="scope-outside" role="status" hidden></span>
+      </details>
     </div>
+    <span id="scope-outside" class="scope-outside" role="status" hidden></span>
   </header>
-  <aside id="sidebar" class="sidebar" aria-label="患者一覧">
+  <aside id="sidebar" class="sidebar" aria-label="患者一覧" tabindex="-1">
     <div class="side-head">
       <h2 class="sidebar-heading">患者一覧 <span id="patient-count" role="status"></span></h2>
       <button id="close-list" class="sheet-close text-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button>
     </div>
     <div id="patient-browser" class="patient-browser">
-      <div id="hc-patient-view" class="hc-patient-view" role="group" aria-label="患者の表示" hidden></div>
-      <form id="patient-form" role="search" aria-label="患者を探す">
-        <label class="sr-only" for="patient-search">患者名・IDで検索</label>
-        <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
-        <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
-      </form>
-      <details id="patient-filters" class="patient-filters">
-        <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg>並べ替え・絞り込み<span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-        <div class="filter-fields">
-          <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option></select></label>
-          <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">確認項目あり</option><option value="mine">自分の担当</option><option value="unlinked">台帳未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
-          <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off"></label>
-          <button id="reset-filters" type="button" class="text-button">条件をリセット</button>
-        </div>
-      </details>
-      <div id="directory-actions" class="directory-actions"></div>
-      <div id="directory-filter" class="directory-filter" role="group" aria-label="連携状態で絞り込み"></div>
-      <p id="directory-count" class="directory-count" role="status"></p>
+      <div id="directory-tools">
+        <form id="patient-form" role="search" aria-label="患者を探す">
+          <label class="sr-only" for="patient-search">患者名・IDで検索</label>
+          <div class="patient-search-box">
+            <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off" aria-controls="patients" aria-keyshortcuts="ArrowDown">
+            <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+          </div>
+          <label id="partial-id-option" hidden><input type="checkbox" id="partial-id">ID部分一致</label>
+        </form>
+        <details id="patient-filters" class="patient-filters">
+          <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span class="filter-label">並べ替え・絞り込み</span><span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+          <div class="filter-fields">
+            <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option></select></label>
+            <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">確認項目あり</option><option value="mine">自分の担当</option><option value="unlinked">患者情報と未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
+            <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off" enterkeyhint="done" placeholder="ステーション名"></label>
+            <button id="reset-filters" type="button" class="text-button">条件をリセット</button>
+          </div>
+        </details>
+        <div id="directory-actions" class="directory-actions"></div>
+        <div id="directory-filter" class="directory-filter" role="group" aria-label="連携状態で絞り込み"></div>
+        <p id="directory-count" class="directory-count" role="status"></p>
+      </div>
       <nav id="patients" aria-label="患者"></nav>
       <button type="button" id="more-patients" class="sidebar-more" hidden>患者をさらに表示</button>
     </div>
   </aside>
   <div id="workspace" class="workspace">
     <header id="page-head" class="page-head">
-      <button id="patients-toggle" class="patients-toggle button" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>患者</span></button>
+      <button id="patients-toggle" class="patients-toggle button" type="button" aria-label="患者一覧を開く" aria-controls="sidebar" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>一覧</span></button>
       <div class="page-title">
         <h1 id="patient-name" tabindex="-1">ケアボード</h1>
         <span id="patient-id" class="patient-id"></span>
@@ -174,14 +198,13 @@
       <div id="heading-actions" class="heading-actions"></div>
       <span id="read-only" class="chip chip-muted mcs-only">閲覧専用</span>
       <span id="patient-chips" class="chips"></span>
-      <span id="snapshot-time" class="snapshot-time mcs-only">記録の時点を確認しています…</span>
     </div>
     <div id="error" class="error" role="alert" hidden></div>
-    <section id="patient-context" class="patient-context mcs-only" aria-label="患者コンテキスト"></section>
+    <section id="patient-context" class="patient-context mcs-only" aria-label="患者の背景"></section>
     <div id="view-bar" class="view-bar mcs-only" hidden>
       <div id="view-tabs" class="view-tabs"></div>
       <label class="view-picker"><span class="sr-only">すべての表示から選ぶ</span><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span class="picker-caption" aria-hidden="true">すべて</span><select id="all-views" aria-label="すべての表示から選ぶ"></select></label>
-      <button id="show-context" class="text-button" type="button" aria-controls="patient-context">背景</button>
+      <button id="show-context" class="text-button" type="button" aria-controls="patient-context" aria-label="患者の背景・取得状況">背景</button>
       <button id="toggle-search" class="text-button" type="button" aria-expanded="false" aria-controls="message-form"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span></button>
       <form id="message-form" role="search" aria-label="選んだ患者の投稿を検索">
         <label class="sr-only" for="message-search">この患者の本文・添付の文字・投稿者名を検索</label>
@@ -200,7 +223,6 @@
           </div>
           <div id="timeline-status" class="empty" role="status">画面を準備しています…</div>
           <div id="timeline"></div>
-          <p id="snapshot-note" class="snapshot-note mcs-only"></p>
         </div>
       </main>
       <aside id="side-status" class="side-status mcs-only" aria-label="いまの状況"></aside>
@@ -214,7 +236,7 @@
       </aside>
     </div>
   </div>
-  <aside id="notif-drawer" class="notif-drawer" aria-labelledby="notif-drawer-title" hidden></aside>
+  <div id="notif-drawer" class="notif-drawer" role="dialog" aria-labelledby="notif-drawer-title" hidden></div>
   <div id="notif-toasts" class="notif-toasts" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

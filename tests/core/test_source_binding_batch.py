@@ -116,8 +116,11 @@ def test_missing_revision_schema_is_only_read_if_message_exists():
     try:
         db.execute('CREATE TABLE messages (project_id INTEGER, message_id INTEGER, '
                    + ','.join(field + ' TEXT' for field in loss._SOURCE_FIELDS) + ')')
+        assert loss.source_binding(db, 1, 1) is None
         assert loss.source_bindings(db, [(1, 1)]) == [None]
         db.execute('INSERT INTO messages(project_id,message_id) VALUES(1,1)')
+        with pytest.raises(sqlite3.OperationalError, match='message_revisions'):
+            loss.source_binding(db, 1, 1)
         with pytest.raises(sqlite3.OperationalError, match='message_revisions'):
             loss.source_bindings(db, [(1, 99), (1, 1)])
         assert db.in_transaction
@@ -237,6 +240,42 @@ def test_known_sqlite_compatibility_error_replays_ordered_singles(ledger, monkey
     assert loss.source_bindings(ledger.db, pairs) == expected
     assert visited == pairs and ledger.db.in_transaction
     ledger.db.rollback()
+
+
+@pytest.mark.parametrize('borrowed', [False, True])
+@pytest.mark.parametrize('small_expressions', [False, True])
+def test_single_binding_cannot_mix_old_body_with_new_revision(ledger, borrowed, small_expressions):
+    path = ledger.db.execute('PRAGMA database_list').fetchone()[2]
+    assert ledger.db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+    before = loss.source_binding(ledger.db, 1, 1)
+    committed = []
+
+    def change_before_reading_revision(statement):
+        if 'message_revisions' in statement and not committed:
+            with ledger.db:
+                ledger.db.execute("UPDATE messages SET body_text='synthetic edit' WHERE message_id=1")
+                ledger.db.execute("INSERT INTO message_revisions(message_id,seq,content_hash,body_state,observed_at) "
+                                  "VALUES(1,2,?,'full',1)", ('b' * 64,))
+            committed.append(True)
+
+    reader = sqlite3.connect(path, timeout=0, cached_statements=0)
+    try:
+        reader.execute('SELECT message_id FROM messages WHERE message_id=1').fetchone()
+        if small_expressions:
+            reader.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 4)
+        if borrowed:
+            reader.execute('BEGIN')
+            reader.execute('SELECT message_id FROM messages WHERE message_id=1').fetchone()
+        reader.set_trace_callback(change_before_reading_revision)
+        observed = loss.source_binding(reader, 1, 1)
+        assert committed and reader.in_transaction is borrowed
+    finally:
+        reader.close()
+    after = loss.source_binding(ledger.db, 1, 1)
+    assert before != after
+    assert observed in (before, after)
+    if borrowed or small_expressions:
+        assert observed == before
 
 
 @pytest.mark.parametrize('borrowed', [False, True])

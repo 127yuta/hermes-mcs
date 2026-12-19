@@ -5,7 +5,8 @@
 import time
 
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
+from mcs_util import positive
 
 KINDS = {"medical": "医療機関", "nursing": "訪問看護", "caremanager": "居宅介護支援", "pharmacy": "薬局", "other": "その他"}
 RELATIONS = {"physician": "主治医", "nursing": "訪問看護", "caremanager": "ケアマネジャー", "other": "その他"}
@@ -16,23 +17,53 @@ def _exists(db, sql, key):
         raise ValueError("not_found")
 
 
-def _clean_org(values):
+def _clean_org(values, *, updating=False, unchanged=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
-    bad = records.unknown_fields(values, ("name", "kana", "kind", "phone", "fax", "address", "note", "facility_id"))
+    unchanged = unchanged or {}
+    allowed = ("name", "kana", "kind", "phone", "fax", "address", "note", "active") if updating else (
+        "name", "kana", "kind", "phone", "fax", "address", "note", "facility_id")
+    bad = records.unknown_fields(values, allowed)
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 100), ("kana", 100), ("phone", 20), ("fax", 20), ("address", 200), ("note", 500))}
     if not row["name"]:
         bad.append("name")
+    for field in ("phone", "fax"):
+        # 旧版が形式を見ずに保存した番号は、値を変えない更新では拒否しない。新しい値だけ現行形式で検査する。
+        if row[field] and row[field] != unchanged.get(field) and not records.reachable_phone(row[field]):
+            bad.append(field)
     row["kind"] = values.get("kind")
-    if row["kind"] not in KINDS:
+    if not isinstance(row["kind"], str) or row["kind"] not in KINDS:
         bad.append("kind")
-    row["facility_id"] = values.get("facility_id") or None
-    if row["facility_id"] is not None and type(row["facility_id"]) is not int:
-        bad.append("facility_id")
+    if updating:
+        active = values.get("active", True)
+        if type(active) is bool:
+            row["active"] = int(active)
+        elif active in (0, 1) and type(active) is int:
+            row["active"] = active
+        else:
+            bad.append("active")
+    else:
+        row["facility_id"] = values.get("facility_id") or None
+        if row["facility_id"] is not None and type(row["facility_id"]) is not int:
+            bad.append("facility_id")
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     return row
+
+
+def _clean_contact(values, *, allowed_fields, unchanged=None):
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    unchanged = unchanged or {}
+    bad = records.unknown_fields(values, allowed_fields)
+    row = {field: records.text_field(values, bad, field, limit)
+           for field, limit in (("name", 60), ("role", 60), ("phone", 20), ("hours", 60), ("note", 200))}
+    if row["phone"] and row["phone"] != unchanged.get("phone") and not records.reachable_phone(row["phone"]):
+        bad.append("phone")
+    if not any(row[field] for field in ("name", "role", "phone", "hours")):
+        bad.append("name")
+    return row, bad
 
 
 def create_tx(db, values, *, actor):
@@ -60,6 +91,42 @@ def create(db, values, *, actor):
         return create_tx(db, values, actor=actor)
 
 
+def update_tx(db, organization_id, values, *, expected_version, actor):
+    """Update an organization's directory fields or active state with optimistic locking."""
+    if not db.in_transaction:
+        raise RuntimeError("organization write outside transaction")
+    records.require_actor(db, actor)
+    if not isinstance(values, dict) or type(expected_version) is not int:
+        raise records.InvalidFields(["values"])
+    before_row = db.execute("SELECT * FROM organizations WHERE organization_id=?", (organization_id,)).fetchone()
+    if before_row is None:
+        raise ValueError("not_found")
+    before = dict(before_row)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    current = {field: before[field] for field in ("name", "kana", "kind", "phone", "fax", "address", "note")}
+    current["active"] = bool(before["active"])
+    row = _clean_org(current | values, updating=True,
+                     unchanged={field: current[field] for field in ("phone", "fax")})
+    now = time.time()
+    cur = db.execute(
+        "UPDATE organizations SET name=?,kana=?,kind=?,phone=?,fax=?,address=?,note=?,active=?,"
+        "version=version+1,updated_at=? WHERE organization_id=? AND version=?",
+        (row["name"], row["kana"], row["kind"], row["phone"], row["fax"], row["address"], row["note"],
+         row["active"], now, organization_id, expected_version),
+    )
+    if cur.rowcount != 1:
+        raise Conflict("version_conflict")
+    after = dict(db.execute("SELECT * FROM organizations WHERE organization_id=?", (organization_id,)).fetchone())
+    audit(db, actor, "organization.update", organization_id, before, after)
+    return after
+
+
+def update(db, organization_id, values, *, expected_version, actor):
+    with transaction(db):
+        return update_tx(db, organization_id, values, expected_version=expected_version, actor=actor)
+
+
 def list_all(db, *, include_inactive=False):
     rows = db.execute("SELECT * FROM organizations WHERE active=1 OR ? ORDER BY kana,name", (1 if include_inactive else 0,))
     return [dict(row) for row in rows]
@@ -81,14 +148,10 @@ def add_contact_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("contact write outside transaction")
     records.require_actor(db, actor)
-    if not isinstance(values, dict):
-        raise records.InvalidFields(["values"])
-    bad = []
+    row, bad = _clean_contact(values, allowed_fields=("organization_id", "name", "role", "phone", "hours", "note"))
     organization_id = values.get("organization_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
-    row = {field: records.text_field(values, bad, field, limit)
-           for field, limit in (("name", 60), ("role", 60), ("phone", 20), ("hours", 60), ("note", 200))}
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     _exists(db, "SELECT 1 FROM organizations WHERE organization_id=?", organization_id)
@@ -101,6 +164,37 @@ def add_contact_tx(db, values, *, actor):
     return {"contact_id": cursor.lastrowid, "organization_id": organization_id, **row, "version": 1}
 
 
+def update_contact_tx(db, contact_id, values, *, expected_version, actor):
+    """Update an organization contact's fields with optimistic locking."""
+    if not db.in_transaction:
+        raise RuntimeError("contact write outside transaction")
+    records.require_actor(db, actor)
+    if not isinstance(values, dict) or type(expected_version) is not int:
+        raise records.InvalidFields(["values"])
+    before_row = db.execute("SELECT * FROM organization_contacts WHERE contact_id=?", (contact_id,)).fetchone()
+    if before_row is None:
+        raise ValueError("not_found")
+    before = dict(before_row)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    current = {field: before[field] for field in ("name", "role", "phone", "hours", "note")}
+    row, bad = _clean_contact(current | values, allowed_fields=("name", "role", "phone", "hours", "note"),
+                              unchanged={"phone": current["phone"]})
+    if bad:
+        raise records.InvalidFields(sorted(set(bad)))
+    now = time.time()
+    cur = db.execute(
+        "UPDATE organization_contacts SET name=?,role=?,phone=?,hours=?,note=?,version=version+1,updated_at=? "
+        "WHERE contact_id=? AND version=?",
+        (row["name"], row["role"], row["phone"], row["hours"], row["note"], now, contact_id, expected_version),
+    )
+    if cur.rowcount != 1:
+        raise Conflict("version_conflict")
+    after = dict(db.execute("SELECT * FROM organization_contacts WHERE contact_id=?", (contact_id,)).fetchone())
+    audit(db, actor, "organization_contact.update", contact_id, before, after)
+    return after
+
+
 def link_tx(db, values, *, actor):
     """Link a patient to an organization with a relation and a period; overlapping same-relation links are refused."""
     if not db.in_transaction:
@@ -110,15 +204,15 @@ def link_tx(db, values, *, actor):
         raise records.InvalidFields(["values"])
     bad = []
     patient_id, organization_id = values.get("patient_id"), values.get("organization_id")
-    if type(patient_id) is not int:
+    if not positive(patient_id):
         bad.append("patient_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
     relation = values.get("relation")
     if relation not in RELATIONS:
         bad.append("relation")
     contact_id = values.get("contact_id") or None
-    if contact_id is not None and type(contact_id) is not int:
+    if contact_id is not None and not positive(contact_id):
         bad.append("contact_id")
     started_on = values.get("started_on")
     if not records.calendar_date(started_on):
@@ -131,7 +225,11 @@ def link_tx(db, values, *, actor):
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     _exists(db, "SELECT 1 FROM patients WHERE patient_id=?", patient_id)
-    _exists(db, "SELECT 1 FROM organizations WHERE organization_id=?", organization_id)
+    org = db.execute("SELECT active FROM organizations WHERE organization_id=?", (organization_id,)).fetchone()
+    if org is None:
+        raise ValueError("not_found")
+    if not org["active"]:
+        raise Conflict("organization_inactive")
     # 担当者は結ぶ事業所の担当者に限る
     if contact_id is not None and db.execute(
             "SELECT 1 FROM organization_contacts WHERE contact_id=? AND organization_id=?",
@@ -173,18 +271,23 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
 
 def of_patient(db, patient_id):
     """All of one patient's relations, including scheduled starts and ended periods."""
-    rows = []
-    for row in db.execute(
-            "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
-            "FROM patient_organizations l JOIN organizations o USING(organization_id) "
-            "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,)):
-        row = dict(row)
+    rows = [dict(row) for row in db.execute(
+        "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
+        "FROM patient_organizations l JOIN organizations o USING(organization_id) "
+        "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,))]
+    contact_ids = sorted({row["contact_id"] for row in rows if row.get("contact_id")})
+    contacts = {}
+    if contact_ids:
+        # The named contacts of every relation in one read.
+        marks, args = in_values(contact_ids)
+        contacts = {row["contact_id"]: dict(row) for row in db.execute(
+            f"SELECT * FROM organization_contacts WHERE contact_id IN ({marks})", args)}
+    for row in rows:
         row["relation_label"] = RELATIONS.get(row["relation"], row["relation"])
         if row.get("contact_id"):
-            contact = db.execute("SELECT * FROM organization_contacts WHERE contact_id=?",
-                                 (row["contact_id"],)).fetchone()
-            row["contact"] = dict(contact) if contact else None
-        rows.append(row)
+            # Each relation gets its own copy, so changing one row's contact never changes another's.
+            contact = contacts.get(row["contact_id"])
+            row["contact"] = None if contact is None else dict(contact)
     return rows
 
 

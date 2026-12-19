@@ -7,14 +7,18 @@ current clinical state, a formal completion or which of two records is
 right; authorization stays with the caller and ``role_order`` only
 reorders sections.
 """
+import copy
 from datetime import timedelta
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import time
 
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
+import generation_store
 import mcs_queries
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
@@ -176,10 +180,71 @@ def _historical_karte_items(db, project_id, context):
     return records
 
 
+# A published snapshot's evidence is reused by the views one patient screen opens together. The
+# inference coverage also reads the clock (retry times, the work day) and the judge's availability,
+# so a kept result is read again after this many seconds even within one generation.
+EVIDENCE_REUSE_S = 60
+_EVIDENCE_KEPT = 16
+
+
 def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
+    key = _evidence_key(db, project_id, cfg)
+    if key is not None:
+        kept = generation_store.get(key[0], key)
+        if kept is not None and time.monotonic() < kept[0]:
+            return copy.deepcopy(kept[1])
     with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
-        return _evidence(db, project_id, cfg=cfg)
+        result = _evidence(db, project_id, cfg=cfg)
+    if key is not None:
+        try:
+            copied = copy.deepcopy(result)
+        except (TypeError, copy.Error, RecursionError):
+            return result      # not kept: a value that cannot be copied could be changed by a caller
+        now = time.monotonic()
+
+        def _store_evidence(bucket):
+            # At most _EVIDENCE_KEPT patients are kept, expired ones are dropped, and updating an
+            # existing key never counts it twice toward eviction.
+            live = []
+            expired = []
+            for name, entry in list(bucket.items()):
+                if type(name) is tuple and name[1:2] == ("patient_context_evidence",):
+                    if entry[0] <= now:
+                        expired.append(name)
+                    elif name != key:
+                        live.append((entry[0], name))
+            for name in expired:
+                bucket.pop(name, None)
+            live.sort(key=lambda item: item[0])
+            for _, name in live[:max(0, len(live) + 1 - _EVIDENCE_KEPT)]:
+                bucket.pop(name, None)
+            bucket[key] = (now + EVIDENCE_REUSE_S, copied)
+
+        generation_store.update(key[0], _store_evidence)
+    return result
+
+
+def _evidence_key(db, project_id, cfg):
+    """The reuse key of a published read-only snapshot, or None (live ledger, recorded read, unkeyable settings)."""
+    if getattr(db, "read_witness", None) is not None:
+        return None
+    meta = snapshot_meta(db)
+    if meta.get("published") is not True or db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+        return None
+    # A published file is never written again; its identity keeps a reused result from outliving
+    # any change to the file a caller reads.
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    try:
+        stat = os.stat(path) if path else None
+        settings = "none" if cfg is None else hashlib.sha256(json.dumps(
+            cfg, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    except (OSError, TypeError, ValueError, RecursionError):
+        return None
+    if stat is None:
+        return None
+    return (meta["generation_id"], "patient_context_evidence", project_id, settings,
+            path, stat.st_mtime_ns, stat.st_size)
 
 
 def _evidence(db, project_id, *, cfg=None) -> dict:
@@ -321,6 +386,16 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
+def participant_posts(db, project_id, *, source_details=False):
+    """Observed sender metadata only. A removed post is never a source for either view."""
+    extra = ",sender_type,posted_at_ts" if source_details else ""
+    order = "posted_at_ts" if source_details else "posted_at"
+    return db.execute(
+        f"SELECT sender_id,sender_name,profession,organization,posted_at,message_id{extra} FROM messages "
+        "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
+        f"AND body_state IS NOT 'deleted' ORDER BY {order} DESC,message_id DESC", (project_id,))
+
+
 def participants(db, project_id) -> dict:
     """関係者・事業者: every poster observed in this patient's room, taken from the posts' own
     sender metadata (profession, name, organization). It lists who has written here, newest
@@ -328,10 +403,7 @@ def participants(db, project_id) -> dict:
     # One row per poster (sender_id when MCS gave one, else the written name) and organization:
     # same-named people with different ids stay apart, a name whose profession changed shows
     # its latest post's profession, deleted posts are not evidence of anyone.
-    rows = db.execute(
-        "SELECT sender_id, sender_name, profession, organization, posted_at, message_id FROM messages "
-        "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
-        "AND body_state IS NOT 'deleted' ORDER BY posted_at DESC, message_id DESC", (project_id,))
+    rows = participant_posts(db, project_id)
     items, by_key = [], {}
     for sender_id, name, profession, organization, posted_at, mid in rows:
         key = (sender_id if sender_id is not None else name, organization or "")
@@ -396,16 +468,17 @@ def observed_revisions(db, project_id, *, since=None, message_id=None, message_i
     """{message_id: (body_state, observed_at)} of each post's newest observed edit ('full') or deletion
     ('deleted'): a revision of a fully read body after a fully read (or deleted) one, observed by the
     collector at ``observed_at`` (not the author's edit time); optionally since ``since``, for one post
-    or for the posts in ``message_ids``."""
+    or for the posts in ``message_ids``. ``project_id`` is one room or a tuple of rooms (one page's)."""
+    projects = project_id if isinstance(project_id, tuple) else (project_id,)
     sql = ("SELECT r.message_id, r.body_state, MAX(r.observed_at) FROM message_revisions r "
            "JOIN messages m ON m.message_id=r.message_id "
            "JOIN message_revisions prior ON prior.message_id=r.message_id AND prior.seq=("
            "SELECT MAX(p.seq) FROM message_revisions p WHERE p.message_id=r.message_id AND p.seq<r.seq) "
-           "WHERE m.project_id=? "
+           f"WHERE m.project_id IN ({','.join('?' * len(projects))}) "
            "AND r.body_state IN ('full','deleted') AND prior.body_state IN ('full','deleted') "
            "AND r.prev_content_hash IS NOT NULL AND (r.content_hash IS NOT r.prev_content_hash OR "
            "r.body_state IS NOT prior.body_state)")
-    params = [project_id]
+    params = list(projects)
     if since is not None:
         sql += " AND r.observed_at>=?"
         params.append(since)
@@ -497,15 +570,17 @@ def _replies_view(db, project_id, roll) -> dict:
     """The 連絡・返答の確認 view rows for one already-computed request rollup."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
-    live = {r[0] for r in db.execute("SELECT message_id FROM messages WHERE project_id=? AND (body_state IS NULL OR body_state='full')",
-                                     (project_id,))}
-    # a request whose post was since edited away or deleted is no longer a written request
-    rows = [r for r in (roll.get("recent_requests") or []) if isinstance(r, dict) and r.get("mid") in live]
+    # Check liveness and authorship together for the requested posts only. Keep
+    # the rollup's order and every distinct assertion from the same message.
+    requests = [r for r in (roll.get("recent_requests") or []) if isinstance(r, dict) and type(r.get("mid")) is int]
+    ids = list(dict.fromkeys(r["mid"] for r in requests))
     posters = {r[0]: r[1:] for r in db.execute(
-        "SELECT message_id, sender_id, sender_name, profession, organization FROM messages WHERE project_id=?",
-        (project_id,))}
+        """SELECT message_id, sender_id, sender_name, profession, organization FROM messages
+           WHERE project_id=? AND (body_state IS NULL OR body_state='full')
+             AND message_id IN (SELECT value FROM json_each(?))""", (project_id, json.dumps(ids)))} if ids else {}
+    rows = [r for r in requests if r["mid"] in posters]
     last = {(w["sender_id"] if w["sender_id"] is not None else w["name"], w["organization"] or ""): w["last_seen"]
-            for w in participants(db, project_id)["items"]}
+            for w in participants(db, project_id)["items"]} if rows else {}
 
     def asked_by(mid):  # the poster as recorded on the request post, and when they last posted here
         sender_id, name, profession, organization = posters.get(mid, (None, None, None, None))
@@ -537,15 +612,26 @@ def _open_requests(talk):
             "reply_unknown": [r for r in rows if r.get("reply_evaluation") == "unavailable"]}
 
 
+def visit_replies(db, project_id, sources):
+    """Share one room's reply projection only within the current visit-card read snapshot."""
+    if sources is None:
+        return replies(db, project_id)
+    from rollup_builder import materialized_time_fresh
+    key = (replies, project_id)
+    if not materialized_time_fresh(sources.get(key)):
+        sources[key] = replies(db, project_id)
+    return sources[key]
+
+
 def previsit(db, ev, now, *, days=7, intervention_history=False, intervention_cursor=None, care=None,
-             talk=None) -> dict:
+             talk=None, visit_sources=None) -> dict:
     """訪問前の確認ノート: recent changes, then every written item to check — written
     follow-ups first, then requests with no reply found; distinct assertions of one post remain.
     Only quotes what was written — no new clinical instruction is made. ``talk`` is this patient's
     ``replies`` view already read from the same snapshot; without it the view reads its own."""
     from intervention_schedule import read_source_schedule, read_source_schedule_page
 
-    talk = replies(db, ev["project_id"]) if talk is None else talk
+    talk = visit_replies(db, ev["project_id"], visit_sources) if talk is None else talk
     interventions = (read_source_schedule_page(db, ev["project_id"], cursor=intervention_cursor,
                                                consistency="page") if intervention_history
                      else read_source_schedule(db, ev["project_id"]))

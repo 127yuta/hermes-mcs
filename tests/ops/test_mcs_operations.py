@@ -1050,6 +1050,7 @@ def test_retry_requires_snapshot_for_row_identity(tmp_path):
     ('UTF-8', 'utf-8'), ('UTF-16le', 'utf-16-le'), ('UTF-16be', 'utf-16-be'),
 ])
 def test_retry_rejects_when_added_fields_exceed_payload_limit(tmp_path, encoding, codec):
+    from adapters.common.human_commands import _semantic_job
     from operation_contract import RETRY_PAYLOAD_MAX_BYTES
     from mcs_util import canonical
 
@@ -1076,6 +1077,9 @@ def test_retry_rejects_when_added_fields_exceed_payload_limit(tmp_path, encoding
             db.db.execute("UPDATE fetch_jobs SET payload=?,state='failed',attempts=2 WHERE job_id=?",
                           (raw, job_id))
         before = dict(_job(db, job_id))
+        with db.db:
+            db.db.execute("BEGIN")
+            assert _semantic_job(db, 1, job_id) == (None, "invalid_payload", None)
         request = _command('ops.retry', job_id=job_id,
                            expected_payload_hash=mcs_requests.payload_hash(payload))
         receipt = mcs_requests.apply_command(db, request)
@@ -2041,6 +2045,12 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date=?", (close_date,)).fetchone()
         assert json.loads(stored["counts_json"])["confirmed"] == 1
         assert json.loads(stored["unconfirmed_json"]) == [101]
+        # The next day's list names the patient and the post time, never the post body.
+        db.db.execute("UPDATE patients SET patient_name='合成 花子' WHERE project_id=1")
+        assert closing_view.carryover_rows(db.db, [101]) == [
+            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600}]
+        assert closing_view.carryover_rows(db.db, [101], allowed={2}) == []
+        assert closing_view.carryover_rows(db.db, []) == []
         # A later confirmation does not rewrite the fixed closing record.
         db.db.execute(
             """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
@@ -2086,6 +2096,7 @@ def test_daily_close_leaves_initial_import_history_out_of_the_input_and_carryove
         db.db.commit()
         nxt = closing_view.closing_input(db.db, next_date, None, now=day_start + 86400 + 100)
         assert nxt["message_ids"] == [102]
+        assert [row["message_id"] for row in closing_view.carryover_rows(db.db, [100, 101, 102])] == [102]
     finally:
         db.close()
 

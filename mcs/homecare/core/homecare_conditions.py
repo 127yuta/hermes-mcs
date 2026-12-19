@@ -4,6 +4,7 @@ import uuid
 
 import homecare_store
 import homecare_records as records
+from mcs_util import positive
 
 # Where a registration comes from; required so a registered name is never read as a diagnosis.
 SOURCES = {"prescription": "処方箋", "doctor_document": "医師の指示・情報提供の文書",
@@ -36,7 +37,7 @@ def primary(db, patient_id):
 
 def primary_of(db, patient_ids):
     """``{patient_id: primary condition name}`` for cards that show several patients."""
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
@@ -195,10 +196,15 @@ def update_condition_tx(db, condition_id, values, *, expected_version, actor):
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise records.InvalidFields(["values"])
     records.require_actor(db, actor)
+    before = _condition_at(db, condition_id, expected_version)
+    return _update_checked(db, before, values, actor)
+
+
+def _condition_at(db, condition_id, expected_version):
     before = _require_condition(db, condition_id)
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
-    return _update_checked(db, before, values, actor)
+    return before
 
 
 def _update_checked(db, before, values, actor):
@@ -233,9 +239,7 @@ def end_condition_tx(db, condition_id, ended_on, *, expected_version, actor):
     if not records.calendar_date(ended_on) or type(expected_version) is not int:
         raise records.InvalidFields(["ended_on"])
     records.require_actor(db, actor)
-    before = _require_condition(db, condition_id)
-    if before["version"] != expected_version:
-        raise homecare_store.Conflict("version_conflict")
+    before = _condition_at(db, condition_id, expected_version)
     if before["ended_on"] is not None:
         raise ValueError("not_found")
     if before["started_on"] and ended_on < before["started_on"]:
@@ -267,8 +271,7 @@ def set_primary_tx(db, patient_id, condition_id, *, actor, expected_primary=None
         row = _require_condition(db, condition_id)
         if row["patient_id"] != patient_id or row["ended_on"] is not None:
             raise ValueError("not_found")
-        if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-            raise homecare_store.Conflict("version_conflict")
+        records.require_same_version(row, expected_version, optional=True)
     now = time.time()
     db.execute("UPDATE patient_conditions SET primary_flag=0,version=version+1,updated_at=? "
                "WHERE patient_id=? AND primary_flag=1", (now, patient_id))
@@ -305,6 +308,13 @@ def _clean_allergy(values):
     if bad:
         raise records.InvalidFields(bad)
     return row
+
+
+def _require_allergy(db, allergy_id):
+    row = db.execute("SELECT * FROM patient_allergies WHERE allergy_id=?", (allergy_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return dict(row)
 
 
 def _checked_none(db, patient_id, kind, expected):
@@ -355,10 +365,7 @@ def update_allergy_tx(db, allergy_id, values, *, expected_version, actor):
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise records.InvalidFields(["values"])
     records.require_actor(db, actor)
-    before = db.execute("SELECT * FROM patient_allergies WHERE allergy_id=?", (allergy_id,)).fetchone()
-    if before is None:
-        raise ValueError("not_found")
-    before = dict(before)
+    before = _require_allergy(db, allergy_id)
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
     merged = {field: before[field] for field in ALLERGY_FIELDS} | values
@@ -369,7 +376,7 @@ def update_allergy_tx(db, allergy_id, values, *, expected_version, actor):
                "version=version+1,updated_at=? WHERE allergy_id=? AND version=?",
                (row["cause"], row["symptom"], row["timing"], row["source"], row["confirmed_on"], row["note"],
                 time.time(), allergy_id, expected_version))
-    after = dict(db.execute("SELECT * FROM patient_allergies WHERE allergy_id=?", (allergy_id,)).fetchone())
+    after = _require_allergy(db, allergy_id)
     homecare_store.audit(db, actor, "allergy.update", allergy_id, before, after)
     return after
 
@@ -387,10 +394,9 @@ def end_allergy_tx(db, allergy_id, *, expected_version, actor):
     if type(expected_version) is not int:
         raise records.InvalidFields(["expected_version"])
     records.require_actor(db, actor)
-    before = db.execute("SELECT * FROM patient_allergies WHERE allergy_id=?", (allergy_id,)).fetchone()
-    if before is None or not before["active"]:
+    before = _require_allergy(db, allergy_id)
+    if not before["active"]:
         raise ValueError("not_found")
-    before = dict(before)
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
     db.execute("UPDATE patient_allergies SET active=0,version=version+1,updated_at=? WHERE allergy_id=? AND version=?",
@@ -438,7 +444,7 @@ def record_none(db, patient_id, kind, confirmed_on, note="", *, actor, expected_
 
 def allergies_of(db, patient_ids):
     """``{patient_id: {"items": active rows, "none": markers}}`` for cards that show several patients."""
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)

@@ -28,9 +28,9 @@ from mcs_util import (canonical, loads_dict, payload_hash, positive,
                       valid_uuid)
 from mcs_queries import register_search_fold
 from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
-from read_model import message_patient_context
+from read_model import message_artifacts, message_patient_context
 from message_metadata import flag_lines, is_self_sender
-from message_observations import get_message_metadata, get_metadata_shadow_status
+from message_observations import capture_page, get_message_metadata, get_metadata_shadow_status
 import mcs_requests as requests
 import mcs_view_args
 import view_qc
@@ -158,14 +158,14 @@ class View:
                                              self_identity.own_sender_ids(self.db))
         return cached
 
-    def _evidence(self, row, page=None):
+    def _evidence(self, row, page=None, *, capture=None, art_rows=None):
         """Decorate one message row; ``page`` is ``_page_counts`` of the rows it belongs to plus their
         reaction_actor_summaries."""
         pid, mid = row["project_id"], row["message_id"]
         # Only return the known project URL, never an upstream signed URL or guessed deep link.
         if row.get("source_url") != project_url(pid):
             row["source_url"] = None
-        replies, files, actors = page or (*self._page_counts(pid, [mid]), None)
+        replies, files, actors = page or (*self._page_counts({mid: pid}), None)
         row["stored_replies"] = replies.get(mid, 0)
         row["attachments"] = files.get(mid, [])
         row["body_complete"] = row["body_state"] == "full"
@@ -173,12 +173,17 @@ class View:
         self_id, own = self._identity()
         row["is_self_sender"] = is_self_sender(self.db, sender_id, self_id=self_id)
         row["is_own_station_sender"] = is_own_station_message(self.db, sender_id, own=own)
-        row["message_metadata"] = get_message_metadata(
-            self.db, mid, as_of=self.meta["generated_at"], self_id=self_id)
+        # Care-board pages only display captured stamps and flags. The full evidence contract
+        # separately reports shadow freshness and the per-post reply observation.
+        if capture is None:
+            row["message_metadata"] = get_message_metadata(
+                self.db, mid, as_of=self.meta["generated_at"], self_id=self_id)
+            row["metadata_shadow"] = get_metadata_shadow_status(
+                self.db, mid, as_of=self.meta["generated_at"])
+        else:
+            row["message_metadata"] = capture
         row["metadata_flags"] = flag_lines(self.db, row["message_metadata"], self_id=self_id)
-        row["metadata_shadow"] = get_metadata_shadow_status(
-            self.db, mid, as_of=self.meta["generated_at"])
-        row["patient_context"] = message_patient_context(self.db, row)
+        row["patient_context"] = message_patient_context(self.db, row, art_rows=art_rows)
         # 22-F: who pressed each stamp on one's own posts (names since #22-D2, no actor IDs);
         # 'stale'/'failed' are past sets
         row["reaction_actors"] = (None if not row["is_self_sender"] else actors[mid] if actors is not None
@@ -189,14 +194,18 @@ class View:
             if row["is_self_sender"] else None)
         return row
 
-    def _page_counts(self, pid, mids):
-        """({message_id: stored replies}, {message_id: [{state, count}] of its attachments}) for these posts."""
-        if not mids:
+    def _page_counts(self, rooms):
+        """({message_id: stored replies}, {message_id: [{state, count}] of its attachments}) for the posts of
+        ``rooms`` ({message_id: its room}), read once for every room on the page; a reply counts only in its
+        post's own room."""
+        if not rooms:
             return {}, {}
+        mids, projects = list(rooms), sorted(set(rooms.values()))
         marks = ",".join("?" * len(mids))
-        replies = dict(self.db.execute(
-            f"SELECT parent_id,count(*) FROM messages WHERE project_id=? AND parent_id IN ({marks}) "
-            "GROUP BY parent_id", [pid, *mids]).fetchall())
+        replies = {parent: count for parent, count, project in self.db.execute(
+            f"SELECT parent_id,count(*),project_id FROM messages WHERE project_id IN ({','.join('?' * len(projects))})"
+            f" AND parent_id IN ({marks}) GROUP BY parent_id,project_id", [*projects, *mids])
+            if rooms.get(parent) == project}
         files = {}
         for r in self.db.execute(f"SELECT message_id,state,count(*) AS count FROM attachments "
                                  f"WHERE message_id IN ({marks}) GROUP BY message_id,state "
@@ -204,14 +213,20 @@ class View:
             files.setdefault(r["message_id"], []).append({"state": r["state"], "count": r["count"]})
         return replies, files
 
-    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until):
-        params = [pid]
+    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False):
+        sources = projects or (pid,)
+        params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,
           m.posted_at_ts,m.body_text,m.body_state,m.content_hash,m.reply_count,
           m.first_seen,m.updated_seen,p.url AS source_url
-          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?"""
+          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id IN ("""
+        sql += ",".join("?" for _ in sources) + ")"
         if kind == "timeline":
             sql += " AND m.parent_id IS NULL"
+        if kind == "replies":
+            # Newest-first replies regardless of their root's age: a late answer to an old
+            # post is new activity the roots-only timeline never surfaces.
+            sql += " AND m.parent_id IS NOT NULL"
         if kind == "thread":
             self._require_message(pid, message_id)
             sql += " AND m.parent_id=?"
@@ -244,16 +259,20 @@ class View:
         if since is not None and until is not None and since > until:
             raise ValueError("bad_time_range")
         page = self._page(sql, params, [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
-                          [kind, pid, query, message_id, since, until], limit, cursor)
+                          [kind, sources if len(sources) > 1 else pid, query, message_id, since, until], limit, cursor)
         page["scope"] = "roots_only" if kind == "timeline" else "stored_messages"
-        counts = self._page_counts(pid, [row["message_id"] for row in page["items"]])
+        counts = self._page_counts({row["message_id"]: row["project_id"] for row in page["items"]})
         self_id = self._identity()[0]
         # who pressed each stamp on one's own posts, read for the page at once
         actors = reaction_actor_summaries(self.db, [
             row["message_id"] for row in page["items"]
             if is_self_sender(self.db, row.get("sender_id"), self_id=self_id)], now=self.meta["generated_at"])
+        captures = capture_page(self.db, (row["message_id"] for row in page["items"])) if chat_page else {}
+        artifacts = message_artifacts(self.db, (row for row in page["items"] if row["body_state"] in (None, "full")))
         for row in page["items"]:
-            self._evidence(row, (*counts, actors))
+            mid = row["message_id"]
+            self._evidence(row, (*counts, actors), capture=captures.get(mid),
+                           art_rows=artifacts.get(mid, []))
             if kind == "candidates":
                 row["candidates"] = requests.candidates(self.db, row)
         return page
@@ -261,24 +280,22 @@ class View:
     def _status(self, pid, limit, cursor):
         return view_status.status(self, pid, limit, cursor)
 
-    def _karte_summary_state(self, pid):
-        return view_status.karte_summary_state(self, pid)
-
     def _operations(self, pid, limit, cursor):
         return view_status.operations(self, pid, limit, cursor)
 
     def _qc(self, pid, mid, limit, cursor, needs_confirmation=False):
         return view_qc.qc(self, pid, mid, limit, cursor, needs_confirmation)
 
-    def _requests(self, pid, request_id, status, limit, cursor):
+    def _requests(self, pid, request_id, status, limit, cursor, *, projects=()):
         if status is not None and status not in requests.STATUSES:
             raise ValueError("bad_status")
         sql = """SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
           CASE WHEN m.message_id IS NULL THEN 'source_missing'
             WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state
           FROM requests r LEFT JOIN messages m ON m.message_id=r.source_message_id AND m.project_id=r.project_id
-          WHERE r.project_id=?"""
-        params = [pid]
+          WHERE r.project_id IN ("""
+        params = list(projects or (pid,))
+        sql += ",".join("?" for _ in params) + ")"
         if request_id is not None:
             if not positive(request_id):
                 raise ValueError("bad_request_id")
@@ -287,9 +304,10 @@ class View:
         if status is not None:
             sql += " AND r.status=?"
             params.append(status)
-        result = self._page(sql, params, ["r.request_id"], ["requests", pid, request_id, status], limit, cursor)
+        result = self._page(sql, params, ["r.request_id"], ["requests", projects or pid, request_id, status],
+                            limit, cursor)
         for row in result["items"]:
-            row["loop_links"] = self._loop_links(pid, request_id=row["request_id"])
+            row["loop_links"] = self._loop_links(row["project_id"], request_id=row["request_id"])
         return result
 
     def _loop_links(self, pid, *, request_id=None, loop_id=None):
@@ -584,7 +602,12 @@ class View:
              payload_hash=None, since=None, until=None, scope="aggregate",
              dataset=None, item_id=None, publication=False, unread_only=False,
              include_chat=False, max_age_s=None, view=None, role=None,
-             needs_confirmation=False):
+             needs_confirmation=False, channel_projects=(), chat_page=False):
+        if channel_projects:
+            import patient_channels
+            if (kind not in ("timeline", "search", "senders", "requests") or not positive(project)
+                    or not patient_channels.valid_pair(self.db, project, channel_projects)):
+                raise ValueError("bad_channel")
         projectless = ("status", "read_model", "cross_lists", "response_observations")
         if (project is not None and not positive(project)) \
                 or (kind not in projectless and project is None):
@@ -638,11 +661,13 @@ class View:
                     **self._patient_context(project, view, since, query, role, cursor)}
         handlers = {
             **dict.fromkeys(("search", "senders", "timeline", "thread", "candidates"),
-                            lambda: self._messages(kind, project, limit, cursor, query, message_id, since, until)),
+                            lambda: self._messages(kind, project, limit, cursor, query, message_id, since, until,
+                                                   projects=channel_projects, chat_page=chat_page)),
             "status": lambda: self._status(project, limit, cursor),
             "evidence": lambda: {"message": self._message(project, message_id)},
             "attachments": lambda: self._attachments(project, message_id, limit, cursor),
-            "requests": lambda: self._requests(project, request_id, status, limit, cursor),
+            "requests": lambda: self._requests(project, request_id, status, limit, cursor,
+                                                projects=channel_projects),
             "staff": lambda: self._staff(project, limit),
             "qc": lambda: self._qc(project, message_id, limit, cursor, needs_confirmation),
             "receipt": lambda: self._receipt(project, command_id, payload_hash),
@@ -657,6 +682,8 @@ class View:
         if kind not in handlers:
             raise ValueError("unknown_view")
         result = handlers[kind]()
+        if channel_projects:
+            result["project_ids"] = list(channel_projects)
         return {"snapshot": self.meta, "snapshot_age_s": max(0, time.time() - self.meta["generated_at"]),
                 "warnings": WARNINGS, "project_id": project,
                 "query": {"kind": kind, "text": query, "since": since, "until": until,

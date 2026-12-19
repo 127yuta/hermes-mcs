@@ -10,6 +10,7 @@ import homecare_records as records
 import homecare_visits
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
+from mcs_util import positive
 
 TEXT_LIMITS = {"disease": 200, "policy": 500, "instructed_by": 100, "instruction_note": 500,
                "consent_note": 200, "management": 500, "guidance": 1000, "frequency": 100}
@@ -61,8 +62,7 @@ def versioned(db, plan_id, expected_version, *, patient_id=None):
     row = get(db, plan_id)
     if patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
-    if type(expected_version) is not int or row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version)
     return row
 
 
@@ -89,7 +89,7 @@ def create_tx(db, values, *, actor):
         raise RuntimeError("care plan write outside transaction")
     records.require_actor(db, actor)
     patient_id = values.get("patient_id") if isinstance(values, dict) else None
-    if type(patient_id) is not int:
+    if not positive(patient_id):
         raise records.InvalidFields(["patient_id"])
     row = _clean(values)
     now = time.time()

@@ -54,6 +54,7 @@ def _patient(led, pid=1, name="患者A", archived=0):
     led.db.execute(
         "INSERT INTO patients(project_id,patient_name,is_archived) "
         "VALUES(?,?,?)", (pid, name, archived))
+    led.db.commit()
 
 
 def _msg(led, mid, pid=1, parent=None, body="本文", ts=None,

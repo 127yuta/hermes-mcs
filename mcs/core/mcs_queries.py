@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import artifact_content
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
 from patient_name_search import patient_name_key
+from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
 import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
@@ -538,6 +539,10 @@ def _artifact_proof(db, artifact_id, *, material, inference_target=CURRENT_VERSI
 def extraction_kind_map(art_rows, content_hash, *,
                         inference_target: str = CURRENT_VERSION, db=None,
                         material: bool = False, proof_cache=None, allow_partial=False) -> dict:
+    if isinstance(art_rows, (list, tuple)) and not art_rows:
+        # No candidates is the pending state for every kind. Callers can adjust the entries
+        # for a deleted message, so no dictionaries are shared across kinds or messages.
+        return {kind: {"state": "pending", "artifact_id": None} for kind in EXTRACTION_KINDS}
     by_kind: dict = {}
     for kind in EXTRACTION_KINDS:
         kind_rows = [r for r in art_rows if r["kind"] == kind]
@@ -572,7 +577,7 @@ def extraction_kind_map(art_rows, content_hash, *,
 
 def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False,
                     allow_partial=False):
-    """(art_rows, by_kind, body) for a full-body message, or None when it has no body."""
+    """(art_rows, by_kind, body) when a full-body message has candidate documents to check."""
     if message.get("body_state") not in (None, "full"):
         return None
     if art_rows is None:
@@ -583,6 +588,9 @@ def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False,
             "ORDER BY artifact_id DESC",
             (message["project_id"], *_LEGACY_UNSCOPED_KINDS, message["message_id"],
              *EXTRACTION_KINDS)).fetchall()
+    if not art_rows:
+        # These items come only from stored documents. A body alone has no quotes to verify.
+        return None
     if by_kind is None:
         by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
                                       material=material, allow_partial=allow_partial)
@@ -845,6 +853,17 @@ def current_message_extract_version(db, kind: str, mid: int) -> int | None:
     """The integer extraction generation of the current extraction artifact, when recorded."""
     meta = current_message_extract_meta(db, kind, mid)
     return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
+
+
+def message_extraction_candidates(db, message_ids):
+    """Return IDs with any potential summary input. Presence never proves currency or ownership."""
+    ids = list(dict.fromkeys(message_ids))
+    if not ids:
+        return set()
+    marks = ",".join("?" for _ in ids)
+    return {row[0] for row in db.execute(
+        f"SELECT DISTINCT message_id FROM artifacts WHERE kind IN ({_EXTRACTION_DOCUMENT_KINDS_SQL}) "
+        f"AND message_id IN ({marks})", ids)}
 
 
 def _message_has_extraction_artifacts(db, mid, scope=None):
@@ -1178,7 +1197,7 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         if summary is not None:
             text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
             summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
-    return summaries, derived_summaries_signature(summaries)
+    return summaries
 
 
 def _semantic_summary_config(db, cfg, pid, root):
@@ -1245,7 +1264,41 @@ def scan_input_snapshot(source, occurrence):
         "body_chars": body_chars})
 
 
-def _pinned_scan_snapshots(db, pid, source):
+_SCAN_ROUTE = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context'"
+_SCAN_SOURCE_KEY = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END"
+
+
+def _chat_scan_ids(db, pid):
+    """Narrow the two history reads to artifact ids, without retaining any snapshot text.
+
+    A reader may have no unit-key index. Scan each project history once instead
+    of repeating a project-wide lookup for every post. Numeric grouping is only
+    a hint: the exact keys and all other predicates are checked at read time.
+    """
+    mid = f"CAST(substr({CLOUD_USAGE_UNIT_KEY_SQL},6) AS INTEGER)"
+    reservations = dict(db.execute(
+        f"SELECT {mid},json_group_array(artifact_id) FROM artifacts "
+        f"WHERE kind='cloud_usage_reserve' AND project_id=? AND {_SCAN_ROUTE} "
+        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}='scan:'||{mid} GROUP BY 1", (pid,)))
+    scans = dict(db.execute(
+        f"SELECT CAST({_SCAN_SOURCE_KEY} AS INTEGER),json_group_array(artifact_id) FROM artifacts "
+        "WHERE kind='patient_context_scan_v1' AND project_id=? GROUP BY 1", (pid,))) if reservations else {}
+    return reservations, scans
+
+
+def _scan_history(db, fields, where, params, ids):
+    if ids == "[]":
+        return []
+    if ids is None:
+        table = "artifacts"
+    else:
+        # Preserve artifact order, even if SQLite collected the ids in index order.
+        table = "json_each(?) chosen CROSS JOIN artifacts ON artifact_id=chosen.value"
+        params = (ids, *params)
+    return db.execute(f"SELECT {fields} FROM {table} WHERE {where}", params).fetchall()
+
+
+def _pinned_scan_snapshots(db, pid, source, *, candidates=None):
     """Yield valid unfinished scan-input snapshots of this input, oldest first.
 
     Completion ends the birth snapshot's protection: a later summary generation is a
@@ -1258,22 +1311,20 @@ def _pinned_scan_snapshots(db, pid, source):
         return
     key = source_key(source)
     unit_key = "scan:" + str(key)
-    rows = db.execute(
-        "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
-        "WHERE kind='cloud_usage_reserve' AND project_id=? "
-        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? "
-        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context' "
-        "ORDER BY artifact_id",
-        (pid, unit_key)).fetchall()
+    rows = _scan_history(
+        db, "artifact_id,kind,project_id,message_id,model,meta,created_at",
+        "kind='cloud_usage_reserve' AND project_id=? "
+        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND {_SCAN_ROUTE} ORDER BY artifact_id",
+        (pid, unit_key), candidates[0][key] if candidates is not None else None)
     if not rows:
         return
-    complete_rows = db.execute(
-        "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
+    complete_rows = _scan_history(
+        db, "meta", "kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
         "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
         "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
-        (pid, key)).fetchall()
+        (pid, key), candidates[1].get(key, "[]") if candidates is not None else None)
     complete_sigs = set()
     for raw, in complete_rows:
         try:
@@ -1368,14 +1419,14 @@ def _restore_scan_snapshot(db, pid, source, snapshot, *, cfg=None):
     return summaries
 
 
-def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
+def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None, candidates=None):
     """Apply the oldest fully verified scan-input snapshot whose binding and gates hold.
 
     Shallow and hydrated reads run the same reconstruction, so a missing, blocked or changed
     artifact never leaves the two signatures split. An unusable older snapshot is skipped so
     a later unfinished scan started without the blocked summary can still restore its own
     birth-time extraction summary."""
-    for snapshot in _pinned_scan_snapshots(db, pid, source):
+    for snapshot in _pinned_scan_snapshots(db, pid, source, candidates=candidates):
         summaries = _restore_scan_snapshot(db, pid, source, snapshot, cfg=cfg)
         if summaries is None:
             continue
@@ -1388,7 +1439,7 @@ def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
 
 
 def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
-                            material=True, allow_partial=None):
+                            material=True, allow_partial=None, _snapshot_read=False):
     """Read original records with current derived summaries as supplemental inputs.
 
     ``material`` (default) applies the adoption proof: an exact selected
@@ -1430,6 +1481,13 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
             proof_state[0] = None
     columns = ("m.*" if hydrate else "m.message_id,m.project_id,m.content_hash,m.body_state,"
                "m.posted_at,m.posted_at_ts,m.sender_id,m.sender_name,m.parent_id,m.first_seen")
+    # A public iterator can pause across writes. Recorded observations must
+    # still see the individual evidence reads. Only an eager shallow snapshot
+    # in one transaction can reuse the candidate ids.
+    candidates = (_chat_scan_ids(db, pid) if _snapshot_read and not hydrate and mid is None
+                  and proof_state[0] is not None else None)
+    empty_summaries = derived_summaries_signature([])
+    empty_items = context_items_signature([None, None, None])
     for row in db.execute(f"SELECT {columns},length(m.body_text) AS body_length FROM messages m "
                           "WHERE project_id=? " + ("AND message_id=? " if mid is not None else "")
                           + "ORDER BY message_id", (pid, mid) if mid is not None else (pid,)):
@@ -1437,39 +1495,44 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         rows = extractions.get(message["message_id"], [])
         # One exact proof per artifact serves both the summary and the item read.
         proof_cache = {}
-        derived, derived_sig = _context_derived_summaries(db, message, rows, cfg,
-                                                          proof_state=proof_state,
-                                                          material=material,
-                                                          proof_cache=proof_cache,
-                                                          allow_partial=allow_partial)
+        derived = _context_derived_summaries(db, message, rows, cfg, proof_state=proof_state,
+                                             material=material, proof_cache=proof_cache,
+                                             allow_partial=allow_partial)
         message["derived_summaries"] = derived if hydrate else []
-        message["derived_summary_sig"] = derived_sig
+        message["derived_summary_sig"] = derived_summaries_signature(derived) if derived else empty_summaries
         message["derived_summary_chars"] = sum(len(summary["text"]) for summary in derived)
-        art_rows = list(reversed(rows))
-        by_kind, documents = None, [None, None, None]
-        if message.get("body_state") in (None, "full") and (message.get("body_length") or 0) > 0:
+        by_kind, items = None, []
+        message["extraction_sig"] = empty_items
+        if rows and message.get("body_state") in (None, "full") and (message.get("body_length") or 0) > 0:
+            art_rows = list(reversed(rows))
             by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
                                           material=material, proof_cache=proof_cache,
                                           allow_partial=allow_partial)
             documents = _selected_context_documents(art_rows, by_kind)
-        # The stored items the scan input is derived from; the body is bound by
-        # content_hash and the derivation code by the contract's context version,
-        # so the shallow read signs them without re-deriving the items.
-        message["extraction_sig"] = context_items_signature(
-            [(document or {}).get("patient_context") for document in documents])
-        items = source_patient_context(db, message, by_kind=by_kind, art_rows=art_rows,
-                                       material=material, allow_partial=allow_partial) if hydrate and by_kind is not None else []
-        source = {key: message.get(key) for key in
-                  ("project_id", "message_id", "content_hash", "posted_at_ts")}
-        items = project_context_items(items, "detail", source)
-        # Explicit headings remain usable before the ordinary extractor runs.
-        items = context_items({"patient_context": items + (extract_context(message.get("body_text")) if hydrate else [])},
-                              message.get("body_text"))
+            # The body and the derivation code are bound separately. A shallow read signs
+            # the stored inputs without re-deriving the items.
+            message["extraction_sig"] = context_items_signature(
+                [(document or {}).get("patient_context") for document in documents])
+            if hydrate:
+                selected = source_patient_context(db, message, by_kind=by_kind, art_rows=art_rows,
+                                                  material=material, allow_partial=allow_partial)
+                source = {key: message.get(key) for key in
+                          ("project_id", "message_id", "content_hash", "posted_at_ts")}
+                items = project_context_items(selected, "detail", source)
+        if hydrate:
+            # Explicit headings remain usable before the ordinary extractor runs.
+            body = message.get("body_text")
+            items = context_items({"patient_context": items + extract_context(body)}, body)
         extraction_partial = (by_kind or {}).get("extract_llm", {}).get("partial")
         record = {**message, "source": "chat", "items": items,
                   **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
                   "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
-        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
+        if candidates is not None and (not db.in_transaction or proof_state[0] is None
+                                       or db.total_changes != proof_state[0][0]):
+            candidates = None
+        if candidates is None or message["message_id"] in candidates[0]:
+            record = _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg, candidates=candidates)
+        yield record
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)
     if mid not in (None, 0) and not (isinstance(mid, str) and mid.startswith("karte:")):

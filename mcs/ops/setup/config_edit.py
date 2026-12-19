@@ -49,6 +49,14 @@ def _snapshot(path=None, *, limit=None):
     return raw, (_identity(info), hashlib.sha256(raw).digest())
 
 
+def config_text(cfg, *, too_large):
+    """The config.json text every writer saves, refused with ``ValueError(too_large)`` past the size limit."""
+    body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    if len(body.encode("utf-8")) > mcs_util.CONFIG_MAX_BYTES:
+        raise ValueError(too_large)
+    return body
+
+
 def _parse(raw):
     cfg = mcs_util.parse_config(raw)
     if not isinstance(cfg, dict):
@@ -309,9 +317,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                     raise ConfigSaveUnverified("config_save_unverified") from error
             return provider_settings.execution_view(result["common"], result["providers"],
                 selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model()), []
-        body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
-        if len(body.encode("utf-8")) > mcs_util.CONFIG_MAX_BYTES:
-            raise ValueError("config_unreadable")
+        body = config_text(cfg, too_large="config_unreadable")
 
         intended_identity = None
         def write_checked(stream):

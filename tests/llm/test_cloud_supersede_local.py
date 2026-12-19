@@ -337,7 +337,7 @@ def test_allow_mode_passes_discarded_without_writing(ledger, inline):
     ("disposition", {"kind": "discarded_scope"}, None, "disposition"),
     ("inconsistent", None, None, "receipt_inconsistent"),
 ])
-def test_default_guard_path_is_unchanged(ledger, status, error, usage, expected):
+def test_default_guard_path_is_unchanged(ledger, monkeypatch, status, error, usage, expected):
     reservation = _reserve(ledger)
     if status == "disposition":
         _settle(ledger, reservation, "timeout", "timeout")
@@ -363,11 +363,17 @@ def test_default_guard_path_is_unchanged(ledger, status, error, usage, expected)
         after = [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
         assert after[:-1] == before and after[-1][1] == "cloud_usage_reserve"
         return
-    send = _refusal(lambda: _reserve(ledger))
-    check = _refusal(lambda: policy.request_send_block_reason(ledger, CFG, _body("synthetic prompt"),
-        route="patient_context", project_id=1, unit_key="synthetic-unit", message_id=1, owner=OWNER))
+
+    def unexpected_age_check(*args):
+        pytest.fail("A fresh send cannot use a missing result's age to permit a retry")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud_request_guard, "_result_stale", unexpected_age_check)
+        send = _refusal(lambda: _reserve(ledger))
+        check = _refusal(lambda: policy.request_send_block_reason(ledger, CFG, _body("synthetic prompt"),
+            route="patient_context", project_id=1, unit_key="synthetic-unit", message_id=1, owner=OWNER))
     assert send.history_refusal == check.history_refusal == expected
-    assert not hasattr(send, "history_stale") and not hasattr(check, "history_stale")   # no clock read
+    assert not hasattr(send, "history_stale") and not hasattr(check, "history_stale")
     if expected in ("disposition", "receipt_inconsistent") and error != "superseded_local":
         assert _refusal(lambda: _guard(ledger)).history_refusal == expected
     assert [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")] == before

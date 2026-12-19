@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "患者概況の作成と通知の送信前に行う取り込み状況の確認を整理",
+  "summary": "患者概況の作成、進捗の表示、通知の送信前に繰り返していたデータベースの索引確認をまとめました。取り込みを保留した投稿や、保存に失敗した投稿を除外する条件は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "本文と添付から読み取った情報について、対象の投稿ごとに保留と保存失敗の記録を確認します。",
+    "通知の各部分を送信する直前に、関連する会話の保存失敗をまとめて照会します。判定対象が65件以上の場合や会話を特定できない場合は、引き続き患者単位で変更を確認します。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_readiness.py", "mcs/patients/patient_context_progress.py", "mcs/notify/notify_flush.py", "mcs/semantic/semantic_intake_unstored.py"]
+}

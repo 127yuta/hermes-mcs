@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 
+import mcs_requests
 import mcs_util
 from mcs_config import DATA_KEYED_OBJECTS
 from mcs_util import canonical, payload_hash, valid_hash, valid_text
@@ -288,14 +289,6 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     }
 
 
-def _newest(db):
-    row = db.execute(
-        "SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
-        "AND json_extract(receipt_json,'$.cmd')=? ORDER BY rowid DESC LIMIT 1",
-        (CMD,)).fetchone()
-    return json.loads(row[0]) if row is not None else None
-
-
 def stored_receipt(command_id: str):
     """Read an already committed settings receipt without taking the writer lock."""
     from contextlib import closing
@@ -345,7 +338,7 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     if current == info["after"]:
         return
     # A later approval superseded this one; its result is not what config.json holds.
-    if current != info["before"] or _newest(getattr(db, "db", db)) != receipt:
+    if current != info["before"] or mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt:
         raise ValueError("settings_changed")
     filesystem_changes.enter_context(
         _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"],

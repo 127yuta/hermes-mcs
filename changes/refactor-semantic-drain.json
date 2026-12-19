@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "意味解析の実行条件と待ち状況の集計を整理",
+  "summary": "Jevの利用枠を、実行時の確認、結果の保存前の再確認、患者概況の品質確認、診断表示で同じ規則から計算します。上限、新着分に残す割合、モデル、解析結果の採用条件、再試行の扱いは変わりません。",
+  "upgrade": "追加操作は不要です。意味の解釈を変えないため、候補の再承認は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "過去分の処理では1日の上限の10％を切り上げて新着用に残します。患者概況の要約確認は引き続き1日の上限まで利用できます。",
+    "推論やクラウド処理の候補選択で実行ロックを解放する処理をまとめました。再取得できない場合は引き続き書き込みを止めます。",
+    "実行前の保守処理の順序を保ち、待ち件数と最も古いジョブの待ち時間を同じ時点のデータから集計します。",
+    "古い入力を修復する前後にジョブを読み直します。修復の判定は引き続き1回の処理につき1件までです。",
+    "ローカルモデルが受け取れる引数を一度に確認します。タイムアウトと出力上限の指定方法や、実行時間の集計方法は変わりません。",
+    "長い出力を後回しにできる回数の予約と取り消しで、同じ手順で保留状態を確認します。保留中の予約は引き続き残します。",
+    "処理中に設定を変更した場合、引き続き次のジョブから判定先と実行条件を確認します。",
+    "経過時間、利用量、保存できた成果の集計をジョブごとにまとめました。利用量の集計対象と試行回数の数え方は変わりません。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_policy.py", "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_drain_accounting.py", "mcs/semantic/semantic_jev_window.py",
+    "mcs/semantic/semantic_scheduler_state.py", "mcs/semantic/semantic_due_selection.py",
+    "mcs/semantic/semantic_reprocess.py", "mcs/semantic/semantic_runtime.py",
+    "mcs/semantic/semantic_local_jev.py", "mcs/semantic/semantic_job_processor.py",
+    "mcs/ops/cloud_cli.py"
+  ]
+}

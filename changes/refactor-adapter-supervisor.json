@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "SlackとDiscordの通知処理の起動と停止を整理",
+  "summary": "通知の送信条件、再試行の間隔、再接続時の引き継ぎ方法は変わりません。通信の終了を待ってから次の接続に送信権を渡す処理を共通化しました。",
+  "upgrade": "設定変更は不要です。",
+  "details": [
+    "起動時の記録の照合、送信許可の確認、処理中のキャンセルとロックの解放を共通化しました。",
+    "Slackの接続先を確認し直すときは、完了済みの記録の照合を繰り返しません。Discordの接続が閉じたときは後継に引き継ぎます。"
+  ],
+  "refs": ["adapters/common/worker.py", "adapters/discord/tasks.py", "adapters/slack/tasks.py"]
+}

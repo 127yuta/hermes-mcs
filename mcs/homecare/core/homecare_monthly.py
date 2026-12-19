@@ -36,14 +36,21 @@ def review(db, registry, year_month):
             anomalies.append({"code": "unassigned", "visit_id": row["visit_id"], "date": row["visit_date"],
                               "patient_id": row["patient_id"]})
     seen = {}
+    flagged_first = set()
     for row in rows:
         if row["status"] == "cancelled":
             continue
         key = (row["patient_id"], row["visit_date"], row["kind"])
         if key in seen:
+            if key not in flagged_first:
+                first = seen[key]
+                anomalies.append({"code": "same_day_overlap", "visit_id": first["visit_id"],
+                                  "date": first["visit_date"], "patient_id": first["patient_id"]})
+                flagged_first.add(key)
             anomalies.append({"code": "same_day_overlap", "visit_id": row["visit_id"], "date": row["visit_date"],
                               "patient_id": row["patient_id"]})
-        seen[key] = row
+        else:
+            seen[key] = row
 
     patients = {}
     for row in rows:
@@ -55,16 +62,39 @@ def review(db, registry, year_month):
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
                                 "start_time": row["start_time"]})
 
-    by_staff, by_week, by_kind = {}, {}, {}
+    staff_counts, staff_names = {}, {}
+    by_week, by_kind = {}, {}
     for row in rows:
         if row["status"] != "done":
             continue
-        by_staff[row["staff_name"] or "未定"] = by_staff.get(row["staff_name"] or "未定", 0) + 1
+        staff_key = row["staff_id"]
+        staff_counts[staff_key] = staff_counts.get(staff_key, 0) + 1
+        staff_names[staff_key] = row["staff_name"] or "未定"
         day = datetime.date.fromisoformat(row["visit_date"])
         week = (day - datetime.timedelta(days=day.weekday())).isoformat()
         by_week[week] = by_week.get(week, 0) + 1
         kind_label = registry.visit_kinds.get(row["kind"], row["kind"])
         by_kind[kind_label] = by_kind.get(kind_label, 0) + 1
+    name_freq = {}
+    for sid, name in staff_names.items():
+        if sid is not None:
+            name_freq[name] = name_freq.get(name, 0) + 1
+    unassigned_name = staff_names.get(None)
+    by_staff = {}
+    by_staff_detail = []
+    for sid, count in sorted(staff_counts.items(), key=lambda item: (item[0] is None, staff_names[item[0]], item[0] or 0)):
+        name = staff_names[sid]
+        duplicated = name_freq.get(name, 0) > 1 or (sid is not None and name == unassigned_name)
+        label = f"{name}（職員ID {sid}）" if sid is not None and duplicated else name
+        if label in by_staff:
+            label = f"{name}（職員ID {sid}）" if sid is not None else f"{name}（未割当）"
+            base = label
+            suffix = 2
+            while label in by_staff:
+                label = f"{base}（{suffix}）"
+                suffix += 1
+        by_staff[label] = count
+        by_staff_detail.append({"staff_id": sid, "name": name, "count": count})
 
     # 個人宅と施設の別は台帳の施設の結びつきによる「台帳の区分」(#559 の確かめまで)
     stays = {}
@@ -85,7 +115,8 @@ def review(db, registry, year_month):
         ";;".join(f"{row['visit_id']}|{row['status']}|{row['version']}" for row in rows).encode()).hexdigest()[:24]
     mark = db.execute("SELECT hash,created_at FROM monthly_review_marks WHERE month=?", (year_month,)).fetchone()
     report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
-            "anomalies": anomalies, "tallies": {"by_staff": by_staff, "by_week": by_week, "by_kind": by_kind},
+            "anomalies": anomalies,
+            "tallies": {"by_staff": by_staff, "by_staff_detail": by_staff_detail, "by_week": by_week, "by_kind": by_kind},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
             "reviewed": bool(mark and mark["hash"] == fingerprint),

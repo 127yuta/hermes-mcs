@@ -193,6 +193,69 @@ _IDLE_FIRST_S = 2.0
 _IDLE_MAX_S = 30.0
 
 
+def _known_counts(counts, allowed):
+    """Positive integer counts of the fixed codes only; other keys and values are dropped."""
+    return {key: count for key, count in counts.items()
+            if key in allowed and type(count) is int and count > 0}
+
+
+def _backlog_pass_observation(result, *, extract, exit_settle):
+    """The bounded fields of one cloud_backlog_pass record after its fixed head.
+
+    Only counts, fixed codes and measured seconds pass; ``exit_settle`` False marks a
+    single pass whose ``done`` is reported as saved (``updated``)."""
+    record = _pass_timing_observation(result)
+    if not exit_settle:
+        done = result.get("done")
+        record["done"] = done if type(done) is int and done >= 0 else 0
+        record["updated"] = True
+    record.update({key: result[key] for key in
+        ("selected", "deferred", "context_blocked", "skipped", "lock_lost", "slow_deferred",
+         "failed", "held_prior", "carried")
+        if type(result.get(key)) is int and result[key] >= 0})
+    reasons = result.get("defer_reasons")
+    total = record.get("deferred")
+    if type(total) is int and total > 0:
+        reasons = _known_counts(reasons, _DEFER_REASONS) if isinstance(reasons, dict) else {}
+        if sum(reasons.values()) != total:
+            reasons = {"unclassified": total}
+        record["defer_reasons"] = reasons
+    codes = result.get("fallback_codes")
+    codes = _known_counts(codes, _FALLBACK_CODES) if isinstance(codes, dict) else {}
+    if codes:
+        record["fallback_codes"] = codes
+    refilled = result.get("refilled")
+    if type(refilled) is int and 0 <= refilled <= 64:   # the extract pass's finite lookahead
+        record["refilled"] = refilled
+    if result.get("refill_stopped") is True:
+        # a failed replacement preparation stopped refilling: never silent
+        code = result.get("refill_stop_error")
+        record["refill_stopped"] = True
+        record["refill_stop_error"] = (code if type(code) is str and code in _REFILL_STOP_CODES
+                                        else "unclassified")
+    if type(result.get("disk_low")) is bool:
+        record["disk_low"] = result["disk_low"]
+    calls = result.get("llm_calls")
+    if isinstance(calls, dict) and type(calls.get("calls")) is int and calls["calls"] >= 0:
+        record["llm_calls"] = {"calls": calls["calls"]}
+    if result.get("cloud_selection_incomplete") is True:
+        record["cloud_selection_incomplete"] = True
+        record["reason"] = {
+            "deadline": "cloud_selection_deadline",
+            "active_transaction": "cloud_selection_active_transaction",
+            "reader_unavailable": "cloud_selection_reader_unavailable",
+            "reader_changed": "cloud_selection_reader_changed",
+            "reader_close_failed": "cloud_selection_reader_close_failed",
+            "memory": "cloud_selection_memory",
+            "selection_busy": "cloud_selection_busy",
+            "run_lock_lost": "cloud_selection_run_lock_lost",
+        }.get(result.get("cloud_selection_reason"), "cloud_selection_incomplete")
+    elif not extract and result.get("budget_exhausted") is True:
+        record["reason"] = "jev_backlog_budget_reserved"
+        record["jev_effect"] = "skipped_if_eligible"
+    return record
+
+
 def worker(parent, *, index=None, context_only=False):
     """Alternate guarded cloud extraction and semantic jobs with an independent ledger."""
     global _parent
@@ -252,8 +315,7 @@ def worker(parent, *, index=None, context_only=False):
             if any(type(settled.get(key)) is int and settled[key] > 0 for key in ("done", "held_prior", "deferred")):
                 # A pass's `done` counts only what that run_pending call saved; work carried
                 # out of it is saved (done) or released (deferred) here, so it is reported here.
-                reasons = {key: count for key, count in (settled.get("defer_reasons") or {}).items()
-                           if key in _DEFER_REASONS and type(count) is int and count > 0}
+                reasons = _known_counts(settled.get("defer_reasons") or {}, _DEFER_REASONS)
                 _event("cloud_carry_settled", carried=held, kept=len(carry), done=settled["done"],
                        done_unit="messages", held_prior=settled["held_prior"],
                        deferred=settled["deferred"], defer_reasons=reasons, trigger=trigger)
@@ -410,59 +472,8 @@ def worker(parent, *, index=None, context_only=False):
                                       else "messages" if phase % 2 == 0 else "jobs"),
                         "completion_basis": "saved_work_units_not_patient_clinical_or_delivery_completion",
                         "elapsed_s": round(time.monotonic() - started, 3), "ts": time.time()}
-                    record.update(_pass_timing_observation(result))
-                    if not allow_exit_settle:
-                        done = result.get("done")
-                        record["done"] = done if type(done) is int and done >= 0 else 0
-                        record["updated"] = True
-                    record.update({key: result[key] for key in
-                        ("selected", "deferred", "context_blocked", "skipped", "lock_lost", "slow_deferred",
-                         "failed", "held_prior", "carried")
-                        if type(result.get(key)) is int and result[key] >= 0})
-                    reasons = result.get("defer_reasons")
-                    total = record.get("deferred")
-                    if type(total) is int and total > 0:
-                        reasons = ({key: count for key, count in reasons.items()
-                                    if key in _DEFER_REASONS and type(count) is int and count > 0}
-                                   if isinstance(reasons, dict) else {})
-                        if sum(reasons.values()) != total:
-                            reasons = {"unclassified": total}
-                        record["defer_reasons"] = reasons
-                    codes = result.get("fallback_codes")
-                    codes = ({key: count for key, count in codes.items()
-                              if key in _FALLBACK_CODES and type(count) is int and count > 0}
-                             if isinstance(codes, dict) else {})
-                    if codes:
-                        record["fallback_codes"] = codes
-                    refilled = result.get("refilled")
-                    if type(refilled) is int and 0 <= refilled <= 64:   # the extract pass's finite lookahead
-                        record["refilled"] = refilled
-                    if result.get("refill_stopped") is True:
-                        # a failed replacement preparation stopped refilling: never silent
-                        code = result.get("refill_stop_error")
-                        record["refill_stopped"] = True
-                        record["refill_stop_error"] = (code if type(code) is str and code in _REFILL_STOP_CODES
-                                                        else "unclassified")
-                    if type(result.get("disk_low")) is bool:
-                        record["disk_low"] = result["disk_low"]
-                    calls = result.get("llm_calls")
-                    if isinstance(calls, dict) and type(calls.get("calls")) is int and calls["calls"] >= 0:
-                        record["llm_calls"] = {"calls": calls["calls"]}
-                    if result.get("cloud_selection_incomplete") is True:
-                        record["cloud_selection_incomplete"] = True
-                        record["reason"] = {
-                            "deadline": "cloud_selection_deadline",
-                            "active_transaction": "cloud_selection_active_transaction",
-                            "reader_unavailable": "cloud_selection_reader_unavailable",
-                            "reader_changed": "cloud_selection_reader_changed",
-                            "reader_close_failed": "cloud_selection_reader_close_failed",
-                            "memory": "cloud_selection_memory",
-                            "selection_busy": "cloud_selection_busy",
-                            "run_lock_lost": "cloud_selection_run_lock_lost",
-                        }.get(result.get("cloud_selection_reason"), "cloud_selection_incomplete")
-                    elif phase % 2 and result.get("budget_exhausted") is True:
-                        record["reason"] = "jev_backlog_budget_reserved"
-                        record["jev_effect"] = "skipped_if_eligible"
+                    record.update(_backlog_pass_observation(
+                        result, extract=phase % 2 == 0, exit_settle=allow_exit_settle))
                     print(json.dumps(record), flush=True)
                     if not allow_exit_settle:
                         return

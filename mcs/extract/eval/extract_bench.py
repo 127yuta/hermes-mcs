@@ -142,6 +142,16 @@ _EVENT_LABEL_KEYS = frozenset({"kind", "subject", "status", "negated", "evidence
 _ISO_DATE_TEXT = re.compile(r"\d{4}-\d\d-\d\d")
 
 
+def _pinned_match(expected: dict, item: dict, keys) -> bool:
+    """Every one of ``keys`` the label carries equals the item's value (an explicit null pins "absent")."""
+    return all(key not in expected or expected[key] == item.get(key) for key in keys)
+
+
+def _unverified_match(expected: dict, item: dict) -> bool:
+    """A label's unverified flag, when given, matches the item's (absence reads as false)."""
+    return "unverified" not in expected or bool(expected["unverified"]) == bool(item.get("unverified"))
+
+
 def _med_name_hit(expected: dict, m) -> bool:
     """name(+action) identity — the anchor for attribute scoring."""
     return (type(m) is dict
@@ -152,8 +162,7 @@ def _med_name_hit(expected: dict, m) -> bool:
 def _match_med(expected: dict, got: list) -> bool:
     return any(_med_name_hit(expected, m)
                and not m.get("unverified")
-               and all(k not in expected or expected[k] == m.get(k)
-                       for k in _MED_ATTRS)
+               and _pinned_match(expected, m, _MED_ATTRS)
                for m in got)
 
 
@@ -163,8 +172,7 @@ def _match_symptom(expected: dict, got: list) -> bool:
                and want and want in str(s.get("text", ""))
                and not s.get("unverified")
                and s.get("negated") == expected.get("negated", False)
-               and all(k not in expected or expected[k] == s.get(k)
-                       for k in ("subject", "status", "evidence", "severity", "onset", "duration"))
+               and _pinned_match(expected, s, ("subject", "status", "evidence", "severity", "onset", "duration"))
                for s in got)
 
 
@@ -175,9 +183,8 @@ def _match_event(expected: dict, got: list) -> bool:
                # kind it rides on is then pinned only when the label gives one
                and (item.get("kind") == expected.get("kind")
                     or (detail is not None and "kind" not in expected))
-               and all(key not in expected or expected[key] == item.get(key)
-                       for key in ("subject", "status", "negated", "evidence", "span",
-                           *_EVENT_TEXT_ATTRS))
+               and _pinned_match(expected, item, ("subject", "status", "negated", "evidence", "span",
+                                                  *_EVENT_TEXT_ATTRS))
                and (not expected.get("date_text_iso") or (
                    isinstance(item.get("date_text"), str) and _ISO_DATE_TEXT.fullmatch(item["date_text"])))
                and (detail is None or (isinstance(item.get("care_detail"), dict) and all(
@@ -214,12 +221,8 @@ def _match_request(expected: dict, got: list) -> bool:
     # the flag only when true, so absence reads as false.
     return any(isinstance(item, dict) and action
                and action in (item.get("action") or "")
-               and all(key not in expected
-                       or expected[key] == item.get(key)
-                       for key in _REQ_KEYS)
-               and ("unverified" not in expected
-                    or bool(expected["unverified"])
-                    == bool(item.get("unverified")))
+               and _pinned_match(expected, item, _REQ_KEYS)
+               and _unverified_match(expected, item)
                for item in got)
 
 
@@ -244,11 +247,8 @@ def _match_lab(expected: dict, got: list) -> bool:
                and ("measured_on" not in expected
                     or expected["measured_on"]
                     == (item.get("normalized") or {}).get("measured_on"))
-               and all(key not in expected or expected[key] == item.get(key)
-                       for key in ("subject", "status", "condition", "evidence"))
-               and ("unverified" not in expected
-                    or bool(expected["unverified"])
-                    == bool(item.get("unverified")))
+               and _pinned_match(expected, item, ("subject", "status", "condition", "evidence"))
+               and _unverified_match(expected, item)
                for item in got)
 
 

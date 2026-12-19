@@ -4,6 +4,8 @@ import semantic_transport
 import json
 import math
 import time
+import semantic_jev as jev
+import semantic_policy
 import semantic_runtime as runtime
 from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select, record_exemption
 from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, KIND_LLM_CONGESTION, QC_JOB_KIND)
@@ -15,10 +17,35 @@ from semantic_job_processor import (
     NOT_SENT_BACKOFF_S,
     UNSENT_HOLD_STAGES,
     _jev_error_brief,
+    _last_stage_artifact,
+    _timed_llm,
 )
+from semantic_summary_stages import _job_diagnostics
 from semantic_scheduler_state import (
     _sched_update,
 )
+
+
+def _start_accounting(ledger, out, started_at):
+    """Snapshot pending counts and age together, before this pass seeds QC."""
+    drain_started = time.perf_counter()
+    out["preamble_s"] = round(drain_started - started_at, 3)
+    out["lock_skipped"] = {}
+    out["floor_skipped"] = {}
+    out["job_metrics"] = []
+    # The window spans at most two groups. SQLite ignores NULL timestamps
+    # both within each kind and when taking the earlier of the two.
+    rows = ledger.db.execute(
+        "SELECT kind, COUNT(*) AS n, MIN(MIN(created_at)) OVER () AS oldest "
+        "FROM fetch_jobs WHERE kind IN (?,?) AND state='pending' GROUP BY kind",
+        (JOB_KIND, QC_JOB_KIND)).fetchall()
+    oldest = rows[0]["oldest"] if rows else None
+    out["oldest_pending_job_age_s"] = (
+        max(0.0, time.time() - oldest) if oldest is not None else None)
+    out["pending_by_kind"] = {r["kind"]: r["n"] for r in rows}
+    out["done_by_kind"] = {}
+    return drain_started
+
 
 def _job_metric(job, token, cohort: str, status, job_age: float,
                 job_elapsed: float, llm_s: float, jev_s: float, used: int,
@@ -60,11 +87,86 @@ def _job_metric(job, token, cohort: str, status, job_age: float,
     }
 
 
+class _JobAccounting:
+    """Measure one served job, including work that made progress without finishing."""
+
+    def __init__(self, ledger, job, client, llm_fn, out):
+        self.ledger = ledger
+        self.job = job
+        self.client = client
+        self.out = out
+        # A shared client's earlier error does not belong to this job.
+        if hasattr(client, "last_error"):
+            client.last_error = None
+        self._requests = client.requests_made if client is not None else 0
+        self._usage = dict(getattr(client, "usage_totals", {}))
+        self._started = time.perf_counter()
+        self._age = max(0.0, time.time() - job["created_at"])
+        self.jev_timing = {"s": 0.0}
+        self.timed_llm, self.llm_timing = _timed_llm(llm_fn)
+        self._stage = _last_stage_artifact(ledger, job["project_id"])
+        self.diagnostics = _job_diagnostics()
+
+    def stop(self, status):
+        """Stop the clock before retry accounting. Return durable progress for that decision."""
+        self._elapsed = time.perf_counter() - self._started
+        skip = self.diagnostics.get("jev_skip_reason")
+        if skip and status == "done":
+            counts = self.out.setdefault("jev_skipped", {})
+            counts[skip] = counts.get(skip, 0) + 1
+            if skip in ("daily_budget", "backlog_reserved"):
+                self.out["budget_exhausted"] = True
+        progressed = _last_stage_artifact(self.ledger, self.job["project_id"]) > self._stage
+        if progressed:
+            self.out["progressed"] += 1
+        return progressed
+
+    def record(self, token, cohort, status, scfg, reserve_fn):
+        """Record the final status and this attempt's usage delta exactly once."""
+        job, client = self.job, self.client
+        used = client.requests_made - self._requests if client is not None else 0
+        after = getattr(client, "usage_totals", {})
+        usage = {key: after.get(key, 0) - self._usage.get(key, 0)
+                 for key in ("input_tokens", "output_tokens", "reported_requests")}
+        usage["unreported_requests"] = used - usage["reported_requests"]
+        metric = _job_metric(
+            job, token, cohort, status, self._age, self._elapsed,
+            self.llm_timing["s"], self.jev_timing["s"], used, usage,
+            client, diagnostics=self.diagnostics)
+        if status == "done":
+            metric["completed_at"] = time.time()
+            counts = self.out["done_by_kind"]
+            counts[job["kind"]] = counts.get(job["kind"], 0) + 1
+        self.out["job_metrics"].append(metric)
+        if used and not semantic_policy.local_judge(scfg):
+            runtime.record_circuit_result(self.ledger, getattr(client, "last_error", None))
+            if reserve_fn is None:
+                # Real requests reserve usage before POST. Only injected
+                # clients without attempt hooks need a delta after the job.
+                self.ledger.artifact_add(
+                    semantic_policy.KIND_USAGE, json.dumps({"job_id": job["job_id"]}),
+                    project_id=job["project_id"], message_id=job["message_id"],
+                    model=jev.model_in_use(scfg), meta={"jev_requests": used})
+        return used
+
+
+def _defer_reason(out: dict, reason: str) -> None:
+    counts = out.setdefault("defer_reasons", {})
+    counts[reason] = counts.get(reason, 0) + 1
+
+
 def _defer_note(out: dict, reason: str) -> None:
     """Count a prepare-phase defer so its reason reaches defer_reasons."""
     out["deferred"] += 1
-    counts = out.setdefault("defer_reasons", {})
-    counts[reason] = counts.get(reason, 0) + 1
+    _defer_reason(out, reason)
+
+
+def _record_job_defer(out, status, diagnostics):
+    """Classify a served job. Its queue transition owns the deferred count."""
+    if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "stale"):
+        import cloud_backlog_codes
+        reason = diagnostics.get("not_sent") or diagnostics.get("code")
+        _defer_reason(out, reason if reason in cloud_backlog_codes._DEFER_REASONS else "unclassified")
 
 
 # Holds that consumed nothing and do not wait on an unavailable LLM. A cloud

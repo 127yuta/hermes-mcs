@@ -1,0 +1,33 @@
+{
+  "category": "fixed",
+  "title": "ファイル保存の空き容量判定と期限超過タスク集計、関係機関の入力のずれを修正",
+  "summary": "同時にファイルを登録したとき、空き容量の下限を割り込むことがある問題を修正しました。あわせて、統計で今日の期限時刻を過ぎたタスクが期限超過に数えられない問題、月の実績で職員名「未定」と担当なしの集計が重なって件数が消える問題、期限切れのセッションを失効できたように見せる問題、関係機関の登録で協力薬局名の既定値が入らない問題を修正しました。",
+  "upgrade": "ケアボードの常駐サーバー（ai.mcs.local-chat）の再起動後に反映されます。追加の設定やデータ移行は不要です。",
+  "details": [
+    "ファイルの空き容量確認と実体保存を書込みトランザクション内で行うため、同時登録では後の要求が先の保存で減った空き容量を見て判定します。通常の登録では、入力検査と形式変換は従来どおりロック取得前に行います。",
+    "統計の期限超過はタスク一覧と同じ条件を使い、事業所の日付と時刻を1回の取得で判定します。時刻指定のない当日期限は従来どおり期限超過に含めません。",
+    "月の実績では職員名と「未定」の表示が重なったとき職員IDを添え、担当なしと職員の件数を分けて保持します。",
+    "有効期限またはアイドル期限を過ぎたセッションは、個別失効で対象なしとなり、成功の監査記録を残しません。",
+    "関係機関の種別に文字列以外を送った場合は、入力エラーとして拒否します。",
+    "関係機関と担当者の更新では、保存済みの電話番号・FAX番号を変えない限り旧形式のまま保持し、新しく入力した番号だけ現行形式で検査します。",
+    "適用済み移行SQLの照合は毎回読んだ実際の内容からハッシュを計算します。解析済みSQLは内容のハッシュが同じときだけ再利用し、名前・更新時刻・大きさを揃えた差し替えをキャッシュだけで通しません。",
+    "関係機関の登録で協力薬局名を空欄にしたまま新しく保存すると、設定の「既定の協力薬局名」が入ります。入力フォームにも既定の名前が最初に表示され、消せば空欄のまま登録できます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_devices.py",
+    "mcs/homecare/core/homecare_files.py",
+    "mcs/homecare/core/homecare_monthly.py",
+    "mcs/homecare/core/homecare_organizations.py",
+    "mcs/homecare/core/homecare_stats.py",
+    "mcs/homecare/core/homecare_store.py",
+    "tests/homecare/test_staff_sessions.py",
+    "tests/homecare/test_homecare_files.py",
+    "tests/homecare/test_homecare_monthly.py",
+    "tests/homecare/test_homecare_organizations.py",
+    "tests/homecare/test_homecare_stats.py",
+    "tests/homecare/test_homecare_store.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/notifications.js"
+  ]
+}

@@ -1,13 +1,13 @@
 "use strict";
 // Preferences guide the calendar. A saved preference never reschedules an existing visit.
-function preferenceSection(patient, current) {
+function preferenceSection(patient, current, readPart = api) {
   let turn = 0;
   return registerSection("患者の都合", async (box, reload) => {
     const request = ++turn;
     const live = () => current() && request === turn;
     let prefs;
     try {
-      prefs = (await api("hc/patient-preferences", {patient: patient.patient_id})).preferences;
+      prefs = (await readPart("hc/patient-preferences", {patient: patient.patient_id})).preferences;
     } catch (error) {
       if (live() && !preserveEditors(box, reload, "患者の都合")) box.replaceChildren(readProblem("患者の都合を読み込めませんでした。", error, reload));
       return;
@@ -188,14 +188,14 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
   return entry;
 }
 
-function externalVisitSection(patient, current, visits) {
+function externalVisitSection(patient, current, visits, readPart = api) {
   const title = "他の事業所の訪問";
   let turn = 0;
   return registerSection(title, async (box, reload) => {
     const request = ++turn;
     const live = () => current() && request === turn && !preserveEditors(box, reload, title);
     const [schedule, directory] = await Promise.allSettled([
-      api("hc/external-visits", {patient: patient.patient_id}), api("hc/organizations", {}),
+      readPart("hc/external-visits", {patient: patient.patient_id}), readPart("hc/organizations", {}),
     ]);
     if (!live()) return;
     if (schedule.status !== "fulfilled") {

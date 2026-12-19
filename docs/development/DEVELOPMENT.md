@@ -859,8 +859,6 @@ $PY mcs/ingest/init_data.py --project <id>       # 患者個別
 ## 保存データの再利用
 
 - `messages_fts`: `ledger.search("クエリ")` — body_text+sender_name の FTS5
-- `ledger.patient_timeline(pid, limit=100, before=(ts, id))` — 患者タイムライン
-- `ledger.thread(parent_id)` — スレッド時系列
 - `artifacts` テーブル: `artifact_add(kind, ...)` / `artifacts(kind, ...)` —
   LLM 要約・トリアージ・タグ・エクスポート等の派生データ格納用
 - `posted_at_ts` (epoch) で範囲クエリがインデックス済み
@@ -1210,7 +1208,7 @@ $PY mcs/views/mcs_view.py signals --project 123
   Jev監査の不一致（`urgency_qc_disagreement()`）は表示注記
   `（監査では通常判定/判断保留）` と `notify_urgent` の抑止に効き、
   `vital_urgency` ポリシー（既定off）は閾値超過を `vital_flags`/緊急度へ
-  反映する（`changes/extract-v5-urgency-evidence-unclear-1.0.16.json`）。
+  反映する（`changes/archive/1.0.16/extract-v5-urgency-evidence-unclear-1.0.16.json`）。
 - `signals.med_exclude_names`（空白無視の完全一致）に列挙した薬剤名は
   med_change_no_followup の対象外 — 在宅酸素など調剤対象でない療法用。
 - 通知階層: 即時 tier は `pharmacist_request_unanswered`・

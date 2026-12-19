@@ -29,8 +29,102 @@ def _homecare_files(handler):
     return {"available": True, **counts, **copies}
 
 
+def _collection_interval_min():
+    """Minutes between unread checks declared in scheduled_jobs.CRON_JOBS."""
+    import scheduled_jobs
+
+    for name, cron, _script in scheduled_jobs.CRON_JOBS:
+        if name == "MCS unread check":
+            minute = cron.split()[0]
+            if minute.startswith("*/") and minute[2:].isdigit():
+                return int(minute[2:])
+            if minute == "*":
+                return 1
+    return 10
+
+
+def _notify_target_kind(cfg):
+    """Transport kind only; never returns channel IDs, webhooks or tokens."""
+    notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    interactive = notify.get("interactive")
+    if interactive in ("slack", "discord", "lineworks"):
+        return interactive
+    target = cfg.get("notify_target")
+    if isinstance(target, str):
+        prefix = target.split(":", 1)[0].strip().lower()
+        if prefix in ("slack", "discord", "lineworks", "off"):
+            return prefix
+        if target.strip():
+            return "configured"
+    return "off"
+
+
+def _finite_or_none(value):
+    import math
+
+    if type(value) in (int, float) and not isinstance(value, bool) and math.isfinite(value):
+        return value
+    return None
+
+
+def _config_summary(handler):
+    """Non-secret runtime configuration summary and validate_config warning counts."""
+    from pathlib import Path
+
+    import mcs_config
+    import mcs_util
+    import summary_schedule
+
+    registry = getattr(handler.server, "homecare_registry", None)
+    modules = [m.name for m in registry.modules] if registry is not None else []
+    interval = _collection_interval_min()
+    path = getattr(handler.server, "config_path", None)
+    if path is None:
+        log_dir = getattr(handler.server, "access_log_dir", None)
+        if log_dir is not None:
+            path = Path(log_dir).parent / "config.json"
+    else:
+        path = Path(path)
+    if path is None or not path.is_file():
+        return {"available": False, "collection_interval_min": interval, "homecare_modules": modules}
+    try:
+        cfg = mcs_util.load_config(str(path))
+        if not isinstance(cfg, dict):
+            return {"available": False, "collection_interval_min": interval, "homecare_modules": modules}
+        errors, warnings = mcs_config.validate_config(cfg)
+    except Exception:
+        return {"available": False, "collection_interval_min": interval, "homecare_modules": modules}
+    esc = cfg.get("urgency_escalation") if isinstance(cfg.get("urgency_escalation"), dict) else {}
+    esc_mode = esc.get("mode") if esc.get("mode") in ("on", "shadow", "off") else "off"
+    periodic = summary_schedule.settings(cfg)
+    periodic_on = bool(periodic and summary_schedule.target(cfg) is not None)
+    cloud = cfg.get("cloud_llm") if isinstance(cfg.get("cloud_llm"), dict) else {}
+    cloud_mode = cloud.get("mode") if isinstance(cloud.get("mode"), str) else "off"
+    if not modules:
+        hc_cfg = cfg.get("homecare") if isinstance(cfg.get("homecare"), dict) else {}
+        raw_mods = hc_cfg.get("modules")
+        modules = ["core", *(m for m in raw_mods if isinstance(m, str))] if isinstance(raw_mods, list) else ["core", "pharmacy"]
+    return {
+        "available": True,
+        "collection_interval_min": interval,
+        "notify_target_kind": _notify_target_kind(cfg),
+        "urgency_escalation": esc_mode,
+        "periodic_summary": periodic_on,
+        "cloud_llm_budget": {
+            "mode": cloud_mode,
+            "daily_cost_limit_usd": _finite_or_none(cloud.get("daily_cost_limit_usd")),
+            "monthly_cost_limit_usd": _finite_or_none(cloud.get("monthly_cost_limit_usd")),
+            "usd_jpy": _finite_or_none(cloud.get("usd_jpy")),
+        },
+        "homecare_modules": modules,
+        "validation_warnings": len(warnings),
+        "validation_errors": len(errors),
+    }
+
+
 def status(handler, query):
-    if handler.server.tailnet_host and handler.user is None:
+    """Office-wide system status is unavailable to room-restricted sessions."""
+    if handler.server.allowed is not None or (handler.server.tailnet_host and handler.user is None):
         handler._send(403)
         return
     if query:
@@ -61,6 +155,10 @@ def status(handler, query):
         except (OSError, ValueError):
             pass
     answer["homecare_files"] = _homecare_files(handler)
+    answer["config_summary"] = _config_summary(handler)
+    if handler.server.tailnet_host and not handler._audit("view", "system_status", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
     handler._json(200, answer)
 
 
@@ -182,6 +280,11 @@ def office_counts(stats):
     if follow["status"] == "ok":
         counts.update(window=follow["window_days"], changes=follow["change_mentions_7d_plus"]["numerator"],
                       no_follow=follow["no_followup_record"]["total"])
+    signals = stats["open_signals"]
+    if signals["status"] == "ok":
+        counts["signals_open"] = signals["open"]
+    elif signals["status"] == "partial":
+        counts["signals_open_unreadable"] = 1
     closing = stats["daily_closing"]
     if closing["status"] == "ok":
         counts.update(days=closing["close_days"], excluded_days=closing["days_with_uncounted_rooms"],

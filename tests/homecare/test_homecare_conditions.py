@@ -290,3 +290,29 @@ def test_registration_and_check_cannot_replace_unseen_allergy_marker(db):
         post("none", revised, kind="side_effect", **checked)
     post("end", {}, id=row["allergy_id"], expected_version=row["version"])
     assert conditions.allergies_for_patient(db, patient) == {"items": [], "none": {}}
+
+
+def test_closing_twice_and_missing_rows_keep_their_errors(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    condition = conditions.create_condition(db, patient, {"name": "合成疾患丙", "source": "other"}, actor=actor)
+    allergy = conditions.create_allergy(db, patient, {"kind": "allergy", "cause": "合成物質", "source": "other"},
+                                        actor=actor)
+    ended = conditions.end_allergy(db, allergy["allergy_id"], expected_version=1, actor=actor)
+    for stale in (1, ended["version"]):
+        with pytest.raises(ValueError, match="not_found"):
+            conditions.end_allergy(db, allergy["allergy_id"], expected_version=stale, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        conditions.update_allergy(db, allergy["allergy_id"], {"note": "合成"}, expected_version=1, actor=actor)
+    closed = conditions.end_condition(db, condition["condition_id"], "2026-12-01", expected_version=1, actor=actor)
+    # A stale screen is told to reload first; the current version learns the row is history.
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        conditions.end_condition(db, condition["condition_id"], "2026-12-02", expected_version=1, actor=actor)
+    with pytest.raises(ValueError, match="not_found"):
+        conditions.end_condition(db, condition["condition_id"], "2026-12-02", expected_version=closed["version"],
+                                 actor=actor)
+    for missing in (0, 10**6):
+        with pytest.raises(ValueError, match="not_found"):
+            conditions.update_allergy(db, missing, {"note": "合成"}, expected_version=1, actor=actor)
+        with pytest.raises(ValueError, match="not_found"):
+            conditions.update_condition(db, missing, {"note": "合成"}, expected_version=1, actor=actor)

@@ -873,29 +873,39 @@ def publish_fact_projection(ledger, member, pid, mid, fp, policy,
                         doc_hash=doc_hash)
 
 
+def _latest_bound_artifact(db, kind, pid, mid, fp, policy):
+    """Newest artifact of ``kind`` for the target, only while current under ``fp``/``policy``."""
+    row = semantic_store.latest_artifact_row(db, kind, pid, mid)
+    if row is None:
+        return None
+    try:
+        content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+    if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
+            or meta.get("fingerprint") != fp or meta.get("policy_fingerprint") != policy
+            or meta.get("invalidated")):
+        return None
+    return {"id": row["artifact_id"], "content": content, "meta": meta}
+
+
+def _skipped_fact_audit_admits(fact_audit, doc, member, fp, reason, doc_hash, document_hash):
+    """A skipped read model needs a bound SKIPPED fact audit or a PASS verdict."""
+    from semantic_audit import fact_audit_verdict, optional_fact_audit
+    fact_content, fact_meta = fact_audit["content"], fact_audit["meta"]
+    if fact_content.get("status") == "SKIPPED":
+        return not (fact_meta.get("doc_hash") != doc_hash or fact_content.get("document_hash") != document_hash
+                    or fact_content.get("jev_skip_reason") != reason or fact_content.get("code_checks") != "passed"
+                    or optional_fact_audit(doc, member, fp, reason, fact_content)["status"] != "SKIPPED")
+    return fact_audit_verdict({"meta": fact_meta, "content": fact_content}, doc_hash) == "PASS"
+
+
 def _publish_skipped(ledger, pid, mid, fp, policy, member, doc):
     """Store a separately typed, fully bound non-Jev read model."""
-    from semantic_audit import fact_audit_verdict, optional_fact_audit
     from semantic_projection import PROJECTION_VERSION, project_v2_doc_legacy
     from inference_dependency_loss import source_binding, capture_tx, record_tx
 
-    def latest(kind):
-        row = ledger.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? "
-                                "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
-                                (kind, pid, mid)).fetchone()
-        if row is None:
-            return None
-        try:
-            content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
-        except (ValueError, TypeError, UnicodeError, RecursionError):
-            return None
-        if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
-                or meta.get("fingerprint") != fp or meta.get("policy_fingerprint") != policy
-                or meta.get("invalidated")):
-            return None
-        return {"id": row["artifact_id"], "content": content, "meta": meta}
-
-    facts, fact_audit, summary, audit = (latest(kind) for kind in
+    facts, fact_audit, summary, audit = (_latest_bound_artifact(ledger.db, kind, pid, mid, fp, policy) for kind in
         (KIND_FACTS_V2, KIND_FACT_AUDIT, KIND_SUMMARY, KIND_AUDIT))
     if not all((facts, fact_audit, summary, audit)):
         return None
@@ -914,13 +924,7 @@ def _publish_skipped(ledger, pid, mid, fp, policy, member, doc):
             or summary["meta"].get("summary_hash") != payload_hash(summary["content"])
             or summary["meta"].get("target_revision") != member["revision"]):
         return None
-    fact_content, fact_meta = fact_audit["content"], fact_audit["meta"]
-    if fact_content.get("status") == "SKIPPED":
-        if (fact_meta.get("doc_hash") != doc_hash or fact_content.get("document_hash") != document_hash
-                or fact_content.get("jev_skip_reason") != reason or fact_content.get("code_checks") != "passed"
-                or optional_fact_audit(doc, member, fp, reason, fact_content)["status"] != "SKIPPED"):
-            return None
-    elif fact_audit_verdict({"meta": fact_meta, "content": fact_content}, doc_hash) != "PASS":
+    if not _skipped_fact_audit_admits(fact_audit, doc, member, fp, reason, doc_hash, document_hash):
         return None
     content = project_v2_doc_legacy(doc)
     meta = {VERSION_KEY: CURRENT_VERSION, "fingerprint": fp, "policy_fingerprint": policy,
@@ -931,7 +935,7 @@ def _publish_skipped(ledger, pid, mid, fp, policy, member, doc):
             "fact_audit_artifact_id": fact_audit["id"], "summary_artifact_id": summary["id"],
             "audit_artifact_id": audit["id"], "inference_requests": facts["meta"].get("inference_requests"),
             "provider_provenance": _projection_provenance(ledger.db, pid, mid, fp, policy, member, doc, content)}
-    prior = latest(KIND_V4_SKIPPED)
+    prior = _latest_bound_artifact(ledger.db, KIND_V4_SKIPPED, pid, mid, fp, policy)
     if prior is not None and prior["content"] == content and prior["meta"] == meta:
         return prior["id"]
     footprint = capture_tx(ledger.db, pid, mid, artifact_ids=[prior["id"]] if prior else [])
@@ -944,29 +948,12 @@ def _publish_skipped(ledger, pid, mid, fp, policy, member, doc):
 
 def current_skipped(db, pid, mid, fp, policy, member):
     """Read the distinct skipped projection only while all receipts still bind."""
-    from semantic_audit import fact_audit_verdict, optional_fact_audit
     from semantic_projection import PROJECTION_VERSION, project_v2_doc_legacy
     from semantic_send_gate import skipped_summary_current
     from inference_dependency_loss import source_binding
 
-    def latest(kind):
-        row = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? "
-                         "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
-                         (kind, pid, mid)).fetchone()
-        if row is None:
-            return None
-        try:
-            content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
-        except (ValueError, TypeError, UnicodeError, RecursionError):
-            return None
-        if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
-                or meta.get("fingerprint") != fp or meta.get("policy_fingerprint") != policy
-                or meta.get("invalidated")):
-            return None
-        return {"id": row["artifact_id"], "content": content, "meta": meta}
-
     try:
-        skipped, facts, fact_audit, summary, audit = (latest(kind) for kind in
+        skipped, facts, fact_audit, summary, audit = (_latest_bound_artifact(db, kind, pid, mid, fp, policy) for kind in
             (KIND_V4_SKIPPED, KIND_FACTS_V2, KIND_FACT_AUDIT, KIND_SUMMARY, KIND_AUDIT))
         if not all((skipped, facts, fact_audit, summary, audit)):
             return None
@@ -985,13 +972,7 @@ def current_skipped(db, pid, mid, fp, policy, member):
                                                summary["meta"].get("publication_mode"))
                 or audit["meta"].get("jev_skip_reason") != reason):
             return None
-        fact_content, fact_meta = fact_audit["content"], fact_audit["meta"]
-        if fact_content.get("status") == "SKIPPED":
-            if (fact_meta.get("doc_hash") != doc_hash or fact_content.get("document_hash") != document_hash
-                    or fact_content.get("jev_skip_reason") != reason or fact_content.get("code_checks") != "passed"
-                    or optional_fact_audit(doc, member, fp, reason, fact_content)["status"] != "SKIPPED"):
-                return None
-        elif fact_audit_verdict({"meta": fact_meta, "content": fact_content}, doc_hash) != "PASS":
+        if not _skipped_fact_audit_admits(fact_audit, doc, member, fp, reason, doc_hash, document_hash):
             return None
         return skipped
     except (KeyError, TypeError, ValueError, RecursionError, OverflowError):

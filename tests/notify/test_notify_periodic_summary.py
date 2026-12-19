@@ -381,6 +381,24 @@ def test_medication_status_needs_a_stated_detail_about_the_patient(led):
     assert lines[2].startswith("📋 **患者A** 11:48") and lines[3].startswith("📋 **患者A** 11:49")
 
 
+@pytest.mark.parametrize("field,value", [
+    ("state", "accepted"), ("progress", '{"sending":1}'), ("payload", '{"text":"other"}'),
+])
+def test_trimming_an_archived_patient_never_replaces_a_newer_delivery(led, monkeypatch, field, value):
+    _patient(led, 1)
+    led.outbox_add("periodic_summary", None, {"text": "synthetic", "project_ids": [1]})
+    [ev] = _events(led)
+    with led.db:
+        led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+        led.db.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (value, ev["event_id"]))
+    before = _events(led)
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    monkeypatch.setattr(summary, "payload_without_archived", lambda *args: {"text": "trimmed", "project_ids": []})
+    with pytest.raises(notify_flush._SemanticSnapshotChanged):
+        notify_flush._format_event(led, dict(ev))
+    assert _events(led) == before
+
+
 def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypatch):
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")
@@ -498,7 +516,7 @@ def test_an_archived_patients_counted_only_posts_leave_the_counts_too(led, monke
     text = notify_flush._format_event(led, ev)[0]
     assert "新着 3件" in text and "その他 1" in text and "アーカイブした患者の1件は省きました" in text
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
-    text = notify_flush._format_event(led, ev)[0]
+    text = notify_flush._format_event(led, _events(led)[0])[0]
     assert "新着 1件" in text and "その他" not in text and "添付のみ" not in text
     assert "アーカイブした患者の3件は省きました" in text and "合成薬Aの残薬確認" in text
 
@@ -1446,7 +1464,7 @@ def test_morning_brief_drops_an_archived_patients_action_rows(led, monkeypatch):
     import notify_morning_brief
     _patient(led, 1, name="合成 太郎")
     _late_task(led)
-    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day: ([{
+    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day, *, mcs_db: ([{
         "project_id": 1, "visit_time": "09:30", "place_kind": "patient_room",
         "absence_kind": None, "patient_id": 11}], "ok"))
     assert summary.maybe_issue(led, ON, now=MORNING) == 1

@@ -51,6 +51,30 @@ def test_inner_block_joins_without_closing_the_outer_transaction(db):
     assert not db.in_transaction
 
 
+def test_failed_commit_releases_writer_and_discards_all_nested_writes(db):
+    db.execute("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TEMP TABLE child(ref INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)")
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        with transaction(db):
+            _write_staff(db, "合成 取り消し")
+            db.execute("INSERT INTO child VALUES(1)")
+            assert _staff_count(db) == 1
+    assert not db.in_transaction and _staff_count(db) == 0
+    assert not db.execute("SELECT 1 FROM child").fetchone()
+    _write_staff(db, "合成 次の更新")
+    assert not db.in_transaction and _staff_count(db) == 1
+
+
+@pytest.mark.parametrize("scope", [transaction, homecare_store.read_snapshot])
+def test_automatic_rollback_keeps_the_original_database_error(db, scope):
+    db.execute("CREATE TEMP TABLE evidence(id INTEGER UNIQUE ON CONFLICT ROLLBACK)")
+    db.execute("INSERT INTO evidence VALUES(1)")
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        with scope(db):
+            db.execute("INSERT INTO evidence VALUES(1)")
+    assert not db.in_transaction
+
+
 def test_inner_writes_are_rolled_back_when_the_outer_fails_after_them(db):
     """An inner block that already finished must not have committed on its own."""
     with pytest.raises(ValueError):

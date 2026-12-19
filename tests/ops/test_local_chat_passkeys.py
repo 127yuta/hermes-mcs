@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -169,7 +170,8 @@ class PasskeyTests(unittest.TestCase):
         self.server = SimpleNamespace(https_identity=SERVER.identity, viewer_login=OWNER, server_port=0,
                                       homecare=self.path, homecare_registry=self.registry, allowed=None,
                                       tailnet_host=RP, url=ORIGIN + "/", read_only=False, csrf="synthetic",
-                                      route_settings=None, snapshot=self.root / "demo.db", access_log_dir=None, ceremonies=auth.Ceremonies())
+                                      route_settings=None, snapshot=self.root / "demo.db", access_log_dir=None, ceremonies=auth.Ceremonies(),
+                                      resume_marks={}, _resume_lock=threading.Lock())
         for module, attr in [(chat.local_chat_stamps, "available"), (chat.periodic_summary_view, "enabled")]:
             mock = patch.object(module, attr, return_value=False)
             mock.start()
@@ -226,6 +228,34 @@ class PasskeyTests(unittest.TestCase):
         self.assertNotEqual(before["csrf"], after["csrf"])
         self.personal.request("/api/hc/meta", csrf=before["csrf"], expect=403)
 
+    def test_the_marked_reopen_check_is_throttled_per_session_and_minute(self):
+        # The plain session answer never carries the verdict nor records an attempt.
+        self.assertNotIn("resume", self.personal.request("/api/session"))
+        first = self.personal.request("/api/session?resume")
+        self.assertIs(first["resume"], True)
+        # A page the reopen bounce brings straight back is told to stay on the login form.
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+        # Plain checks in between neither consume nor extend the window.
+        self.assertNotIn("resume", self.personal.request("/api/session"))
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+        # Once the minute has passed the session may reopen again, exactly once.
+        key = next(iter(self.server.resume_marks))
+        self.server.resume_marks[key] -= chat.RESUME_GAP_SECONDS
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], True)
+        self.assertIs(self.personal.request("/api/session?resume")["resume"], False)
+
+    def test_the_reopen_verdict_stays_off_shared_expired_and_unknown_sessions(self):
+        # No session cookie at all: the pre-authentication answer carries no signal.
+        self.assertNotIn("resume", Browser(self.server, PERSONAL).request("/api/session?resume"))
+        # A shared browser never reopens without a sign-in, even with a live session.
+        key = self.register(self.shared, code=self.pair())
+        self.shared.login(key)
+        state = self.shared.request("/api/session")
+        self.assertEqual(state["device"]["mode"], "shared")
+        self.assertEqual(state["user"]["staff_id"], 2)
+        self.assertNotIn("resume", self.shared.request("/api/session?resume"))
+        self.assertEqual(self.server.resume_marks, {})
+
     def test_approval_uses_owner_and_node_and_refuses_forwarded_headers(self):
         self.shared.request("/enroll", expect=403)
         self.shared.request("/api/session", expect=403)
@@ -259,6 +289,23 @@ class PasskeyTests(unittest.TestCase):
         self.personal.request("/api/session", expect=403)
         devices.approve(self.db, PERSONAL, shared=False)
         self.assertFalse(self.personal.request("/api/session")["authenticated"])
+
+    def test_personal_login_form_with_a_live_session_does_not_start_or_renew_a_login(self):
+        # A navigation can show the login page before same-origin requests include the cookie.
+        tab = Browser(self.server, PERSONAL)
+        self.assertIn(b'data-device="personal"', tab.request("/", expect=403, extra=[("Accept", "text/html")]))
+        tab.cookies = self.personal.cookies.copy()
+        before = tab.request("/api/session")["device"]
+        expiry = self.db.execute("SELECT expires_at FROM staff_sessions").fetchall()
+        self.assertEqual(tab.request(BEGIN, {"action": "login"}, expect=403), {"error": "screen_changed"})
+        self.assertFalse(tab.headers)
+        self.assertFalse(self.server.ceremonies.pending)
+        self.assertEqual(tab.request("/api/session")["device"], before)
+        self.assertEqual(self.db.execute("SELECT expires_at FROM staff_sessions").fetchall(), expiry)
+        self.assertIn(b"workspace.js", tab.request("/"))
+        self.db.execute("UPDATE staff_sessions SET expires_at=1")
+        self.assertIn(b'data-device="personal"', tab.request("/", expect=403, extra=[("Accept", "text/html")]))
+        self.assertIn("publicKey", tab.request(BEGIN, {"action": "login"}))
 
     def test_registration_excludes_only_the_members_live_keys_and_backfills_old_ids(self):
         key = self.register(self.personal)
@@ -300,6 +347,7 @@ class PasskeyTests(unittest.TestCase):
         second = self.register(self.shared, code=self.pair(2))
         self.shared.login(first, remember=True)
         self.assertTrue(all("Max-Age" not in value for _, value in self.shared.headers))
+        self.assertEqual(self.shared.request(BEGIN, {"action": "login"}, expect=403), {"error": "passkey_invalid"})
         before = self.shared.request("/api/session")
         self.assertTrue(before["staff_admin"])
         self.assertLessEqual(before["device"]["idle_seconds"], 300)
@@ -376,6 +424,9 @@ class PasskeyTests(unittest.TestCase):
         devices.approve(self.db, renamed, shared=False)
         self.assertEqual(devices.policy(self.db, renamed), old)
         self.assertEqual([d["label"] for d in devices.list_devices(self.db)], ["renamed"])
+        detail = devices.list_devices_detail(self.db)
+        self.assertTrue(detail)
+        self.assertTrue(all(len(row["device_key"]) == 16 and row["device_key"] != renamed.key for row in detail))
         self.assertEqual(self.personal.request("/api/session")["user"]["staff_id"], 1)
 
     def test_local_lock_rejects_even_a_live_session_when_signout_is_offline(self):
@@ -427,6 +478,31 @@ class PasskeyTests(unittest.TestCase):
         with patch.object(sessions.time, "time", return_value=end):
             self.shared.request(route, {}, csrf=csrf, expect=403)
             self.assertFalse(self.shared.request("/api/session")["authenticated"])
+
+    def test_overlapping_activity_from_another_tab_never_shortens_the_idle_deadline(self):
+        key = self.register(self.shared, code=self.pair())
+        self.shared.login(key)
+        raw = self.shared.cookies[chat.hc.SESSION_COOKIE]
+        start = self.db.execute("SELECT created_at FROM staff_sessions WHERE staff_id=2").fetchone()[0]
+        now = start + 10
+        # The concurrent tab writes a later deadline after this resolve read its row but before its UPDATE.
+        pushed = now + devices.SHARED_IDLE + 120
+        original = sessions._load_session
+        interposed = []
+        def racing_load(db, digest, login, at):
+            row = original(db, digest, login, at)
+            if row is not None and row["idle_deadline"] is not None and not interposed:
+                interposed.append(True)
+                db.execute("UPDATE staff_sessions SET idle_deadline=? WHERE session_hash=?",
+                           (pushed, row["session_hash"]))
+            return row
+        with patch.object(sessions.time, "time", return_value=now), \
+                patch.object(sessions, "_load_session", racing_load):
+            answer = sessions.resolve(self.db, raw, SHARED.login, peer=SHARED, activity=True, delay_ms=0)
+        self.assertIsNotNone(answer)
+        self.assertTrue(interposed, "the race hook must have fired")
+        stored = self.db.execute("SELECT idle_deadline FROM staff_sessions WHERE staff_id=2").fetchone()[0]
+        self.assertEqual(stored, pushed, "a stale overlapping write must not shorten the deadline")
 
     def test_invitation_cannot_be_redeemed_as_a_cookie_or_on_another_pc(self):
         token = self.pair()

@@ -9,6 +9,7 @@ from homecare_records import (InvalidFields, calendar_date, clock_time, get, qua
 from site_time import JST
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id")
 STATUSES = ("planned", "done", "cancelled")
@@ -39,7 +40,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
         row[field] = values.get(field)
         if row[field] in (None, "") and field in ("staff_id", "round_id", "series_id"):
             row[field] = None
-        elif type(row[field]) is not int or row[field] <= 0:
+        elif not positive(row[field]):
             bad.append(field)
     row["kind"] = values.get("kind")
     if not kind_allowed(registry, row["kind"], held_kind):
@@ -190,9 +191,15 @@ def for_dates(db, patient_id, days):
     return by_day
 
 
+def site_now():
+    """The current site datetime, whatever time zone this Mac is set to. One observation whose
+    date and time never straddle midnight, so deadlines measured from it stay consistent."""
+    return datetime.now(SITE_TIME)
+
+
 def site_today():
     """Today's date at the site, whatever time zone this Mac is set to."""
-    return datetime.now(SITE_TIME).date().isoformat()
+    return site_now().date().isoformat()
 
 
 def upcoming(db, patient_id, today, *, limit=3):

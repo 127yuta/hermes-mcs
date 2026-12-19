@@ -212,7 +212,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 try:
                     import homecare_scope
                     mine = set(homecare_scope.scope_projects(
-                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
+                        hc, "mine", actor=staff_id, mcs_projects=candidates, mcs_db=db)["projects"])
                 except notify_homecare.READ_ERRORS:
                     state = "unreadable"
                 finally:
@@ -234,7 +234,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 import homecare_scope
                 try:
                     resolved = homecare_scope.scope_projects(
-                        hc, "mine", actor=flt["staff"], mcs_projects=candidates)
+                        hc, "mine", actor=flt["staff"], mcs_projects=candidates, mcs_db=db)
                 except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
@@ -265,7 +265,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                     row[0] for row in db.execute("SELECT project_id FROM patients")}
                 try:
                     resolved = homecare_scope.scope_projects(
-                        hc, flt["homecare"][0], mcs_projects=candidates)
+                        hc, flt["homecare"][0], mcs_projects=candidates, mcs_db=db)
                 except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
@@ -537,7 +537,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             _addressed_unanswered(db, until, ok, room, self_id, signals_on,
                                   archived, latest=latest), fold=True)
 
-    visits = (snapshot_data.get("today_visits") or {}).get("items") or []
+    visits = list(notify_morning_brief.visible_visits(
+        (snapshot_data.get("today_visits") or {}).get("items") or [],
+        lambda pid: ok(pid) and pid not in archived))
     if visits:
         lines = []
         for item in visits[:MAX_LIST]:
@@ -555,7 +557,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                     item["absence_kind"], "不在"))
             if not flags and counts.get("recent"):
                 flags.append("新着あり")
-            lines.append((f"・{item['visit_time']} {room(pid)}: " + "・".join(flags or ["要確認"]), {pid}))
+            lines.append((f"・{item['visit_time']} {room(pid)}: " + "・".join(flags or ["要確認"]),
+                          set(notify_morning_brief.visit_projects(item))))
         if len(visits) > MAX_LIST:
             lines.append(f"・…他{len(visits) - MAX_LIST}件")
         section(f"本日訪問・要確認（{len(visits)}人）", lines)

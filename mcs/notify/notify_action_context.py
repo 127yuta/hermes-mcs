@@ -103,10 +103,8 @@ def meds_messages(db, card, context):
     if not positive(mid):
         return
     if card["kind"] == "thread" and _batch_ids(card) is not None:
-        from notify_card_identity import batch_pairs
-        pairs = batch_pairs(card, _batch_ids(card))
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        from notify_card_identity import batch_values
+        marks, args = batch_values(card, _batch_ids(card))
         mids = (r[0] for r in db.execute(
             "SELECT message_id FROM messages WHERE (project_id,message_id) IN (VALUES " + marks + ")"
             " AND body_state='full'"

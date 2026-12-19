@@ -1,6 +1,7 @@
 """「回数の例外: あり」の期間つきの印: 週2回かつ月8回までの例外のある患者を人が記録する。"""
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit
+from mcs_util import positive
 
 FIELDS = ("started_on", "ended_on", "note")
 
@@ -62,7 +63,7 @@ def create_tx(db, patient_id, values, *, actor):
         raise RuntimeError("count exception write outside transaction")
     require_actor(db, actor)
     cleaned = _clean(values)
-    if type(patient_id) is not int or db.execute(
+    if not positive(patient_id) or db.execute(
             "SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise InvalidFields(["patient_id"])
     _refuse_overlap(db, patient_id, cleaned["started_on"], cleaned["ended_on"])

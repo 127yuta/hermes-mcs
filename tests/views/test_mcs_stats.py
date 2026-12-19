@@ -647,6 +647,24 @@ def test_inflow_self_reaction_aggregate_counts_confirmation_without_actor_walk(d
     assert st["confirmation"]["first_confirmation_seconds"]["observed"] == 0
 
 
+def test_inflow_reads_capture_metadata_for_all_posts_in_one_query(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    for mid in (1, 2, 3):
+        _msg(db, mid, pid=1, sender=9, ts=base + mid)
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (2,'capture',?,?)",
+               (json.dumps({"reactions": {"observed_at": base + 100, "value": [
+                   {"type": "accepted", "count": 1, "self_reacted": True}]}}), base + 100))
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        st = run(db, stat="inflow")["inflow"]
+    finally:
+        db.set_trace_callback(None)
+    assert st["confirmation"]["posts_with_any_confirmation"] == 1
+    assert sum("FROM message_metadata WHERE message_id" in sql for sql in statements) == 1
+
+
 def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
     _inflow_schema(db)
     st = run(db, stat="inflow")["inflow"]
@@ -839,3 +857,28 @@ def test_chat_processing_and_stamp_direction(db):
                " VALUES(7,1,NULL,7,'n7','staff','看護師','orgA','2026-09-20T10:00:00+09:00',?,'b','deleted','h7')", (base,))
     after = run(db, stat="stamps")["stamps"]["counts"]
     assert after == before
+
+
+def _signal(db, key, state, pid=1, content=None):
+    body = content if content is not None else json.dumps(
+        {"project_id": pid, "state": state, "type": "synthetic", "evidence": {}, "detected_at": 1})
+    db.execute("INSERT INTO artifacts(kind,project_id,content,meta) VALUES ('signal_v1',?,?,?)",
+               (pid, body, json.dumps({"key": key})))
+
+
+def test_open_signals_count_the_latest_state_and_withhold_an_unreadable_one(db):
+    from local_chat_system import office_counts
+
+    db.row_factory = sqlite3.Row
+    _signal(db, "a", "open")
+    _signal(db, "b", "open", pid=2)
+    _signal(db, "b", "dismissed", pid=2)   # the latest row decides: b is closed
+    _signal(db, "c", "open", pid=2)
+    assert run(db, stat="open_signals")["open_signals"]["open"] == 2
+    assert run(db, stat="open_signals", project=2)["open_signals"]["open"] == 1
+    assert office_counts(run(db, stats=mcs_stats.OFFICE_STATS, limit=1))["signals_open"] == 2
+    _signal(db, "a", "", content="not json")   # an unreadable latest row may hide a closed state
+    result = run(db, stat="open_signals")["open_signals"]
+    assert result["status"] == "partial" and "open" not in result
+    counts = office_counts(run(db, stats=mcs_stats.OFFICE_STATS, limit=1))
+    assert "signals_open" not in counts and counts["signals_open_unreadable"] == 1

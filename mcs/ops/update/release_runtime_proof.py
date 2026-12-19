@@ -4,7 +4,7 @@ quarantine起動・native PID/birth・loaded source・heartbeatの観測は全�
 HEAD/PID自己申告だけでは証明にしない(SEM22/23)。証拠に不確実性があれば
 APPLIED_UNVERIFIED/UNKNOWNを保持しコードを戻さない。
 
-deps契約(全て冪等必須・副作用はlock外):
+deps契約（操作は冪等。動作確認はGとUを保持し、ほかのロックを解放して進める）:
 - quarantine_launch(active, receipt_id): receipt_idで冪等起動/再装着。
   成功時のみreturn、失敗は例外。起動だけでなく観測probeを可能にする責務。
 - probe_runtime(active) -> {'boot_id','loaded_source_sha256','services':{sid:obs}}
@@ -59,27 +59,88 @@ def _service_proof(raw, service_id, desired_kind, proof_id, now_ms):
     return contract.parse_typed(json.dumps(proof).encode(), 'ServiceProof')
 
 
-def _runtime_proof(deps, owner, active, services, probe):
-    public = active['private_witness']['public']
+def _proof_identity(owner, active):
+    """Fields that have to name this operation both before and after activation."""
+    return {
+        'proof_id': _det_uuid('runtime-proof|' + active['operation_id']),
+        'operation_id': active['operation_id'],
+        'release': active['target'],
+        'profile_sha256': owner['profile']['profile_sha256'],
+        'control_closure_sha256': active['private_witness']['public']['control_closure_sha256'],
+        'runtime_generation': active['candidate_generation'],
+        'startup_nonce': active['startup_nonce'],
+        'activation_receipt_id': active['activation_receipt_id'],
+    }
+
+
+def _bound_runtime_proof(owner, active):
+    proof = active.get('runtime_proof')
+    if proof is None:
+        raise OwnerError('RUNTIME_PROOF_MISSING')
+    proof = contract.parse_document(json.dumps(proof).encode(), 'RuntimeProof',
+                                    max_bytes=DOC_BYTES)
+    if any(proof[key] != value for key, value in _proof_identity(owner, active).items()):
+        raise OwnerError('RUNTIME_PROOF_MISMATCH')
+    return proof
+
+
+def _previous_services(desires, proof):
+    """Require the same set and kind on both sides, with one proof per service."""
+    if not isinstance(desires, dict) or (not desires and proof is None):
+        raise OwnerError('SERVICE_SET_UNKNOWN')
+    if proof is None:
+        return {}
+    services = proof['services']
+    recorded = {svc['service_id']: svc for svc in services}
+    if (len(recorded) != len(services)
+            or {sid: svc['desired_kind'] for sid, svc in recorded.items()} != desires):
+        raise OwnerError('SERVICE_SET_MISMATCH')
+    return recorded
+
+
+def _observe_services(deps, active, previous=None):
+    """Collect or recheck every desired service and the source it actually loaded."""
+    desires = deps.service_desires()
+    recorded = _previous_services(desires, previous)
+    probe = deps.probe_runtime(active)
+    if not isinstance(probe, dict):
+        raise OwnerError('RUNTIME_PROBE_MISSING')
+    raw_services = probe.get('services')
+    if not isinstance(raw_services, dict):
+        raise OwnerError('RUNTIME_PROBE_INSUFFICIENT')
+    if raw_services.keys() - desires.keys():
+        raise OwnerError('SERVICE_SET_MISMATCH')
+    services = []
+    for sid in sorted(desires):
+        proof_id = _det_uuid('service-proof|' + sid + '|' + active['operation_id'])
+        observed = _service_proof(raw_services.get(sid), sid, desires[sid], proof_id, deps.now_ms())
+        if sid in recorded:
+            prior = recorded[sid]
+            replaced = (desires[sid] == 'resident'
+                        and any(prior[key] != observed[key] for key in _RESIDENT_REQUIRED))
+            if prior['proof_id'] != proof_id or replaced:
+                raise OwnerError('SERVICE_PROOF_MISMATCH')
+        services.append(observed)
     boot_id = probe.get('boot_id')
     loaded = probe.get('loaded_source_sha256')
     if not (isinstance(boot_id, str) and len(boot_id) == 64
             and isinstance(loaded, str) and len(loaded) == 64):
         raise OwnerError('RUNTIME_PROBE_INSUFFICIENT')
-    # loaded identityは起動source検証済みのdeps値のみ受理(ディスクHEAD自己申告禁止)
-    if loaded != deps.loaded_source_expect(active):
+    if previous is not None and boot_id != previous['boot_id']:
+        raise OwnerError('RUNTIME_PROOF_MISMATCH')
+    # The independent source measurement is required even when every
+    # individual observation agrees with the other services.
+    if (loaded != deps.loaded_source_expect(active)
+            or any(s['desired_kind'] == 'resident' and s['loaded_source_sha256'] != loaded
+                   for s in services)):
         raise OwnerError('LOADED_SOURCE_MISMATCH')
-    proof_id = _det_uuid('runtime-proof|' + active['operation_id'])
-    proof = {'schema_version': 'mcs.runtime-proof.v3', 'proof_id': proof_id,
-             'operation_id': active['operation_id'],
-             'release': active['target'],
-             'profile_sha256': owner['profile']['profile_sha256'],
-             'control_closure_sha256': public['control_closure_sha256'],
-             'runtime_generation': active['candidate_generation'],
-             'boot_id': boot_id, 'startup_nonce': active['startup_nonce'],
-             'services': services,
-             'activation_receipt_id': active['activation_receipt_id'],
-             'observed_at': deps.now_ms()}
+    return boot_id, services
+
+
+def _runtime_proof(deps, owner, active):
+    boot_id, services = _observe_services(deps, active)
+    proof = {'schema_version': 'mcs.runtime-proof.v3', **_proof_identity(owner, active),
+             'boot_id': boot_id, 'services': services, 'observed_at': deps.now_ms()}
     return contract.parse_document(json.dumps(proof).encode(), 'RuntimeProof',
                                    max_bytes=DOC_BYTES)
 
@@ -112,23 +173,7 @@ def _collect_service_proofs(store, deps, owner, active):
 
     _mutate(store, set_receipt)
     active = auto_state.load(store)['active']
-    desires = deps.service_desires()
-    if not isinstance(desires, dict) or not desires:
-        raise OwnerError('SERVICE_SET_UNKNOWN')
-    probe = deps.probe_runtime(active)
-    if not isinstance(probe, dict):
-        raise OwnerError('RUNTIME_PROBE_MISSING')
-    raw_services = probe.get('services')
-    if not isinstance(raw_services, dict):
-        raise OwnerError('RUNTIME_PROBE_INSUFFICIENT')
-    services = []
-    for service_id in sorted(desires):
-        services.append(_service_proof(raw_services.get(service_id),
-                                       service_id, desires[service_id],
-                                       _det_uuid('service-proof|' + service_id
-                                                 + '|' + active['operation_id']),
-                                       deps.now_ms()))
-    proof = _runtime_proof(deps, owner, active, services, probe)
+    proof = _runtime_proof(deps, owner, active)
 
     def ready(new):
         a = new['active']
@@ -147,29 +192,8 @@ def _collect_service_proofs(store, deps, owner, active):
 
 def _begin_activation(store, deps, owner, active):
     """CANDIDATE_READY: proof再検証→ACTIVATINGへ。同operation/generationでintent耐久化。"""
-    proof = active.get('runtime_proof')
-    if proof is None:
-        raise OwnerError('RUNTIME_PROOF_MISSING')
-    proof = contract.parse_document(json.dumps(proof).encode(), 'RuntimeProof',
-                                    max_bytes=DOC_BYTES)
-    if not (proof['operation_id'] == active['operation_id']
-            and proof['release'] == active['target']
-            and proof['runtime_generation'] == active['candidate_generation']
-            and proof['startup_nonce'] == active['startup_nonce']
-            and proof['activation_receipt_id'] == active['activation_receipt_id']):
-        raise OwnerError('RUNTIME_PROOF_MISMATCH')
-    # proof内のservice証拠を現在観測と再照合(起動後の差替えを検出)
-    desires = deps.service_desires()
-    probe = deps.probe_runtime(active)
-    raw_services = probe.get('services') if isinstance(probe, dict) else None
-    if not isinstance(raw_services, dict):
-        raise OwnerError('RUNTIME_PROBE_INSUFFICIENT')
-    for svc in proof['services']:
-        if svc['service_id'] not in desires:
-            raise OwnerError('SERVICE_SET_MISMATCH')
-        _service_proof(raw_services.get(svc['service_id']), svc['service_id'],
-                       desires[svc['service_id']], svc['proof_id'],
-                       deps.now_ms())
+    proof = _bound_runtime_proof(owner, active)
+    _observe_services(deps, active, proof)
 
     def activating(new):
         a = new['active']
@@ -239,25 +263,9 @@ def _complete_verified(store, deps, owner, active):
     """ACTIVATING: fence再確認→heartbeat観測→service/source再照合→VERIFIED原子確定。"""
     # _begin_activationのfence解放がcrashで未完了の場合に備え冪等に再試行
     deps.release_update_fence(active['candidate_generation'])
-    proof = active.get('runtime_proof')
-    if proof is None:
-        raise OwnerError('RUNTIME_PROOF_MISSING')
+    proof = _bound_runtime_proof(owner, active)
     _heartbeat_ok(deps, active, proof)
-    # 全necessary serviceとsourceを再照合(起動後の改変を検出)
-    desires = deps.service_desires()
-    probe = deps.probe_runtime(active)
-    raw_services = probe.get('services') if isinstance(probe, dict) else None
-    if not isinstance(raw_services, dict):
-        raise OwnerError('RUNTIME_PROBE_INSUFFICIENT')
-    for svc in proof['services']:
-        if svc['service_id'] not in desires:
-            raise OwnerError('SERVICE_SET_MISMATCH')
-        _service_proof(raw_services.get(svc['service_id']), svc['service_id'],
-                       desires[svc['service_id']], svc['proof_id'],
-                       deps.now_ms())
-    if (probe.get('loaded_source_sha256')
-            != deps.loaded_source_expect(active)):
-        raise OwnerError('LOADED_SOURCE_MISMATCH')
+    _observe_services(deps, active, proof)
     spent = next((s for s in owner['spent']
                   if s['operation_id'] == active['operation_id']), None)
     if spent is None:
@@ -298,19 +306,30 @@ def advance_runtime(store, deps):
 
     STARTED以前・UNKNOWNは触らない(観測的復旧の領域)。
     """
-    owner = auto_state.load(store)
-    active = owner['active']
-    if active is None or active['phase'] not in (
-            'APPLIED', 'CANDIDATE_READY', 'ACTIVATING'):
+    before = auto_state.load(store)
+    active = before['active']
+    steps = {
+        'APPLIED': _collect_service_proofs,
+        'CANDIDATE_READY': _begin_activation,
+        'ACTIVATING': _complete_verified,
+    }
+    if active is None or active['phase'] not in steps:
         return {'action': 'observe_only'}
     if deps.local_revoke() or deps.holds():
         return {'action': 'hold', 'phase': active['phase']}
     with deps.acquire_locks(LOCK_SET):
         owner = auto_state.load(store)
-        active = owner['active']
-        phase = active['phase']
-        if phase == 'APPLIED':
-            return _collect_service_proofs(store, deps, owner, active)
-        if phase == 'CANDIDATE_READY':
-            return _begin_activation(store, deps, owner, active)
-        return _complete_verified(store, deps, owner, active)
+        # Another tick can advance, retire or replace the operation while
+        # we wait. Never run the next step on the strength of the old read.
+        if (owner['execution_revision'] != before['execution_revision']
+                or owner['active'] != active):
+            return {'action': 'observe_only'}
+        if deps.local_revoke() or deps.holds():
+            return {'action': 'hold', 'phase': active['phase']}
+        if active['private_witness'] is None or active['candidate_generation'] is None:
+            raise OwnerError('RUNTIME_PROOF_MISSING')
+        try:
+            return steps[active['phase']](store, deps, owner, owner['active'])
+        except contract.ContractError as error:
+            # The owner reports coded holds, including malformed observations.
+            raise OwnerError(error.code) from error

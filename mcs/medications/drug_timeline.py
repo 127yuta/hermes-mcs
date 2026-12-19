@@ -10,6 +10,8 @@ from local_chat_vocabulary import ACQUISITION_STATES
 
 # Failed fetch jobs shown as 取得失敗; a semantic job a human retired was not a failed fetch.
 FETCH_FAILED = "state='failed' AND NOT (kind='semantic' AND reason_code IS 'semantic_retired')"
+# Longest searchable drug name, shared by the timeline and the cross-patient list.
+MAX_NAME = 120
 
 
 def mentions(reader, mid, *, cfg=None):
@@ -21,58 +23,70 @@ def mentions(reader, mid, *, cfg=None):
     row = db.execute("SELECT meta,model FROM artifacts WHERE artifact_id=?", (source[0],)).fetchone()
     meta = loads_dict(row[0]) or {}
     if source[1] == "extract_llm":
-        from extract_llm import (EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, _chunk_context, _thread_context,
-                                 stored_provider_contract, _thin_pending_sql, _qc_flagged_sql, _human_flagged_sql)
-        from clinical_chunking import PLAN_VERSION
-        # An extraction stays current under the model that wrote it; a local model change does not retire it.
-        producer = meta.get("actual_model")
-        contract = stored_provider_contract(meta)
-        if (meta.get("extract_version") != EXTRACT_VERSION
-                or meta.get("plan_version") != PLAN_VERSION
-                or meta.get("patient_context_version") != PATIENT_CONTEXT_VERSION
-                or not isinstance(producer, str) or not producer or row[1] != producer
-                or contract is False):
+        return _llm_mentions(reader, mid, source, meta, row[1])
+    return _semantic_mentions(reader, mid, source, meta, cfg)
+
+
+def _llm_mentions(reader, mid, source, meta, model):
+    """The LLM extraction's meds while its versions, source, context and review state are current."""
+    db = reader.db
+    from extract_llm import (EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, _chunk_context, _thread_context,
+                             stored_provider_contract, _thin_pending_sql, _qc_flagged_sql, _human_flagged_sql)
+    from clinical_chunking import PLAN_VERSION
+    # An extraction stays current under the model that wrote it; a local model change does not retire it.
+    producer = meta.get("actual_model")
+    contract = stored_provider_contract(meta)
+    if (meta.get("extract_version") != EXTRACT_VERSION
+            or meta.get("plan_version") != PLAN_VERSION
+            or meta.get("patient_context_version") != PATIENT_CONTEXT_VERSION
+            or not isinstance(producer, str) or not producer or model != producer
+            or contract is False):
+        return None
+    from inference_dependency_loss import (SOURCE_BINDING_COLUMNS, source_binding,
+                                          source_binding_from_row)
+    if not isinstance(meta.get("source_binding"), str):
+        return None
+    message = dict(db.execute("SELECT m.*," + SOURCE_BINDING_COLUMNS
+                              + " FROM messages m WHERE m.message_id=?", (mid,)).fetchone())
+    binding = source_binding_from_row(message)
+    if binding is None:
+        # Preserve the single reader's handling of legacy noninteger revisions.
+        binding = source_binding(db, message["project_id"], mid)
+    if binding is None or binding != meta.get("source_binding"):
+        return None
+    message["_source_binding"] = binding
+    message["_target"] = ("", producer)
+    if contract is not None:
+        message["_provider_contract"] = contract
+    review = db.execute(f"SELECT ({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()}) FROM messages m WHERE message_id=?", (mid,)).fetchone()
+    if (review and review[0]) or any(isinstance(meta.get(k), dict) and meta[k].get("applied") is False for k in ("qc_fix", "human_fix")):
+        return None
+    import extraction_context
+    frame = extraction_context.load(db, meta.get("context_snapshot"), message)
+    if meta.get("context_snapshot") is not None:
+        if frame is None or frame["digest"] != meta.get("context_digest") or frame["enabled"] != meta.get("patient_state_context"):
             return None
-        from inference_dependency_loss import (SOURCE_BINDING_COLUMNS, source_binding,
-                                              source_binding_from_row)
-        if not isinstance(meta.get("source_binding"), str):
-            return None
-        message = dict(db.execute("SELECT m.*," + SOURCE_BINDING_COLUMNS
-                                  + " FROM messages m WHERE m.message_id=?", (mid,)).fetchone())
-        binding = source_binding_from_row(message)
-        if binding is None:
-            # Preserve the single reader's handling of legacy noninteger revisions.
-            binding = source_binding(db, message["project_id"], mid)
-        if binding is None or binding != meta.get("source_binding"):
-            return None
-        message["_source_binding"] = binding
-        message["_target"] = ("", producer)
-        if contract is not None:
-            message["_provider_contract"] = contract
-        review = db.execute(f"SELECT ({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()}) FROM messages m WHERE message_id=?", (mid,)).fetchone()
-        if (review and review[0]) or any(isinstance(meta.get(k), dict) and meta[k].get("applied") is False for k in ("qc_fix", "human_fix")):
-            return None
-        import extraction_context
-        frame = extraction_context.load(db, meta.get("context_snapshot"), message)
-        if meta.get("context_snapshot") is not None:
-            if frame is None or frame["digest"] != meta.get("context_digest") or frame["enabled"] != meta.get("patient_state_context"):
-                return None
-            message["_frame"] = frame
-            context = frame["text"]
-        elif meta.get("patient_state_context"):
-            return None
-        else:
-            context = _thread_context(reader.db, message)
-        if meta.get("context_binding") != _chunk_context(message, context):
-            return None
-        if not extract_quality.completeness_resolved(meta):
-            return None
-        doc = loads_dict(source[2]) or {}
-        meds = doc.get("meds")
-        if not isinstance(meds, list) or any(not isinstance(m, dict) or
-                not isinstance(m.get("name"), str) for m in meds):
-            return None
-        return source, meds
+        message["_frame"] = frame
+        context = frame["text"]
+    elif meta.get("patient_state_context"):
+        return None
+    else:
+        context = _thread_context(reader.db, message)
+    if meta.get("context_binding") != _chunk_context(message, context):
+        return None
+    if not extract_quality.completeness_resolved(meta):
+        return None
+    doc = loads_dict(source[2]) or {}
+    meds = doc.get("meds")
+    if not isinstance(meds, list) or any(not isinstance(m, dict) or
+            not isinstance(m.get("name"), str) for m in meds):
+        return None
+    return source, meds
+
+
+def _semantic_mentions(reader, mid, source, meta, cfg):
+    """Medication facts of the current semantic publication, reprojected under the current policy."""
+    db = reader.db
     from semantic_publication import reproject_doc
     from semantic_store import thread_bundle
     from semantic_policy import runtime_config, policy_fingerprint
@@ -193,10 +207,15 @@ def query_identities(active, name):
     return set(related["identities"]) if related["status"] == "resolved" and related["official_identity"] else set()
 
 
+def _ocr_enabled(cfg):
+    """Attachment OCR mentions are read only when OCR is explicitly enabled."""
+    return (isinstance((cfg or {}).get('attachment_ocr'), dict)
+            and cfg['attachment_ocr'].get('enabled') is True)
+
+
 def mention_sources(view, project_id, rows, *, dictionary, progress, cfg, memo=None):
     """Yield the current mention source of each stored full post, then its current OCR pages."""
-    ocr = (isinstance((cfg or {}).get('attachment_ocr'), dict)
-           and cfg['attachment_ocr'].get('enabled') is True)
+    ocr = _ocr_enabled(cfg)
     for row in rows:
         mid = row['message_id']
         result = (None if row['body_state'] != 'full' else memo[mid] if memo is not None and mid in memo
@@ -218,6 +237,16 @@ def mention_candidate(med, stored, active):
     return stored, known
 
 
+def _subject_bucket(med, project_id):
+    """patient / family / other / unknown, accepting this patient's and the family role's own forms."""
+    subject = med.get("subject", "unknown")
+    if subject == f"patient:{project_id}":
+        return "patient"
+    if subject == "role:family":
+        return "family"
+    return subject if subject in ("patient", "family", "other") else "unknown"
+
+
 def matches(med, ref, *, names=(), identities=frozenset()):
     """An exact folded name, or a resolved candidate sharing one of the searched identities."""
     if drug_map.fold(med["name"]) in {drug_map.fold(n) for n in names}:
@@ -230,7 +259,7 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
     """Page stored posts, preserving every medication mention and explicit coverage gaps."""
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("bad_project")
-    if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= 120):
+    if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= MAX_NAME):
         raise ValueError("bad_name")
     sql = "SELECT m.message_id,m.project_id,m.posted_at,m.posted_at_ts,m.body_state,m.content_hash FROM messages m WHERE m.project_id=? AND m.body_state IS NOT 'deleted'"
     deleted_sql = "SELECT COUNT(*) FROM messages m WHERE m.project_id=? AND m.body_state='deleted'"
@@ -272,8 +301,7 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
             missing += result is None
             if r["message_id"] in on_page:
                 memo[r["message_id"]] = result
-    ocr_enabled = (isinstance((cfg or {}).get('attachment_ocr'), dict)
-                   and cfg['attachment_ocr'].get('enabled') is True)
+    ocr_enabled = _ocr_enabled(cfg)
 
     items = []
     matching_pending = ocr_mentions = 0
@@ -286,13 +314,7 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
                 continue
             if ref is None and known_name and dictionary in ("derived", "pending"):
                 matching_pending += 1
-            subject = med.get("subject", "unknown")
-            if subject == f"patient:{project_id}":
-                subject = "patient"
-            elif subject == "role:family":
-                subject = "family"
-            elif subject not in ("patient", "family", "other"):
-                subject = "unknown"
+            subject = _subject_bucket(med, project_id)
             change = change_details(med, subject, ref)
             provenance = {"project_id": project_id, "message_id": row["message_id"]}
             if original is not None:

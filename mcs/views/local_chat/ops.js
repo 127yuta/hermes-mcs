@@ -72,7 +72,8 @@ function localStampControls(row, room = null) {
 
 async function sendLocalStamp(row, kind, label, box, room) {
   const key = box.dataset.stampKey, user = hc.user, view = hc.view;
-  const current = () => box.isConnected && (room?.project_id ?? state.project) === row.project_id &&
+  const current = () => box.isConnected &&
+    (room ? channelIds(room).includes(row.project_id) : inCurrentChannel(row.project_id)) &&
     view === hc.view && user === hc.user && hc.stamps === true;
   if (!current() || stampAttempts.get(key)?.locked) return;
   const op = kind ? "add" : "cancel", previous = row.stamps.self;
@@ -80,7 +81,9 @@ async function sendLocalStamp(row, kind, label, box, room) {
   const action = kind ? `「${label}」を送信` : "スタンプを取り消す";
   const reason = await reviewAction({
     title: action, accept: action,
-    fields: [["患者", patientIdentity(row.project_id, room || state.openPatient)], [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
+    fields: [["患者", patientIdentity(row.project_id,
+      room || state.openPatient || (row.patient_name ? {project_id: row.project_id, patient_name: row.patient_name} : null))],
+      [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
       ["操作者", user.name], ["現在のスタンプ", previous || "なし"]],
     description: "共有のMCSアカウントで操作します。理由と操作者が記録に残ります。",
     reason: {label: "理由（必須・200文字以内）", limit: 200},
@@ -170,9 +173,11 @@ const requestErrors = {
   access_log_unavailable: "操作を記録できないため送信できません。",
   batch_forbidden_kind: "個別に確認が必要な投稿が含まれています。1件ずつ投稿を開いてください。",
   item_not_batchable: "一括で確認できない項目があります。今日の一覧を更新してください。",
+  command_too_large: "一度に記録できる量を超えました。画面を更新して、少ない件数に分けて確認してください。",
   item_not_found: "対象の項目が変わった可能性があります。今日の一覧を更新してください。",
   message_not_found: "対象の投稿を読み取れません。投稿を開き直してください。",
   signal_changed: "対象のシグナルが更新されました。内容を確認し直してください。",
+  notification_mismatch: "通知の内容が変わっています。通知を開き直してください。",
   loop_not_current: "候補が変わりました。一覧を更新してください。",
   bad_channel: "対応手段を選んでください。",
   bad_preview: "確認内容を取得できませんでした。画面を更新してやり直してください。",
@@ -185,6 +190,141 @@ const requestErrors = {
   error_403: "依頼の操作は今は使えません。職員としてログインしているか、依頼の受付の準備ができているかを確かめてください。",
 };
 const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
+Object.assign(requestErrors, {
+  bad_notify_level: "通知レベルを選び直してください。",
+  bad_review_after_days: "再確認までの日数を1から365の間で入力してください。",
+  project_not_found: "患者を確認できませんでした。一覧を開き直してください。",
+});
+
+// Per-patient MCS notification level. The setting itself is decided by a person through preview and confirm;
+// the browser never learns the current level (no read model exposes it) and says so instead of guessing.
+const notifyLevelChoices = {all: "すべてすぐに通知", reduced: "控えめにする", digest_only: "まとめのみにする"};
+function notifyLevelLabel(level) {
+  return notifyLevelChoices[level] || "指定なし";
+}
+async function checkNotifyLevelReceipt(run, outcome, live) {
+  const check = el("button", "処理結果を確認", "button", {type: "button"});
+  const status = el("span", outcome.textContent);
+  outcome.replaceChildren(status, " ", check);
+  return new Promise(resolve => {
+    check.onclick = async () => {
+      if (check.disabled || !live()) return;
+      check.disabled = true;
+      const result = await run.read();
+      if (!live()) {resolve(null); return;}
+      if (result.outcome === "applied" || result.outcome === "rejected") {check.remove(); resolve(result); return;}
+      status.textContent = `${requestOutcomes[result.outcome] || requestOutcomes.unknown}。時間をおいてもう一度確認してください。`;
+      check.disabled = false;
+    };
+    check.focus();
+  });
+}
+function notifyLevelForm(project, current) {
+  const form = el("form", null, "notify-level-form");
+  form.autocomplete = "off";
+  const level = el("select");
+  for (const [key, label] of Object.entries(notifyLevelChoices)) level.append(new Option(label, key));
+  level.setAttribute("aria-label", "通知レベル");
+  const days = el("input");
+  days.type = "number"; days.min = "1"; days.max = "365"; days.step = "1"; days.value = "30";
+  days.inputMode = "numeric";
+  days.setAttribute("aria-label", "再確認までの日数");
+  const daysField = reviewField("再確認までの日数（1〜365）", days);
+  const syncDays = () => {daysField.hidden = level.value === "all";};
+  level.addEventListener("change", syncDays);
+  syncDays();
+  const reason = el("textarea");
+  reason.required = true; reason.rows = 2; reason.maxLength = 2000;
+  reason.oninput = () => reason.setCustomValidity(reason.value.trim() ? "" : "空白以外の文字を入力してください。");
+  const note = el("p", "「すべてすぐに通知」以外では、緊急と判断される投稿以外がまとめの通知に入ります。再確認までの日数を過ぎると、見直しの確認が今日の一覧に出ます。現在のレベルはこの画面では確認できません。変更は理由と操作者が記録に残ります。", "hc-note");
+  const submit = el("button", "内容を確認", "button button-primary", {type: "submit"});
+  const outcome = el("p", null, "request-outcome", {role: "status"});
+  form.append(reviewField("通知レベル", level), daysField, reviewField("理由（必須・記録に残ります）", reason), note, submit, outcome);
+  const resetDraft = guardForm(form, "通知レベルの設定");
+  const live = () => current() && form.isConnected && inCurrentChannel(project);
+  const inputs = [level, days, reason];
+  const lock = locked => {for (const input of inputs) input.disabled = locked;};
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled || !live()) return;
+    const daysValue = level.value === "all" ? null : Number(days.value);
+    if (daysValue !== null && (!Number.isInteger(daysValue) || daysValue < 1 || daysValue > 365)) {
+      days.focus();
+      outcome.textContent = requestErrors.bad_review_after_days;
+      return;
+    }
+    const body = {project_id: project, level: level.value, reason: reason.value.trim()};
+    if (daysValue !== null) body.review_after_days = daysValue;
+    submit.disabled = true;
+    lock(true);
+    outcome.textContent = "確認内容を作っています…";
+    let run;
+    try {
+      run = await runOpsCommand("notify-level", body, async preview => {
+        if (!live()) return false;
+        const fields = [["患者", patientIdentity(project)], ["通知レベル", notifyLevelLabel(preview.payload?.level)]];
+        if (preview.payload?.level !== "all") fields.push(["再確認", `約${preview.payload?.review_after_days ?? 30}日後`]);
+        fields.push(["理由", preview.payload?.reason || body.reason]);
+        const ok = await reviewAction({
+          title: "通知レベルを変更しますか", fields,
+          description: "緊急と判断される投稿は、どのレベルでも遅らせずに通知します。理由と操作者が記録に残り、外部への送信やMCSへの直接投稿はありません。",
+          accept: "通知レベルを変更",
+        });
+        if (live()) submit.focus({preventScroll: true});
+        return ok && live();
+      });
+    } catch (error) {
+      if (!live()) return;
+      lock(false);
+      submit.disabled = false;
+      outcome.textContent = requestErrorText(error);
+      submit.focus({preventScroll: true});
+      return;
+    }
+    if (!run) {
+      if (!live()) return;
+      lock(false);
+      submit.disabled = false;
+      outcome.textContent = "送信していません。内容を修正できます。";
+      return;
+    }
+    outcome.textContent = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
+    let result = await run.receipt;
+    if (!live()) return;
+    if (!result || (result.outcome !== "applied" && result.outcome !== "rejected")) {
+      outcome.textContent = "記録の結果を確認できません。再送せずに処理結果を確認してください。";
+      result = await checkNotifyLevelReceipt(run, outcome, live);
+    }
+    if (!result || !live()) return;
+    if (result.outcome === "rejected") {
+      lock(false);
+      submit.disabled = false;
+      outcome.textContent = `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
+      return;
+    }
+    resetDraft();
+    lock(false);
+    submit.disabled = false;
+    outcome.textContent = "変更しました。通知への反映は収集処理のタイミングに従います。";
+    outcome.dataset.state = "applied";
+    navBadgesStale();
+  };
+  return form;
+}
+function notifyLevelControl(project, current) {
+  const box = el("div", null, "notify-level");
+  const toggle = el("button", "通知レベルの設定", "text-button", {type: "button"});
+  toggle.setAttribute("aria-expanded", "false");
+  const holder = el("div");
+  holder.hidden = true;
+  toggle.onclick = () => {
+    holder.hidden = !holder.hidden;
+    toggle.setAttribute("aria-expanded", String(!holder.hidden));
+    if (!holder.hidden && !holder.firstChild) holder.append(notifyLevelForm(project, current));
+  };
+  box.append(toggle, holder);
+  return box;
+}
 
 function opsAvailable() {
   return typeof hc !== "undefined" && hc.resident && !hc.readOnly && hc.user;
@@ -199,12 +339,12 @@ async function opsPost(route, body) {
 }
 
 function requestCreateButton(row) {
-  if (!opsAvailable() || row.body_state !== "full" || state.project == null || row.project_id !== state.project) return null;
+  if (!opsAvailable() || row.body_state !== "full" || !inCurrentChannel(row.project_id)) return null;
   const button = el("button", "依頼を作成", "text-button request-create");
   button.type = "button";
   button.setAttribute("aria-label", `依頼を作成（${row.parent_id ? "返信" : "投稿"} ${row.message_id}）`);
   button.onclick = () => {
-    if (row.project_id !== state.project) return;
+    if (!inCurrentChannel(row.project_id)) return;
     closeDetail();
     requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id});
   };
@@ -217,6 +357,7 @@ function requestRow(project, item) {
   head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
   row.append(head);
   const meta = [];
+  if (channelIds(currentChannel()).length === 2) meta.push(patientIdentity(project));
   if (item.assignee) meta.push(`担当 ${item.assignee}`);
   if (item.due_date) meta.push(`期限 ${item.due_date}`);
   meta.push(`更新 ${postTime(item.updated_at)}`);
@@ -226,7 +367,8 @@ function requestRow(project, item) {
   const edit = el("button", "編集", "button request-edit");
   edit.setAttribute("aria-label", `編集（${item.title}）`);
   edit.type = "button";
-  edit.onclick = () => requestFormPanel({mode: "edit", project, item});
+  // The form replaces the list: a draft in the notify-level control must not vanish silently.
+  edit.onclick = () => leaveEditors($("panel-view"), () => requestFormPanel({mode: "edit", project, item})).catch(fail);
   row.append(edit);
   return row;
 }
@@ -237,8 +379,10 @@ function requestPage(title, ...nodes) {
   const heading = el("h2", title);
   heading.tabIndex = -1;
   shell.main(el("section", null, "request-page", heading, ...nodes));
-  heading.focus({preventScroll: true});
-  heading.scrollIntoView({block: "start"});
+  if (!document.body.classList.contains("list-open")) {
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block: "start"});
+  }
 }
 
 async function openRequestsPanel(project, status = "open", focusTab = false) {
@@ -248,27 +392,36 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   shell.main(loading);
   const turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project;
-  const page = cursor => api("requests", {project, status, cursor});
+  const channel = currentChannel();
+  const page = async cursor => {
+    const result = await api("requests", {project, status, cursor});
+    if ((result.project_id != null && !sameChannel(channel, result)) ||
+        result.items?.some(row => row.project_id != null && !channelIds(channel).includes(row.project_id))) {
+      throw new Error("患者と依頼の対応を確認できませんでした。");
+    }
+    return result;
+  };
   let data;
   try {data = await page(null);} catch (error) {
     if (current()) requestPage("依頼一覧", readProblem("依頼を読み込めませんでした。", error, () => openRequestsPanel(project, status)));
     return;
   }
   if (!current()) return;
+  // The status tabs redraw the whole panel: an unsent notify-level or filter input must not vanish silently.
   const strip = tabs(Object.entries(requestStatuses()), status,
-    key => openRequestsPanel(project, key, true), {label: "依頼の状態"});
+    key => leaveEditors($("panel-view"), () => openRequestsPanel(project, key, true)).catch(fail), {label: "依頼の状態"});
   const list = el("div", null, "requests-list"), feedback = el("div");
   const items = data.items || [];
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
-  list.append(...items.map(item => requestRow(project, item)));
+  list.append(...items.map(item => requestRow(item.project_id ?? project, item)));
   const more = el("button", "さらに表示", "load-more");
   more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
-  requestPage("依頼一覧", strip, list, feedback, ...(cursor ? [more] : []));
+  requestPage("依頼一覧", strip, notifyLevelControl(project, current), list, feedback, ...(cursor ? [more] : []));
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
   if (!cursor) return;
   listContinuation({more, feedback}, () => page(cursor), next => {
-    const added = (next.items || []).map(item => requestRow(project, item));
+    const added = (next.items || []).map(item => requestRow(item.project_id ?? project, item));
     list.append(...added);
     cursor = next.next_cursor;
     if (!cursor) more.remove();
@@ -312,9 +465,9 @@ function requestSourceDetails(project, messageId) {
     loading = true;
     body.replaceChildren(el("p", "投稿を読込中…", "empty"));
     try {
-      const data = await api("evidence", {project, message: messageId});
+      const source = await readEvidence(project, messageId);
       if (!box.isConnected) return;
-      body.replaceChildren(requestSourcePost(data.message));
+      body.replaceChildren(requestSourcePost(source));
       loaded = true;
     } catch {
       if (box.isConnected) body.replaceChildren(el("p", "元の投稿を読み込めませんでした。閉じて開き直すと再読込できます。", "state-note"));
@@ -323,7 +476,7 @@ function requestSourceDetails(project, messageId) {
   return box;
 }
 function requestFormPanel({mode, project, sourceMessageId = null, item = null, loop = null, evidence = null}) {
-  if (!opsAvailable() || state.project !== project) return;
+  if (!opsAvailable() || !inCurrentChannel(project)) return;
   const form = el("form", null, "request-form");
   form.autocomplete = "off";
   const title = el("textarea");
@@ -354,7 +507,7 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   const target = el("div", null, "request-target");
   target.append(el("strong", patientIdentity(project)));
   if (source) {
-    const show = openPostButton(source);
+    const show = openPostButton(source, {project_id: project});
     show.textContent = `起点の投稿 ${source} を開く`;
     target.append(show);
   }
@@ -380,18 +533,21 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   const check = el("button", "処理結果を確認", "button");
   check.hidden = true; check.type = "button";
   form.append(submit, outcome, check);
+  const resetDraft = guardForm(form, mode === "create" ? "依頼の作成" : "依頼の編集");
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
-  const request = {mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null};
+  const request = {mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
   form.onsubmit = event => {
     event.preventDefault();
     return submitRequest(request);
   };
   const back = el("button", "依頼一覧へ戻る", "text-button");
   back.type = "button";
-  back.onclick = () => openRequestsPanel(project, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open");
+  const owner = state.project;
+  back.onclick = () => leaveEditors(form, () => openRequestsPanel(owner, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open"), {closing: true});
   requestPage(mode === "create" ? "依頼の作成" : "依頼の編集", target, form, back);
   const turn = state.mainRequest, user = hc.user;
-  request.current = () => turn === state.mainRequest && state.project === project && hc.user === user && form.isConnected;
+  request.current = () => turn === state.mainRequest && owner === state.project && inCurrentChannel(project) &&
+    hc.user === user && form.isConnected;
 }
 
 function requestBody({mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status}) {
@@ -540,6 +696,7 @@ function showRequestReceipt(request, receipt, result, accepted) {
   const {submit, check, outcome} = request;
   if (result.outcome === "applied" || result.outcome === "rejected") {
     const applied = result.outcome === "applied";
+    if (applied) request.resetDraft?.();
     outcome.textContent = applied ? "適用されました。一覧に反映されます。" :
       `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
     outcome.dataset.state = result.outcome;
@@ -555,7 +712,7 @@ function showRequestReceipt(request, receipt, result, accepted) {
   offerReceiptCheck(request, receipt, accepted);
 }
 
-// Waits for an accepted command's receipt, for five minutes (processing can take that long; see changes/v133-local-request-ops.json).
+// Waits for an accepted command's receipt, for five minutes (see changes/archive/1.3.3/v133-local-request-ops.json).
 // Resolves to {outcome: "applied" | "rejected" | "unknown", error, last}: `last` is the newest outcome the server reported.
 function awaitOpsReceipt(receipt, read = readOpsReceipt) {
   return new Promise(resolve => pollUntil(async attempt => {
@@ -578,7 +735,9 @@ async function runOpsCommand(kind, body, approve = null, lookup = readOpsReceipt
   if (approve && !(await approve(preview))) return null;
   let answer;
   try {
-    answer = await opsPost(`api/ops/${kind}.confirm`, {payload, payload_hash});
+    // A notification's dismissal or error report is confirmed against the notification it was built from.
+    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} : {};
+    answer = await opsPost(`api/ops/${kind}.confirm`, {...bound, payload, payload_hash});
   } catch (error) {
     if (!error.unknown) throw error;
   }

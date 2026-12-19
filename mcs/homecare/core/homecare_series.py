@@ -8,6 +8,7 @@ import homecare_settings
 import homecare_visit_batches as batches
 import homecare_visits as visits
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 RULES = {"weekly": "毎週", "biweekly": "隔週", "monthly": "月1"}
 
@@ -84,9 +85,9 @@ def _clean(values):
 
 def _check_references(db, registry, patient_id, kind, staff_id):
     """The patient, visit kind and (optional) staff member a series names must exist."""
-    if type(patient_id) is not int or not isinstance(kind, str) or kind not in registry.visit_kinds:
+    if not positive(patient_id) or not isinstance(kind, str) or kind not in registry.visit_kinds:
         raise records.InvalidFields(["patient_id", "kind"])
-    if staff_id is not None and type(staff_id) is not int:
+    if staff_id is not None and not positive(staff_id):
         raise records.InvalidFields(["staff_id"])
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
@@ -245,8 +246,7 @@ def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=T
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if type(expected_version) is not int or row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version)
     if row["stopped_at"] is not None:
         raise Conflict("already_ended")
     future = _future(db, series_id, visits.site_today()) if cancel_future else []
@@ -276,8 +276,7 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_v
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None or row["stopped_at"] is not None:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version, optional=True)
     days = _generation_dates(db, registry, row, visits.site_today(), series_id=series_id, horizon_days=horizon_days)
     if expected_days is not None and expected_days != review_days(db, row["patient_id"], days):
         raise Conflict("batch_stale")

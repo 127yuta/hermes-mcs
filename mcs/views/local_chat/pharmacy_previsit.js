@@ -5,25 +5,39 @@ function pharmacyEvidence(label, read, refresh) {
   const details = el("details", null, "review-evidence", el("summary", label));
   const body = el("div", null, "pharmacy-evidence");
   details.append(body);
+  // The live region is in place before the first read so the loading text is announced.
+  const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
+  body.append(status, result);
   let turn = 0;
   const load = async () => {
     const now = ++turn;
-    if (!details.open) {body.replaceChildren(); return;}
-    body.replaceChildren(el("p", "元の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    if (!details.open) {status.textContent = ""; result.replaceChildren(); return;}
+    status.textContent = "元の記録を読み込んでいます…";
+    result.replaceChildren();
     try {
       const value = await read();
       if (turn !== now || !details.isConnected) return;
-      body.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
+      status.textContent = "";
+      result.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
     } catch (error) {
-      if (turn === now && details.isConnected) body.replaceChildren(readProblem("元の記録を読み込めませんでした。", error, load));
+      if (turn !== now || !details.isConnected) return;
+      status.textContent = "";
+      result.replaceChildren(readProblem("元の記録を読み込めませんでした。", error, load));
     }
   };
   details.ontoggle = load;
   return details;
 }
-function previsitReview(patientId, current) {
+function previsitReview(patientId, current, readPart = api) {
   const title = "訪問前の1枚";
-  const part = pharmacyPart(title, current, () => api("hc/pharmacy/previsit-sheet", {patient: patientId}), ({sheet}, reload) => {
+  const part = pharmacyPart(title, current, async () => {
+    const [sheetData, expectedData] = await Promise.all([
+      readPart("hc/pharmacy/previsit-sheet", {patient: patientId}),
+      // A failed trend read is kept apart from "no trend": the calculation still shows, with a way to read again.
+      readPart("hc/pharmacy/expected-next", {patient_id: patientId}).catch(error => ({failed: error})),
+    ]);
+    return {...sheetData, expected_width: expectedData?.expected ?? null, expected_failed: expectedData?.failed ?? null};
+  }, ({sheet, expected_width: expectedWidth, expected_failed: expectedFailed}, reload) => {
     const diff = sheet.prescription_diff, carry = sheet.carryover;
     const area = el("div", null, "previsit-material");
     const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -37,8 +51,8 @@ function previsitReview(patientId, current) {
       change.append(list);
     }
     diff.evidence.forEach((source, index) => {
-      const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department,
-        `処方ID ${source.prescription_id}`].filter(Boolean).join(" ・ ");
+      const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
+        .filter(Boolean).join(" ・ ");
       change.append(pharmacyEvidence(label, async () => {
         const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
         const rx = items?.[0];
@@ -46,17 +60,19 @@ function previsitReview(patientId, current) {
           rx.version === source.version && !rx.voided_at ? rxSummary(rx) : null;
       }, reload));
     });
-    const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"),
-      el("strong", sheet.expected_next ? longDay(sheet.expected_next) : "計算できる服用期間なし"),
+    const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
+    const expected = expectedNextNodes(expectedFailed ? null : expectedWidth, expectedWidth?.expected || sheet.expected_next);
+    next.append(...(expected.length ? expected : [el("strong", "計算できる服用期間なし")]),
       el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
+    if (expectedFailed) next.append(readProblem("傾向による目安を読み込めませんでした。", expectedFailed, reload));
     const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
     const [source] = carry.evidence;
     if (source) {
-      follow.append(el("p", `${visitWhen(source)} ・ ${VISIT_STATUS[source.visit_status]} ・ 訪問番号 ${source.visit_id}`, "hc-quiet"));
+      follow.append(el("p", `${visitWhen(source)} ・ ${VISIT_STATUS[source.visit_status]}`, "hc-quiet"));
       if (carry.items.length) follow.append(kv(carry.items.map(item =>
         [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
       else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));
-      follow.append(pharmacyEvidence(`元の訪問記録を見る（記録ID ${source.record_id}）`, async () => {
+      follow.append(pharmacyEvidence("元の訪問記録を見る", async () => {
         const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId});
         const record = records.find(row => row.record_id === source.record_id && row.patient_id === patientId);
         return record && source.version === record.version && source.visit_version === record.visit_version ? pharmacyRecordContents(record) : null;

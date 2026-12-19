@@ -44,22 +44,145 @@ function relatedOrganization(patient, row, today, reload) {
   controls.append(period, end); box.append(action);
   return box;
 }
-function organizationSection(patient, current) {
+function professionalSummary(contacts) {
+  const names = new Set(), repeated = new Set();
+  for (const person of contacts) {
+    const name = directoryKey(person.name);
+    if (names.has(name)) repeated.add(name);
+    names.add(name);
+  }
+  return kv(contacts.map(person => {
+    const id = repeated.has(directoryKey(person.name)) ? " ・ MCS送信者ID " + person.sender_id : "";
+    return [person.profession || "職種未取得", person.name + "（" + person.organization + "）" + id];
+  }));
+}
+
+function professionalEntry(patient, row, reload) {
+  const candidate = Boolean(row.revision), role = row.profession || "職種未取得";
+  const title = el("strong", row.name), detail = el("span", row.organization);
+  const identity = "MCS送信者ID " + row.sender_id;
+  const seen = candidate ? "所属の記録 " + shortDate(row.observed_at) : "";
+  const info = el("div", null, "professional-person",
+    el("div", null, "professional-name", title, chip(role)), detail,
+    el("span", [identity, seen].filter(Boolean).join(" ・ "), "hc-quiet"));
+  const label = candidate ? "紐付ける" : "紐付けを解除";
+  const actions = recordActions(row.name + "の紐付け", reload);
+  const button = el("button", label, candidate ? "button" : "text-button",
+    {type: "button", "aria-label": row.name + "（" + row.organization + "、" + identity + "）" + (candidate ? "を" : "の") + label});
+  const fields = [patientRef(patient), ["氏名", row.name], ["職種", role], ["所属", row.organization],
+    ["MCS送信者ID", row.sender_id]];
+  button.onclick = () => actions.submit(candidate ? {
+    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision},
+    verify: ({record}) => record?.patient_id === patient.patient_id && Number.isSafeInteger(record.professional_id) && record.professional_id > 0,
+    review: {title: "連携する他職種を確認", fields: [...fields, ["所属の記録", postTime(row.observed_at)]],
+      description: "投稿時の所属です。現在もこの患者に関わる方か確認してください。", accept: "この患者に紐付ける"},
+    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
+    saved: row.name + "をこの患者に紐付けました。",
+  } : {
+    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},
+    verify: data => data.done === true,
+    review: {title: "他職種の紐付けを解除", fields,
+      description: "この患者との紐付けを解除します。ほかの患者との関係やMCSの投稿は残ります。", accept: "紐付けを解除"},
+    saved: row.name + "の紐付けを解除しました。",
+  });
+  actions.controls.append(info, button);
+  return el("li", null, "professional-entry", actions.box);
+}
+
+function professionalContacts(patient, mcs, current, reload) {
+  const canChoose = mcs?.project_id && mcs.kind === "patient_room";
+  const list = el("ul", null, "professional-list");
+  const toggle = el("button", "MCSの所属から選ぶ", "button",
+    {type: "button", hidden: !canChoose, "aria-expanded": "false"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・所属・職種で絞り込み", "aria-label": "他職種の候補を絞り込み"});
+  const panel = el("div", null, "professional-picker", {hidden: true});
+  const heading = el("h4", "連携する他職種", "", {tabIndex: -1});
+  const box = el("div", null, "professional-contacts", {hidden: true},
+    el("div", null, "professional-tools", heading, toggle), list, panel);
+  let turn = 0;
+  async function refresh() {
+    if (!(await reload(true)) || !current()) return;
+    if (!panel.hidden) await choose();
+    else heading.focus();
+  }
+  async function choose() {
+    const read = ++turn;
+    panel.replaceChildren(el("p", "MCSの所属を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const result = await api("hc/professional-candidates", {patient: patient.patient_id}).catch(() => null);
+    if (read !== turn || !current() || panel.hidden) return;
+    if (!Array.isArray(result?.items) || !Array.isArray(result.projects)) {
+      panel.replaceChildren(readProblem("MCSの所属を取得できませんでした。", null, choose));
+      return;
+    }
+    if (result.items.length && (result.patient_version !== patient.version ||
+        result.projects.some(id => !channelIds(mcs).includes(id)))) {
+      panel.replaceChildren(readProblem("患者情報かMCSの部屋が変わりました。患者情報を更新してください。",
+        null, () => showHcPatient(patient.patient_id, "edit", "organizations")));
+      return;
+    }
+    const unlisted = result.projects.length ? "新しい候補はありません。所属と送信者IDを確認できた投稿者が対象です。" :
+      "この患者の個人の部屋を確認できませんでした。MCSの対応付けと閲覧範囲を確認してください。";
+    if (!result.items.length) {
+      panel.replaceChildren(el("p", unlisted, "hc-quiet", {role: "status"}));
+      toggle.focus();
+      return;
+    }
+    const count = el("span", null, "hc-quiet", {role: "status"});
+    const rows = el("ul", null, "professional-list"), more = el("button", "続きを表示", "text-button", {type: "button"});
+    const render = () => {
+      const key = directoryKey(search.value);
+      const matches = result.items.filter(row => [row.name, row.organization, row.profession]
+        .some(label => directoryKey(label).includes(key)));
+      count.textContent = matches.length ? "候補 " + matches.length + "件" : "一致する候補はありません。";
+      rows.replaceChildren();
+      let start = 0;
+      function next() {
+        const chunk = matches.slice(start, start + 10);
+        rows.append(...chunk.map(row => professionalEntry(patient, row, refresh)));
+        start += chunk.length;
+        more.hidden = start >= matches.length;
+      }
+      more.onclick = () => {const index = start; next(); rows.children[index]?.querySelector("button")?.focus();};
+      next();
+    };
+    search.oninput = render;
+    panel.replaceChildren(el("p", "MCSの投稿時の所属です。現在の関係を確認し、一人ずつ選んでください。", "hc-quiet"),
+      el("label", null, "hc-field", search), count, rows, more);
+    render();
+    search.focus();
+  }
+  toggle.onclick = () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    toggle.textContent = panel.hidden ? "MCSの所属から選ぶ" : "候補を閉じる";
+    if (panel.hidden) {turn++; search.value = ""; panel.replaceChildren();}
+    else choose();
+  };
+  return {box, show(contacts) {
+    box.hidden = !contacts.length && !canChoose;
+    list.replaceChildren(...contacts.map(row => professionalEntry(patient, row, refresh)));
+  }};
+}
+
+function organizationSection(patient, current, mcs, readPart = api) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
+  const professionals = professionalContacts(patient, mcs, current, reload);
   let turn = 0, links = null;
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
     {links: () => links, close: add.close, reload, current}));
-  async function reload() {
+  async function reload(fromProfessional = false) {
     const read = ++turn;
     add.button.disabled = true;
-    const data = await api("hc/patient-organizations", {patient: patient.patient_id}).catch(() => null);
+    const data = await readPart("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
     if (read !== turn || !current()) return;
     links = data?.items || null;
     if (!links) {
+      professionals.box.hidden = true;
       body.replaceChildren(readProblem("関係機関を読み込めませんでした。", null, reload));
       return;
     }
     add.button.disabled = false;
+    professionals.show(data.professionals || []);
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);
@@ -73,12 +196,12 @@ function organizationSection(patient, current) {
       }
     }
     body.replaceChildren(...sections);
-    if (read > 1 && add.area.hidden) add.button.focus();
+    if (!fromProfessional && read > 1 && add.area.hidden) add.button.focus();
     else add.area.querySelector('[name="relation"]')?.dispatchEvent(new Event("change"));
     return links;
   }
   reload();
-  return card("関係機関", [add.area, body], {wide: true, actions: [add.button]});
+  return card("関係機関", [add.area, body, professionals.box], {wide: true, actions: [add.button]});
 }
 
 // A directory entry may have been stored even if its response never reached this browser.
@@ -323,4 +446,228 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     });
   };
   return container;
+}
+
+function organizationEditForm(directory, org, saved) {
+  const form = el("form", null, "hc-form organization-edit-form");
+  const clearDraft = guardForm(form, "関係機関の編集");
+  const problems = formProblems(form);
+  const actions = recordActions("関係機関の変更", () => leaveEditors(form, saved));
+  const spec = [
+    ["name", "機関名（必須）"], ["kana", "ふりがな"],
+    ["kind", "種類（必須）", "select", {"": "選択してください", ...directory.kinds}],
+    ["phone", "代表電話", "tel"], ["fax", "FAX", "tel"],
+    ["address", "所在地"], ["note", "備考", "textarea"],
+    ["active", "有効（外すと新規紐付けの候補から除外）", "checkbox", true],
+  ];
+  for (const item of spec) actions.controls.append(field(item, item[0] === "active" ? Boolean(org.active) : (org[item[0]] ?? ""), "organization-edit"));
+  form.append(problems.summary, actions.box);
+  const input = key => form.querySelector(`[name="${key}"]`);
+  input("name").required = input("kind").required = true;
+  input("name").maxLength = input("kana").maxLength = 100;
+  input("phone").maxLength = input("fax").maxLength = 20;
+  input("address").maxLength = 200;
+  input("note").maxLength = 500;
+  actions.controls.append(el("button", "変更内容を確認", "button button-primary", {type: "submit"}));
+  clearDraft();
+  form.onsubmit = event => {
+    event.preventDefault();
+    problems.clear();
+    if (!form.reportValidity()) return;
+    const values = {
+      name: input("name").value.trim(),
+      kana: input("kana").value.trim(),
+      kind: input("kind").value,
+      phone: input("phone").value.trim(),
+      fax: input("fax").value.trim(),
+      address: input("address").value.trim(),
+      note: input("note").value.trim(),
+      active: Boolean(input("active").checked),
+    };
+    actions.submit({
+      op: "organization.update",
+      body: {id: org.organization_id, expected_version: org.version, values},
+      review: {
+        title: "関係機関の変更を確認",
+        fields: [
+          ["事業所ID", String(org.organization_id)],
+          ["機関名", values.name],
+          ["ふりがな", values.kana || "未登録"],
+          ["種類", directory.kinds[values.kind] || values.kind],
+          ["代表電話", values.phone || "未登録"],
+          ["FAX", values.fax || "未登録"],
+          ["所在地", values.address || "未登録"],
+          ["状態", values.active ? "有効" : "無効"],
+        ],
+        description: values.active ? "事業所内で共有する関係機関の情報を更新します。" :
+          "無効にすると新しい患者への紐付け候補に出なくなります。既存の紐付け記録は残ります。",
+        accept: "変更を保存",
+      },
+      clearDraft,
+      saved: `${values.name}を更新しました。`,
+    });
+  };
+  return form;
+}
+
+function organizationContactEditForm(org, contact, saved) {
+  const form = el("form", null, "hc-form organization-contact-edit");
+  const clearDraft = guardForm(form, "担当者の編集");
+  const actions = recordActions("担当者の変更", () => leaveEditors(form, saved));
+  const spec = [
+    ["name", "担当者名"], ["role", "職種・窓口"], ["phone", "電話", "tel"],
+    ["hours", "連絡できる時間帯"], ["note", "備考", "textarea"],
+  ];
+  for (const item of spec) actions.controls.append(field(item, contact[item[0]] ?? "", "organization-contact-edit"));
+  form.append(actions.box);
+  const input = key => form.querySelector(`[name="${key}"]`);
+  input("name").maxLength = input("role").maxLength = input("hours").maxLength = 60;
+  input("phone").maxLength = 20;
+  input("note").maxLength = 200;
+  const checkAny = () => input("name").setCustomValidity(
+    ["name", "role", "phone", "hours"].some(k => input(k).value.trim()) ? "" : "担当者名・職種・電話・時間帯のいずれかを入力してください。"
+  );
+  form.addEventListener("input", checkAny);
+  checkAny();
+  actions.controls.append(el("button", "変更内容を確認", "button button-primary", {type: "submit"}));
+  clearDraft();
+  form.onsubmit = event => {
+    event.preventDefault();
+    checkAny();
+    if (!form.reportValidity()) return;
+    const values = {
+      name: input("name").value.trim(),
+      role: input("role").value.trim(),
+      phone: input("phone").value.trim(),
+      hours: input("hours").value.trim(),
+      note: input("note").value.trim(),
+    };
+    actions.submit({
+      op: "organization-contact.update",
+      body: {id: contact.contact_id, expected_version: contact.version, values},
+      review: {
+        title: "担当者の変更を確認",
+        fields: [
+          ["機関", `${org.name}（事業所ID ${org.organization_id}）`],
+          ["担当者", values.name || "未登録"],
+          ["職種・窓口", values.role || "未登録"],
+          ["電話", values.phone || "未登録"],
+          ["連絡できる時間帯", values.hours || "未登録"],
+        ],
+        description: "事業所内で共有する担当者情報を更新します。",
+        accept: "変更を保存",
+      },
+      clearDraft,
+      saved: "担当者情報を更新しました。",
+    });
+  };
+  return form;
+}
+
+function organizationDirectoryEntry(org, directory, reload) {
+  const entry = el("details", null, "card staff-entry organization-dir-entry");
+  const name = el("span", null, "staff-name",
+    el("strong", org.name), el("span", `事業所ID ${org.organization_id}`, "hc-quiet"));
+  if (org.kana) name.append(el("span", org.kana, "staff-kana"));
+  const badges = el("span", null, "chips",
+    chip(directory.kinds[org.kind] || org.kind),
+    org.active ? chip("有効", "done") : chip("無効", "muted"));
+  const summary = el("summary", null, "staff-heading", name,
+    el("span", org.phone || "電話未登録", "staff-roles"), badges);
+  const inner = el("div", null, "staff-inner");
+  entry.append(summary, inner);
+  let loaded = false;
+  async function loadDetails() {
+    inner.replaceChildren();
+    const info = kv([
+      ["種類", directory.kinds[org.kind] || org.kind],
+      ["代表電話", org.phone || "未登録"],
+      ["FAX", org.fax || "未登録"],
+      ["所在地", org.address || "未登録"],
+      ["備考", org.note || "なし"],
+    ]);
+    const edit = adder("機関情報を編集", () => organizationEditForm(directory, org, reload));
+    const toggleWrap = recordActions(org.active ? "機関の無効化" : "機関の有効化", reload);
+    const toggleBtn = el("button", org.active ? "無効にする" : "有効に戻す", "text-button", {type: "button"});
+    toggleBtn.onclick = () => toggleWrap.submit({
+      op: "organization.update",
+      body: {id: org.organization_id, expected_version: org.version, values: {active: !org.active}},
+      review: {
+        title: org.active ? "この関係機関を無効にしますか" : "この関係機関を有効に戻しますか",
+        fields: [["機関", `${org.name}（事業所ID ${org.organization_id}）`], ["種類", directory.kinds[org.kind] || org.kind]],
+        description: org.active ? "無効にすると新しい患者への紐付け候補に出なくなります。既存の紐付け記録は残ります。" :
+          "有効に戻すと、患者への紐付け候補として再び選べるようになります。",
+        accept: org.active ? "無効にする" : "有効に戻す",
+      },
+      saved: org.active ? `${org.name}を無効にしました。` : `${org.name}を有効に戻しました。`,
+    });
+    toggleWrap.controls.append(toggleBtn);
+    const contactsBox = el("div", null, "organization-dir-contacts", el("p", "担当者を読み込んでいます…", "hc-quiet"));
+    inner.append(info, el("div", null, "staff-tools", edit.button, toggleWrap.box), edit.area, contactsBox);
+    const res = await api("hc/organization", {id: org.organization_id, contacts_only: 1}).catch(() => null);
+    if (!entry.isConnected) return;
+    if (!res?.contacts) {
+      contactsBox.replaceChildren(readProblem("担当者を読み込めませんでした。", null, loadDetails));
+      return;
+    }
+    const heading = el("h4", `担当者（${res.contacts.length}件）`);
+    const addContact = adder("＋ 担当者を登録", () => directoryForm(directory, org, () => loadDetails()));
+    const list = el("ul", null, "staff-assignments-list");
+    for (const c of res.contacts) {
+      const cEdit = adder("編集", () => organizationContactEditForm(org, c, () => loadDetails()));
+      list.append(el("li", null, "",
+        el("strong", orgContactName(c)),
+        el("span", [c.phone, c.hours].filter(Boolean).join(" ／ ") || "連絡先未登録", "hc-quiet"),
+        cEdit.button, cEdit.area));
+    }
+    contactsBox.replaceChildren(heading, res.contacts.length ? list : el("p", "登録済みの担当者はありません。", "hc-quiet"),
+      addContact.button, addContact.area);
+  }
+  entry.ontoggle = () => {
+    if (entry.open && !loaded) {loaded = true; loadDetails();}
+  };
+  return entry;
+}
+
+async function renderOrganizationDirectory(root, current) {
+  root.replaceChildren(el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"}));
+  const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
+  if (!current() || !root.isConnected) return;
+  if (!data?.items || !data.kinds) {
+    root.replaceChildren(readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current)));
+    return;
+  }
+  const reload = () => renderOrganizationDirectory(root, current);
+  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "機関名・ふりがな・電話・所在地・事業所ID",
+    "aria-label": "関係機関を探す"});
+  const kindFilter = pickList([["all", "すべての種類"], ...Object.entries(data.kinds)]);
+  kindFilter.setAttribute("aria-label", "種類で絞り込み");
+  const statusFilter = pickList([["active", "有効のみ"], ["all", "すべて"], ["inactive", "無効のみ"]]);
+  statusFilter.value = "active";
+  statusFilter.setAttribute("aria-label", "状態で絞り込み");
+  const add = adder("＋ 機関を登録", () => directoryForm(data, null, reload));
+  const tools = el("div", null, "staff-tools", search, kindFilter, statusFilter, add.button);
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const list = el("div", null, "staff-rows");
+  const rows = data.items.map(org => {
+    const node = organizationDirectoryEntry(org, data, reload);
+    list.append(node);
+    return {org, node, key: directoryKey(`${org.name} ${org.kana || ""} ${org.phone || ""} ${org.address || ""} ${org.organization_id}`)};
+  });
+  root.replaceChildren(tools, add.area, count, list);
+  const filter = () => {
+    const q = directoryKey(search.value);
+    let shown = 0;
+    for (const row of rows) {
+      const statusOk = statusFilter.value === "all" || (statusFilter.value === "active" && row.org.active) ||
+        (statusFilter.value === "inactive" && !row.org.active);
+      const kindOk = kindFilter.value === "all" || row.org.kind === kindFilter.value;
+      const match = statusOk && kindOk && row.key.includes(q);
+      row.node.hidden = !match && !hasEditors(row.node);
+      if (!row.node.hidden) shown++;
+    }
+    count.textContent = !shown ? "該当する関係機関はありません。" : `${shown} / ${rows.length}件を表示`;
+  };
+  search.oninput = kindFilter.onchange = statusFilter.onchange = filter;
+  filter();
 }

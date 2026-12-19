@@ -6,9 +6,11 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import signal_store
+from local_chat_vocabulary import ITEM_KINDS
 from snapshot_access import table_exists
 
 RETENTION_DAYS = 180
+_SIGNAL_KEY_BATCH = 500   # signal keys per IN list, below SQLite's bound-parameter limit
 JST = timezone(timedelta(hours=9))
 # Request/deadline signals belong to the task rows, as in the daily digest's alert section.
 TASK_SIGNALS = frozenset({"request_overdue", "request_aging"})
@@ -35,6 +37,7 @@ def external_handled_targets(db):
     names: a newer signal transition or task revision starts a new follow-up row.
     Unreadable records are ignored rather than suppressing work."""
     signals, loops, tasks, messages = set(), set(), {}, set()
+    pinned_signals = []
     rows = db.execute("SELECT artifact_id,content FROM artifacts "
                       "WHERE kind='external_handling_v1' AND json_valid(content) ORDER BY artifact_id").fetchall()
     for row in rows:
@@ -46,12 +49,7 @@ def external_handled_targets(db):
             continue
         if content.get("target_kind") == "signal" and isinstance(content.get("signal_key"), str) \
                 and (positive_int := content.get("signal_artifact_id")):
-            latest = db.execute(
-                "SELECT artifact_id FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-                "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
-                (content["signal_key"],)).fetchone()
-            if latest and latest[0] == positive_int:
-                signals.add(content["signal_key"])
+            pinned_signals.append((content["signal_key"], positive_int))
         elif content.get("target_kind") == "loop" and type(content.get("loop_artifact_id")) is int:
             loops.add(content["loop_artifact_id"])
         elif content.get("target_kind") == "task" and type(content.get("request_id")) is int \
@@ -59,7 +57,23 @@ def external_handled_targets(db):
             tasks[content["request_id"]] = content["expected_revision"]
         elif content.get("target_kind") == "message" and type(content.get("message_id")) is int:
             messages.add(content["message_id"])
+    latest = _latest_signal_artifacts(db, [key for key, _ in pinned_signals])
+    signals.update(key for key, artifact_id in pinned_signals if latest.get(key) == artifact_id)
     return signals, loops, tasks, messages
+
+
+def _latest_signal_artifacts(db, keys):
+    """``{signal key: newest signal_v1 artifact_id}`` for ``keys``, read in bounded IN-list batches."""
+    keys = sorted(set(keys))
+    latest = {}
+    for start in range(0, len(keys), _SIGNAL_KEY_BATCH):
+        chunk = keys[start:start + _SIGNAL_KEY_BATCH]
+        marks = ",".join("?" for _ in chunk)
+        latest.update((row[0], row[1]) for row in db.execute(
+            "SELECT json_extract(meta,'$.key') AS key,MAX(artifact_id) AS artifact_id "
+            "FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+            f"AND json_extract(meta,'$.key') IN ({marks}) GROUP BY key", chunk))
+    return latest
 
 
 def _desired(db, now, cfg=None):
@@ -175,16 +189,18 @@ def sync(db, cfg, now=None):
 
 
 _VALUE_COLUMNS = ("kind", "project_id", "message_id", "signal_key", "priority")
-KIND_TITLES = {
-    "mention": ("宛先の確認", "自分や事業所への連絡に返信の記録が見つかりません"),
-    "signal": ("シグナル", "未解消のシグナルがあります"),
-    "urgent": ("緊急", "至急を示す投稿があります"),
-    "task": ("期限のある作業", "依頼の期限が近いか過ぎています"),
-    "rx_period": ("処方期間", "処方期間の終了が近いか過ぎています"),
-    "own_unreacted": ("自分の投稿の反応", "自分の投稿に反応の記録が見つかりません"),
-    "loop": ("Loop候補", "採用の確認を待つLoop候補があります"),
-    "notify_review": ("通知レベルの見直し", "通知を控える設定の見直し時期を過ぎています"),
+_KIND_REASONS = {
+    "mention": "自分や事業所への連絡に返信の記録が見つかりません",
+    "signal": "未解消のシグナルがあります",
+    "urgent": "至急を示す投稿があります",
+    "task": "依頼の期限が近いか過ぎています",
+    "rx_period": "処方期間の終了が近いか過ぎています",
+    "own_unreacted": "自分の投稿に反応の記録が見つかりません",
+    "loop": "採用の確認を待つLoop候補があります",
+    "notify_review": "通知を控える設定の見直し時期を過ぎています",
 }
+# The titles are the shared words of local_chat_vocabulary, so every screen names a kind the same way.
+KIND_TITLES = {kind: (ITEM_KINDS[kind], reason) for kind, reason in _KIND_REASONS.items()}
 
 
 
@@ -203,14 +219,7 @@ def _external_targets(view, items):
         rows = view.db.execute(f"SELECT message_id FROM messages WHERE message_id IN ({marks}) "
                                "AND body_state='full'", message_ids).fetchall()
         messages = {row["message_id"] for row in rows}
-    signals = {}
-    if signal_keys:
-        marks = ",".join("?" for _ in signal_keys)
-        rows = view.db.execute(
-            "SELECT json_extract(meta,'$.key') AS key,MAX(artifact_id) AS artifact_id "
-            "FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            f"AND json_extract(meta,'$.key') IN ({marks}) GROUP BY key", signal_keys).fetchall()
-        signals = {row["key"]: row["artifact_id"] for row in rows}
+    signals = _latest_signal_artifacts(view.db, signal_keys)
     task_ids, loop_ids = [], []
     for row in items:
         try:
@@ -283,7 +292,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     scope = None if allowed is None else sorted(allowed)
     if scope is not None:
         import scope_temp
-        sql += " AND f.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
+        sql += scope_temp.project_filter(view.db, scope, "f.project_id")
     result = view._page(sql, params, ["f.priority", "f.first_seen_at", "f.item_id"],
                         ["local-chat-followups", scope, kinds],
                         100, cursor, key_fields=("_rank", "_seen", "_key"), ascending=True)
@@ -399,22 +408,49 @@ def item_projects(view, allowed, item_ids):
 
 def counts(view, allowed):
     """Open per-kind counts in the caller's scope, regardless of the page's kind filter."""
+    return count_summary(view, allowed)["counts"]
+
+
+def count_summary(view, allowed):
+    """Return just the navigation counts, distinguishing an older snapshot from a verified zero."""
     if not table_exists(view.db, "followup_items"):
-        return {}
+        return {"computed": False, "counts": {}}
     sql = "SELECT kind,count(*) FROM followup_items WHERE closed_at IS NULL"
     params = []
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     sql += " GROUP BY kind"
-    return {row[0]: row[1] for row in view.db.execute(sql, params)}
+    return {"computed": True, "counts": {row[0]: row[1] for row in view.db.execute(sql, params)}}
+
+
+_INCOMPLETE = "COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0"
+
+
+def outside_urgent(view, *, authorized, selected):
+    """Count open urgent items and incomplete sources outside a display filter, inside launch access."""
+    import scope_temp
+    if selected is None or authorized is not None and not set(selected).issubset(authorized):
+        raise ValueError("bad_scope")
+    if authorized is None:
+        projects = scope_temp.project_table(view.db, selected)
+        condition = f"NOT IN (SELECT project_id FROM {projects})"
+    else:
+        projects = scope_temp.project_table(view.db, set(authorized) - set(selected))
+        condition = f"IN (SELECT project_id FROM {projects})"
+    urgent = view.db.execute(
+        "SELECT count(*) FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
+        f"WHERE f.kind='urgent' AND f.closed_at IS NULL AND f.project_id {condition}").fetchone()[0]
+    incomplete = view.db.execute(
+        f"SELECT count(*) FROM patients WHERE {_INCOMPLETE} AND project_id {condition}").fetchone()[0]
+    return {"urgent": urgent, "incomplete": incomplete}
 
 
 def not_counted(view, allowed):
     """Active patients in scope whose fetch is not complete: their follow-ups may be missing, not absent."""
     params, sql = [], ("SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch "
-                       "FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0")
+                       f"FROM patients WHERE {_INCOMPLETE}")
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     return [dict(row) for row in view.db.execute(sql + " ORDER BY project_id", params)]

@@ -1,5 +1,5 @@
 """Retain compact negative-use dependencies before source or derivative destruction."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
@@ -88,15 +88,38 @@ def register_source_binding_sql(db):
 
 
 def source_binding(db, pid, mid, *, source_key=None):
-    """Read the occurrence fence, distinct from body hash (including observed ABA)."""
+    """Read the message and its revision in one snapshot, including observed ABA."""
     if source_key is not None:
         return original_source_keys.binding(db, pid, source_key)
-    row = db.execute('SELECT ' + ','.join(_SOURCE_FIELDS) + ' FROM messages WHERE project_id=? AND message_id=?',
-                     (pid, mid)).fetchone()
-    if row is None:
-        return None
-    revision = db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?', (mid,)).fetchone()[0]
-    return _source_digest(list(row), revision)
+    try:
+        row = db.execute('SELECT ' + SOURCE_BINDING_COLUMNS
+                         + ' FROM messages m WHERE m.project_id=? AND m.message_id=?',
+                         (pid, mid)).fetchone()
+    except sqlite3.OperationalError as error:
+        if not retryable_batch_read_error(error):
+            raise
+        # A low expression limit can rule out even a single subquery.
+        # Older snapshots also lack revisions: only absence can be proved.
+        with _message_snapshot(db):
+            fields = db.execute('SELECT ' + ','.join(_SOURCE_FIELDS)
+                                + ' FROM messages WHERE project_id=? AND message_id=?', (pid, mid)).fetchone()
+            if fields is None:
+                return None
+            revision = db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?',
+                                  (mid,)).fetchone()[0]
+            return _source_digest(list(fields), revision)
+    return _source_digest(list(row[:-1]), row[-1]) if row is not None else None
+
+
+@contextmanager
+def _message_snapshot(db):
+    """Keep the read snapshot alive without managing the caller's transaction."""
+    # Leave a cursor open even when messages is empty. A SAVEPOINT's
+    # RELEASE could itself be interrupted by the caller's progress handler.
+    with closing(db.execute('SELECT message_id FROM (SELECT message_id FROM messages LIMIT 1) '
+                            'UNION ALL SELECT NULL UNION ALL SELECT NULL')) as anchor:
+        anchor.fetchone()
+        yield
 
 
 def fatal_read_error(error):
@@ -111,7 +134,7 @@ def fatal_read_error(error):
 
 
 def retryable_batch_read_error(error):
-    """Recognize only known grouped-query compatibility failures for ordered replay."""
+    """Recognize only known query compatibility failures for ordered replay."""
     if not isinstance(error, sqlite3.OperationalError) or getattr(error, 'sqlite_errorcode', None) != sqlite3.SQLITE_ERROR:
         return False
     message = str(error)
@@ -139,11 +162,7 @@ def source_bindings(db, pairs):
         prepared.append((pair[0], pair[1]))
     if not prepared:
         return []
-    # A live read cursor borrows the snapshot without a SAVEPOINT whose
-    # RELEASE can itself be interrupted by the caller's progress handler.
-    with closing(db.execute('SELECT message_id FROM (SELECT message_id FROM messages LIMIT 1) '
-                            'UNION ALL SELECT NULL UNION ALL SELECT NULL')) as anchor:
-        anchor.fetchone()
+    with _message_snapshot(db):
         try:
             return _source_bindings_page(db, prepared)
         except Exception as error:

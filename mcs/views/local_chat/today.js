@@ -4,7 +4,62 @@
 const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
 
+// The open-item kinds (followup_items.kind) in one set of words, shared by the inbox, the patient and facility
+// boards and the board marks. It mirrors local_chat_vocabulary.ITEM_KINDS for a server that sends no vocabulary.
+const ITEM_KIND_LABELS = {urgent: "緊急", task: "依頼", mention: "宛先確認", own_unreacted: "自分の投稿の反応",
+  rx_period: "処方期限", signal: "シグナル", notify_review: "通知レベルの見直し", loop: "未完了のやり取り候補"};
+// A kind this version does not know is named generically: its internal name is never shown.
+function itemKindLabel(kind) {
+  return (typeof hc === "undefined" ? null : hc.vocabulary)?.item_kinds?.[kind] || ITEM_KIND_LABELS[kind] || "その他の確認項目";
+}
+
 const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
+
+// Patients are named by name. The room's MCS ID is a supplement only when two patients shown on
+// this screen share a name, or when the name is missing. Two rooms of one patient are one patient: the room pair
+// (project_ids) or the ledger patient (patient_id) tells so. A row with neither is one person per room.
+const todayNames = new Map(), todayLabels = new Set();
+const todayName = row => (row.heading || row.patient_name || "").trim();
+const todayPerson = row => {
+  if (Object.hasOwn(row, "project_ids")) {
+    const ids = channelIds(row);
+    if (ids.length) return `room:${Math.min(...ids)}`;
+  }
+  return row.patient_id != null ? `patient:${row.patient_id}` : `room:${row.project_id}`;
+};
+// Sections arrive in any order: when a later one brings a second patient of a shown name, the lines already drawn
+// are named again so that every one of them carries its room.
+function noteTodayNames(rows) {
+  let split = false;
+  for (const row of rows) {
+    const name = todayName(row);
+    if (!name) continue;
+    if (!todayNames.has(name)) todayNames.set(name, new Set());
+    const people = todayNames.get(name), before = people.size;
+    people.add(todayPerson(row));
+    split ||= people.size > 1 && people.size !== before;
+  }
+  if (split) for (const label of todayLabels) if (label.node.isConnected) label.node.textContent = label.text();
+}
+function nameTodayLine(node, text) {
+  node.textContent = text();
+  todayLabels.add({node, text});
+  return node;
+}
+function todayPatient(row) {
+  const name = todayName(row);
+  if (!name) return `患者名未取得（MCS ID ${row.project_id}）`;
+  return todayNames.get(name)?.size > 1 ? `${name}（MCS ID ${row.project_id}）` : name;
+}
+
+// The list's place (pages read and the item last opened) is kept per operator, patient scope and kind.
+function todayPlace() {
+  const key = [hc.actor ?? "", hc.scope ?? "", hc.todayKind || ""].join("|");
+  hc.todayPlaces ||= new Map();
+  if (!hc.todayPlaces.has(key)) hc.todayPlaces.set(key, {pages: 1, opened: null});
+  return hc.todayPlaces.get(key);
+}
+const todayItemKey = item => item.item_id || `${item.project_id}:${item.message_id || ""}`;
 
 // A missing response may follow a successful write. Offer receipt reads, never a second confirm.
 function checkTodayReceipt(run, status, leave) {
@@ -47,8 +102,16 @@ async function recordToday({kind, body, button, status, approve, applied, failur
       return ok && button.isConnected && status.isConnected;
     }, lookup);
     if (!run) {status.textContent = ""; return false;}
-    status.textContent = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
-    let result = await run.receipt;
+    const waiting = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
+    const start = batchNow();
+    let result;
+    if (kind === "round" && body.item_ids) {
+      result = await batchStep(status, waiting, () => run.receipt);
+      if (!run.uncertain && result.outcome === "applied") batchTimes.roundReceipt = batchNow() - start;
+    } else {
+      status.textContent = waiting;
+      result = await run.receipt;
+    }
     if (!status.isConnected) return false;
     if (result.outcome !== "applied" && result.outcome !== "rejected") {
       result = await checkTodayReceipt(run, status, leave);
@@ -79,12 +142,15 @@ async function recordToday({kind, body, button, status, approve, applied, failur
 }
 
 function itemFields(item) {
-  return [["患者", item.patient_name], ["MCS ID", item.project_id], ["投稿", item.message_id ? `#${item.message_id}` : ""],
+  return [["患者", todayPatient(item)], ["検出", Number.isFinite(item.first_seen_at) ? postTime(item.first_seen_at) : "日時未取得"],
     ["検出理由", item.reason]];
 }
 
 async function readablePost(item) {
-  const row = await readEvidence(item.project_id, item.message_id);
+  return reviewPost(await readEvidence(item.project_id, item.message_id));
+}
+
+function reviewPost(row) {
   if (row.body_state !== "full" || row.body_complete === false) throw new Error("message_not_found");
   return el("article", null, "review-post",
     el("h3", `投稿 #${row.message_id}　${postTime(row.posted_at_ts)}`),
@@ -103,13 +169,13 @@ async function submitRoundAction(item, action, button, status, frame = null) {
 }
 
 const outsideChannels = {phone: "電話", fax: "FAX", in_person: "対面", other: "その他"};
-const outsideKinds = {message: "投稿", signal: "シグナル", task: "期限のある作業", loop: "Loop候補"};
+const outsideKind = kind => kind === "message" ? "投稿" : itemKindLabel(kind);
 
 async function submitExternalDoneAction(item, button, status, frame = null) {
   const channel = el("select", null, "", {required: true});
   channel.append(new Option("手段を選んでください", ""));
   for (const [key, label] of Object.entries(outsideChannels)) channel.append(new Option(label, key));
-  const fields = [...itemFields(item), ["対象", outsideKinds[item.external_target.target_kind]]];
+  const fields = [...itemFields(item), ["対象", outsideKind(item.external_target.target_kind)]];
   let draft = "";
   while (button.isConnected) {
     const reason = await reviewAction({title: "MCSの外での対応を記録", fields, controls: [reviewField("対応手段（必須）", channel)],
@@ -134,24 +200,45 @@ async function submitExternalDoneAction(item, button, status, frame = null) {
   return false;
 }
 
+function roundEstimate() {
+  const read = batchTimes.roundLoad ?? (batchTimes.post == null ? null : 2 * batchTimes.post);
+  const receipt = batchTimes.roundReceipt;
+  const wait = receipt == null ? "数秒〜数分" : batchDuration(receipt);
+  const steps = `本文の準備 ${read == null ? "計測中" : batchDuration(read)} ／ 記録の反映 ${wait}`;
+  if (read == null || receipt == null) return `目安　${steps}`;
+  return `目安　合計${batchDuration(read + receipt)}（読む時間を除く）　${steps}`;
+}
+
 async function submitRoundBatch(batchItems, button, frame) {
   const first = batchItems[0], count = batchItems.length;
+  const started = batchNow();
   const body = {project_id: first.project_id, item_ids: batchItems.map(item => item.item_id)};
   const approve = async ({payload}) => {
     if (payload.project_id !== first.project_id || payload.entries?.length !== count
         || payload.entries.some((entry, i) => !entry.entry_command_id || entry.message_id !== batchItems[i].message_id)) throw new Error("item_not_found");
-    const posts = [];
-    for (let at = 0; at < count; at += 4) {
-      if (!frame.current()) return false;
-      frame.status.textContent = `投稿を確認しています（${at}/${count}件）`;
-      posts.push(...await Promise.all(batchItems.slice(at, at + 4).map(readablePost)));
-    }
     if (!frame.current()) return false;
+    if (batchItems.some(item => item.project_id !== first.project_id)) throw new Error("item_not_found");
+    const messages = batchItems.map(item => item.message_id).join(",");
+    const data = await batchStep(frame.status, `投稿${count}件の本文を読み込んでいます…`,
+      () => api("evidence", {project: first.project_id, messages}));
+    if (!frame.current()) return false;
+    if (data?.project_id !== first.project_id || !Array.isArray(data.items) || data.items.length !== count ||
+        data.items.some((row, i) => row?.project_id !== first.project_id || row.message_id !== batchItems[i].message_id ||
+          row.body_complete !== true)) throw new Error("item_not_found");
+    const posts = data.items.map(reviewPost);
+    batchTimes.roundLoad = batchNow() - started;
+    frame.status.textContent = `${count}件の本文を取得しました。`;
     const box = el("input", null, "", {type: "checkbox", required: true});
     const checked = el("label", null, "review-batch-check", box, el("span", `${count}件すべての本文を確認しました`));
-    return reviewAction({title: "新着をまとめて確認", fields: [["患者", first.patient_name], ["MCS ID", first.project_id],
-      ["記録対象", `宛先の確認 ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
+    const wait = batchTimes.roundReceipt == null ? "数秒〜数分" : batchDuration(batchTimes.roundReceipt);
+    const accepted = await reviewAction({title: "新着をまとめて確認",
+      estimate: batchEstimate(`記録の反映の目安　${wait}`, "結果を約5分間、自動で確認します。"),
+      fields: [["患者", todayPatient(first)],
+      ["記録対象", `${itemKindLabel("mention")} ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
       controls: [...posts, checked], accept: `${count}件の確認を記録`});
+    if (!accepted || !frame.current()) return false;
+    frame.status.textContent = `${count}件の確認を送信しています…`;
+    return true;
   };
   return recordToday({kind: "round", body, button, status: frame.status, approve, applied: `${count}件を確認済み`,
     failure: "まとめて確認できませんでした", leave: frame.close});
@@ -174,8 +261,7 @@ async function closingReceipt({command_id}, {payload}) {
 }
 
 function closingFields(counts = {}) {
-  return [["確認済み", counts.confirmed], ["担当あり", counts.assigned], ["まとめ済み", counts.deferred],
-    ["外部対応済み", counts.external_done], ["未確認", counts.unconfirmed]]
+  return [...Object.entries(recordedLabels).map(([action, name]) => [name, counts[action]]), ["未確認", counts.unconfirmed]]
     .map(([name, value]) => [name, observedCount(value)]);
 }
 
@@ -321,8 +407,10 @@ function stepScreen(title, count, draw, closed) {
 
 async function roundEvidence(item, frame, evidence) {
   const project = item.project_id, current = frame.current;
+  const started = batchNow();
   const message = await readEvidence(project, item.message_id);
   if (!current()) return;
+  batchTimes.post = batchNow() - started;
   const reply = Boolean(message.parent_id);
   evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
   const complete = message.body_state === "full" && message.body_complete !== false;
@@ -373,7 +461,7 @@ function roundProgress(items, queue) {
     if (!queue.length) {
       const summary = el("ul", null, "round-summary");
       for (const {item, action} of recorded) {
-        summary.append(el("li", null, "", el("span", `${item.patient_name || "患者名未取得"} · MCS ID ${item.project_id} · 投稿 #${item.message_id}`),
+        summary.append(el("li", null, "", el("span", `${todayPatient(item)}　投稿 #${item.message_id}`),
           el("strong", recordedLabels[action])));
       }
       frame.body.append(el("h2", `今回の巡回で${recorded.length}件を記録しました`),
@@ -390,7 +478,8 @@ function roundProgress(items, queue) {
       return;
     }
     const {item, action, commandId} = last;
-    const target = el("span", `${recordedLabels[action]} · ${patientIdentity(item.project_id, item)} · 投稿 #${item.message_id}`);
+    // The post number matches the evidence headings of this screen, which tell two posts of one patient apart.
+    const target = el("span", `${recordedLabels[action]}　${todayPatient(item)}　投稿 #${item.message_id}`);
     target.id = "round-undo-target";
     undo.setAttribute("aria-describedby", target.id);
     undo.onclick = () => frame.guard(async () => {
@@ -407,15 +496,33 @@ function roundProgress(items, queue) {
   return {advance, controls};
 }
 
+function roundBatch(queue, item, limits) {
+  // The server rechecks the actual command before preview and on submit. Never submit a second group automatically.
+  const eligible = queue.filter(row => row.project_id === item.project_id && row.item_id && row.message_id && row.kind === "mention");
+  const groups = [];
+  let group, left;
+  for (const row of eligible) {
+    const size = (limits?.entry_bytes ?? 0) + String(row.message_id).length;
+    if (!group || group.length >= (limits?.max_items ?? 100) || size > left) {
+      group = [];
+      groups.push(group);
+      left = (limits?.budget ?? Infinity) - String(item.project_id).length;
+    }
+    group.push(row);
+    left -= size;
+  }
+  const rows = groups.find(part => part.includes(item)) || [];
+  return {rows, remaining: eligible.length - rows.length};
+}
+
 async function showRoundScreen(items, labels, actionLabels) {
   const queue = items.filter(item => item.message_id);
   if (!queue.length) return;
   const progress = roundProgress(items, queue);
-  const batchableKinds = new Set(["mention"]);
   stepScreen("巡回", queue.length, async (index, frame) => {
     if (!queue.length) {progress.controls(frame); return;}
     const item = queue[index];
-    frame.body.append(el("h2", `${patientIdentity(item.project_id, item)} — ${labels[item.kind] || item.kind}`));
+    frame.body.append(el("h2", `${todayPatient(item)} — ${labels[item.kind] || itemKindLabel(item.kind)}`));
     frame.body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
     const evidence = el("div", null, "round-evidence");
     evidence.append(el("p", "投稿を読込中…", "empty"));
@@ -425,11 +532,11 @@ async function showRoundScreen(items, labels, actionLabels) {
       button.dataset.hold = "loading";
       button.dataset.evidence = "1";
     };
-    const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id
-      && candidate.message_id && batchableKinds.has(candidate.kind)).slice(0, 100);
+    const {rows: batchItems, remaining} = roundBatch(queue, item, hc.roundBatch);
     let batch;
-    if (batchItems.length > 1 && batchItems.includes(item)) {
-      batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
+    if (batchItems.length > 1) {
+      const rest = remaining ? `（残り${remaining}件は別に確認）` : "";
+      batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認${rest}`, "button round-batch");
       waitForEvidence(batch);
       batch.onclick = () => frame.guard(async () => {
         const result = await submitRoundBatch(batchItems, batch, frame);
@@ -446,7 +553,7 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (action === "confirmed") {button.classList.add("button-primary"); waitForEvidence(button);}
       button.onclick = () => frame.guard(async () => {
         const result = action === "external_done"
-          ? await submitExternalDoneAction(item, button, frame)
+          ? await submitExternalDoneAction(item, button, frame.status, frame)
           : await submitRoundAction(item, action, button, frame.status, frame);
         if (result?.applied) {
           progress.advance(frame, item, [{item, action, commandId: result.commandId}]);
@@ -454,10 +561,15 @@ async function showRoundScreen(items, labels, actionLabels) {
       });
       frame.actions.append(button);
     }
-    if (batch) frame.actions.append(batch);
+    const estimate = batch && el("p", roundEstimate(), "batch-estimate", {id: "round-estimate"});
+    if (batch) {
+      batch.setAttribute("aria-describedby", estimate.id);
+      frame.actions.append(batch, estimate);
+    }
     progress.controls(frame);
     try {
       await roundEvidence(item, frame, evidence);
+      if (estimate && frame.current() && queue[index] === item) estimate.textContent = roundEstimate();
     } catch (error) {
       if (!frame.current() || queue[index] !== item) return;
       evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => frame.render()));
@@ -477,7 +589,7 @@ function elapsedLabel(seconds) {
 function workItemState(marks) {
   const latest = Object.values(marks || {}).sort((a, b) => (b.marked_at || 0) - (a.marked_at || 0))[0];
   if (!latest) return "記録なし";
-  return {confirmed: "確認の記録あり", assigned: "担当あり", deferred: "まとめへ", external_done: "MCSの外で対応"}[latest.action] || "記録あり";
+  return recordedLabels[latest.action] || "記録あり";
 }
 function workItemLine(item, state, onclick) {
   const kind = el("span", item.kindLabel, "chip"), patient = el("strong", item.patient);
@@ -586,6 +698,7 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     const total = items.length;
     const high = items.filter(row => row.priority === "high");
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
+    card.highCount?.(high.length);
     card.replaceChildren();
     const heading = el("h3", `台帳のお知らせ ${total}件`);
     const tools = el("div", null, "notice-toolbar", heading);
@@ -612,6 +725,8 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
     return total;
   } catch {
     if (card.request !== request) return;
+    // An unread count is unknown, not zero: the band goes away and the card says what failed.
+    card.highCount?.(0);
     card.replaceChildren(el("h3", "台帳のお知らせ"), readProblem(
       message ? `${message} 一覧を更新できませんでした。` : "お知らせを読み込めませんでした。",
       null, () => loadNotices(card, {showAcked, message})));
@@ -620,9 +735,10 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
   }
 }
 
-function noticesCard() {
+function noticesCard(highCount = null) {
   const card = el("section", null, "card hc-notices", el("h3", "台帳のお知らせ"), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
-  loadNotices(card);
+  card.highCount = highCount;
+  card.loaded = loadNotices(card);
   return card;
 }
 
@@ -633,24 +749,26 @@ async function adoptLoopCandidate(item, button, status) {
   try {
     const data = await api("item", {id: item.item_id});
     const detail = data.item || {}, candidate = detail.loop_candidate;
-    if (!candidate?.adoption_eligible) throw new Error("採用できる現行のLoop候補は見つかっていません。");
+    if (!candidate?.adoption_eligible) throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
     const project = detail.project_id || item.project_id;
     // The request form belongs to the patient's room: open it first, as opening a linked post does.
     const opening = openLinkedPatient(project), request = state.patientRequest;
     await opening;
     if (request !== state.patientRequest) return;
-    if (state.project !== project) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
+    if (!inCurrentChannel(project)) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
     requestFormPanel({mode: "create", project, sourceMessageId: detail.message_id || item.message_id, loop: candidate,
                       evidence: detail.evidence});
   } catch (error) {
     button.disabled = false;
-    if (button.isConnected) status.textContent = error.message || "Loop候補を読み込めませんでした。";
+    if (button.isConnected) status.textContent = error.message || "未完了のやり取り候補を読み込めませんでした。";
     else fail(error);
   }
 }
 
-async function showToday({focusRound = false, focusFilter = false} = {}) {
+async function showToday({focusRound = false, focusFilter = false, focusNotices = false} = {}) {
   shell.heading("今日の対応");
+  todayNames.clear(); todayLabels.clear();
+  const place = todayPlace();
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
@@ -662,7 +780,8 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   queue.append(toolbar, controls);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   hcMain(host);
-  const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応", loop: "Loop候補", notify_review: "通知レベルの見直し"};
+  const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
+    .map(kind => [kind, itemKindLabel(kind)]));
   const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
   const filter = el("select");
   filter.append(new Option("すべて", ""));
@@ -675,30 +794,34 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   if (focusFilter) filter.focus({preventScroll: true});
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
-  if (opsAvailable()) {
-    api("ops/closing.carryover").then(data => {
+  // Each post is named by patient and post time; the room's ID only tells two same-named patients apart.
+  const readCarry = () => api("ops/closing.carryover").then(data => {
+    if (!carry.isConnected) return;
+    carry.replaceChildren();
+    const items = scopedRows(data.items || [], "project");
+    if (!items.length) return;
+    noteTodayNames(items);
+    const card = el("article", null, "card");
+    card.append(el("h4", `前の締めで未確認の投稿 ${items.length}件`));
+    const list = el("div", null, "card-actions");
+    for (const item of items) {
+      const when = Number.isFinite(item.posted_at_ts) ? `${postTime(item.posted_at_ts)}の投稿` : "投稿日時未取得の投稿";
+      const open = nameTodayLine(el("button", null, "button"), () => `${todayPatient(item)}　${when}`);
+      open.type = "button";
+      open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
+      list.append(open);
+    }
+    card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
+    carry.append(card);
+  }).catch(error => {
+    if (!carry.isConnected) return;
+    if (error?.initialSnapshotPending) {
       carry.replaceChildren();
-      const items = scopedRows(data.items || [], "project");
-      if (!items.length) return;
-      const card = el("article", null, "card");
-      card.append(el("h4", `前の締めで未確認の投稿 ${items.length}件`));
-      const list = el("div", null, "card-actions");
-      for (const item of items) {
-        const open = el("button", `MCS ID ${item.project_id}　投稿 #${item.message_id}`, "button");
-        open.type = "button";
-        open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
-        list.append(open);
-      }
-      card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
-      carry.append(card);
-    }).catch(error => {
-      if (error?.initialSnapshotPending) {
-        carry.replaceChildren();
-        return;
-      }
-      carry.replaceChildren(el("p", "前日からの残りを読み込めませんでした。通信か締めの記録を確認してください。", "empty state-note"));
-    });
-  }
+      return;
+    }
+    carry.replaceChildren(readProblem("前の締めで未確認の投稿を読み込めませんでした。", error, readCarry));
+  });
+  if (opsAvailable()) readCarry();
   const roundStart = el("button", "巡回をはじめる", "button");
   roundStart.hidden = !opsAvailable();
   roundStart.disabled = true;
@@ -716,15 +839,23 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     controls.append(roundStart, remaining, closeButton, closeStatus);
     queue.append(history.panel);
   }
+  let jump = null, notices = null;
   if (hc.enabled) {
-    const notices = noticesCard();
-    const jump = el("button", "お知らせへ", "text-button today-jump");
+    // Notices that need action are not left under the long list: a band above it names how many and leads there.
+    const band = el("p", null, "state-note today-notice-band", {hidden: true});
+    notices = noticesCard(count => {
+      band.hidden = !count;
+      band.replaceChildren(...(count ? [chip("要対応", "warn"), " ",
+        el("button", `要対応のお知らせ ${count}件`, "text-button", {type: "button", onclick: () => jump.onclick()})] : []));
+    });
+    jump = el("button", "お知らせへ", "text-button today-jump");
     jump.type = "button";
     jump.onclick = () => {
       const title = notices.querySelector("h3");
       title.tabIndex = -1; title.focus(); title.scrollIntoView({block: "start"});
     };
     toolbar.append(jump);
+    toolbar.after(band);
     host.append(notices);
   }
   const list = el("div", null, "hc-card-list today-items");
@@ -744,29 +875,30 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
     const nav = hc.navRequest;
-    const data = await api("followups", scopeParams(params));
-    // The nav bar's 今日 count comes from this answer, even if the reader has already left the screen,
+    const initial = !cursor && pendingBadges?.todayPage && pendingBadges.todayKind === (hc.todayKind || "") &&
+      pendingBadges.current() && pendingBadges.today;
+    const data = await (initial || api("followups", scopeParams(params)));
+    // The nav bar's 今日 count comes from this answer too when the list did not join a badge read,
     // unless the scope changed or a write re-read the count meanwhile.
-    if (nav === hc.navRequest) showFollowupCount(data);
+    if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
     if (!host.isConnected) return;
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
     // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
-    let marks = {items: []}, rounds = {items: []};
-    if (hc.enabled && itemIds.length) {
-      try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
-      catch {warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);}
-    }
-    if (host.isConnected && opsAvailable() && messageIds.length) {
-      try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0});}
-      catch {warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);}
-    }
+    const [marks, rounds] = await Promise.all([
+      hc.enabled && itemIds.length ? api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => null) : {items: []},
+      opsAvailable() && messageIds.length ? api("ops/round.marks", {
+        message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}).catch(() => null) : {items: []},
+    ]);
+    if (!host.isConnected) return;
+    if (!marks) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!rounds) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
     const marksByItem = {};
-    for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
+    for (const mark of marks?.items || []) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     const roundsByMessage = {};
     const snapshotAt = data.snapshot?.generated_at ?? Number.POSITIVE_INFINITY;
-    for (const row of rounds.items || []) {
+    for (const row of rounds?.items || []) {
       for (const confirmation of row.confirmations || []) {
         if (confirmation.at <= snapshotAt) continue;
         const action = confirmation.state === "deferred_to_summary" ? "deferred" : confirmation.state;
@@ -783,8 +915,10 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     const incomplete = warnings.length > 0;
     for (const [key, text] of warnings) missing(key, text);
     let first = null;
+    noteTodayNames(data.items);
     for (const item of data.items) {
       const card = el("article", null, "card");
+      card.dataset.todayItem = todayItemKey(item);
       const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
       const mergedMarks = {};
       // Reopening keeps the item ID. Only the newest mark per action for the current occurrence applies.
@@ -795,21 +929,28 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
         }
       }
       const title = workItemLine({
-        kindLabel: labels[item.kind] || item.kind,
-        patient: `${patientIdentity(item.project_id, item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
+        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
+        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
         place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
         reason: item.reason,
         age_s: item.age_s,
-      }, incomplete ? "一部の記録を取得できません" : workItemState(mergedMarks), () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);});
+      }, incomplete ? "一部の記録を取得できません" : workItemState(mergedMarks), () => {
+        place.opened = todayItemKey(item);
+        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+      });
+      const patientName = title.querySelector("strong");
+      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
       card.append(title);
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
         if (item.kind === "loop" && item.message_id) {
-          const adopt = el("button", "Loop候補を依頼に採用", "text-button", {type: "button"});
+          const adopt = el("button", "このやり取りを依頼にする", "text-button", {type: "button"});
           adopt.onclick = event => {
             event.stopPropagation();
-            if (!adopt.disabled && !actions.inert) adoptLoopCandidate(item, adopt, status);
+            if (adopt.disabled || actions.inert) return;
+            place.opened = todayItemKey(item);
+            adoptLoopCandidate(item, adopt, status);
           };
           actions.append(adopt);
         }
@@ -875,6 +1016,18 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
       }
     }
     appendPage(page);
+    // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
+    let pages = 1, reread = null;
+    while (cursor && pages < Math.min(place.pages, 10)) {
+      let next;
+      try {next = await readItems();} catch (error) {reread = error; break;}
+      if (!next) return;
+      appendPage(next);
+      pages++;
+    }
+    // A failed re-read is said so, and the pages to read stay as they were for the next try.
+    if (reread) list.append(readProblem("続きを読み直せませんでした。", reread, showToday));
+    else place.pages = pages;
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
@@ -885,26 +1038,36 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     paging.append(feedback, more);
     listContinuation({more, feedback, valid: () => host.isConnected}, readItems, next => {
       const first = appendPage(next);
+      place.pages++;
       if (!cursor) more.remove();
       return first || (cursor ? more : listEnd(feedback, "表示できる確認項目はここまでです。"));
     }, "続きの確認項目を読み込めませんでした。");
   }
 
-  // Patients whose fetch is not complete: their follow-ups may be missing, so they are listed apart, never as none.
+  // Each source has its own fetch state. Two rooms belonging to one patient are not two patients.
   const uncounted = el("section", null, "hc-card-list today-uncounted");
   function showUncounted(rows) {
     uncounted.replaceChildren();
     if (!rows.length) return;
-    uncounted.append(el("h3", `確認項目を集計できていない患者 ${rows.length}人`));
-    for (const row of rows) {
-      const card = el("article", null, "uncounted-patient");
-      const title = el("button", patientIdentity(row.project_id, row), "text-button");
-      title.onclick = () => openLinkedPatient(row.project_id);
-      const chips = el("div", null, "chips");
-      chips.append(...fetchChips(row));
-      card.append(title, chips);
-      uncounted.append(card);
+    noteTodayNames(rows);
+    uncounted.append(el("h3", `MCSの投稿に未取得がある部屋 ${rows.length}件`),
+      el("p", "確認項目の集計に含まれていない投稿がある可能性があります。", "hc-quiet"));
+    let drawn = 0;
+    function next() {
+      if (!host.isConnected) return;
+      const fragment = document.createDocumentFragment();
+      for (const row of rows.slice(drawn, drawn + 48)) {
+        const title = nameTodayLine(el("button", null, "text-button"), () => todayPatient(row));
+        title.onclick = () => openLinkedPatient(row.project_id);
+        fragment.append(el("article", null, "uncounted-patient", title, el("div", null, "chips", ...fetchChips(row))));
+        drawn++;
+      }
+      uncounted.append(fragment);
+      if (drawn < rows.length) continuePatientRows(next);
+      else uncounted.removeAttribute("aria-busy");
     }
+    uncounted.setAttribute("aria-busy", "true");
+    next();
   }
   queue.append(uncounted);
 
@@ -917,7 +1080,23 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     }
   }
   finally {loading.remove();}
+  // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
+  if (focusNotices && jump) {
+    await notices.loaded;
+    if (host.isConnected && notices.isConnected) jump.onclick();
+    return;
+  }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();
+  } else if (!focusRound && !focusFilter && place.opened && host.isConnected) {
+    // Back from an opened item: its line takes focus again, once. One that has since left the list hands focus to the
+    // first line. Focus the person moved into this screen, or into a field, while it loaded is left where it is.
+    const opened = place.opened, active = document.activeElement;
+    place.opened = null;
+    if (active && active !== document.body && (host.contains(active) || active.matches?.("input, textarea, select"))) return;
+    const cards = [...list.querySelectorAll(".card")].filter(row => row.dataset.todayItem);
+    const card = cards.find(row => row.dataset.todayItem === opened) || cards[0];
+    const head = card?.querySelector(".work-item-head");
+    if (head) {head.focus({preventScroll: true}); head.scrollIntoView?.({block: "center"});}
   }
 }

@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "MCSの部屋の登録内容が変わったときに患者の取り違えを防止",
+  "summary": "MCSのカルテIDや部屋の種類が変わった場合、以前の患者の情報や訪問予定と混ざらないよう、その部屋の連携を保留します。もう片方の部屋で患者を確認できれば、引き続きその記録を表示します。患者情報と対応付けの履歴は残ります。",
+  "upgrade": "追加の設定は不要です。更新後にケアボードを起動すると、在宅記録のデータベースに保留の理由と再確認する部屋の記録欄を追加します。MCSの原本や通知先の設定は変更しません。",
+  "details": [
+    "氏名が一致しない場合や同じ種類の部屋が重複した場合は、関係する部屋をすべて確認できるまで統合を保留します。元の対応関係を確認できたときは、職員が解除していない連携だけが戻ります。",
+    "旧版で職員が別々の患者に対応付けた部屋や、片方だけ対応付けを解除した部屋は、自動で統合しません。",
+    "解除の確認中に部屋が増えた場合は、対応付けを残して再確認を求めます。"
+  ],
+  "refs": ["mcs/homecare/core/migrations/0043_mcs_channel_holds.sql", "mcs/homecare/core/homecare_mcs_import.py", "mcs/homecare/core/homecare_links.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/views/local_chat/relationships.js", "tests/homecare/test_mcs_patient_import.py", "tests/views/test_patient_channels.py"]
+}

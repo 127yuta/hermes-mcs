@@ -71,7 +71,6 @@ def _local_sources_ready(db, pid, cfg):
 
 
 def _local_sources_ready_scoped(db, pid, cfg):
-    import semantic_intake_hold
     import semantic_intake_unstored
     import semantic_policy
     import semantic_store
@@ -79,13 +78,14 @@ def _local_sources_ready_scoped(db, pid, cfg):
     policy, errors = semantic_policy.runtime_config(cfg)
     if errors or semantic_intake_unstored.has_unstored(db, pid):
         return False
+    intake_check = readiness._intake_check(db)
     for row in db.execute('SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m '
             'LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?', (pid,)):
         sources._scan_check(db)
         if row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == '':
             continue
         root = row['parent_id'] or row['message_id']
-        if (semantic_intake_hold.has_held_root(db, pid, root)
+        if (intake_check(pid, root)
                 or not readiness._raw_extraction_current(db, row, cfg, allow_partial=True)[0]):
             return False
         if semantic_policy.primary_verdicts_consumed(policy) and (db.execute(

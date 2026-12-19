@@ -90,16 +90,14 @@ def retry_payload_codec(db):
     return codec
 
 
-def _RetryObjectFactory():
+class _RetryObject(dict):
     # The stored payload historically accepts duplicate non-version keys.
     # Retain that behavior, but never choose a version from an ambiguous
     # top-level marker (including escaped spellings of the same JSON key).
-    from inference_version import VERSION_KEY
-    class _RetryObject(dict):
-        def __init__(self, pairs):
-            super().__init__(pairs)
-            self.ambiguous_version = sum(k == VERSION_KEY for k, _ in pairs) > 1
-    return _RetryObject
+    def __init__(self, pairs):
+        from inference_version import VERSION_KEY
+        super().__init__(pairs)
+        self.ambiguous_version = sum(k == VERSION_KEY for k, _ in pairs) > 1
 
 
 def parse_retry_payload(raw):
@@ -110,7 +108,7 @@ def parse_retry_payload(raw):
     reject non-dict results and ambiguous version markers themselves.
     """
     try:
-        return json.loads(raw, object_pairs_hook=_RetryObjectFactory())
+        return json.loads(raw, object_pairs_hook=_RetryObject)
     except (ValueError, TypeError, RecursionError):
         return None
 
@@ -146,24 +144,22 @@ def retry_updated_payload(payload, command_id: str, additional_attempts, attempt
     return canonical(updated).decode("utf-8")
 
 
-class _RetryObject(dict):
-    def __init__(self, pairs):
-        super().__init__(pairs)
-        from inference_version import VERSION_KEY
-        self.ambiguous_version = sum(k == VERSION_KEY for k, _ in pairs) > 1
+def bounded_retry_update(db, payload, command_id, additional_attempts, attempts):
+    """Return exactly what fits in the ledger, including the command ID and any extension."""
+    try:
+        updated = retry_updated_payload(payload, command_id, additional_attempts, attempts)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(updated.encode(retry_payload_codec(db))) > RETRY_PAYLOAD_MAX_BYTES:
+        return None
+    return updated
 
 
 def parse_retry_object(raw):
     """Parse stored semantic payload text with the one contract preview and writer share."""
     if raw is None:
         return None
-    # The writer historically accepts duplicate non-version keys.  Retain
-    # that behavior, but never choose a version from an ambiguous top-level
-    # marker (including escaped spellings of the same JSON key).
-    try:
-        payload = json.loads(raw, object_pairs_hook=_RetryObject)
-    except (ValueError, TypeError, RecursionError):
-        return None
+    payload = parse_retry_payload(raw)
     if not isinstance(payload, dict) or payload.ambiguous_version:
         return None
     return payload
@@ -171,6 +167,25 @@ def parse_retry_object(raw):
 
 def bounded_integer(value, low: int, high: int) -> bool:
     return type(value) is int and low <= value <= high
+
+
+def valid_semantic_targets(targets):
+    """Every target must fit in the signed SQLite message ID column."""
+    return isinstance(targets, list) and bool(targets) and all(positive(mid) for mid in targets)
+
+
+def retire_progress_sql():
+    """Correlate progress with the enclosing job.project_id and job.payload."""
+    from semantic_policy import RETIRE_PROGRESS_KINDS
+    marks = ",".join("?" for _ in RETIRE_PROGRESS_KINDS)
+    # The unary + removes json_each.value's affinity. Compare like a bound ID,
+    # including in old ledgers that stored message_id as text.
+    return (f"""
+        SELECT 1 FROM json_each(job.payload, '$.targets') target
+        CROSS JOIN main.artifacts artifact
+        WHERE artifact.project_id=job.project_id AND artifact.message_id=+target.value
+          AND artifact.kind IN ({marks})
+    """, RETIRE_PROGRESS_KINDS)
 
 
 def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
@@ -183,10 +198,8 @@ def retry_error(row, payload: dict, additional_attempts=None) -> str | None:
     """
     if not isinstance(payload, dict):
         return "invalid_payload"
-    if 'targets' in payload:
-        targets = payload['targets']
-        if not isinstance(targets, list) or not targets or any(not positive(mid) for mid in targets):
-            return "invalid_payload"
+    if "targets" in payload and not valid_semantic_targets(payload["targets"]):
+        return "invalid_payload"
     from inference_version import CURRENT_VERSION, LEGACY_VERSION, read_version
     if read_version(payload) not in (CURRENT_VERSION, LEGACY_VERSION):
         return "unsupported_inference_version"

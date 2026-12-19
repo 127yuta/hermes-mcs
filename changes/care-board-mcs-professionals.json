@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "MCSの投稿者の所属から患者ごとに他職種を選択",
+  "summary": "患者情報を開き、「登録内容」の「関係機関」で「MCSの所属から選ぶ」を押すと、医療者側と患者側の投稿から候補を表示します。氏名、所属、職種で絞り込み、現在関わっている人を一人ずつ紐付けられます。選んだ人は患者情報の「担当と連携」でも確認できます。",
+  "upgrade": "追加の設定は不要です。更新時に在宅記録のデータベースに患者ごとの紐付けを保存する表を追加します。候補は職員が確認したときだけ保存します。",
+  "details": [
+    "同じ送信者は両方の部屋の投稿をまとめ、所属を確認できた最新の投稿を使います。複数の所属は個別に選べます。投稿本文は読みません。",
+    "削除済みの投稿、閲覧範囲外の部屋、施設の共用部屋、自事業所の職員と確認できる人は候補に含めません。確認中に患者情報や所属が変わった場合は登録を止めます。",
+    "同じ職種の人も複数登録できます。解除は選んだ患者と相手の組み合わせだけに反映します。共有の連絡先、職員の権限、MCSの収集範囲、既読化や通知先は変更しません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_professionals.py","mcs/homecare/core/migrations/0045_patient_professionals.sql","mcs/ops/local_chat/local_chat_homecare.py","mcs/views/patient_context_view.py","mcs/views/local_chat/organizations.js","mcs/views/local_chat/homecare.js","tests/homecare/test_mcs_professionals.py","tests/views/local_chat_dom_checks.js"]
+}

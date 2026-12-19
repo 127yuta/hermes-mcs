@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "ケアボードの操作性・タッチ端末対応・アクセシビリティ・日別会議と次回処方目安の表示を改善",
+  "summary": "iPad やスマートフォンなどのタッチ端末で操作しやすいよう主要ボタンやコラボ画面の小ボタンを 44px 以上に統一し、印刷プレビューバーにセーフエリア余白を追加しました。また、日別予定表にその日のカンファレンス・会議一覧を、訪問前シートに過去の傾向を踏まえた次回処方の見込み目安を表示し、添付ファイルの原本リンク・履歴閲覧中のリセット抑止・再接続の指数バックオフと非表示時停止・文言の平易化を行いました。",
+  "upgrade": "追加操作は不要です。ブラウザを再読み込みすると反映されます。",
+  "details": [
+    "writeHashParams に pushState オプションを追加し、readingSnapshot に締めの履歴と確認済みお知らせの表示中状態を含めて履歴閲覧中の自動リセットを防止",
+    "取得済み MCS 添付に原本を別タブで開くリンクを追加し、「患者コンテキスト」や「Loop候補」などの一部画面文言を現場向けに平易化",
+    "panels.js で登録データ表の ResizeObserver を再描画時に確実に disconnect し、measurements パネルの表形式表示に対応",
+    "ui_kit.js の el() に危険プロパティ代入ガードを追加し、確認ダイアログの ID を一意採番化、切断時の再接続に非表示時停止と 5〜20 秒の指数バックオフを導入",
+    "style.css / homecare.css でタッチ端末（any-pointer: coarse）の --control とコラボ小ボタンを 44px 以上に統一し、メンション候補の z-index 引き上げと印刷バーのセーフエリア対応を追加",
+    "schedule.js で hc/meetings-on の当日カンファレンス・会議一覧を表示し、pharmacy_previsit.js で hc/pharmacy/expected-next の幅付き見込み日と訪問前準備の案内を表示"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/pharmacy_previsit.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/index.html"
+  ]
+}

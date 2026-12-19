@@ -307,6 +307,15 @@ class DeliveryWorker(BaseWorker):
             self._reg.put_tokens(tokens, durable=True)  # durable before the receipt
         return outcome
 
+    async def _part_call(self, spec, call, *args):
+        """One part's Sender call on the spec's route: a part result is terminal, so it
+        waits out api.lock holds and 429 cooldowns while this worker keeps authority."""
+        return await locked(functools.partial(call, *args,
+                                              channel_id=spec["delivery"].get("channel_id"),
+                                              route_epoch=spec["delivery"]["route_epoch"]),
+                            wait_cooldown=True, busy_tries=None,
+                            retry_allowed=self._retry_gate(spec))
+
     async def _perform_part(self, claim, part, ctx):
         spec = claim["spec"]
         if not self._sender.route_current(spec):
@@ -324,11 +333,7 @@ class DeliveryWorker(BaseWorker):
                 if not 0 <= index < len(chunks):
                     return {"result": "not_sent", "error_code": "body_part_missing"}
                 text = chunk_text(spec, part.get("name") or "", chunks[index])
-                await locked(functools.partial(self._sender.send, {"type": "text", "text": text},
-                                                         channel_id=spec["delivery"].get("channel_id"),
-                                                         route_epoch=spec["delivery"]["route_epoch"]),
-                             wait_cooldown=True, busy_tries=None,
-                             retry_allowed=self._retry_gate(spec))
+                await self._part_call(spec, self._sender.send, {"type": "text", "text": text})
                 rid = _part_remote_id(spec, part)
             elif part["kind"] == "attachment_part":
                 if part.get("unavailable"):
@@ -337,11 +342,7 @@ class DeliveryWorker(BaseWorker):
                     if part.get("prior_remote_id"):
                         # Its 取得失敗 line is already in the room — never repeat it.
                         return {"result": "delivered", "remote_id": part["prior_remote_id"]}
-                    await locked(functools.partial(self._sender.send, {"type": "text", "text": part["caption"]},
-                                                             channel_id=spec["delivery"].get("channel_id"),
-                                                             route_epoch=spec["delivery"]["route_epoch"]),
-                                 wait_cooldown=True, busy_tries=None,
-                                 retry_allowed=self._retry_gate(spec))
+                    await self._part_call(spec, self._sender.send, {"type": "text", "text": part["caption"]})
                     return {"result": "delivered", "remote_id": _part_remote_id(spec, part)}
                 if part.get("prior_remote_id"):
                     return {"result": "delivered", "remote_id": part["prior_remote_id"]}
@@ -349,11 +350,7 @@ class DeliveryWorker(BaseWorker):
                                                part.get("path"), part, self._root)
                 if blob is None:
                     return {"result": "not_sent", "error_code": "attachment_mismatch"}
-                rid = await locked(functools.partial(self._sender.attachment, blob, part.get("name") or "file",
-                                                                      channel_id=spec["delivery"].get("channel_id"),
-                                                                      route_epoch=spec["delivery"]["route_epoch"]),
-                                   wait_cooldown=True, busy_tries=None,
-                                   retry_allowed=self._retry_gate(spec))
+                rid = await self._part_call(spec, self._sender.attachment, blob, part.get("name") or "file")
             else:
                 return {"result": "not_sent", "error_code": "unsupported_part"}
         except Exception as exc:

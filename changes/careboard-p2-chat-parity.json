@@ -1,0 +1,22 @@
+{
+  "category": "added",
+  "title": "ケアボードにMCS添付原本閲覧・横断検索/集計・通知レベル設定・お知らせ拡張フック・写真拡大回転を追加",
+  "summary": "ケアボード上でMCS添付ファイル（PDF・画像）の安全な原本閲覧、測定値原文パネル、閲覧範囲内の全患者MCS横断検索・1〜7日の横断新着集計・薬剤辞書検索、人承認経路による患者別通知レベル設定、全患者横断のMCS依頼一覧、職種モジュールのお知らせ収集フック、および写真モーダルの拡大・90度回転・フォーカス復帰が利用できるようになります。既読化・配信範囲・既存の安全ゲートと既定値は変わりません。",
+  "upgrade": "追加操作は不要です。常駐ケアボードを利用中の場合は、更新後に常駐プロセスを再起動すると新しい画面とAPIが反映されます。",
+  "details": [
+    "常駐認証済み職員向けに GET /api/mcs-attachment を追加し、患者スコープ検証・symlink拒否・サイズ上限・sha256照合・アクセスログ記録のうえでPDFおよび画像を安全に配信する。",
+    "measurements パネルの除外を解除し、GET /api/search-all・GET /api/digest・GET /api/drug-search を追加してまとめ配信画面から切り替えられるようにする。",
+    "人承認経路（preview/confirm + reason + data/cmd + アクセスログ）で ops.patient_notify_level_set を実行できるエンドポイントと、閲覧範囲内の全患者横断MCS依頼一覧（GET /api/ops/requests-all）を追加する。",
+    "homecare_notices.compute で有効な職種モジュールの notices フックを安全に収集・結合するよう拡張する。",
+    "写真モーダルに等倍/拡大切替、90度回転ボタン、呼び出し元へのフォーカス復帰、一意ID採番を追加する。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_files.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/ops/local_chat/local_chat_requests.py",
+    "mcs/homecare/core/homecare_notices.py",
+    "mcs/views/local_chat/summary.js",
+    "mcs/views/local_chat/patient_files.js"
+  ]
+}

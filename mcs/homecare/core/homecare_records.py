@@ -1,12 +1,14 @@
 """Staff and patient register commands with field validation, version checks and an audit trail."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+import math
 import re
 import time
 
 from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -78,6 +80,17 @@ def unknown_fields(values, fields):
     return ["values"] if any(key not in fields for key in values) else []
 
 
+def optional_positive_id(values, bad, field):
+    """Accept a positive SQLite ID from JSON. Missing, null and empty mean unset."""
+    value = values.get(field)
+    if value in (None, ""):
+        return None
+    if not positive(value):
+        bad.append(field)
+        return None
+    return value
+
+
 def text_field(values, bad, field, limit, *, required=False):
     """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
     value = values.get(field, "")
@@ -114,7 +127,7 @@ def _clean_staff(values, registry, held):
     return {**row, "admin": int(row["admin"]), "active": int(row["active"])}, sorted(codes)
 
 
-def _clean_patient(values):
+def _clean_patient(values, *, awaiting_phone=False):
     bad = unknown_fields(values, PATIENT_FIELDS)
     row = {field: text_field(values, bad, field, limit, required=field == "name")
            for field, limit in PATIENT_FIELDS.items() if limit}
@@ -134,7 +147,8 @@ def _clean_patient(values):
         # The preferred contact must be reachable by phone. For keyperson this means the first active row of
         # patient_keypersons, which a pure field cleaning cannot see; create_tx/update_tx check it on the ledger.
         required = {"patient": ("phone",), "facility": ("contact_phone",), "other": ("contact_phone",)}
-        bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
+        if not (awaiting_phone and row["preferred_contact"] == "patient" and not row["phone"]):
+            bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
     row["status"] = values.get("status", "active")
     if row["status"] not in STATUSES:
         bad.append("status")
@@ -143,35 +157,99 @@ def _clean_patient(values):
     return row
 
 
-def page(fetch, params, *, size):
-    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
-    screen already shows, so every stored entry stays in reach however long the history grows."""
+def page_offset(params):
+    """``params["offset"]`` as a checked number of entries to skip: a non-negative integer or digit string, 0 when
+    absent; anything else is a bad request."""
     offset = params.get("offset", 0)
     if isinstance(offset, str) and offset.isdigit():
         offset = int(offset)
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
+    return offset
+
+
+def page(fetch, params, *, size):
+    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
+    screen already shows, so every stored entry stays in reach however long the history grows."""
+    offset = page_offset(params)
     rows = fetch(size + 1, offset)
     return {"items": rows[:size], "more": len(rows) > size}
 
 
 def record_id(value):
     """A positive integer id from JSON or a query string; anything else is a bad request."""
-    if isinstance(value, str) and value.isdigit():
-        value = int(value)
-    if type(value) is not int or value <= 0:
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            raise ValueError("bad_request") from None
+    if not positive(value):
         raise ValueError("bad_request")
     return value
 
 
-def require_actor(db, actor, *, admin=False):
-    """The actor must be active staff; ``admin`` also needs the core administration right."""
+def parse_page_cursor(value, *, secondary):
+    """Return a legacy anchor ID or the two list-specific keys, timestamp and ID of the last row."""
+    try:
+        if isinstance(value, str) and ":" in value:
+            rank, key, stamp, row_id = value.split(":")
+            updated_at = float(stamp)
+            if not math.isfinite(updated_at):
+                raise ValueError
+            return int(rank), secondary(key), updated_at, record_id(int(row_id))
+        if type(value) is bool:
+            raise ValueError
+        return record_id(int(value))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("bad_request") from None
+
+
+def encode_page_cursor(rank, secondary, updated_at, row_id):
+    """Preserve the exact timestamp and use the row ID to break ties."""
+    return f"{int(rank)}:{secondary}:{float(updated_at)!r}:{int(row_id)}"
+
+
+def actor_is_admin(db, actor) -> bool:
+    """Require an active staff identity and return its current administration right."""
     row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1",
-                     (actor,)).fetchone() if type(actor) is int else None
+                     (actor,)).fetchone() if positive(actor) else None
     if row is None:
         raise ValueError("actor_required")
-    if admin and not row["admin"]:
+    return bool(row["admin"])
+
+
+def require_actor(db, actor, *, admin=False):
+    """The actor must be active staff; ``admin`` also needs the core administration right."""
+    is_admin = actor_is_admin(db, actor)
+    if admin and not is_admin:
         raise ValueError("admin_required")
+
+
+def require_write_target(db, actor, kind, target_id) -> bool:
+    """Require a transaction, an active actor and a valid target ID. Return the actor's admin right."""
+    if not db.in_transaction:
+        raise RuntimeError(f"{kind} write outside transaction")
+    admin = actor_is_admin(db, actor)
+    if not positive(target_id):
+        raise InvalidFields([f"{kind}_id"])
+    return admin
+
+
+def require_version(row, version):
+    """Check the submitted version after the caller has authorized access to the row."""
+    if type(version) is not int:
+        raise InvalidFields(["version"])
+    if row["version"] != version:
+        raise Conflict("version_conflict")
+
+
+def require_same_version(row, expected, *, optional=False):
+    """Compare the version the screen showed. Unlike ``require_version`` a missing or non-integer version is a
+    conflict, not a field error; ``optional`` lets callers that showed no version through."""
+    if optional and expected is None:
+        return
+    if type(expected) is not int or row["version"] != expected:
+        raise Conflict("version_conflict")
 
 
 def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
@@ -181,8 +259,7 @@ def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     row = db.execute("SELECT version,active FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     if row is None or active and not row["active"]:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    require_same_version(row, expected_version, optional=True)
 
 
 def staff_for_login(db, login):
@@ -204,6 +281,11 @@ def get(db, kind, record_id):
         row["qualifications"] = qualifications(db, record_id)
     else:
         strip_legacy_keyperson(row)
+        if (row["preferred_contact"] == "patient" and not row["phone"]
+                and db.execute("SELECT 1 FROM sqlite_master WHERE name='mcs_patient_channels'").fetchone()
+                and db.execute("SELECT 1 FROM mcs_patient_channels WHERE registered_patient_id=?",
+                               (record_id,)).fetchone()):
+            row["awaiting_phone"] = True
     return row
 
 
@@ -217,6 +299,18 @@ def strip_legacy_keyperson(row):
 def qualifications(db, staff_id):
     return [row["code"] for row in db.execute(
         "SELECT code FROM staff_qualifications WHERE staff_id=? ORDER BY code", (staff_id,))]
+
+
+def register_mcs_patient_tx(db, name, *, registry, source):
+    """Import a chart name without inventing a contact number, clinician or diagnosis."""
+    from homecare_store import system_audit
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
+    row = _clean_patient({"name": name}, awaiting_phone=True)
+    patient_id = _insert(db, "patients", row, time.time())
+    system_audit(db, registry, "core.import", "import.mcs_patient.create", patient_id, None,
+                 get(db, "patient", patient_id), source=source)
+    return patient_id
 
 
 def create_tx(db, kind, values, *, actor, registry):
@@ -290,6 +384,13 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     if kind == "staff":
+        values = dict(values)
+        end_duties = values.pop("end_duties", False)
+        end_identities = values.pop("end_identities", False)
+        if type(end_duties) is not bool:
+            raise InvalidFields(["end_duties"])
+        if type(end_identities) is not bool:
+            raise InvalidFields(["end_identities"])
         current = {field: before[field] for field in STAFF_FIELDS} | {
             "admin": bool(before["admin"]), "active": bool(before["active"])}
         row, codes = _clean_staff(current | values, registry, before["qualifications"])
@@ -305,6 +406,24 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
                 raise InvalidFields(locked)
         _require_assignments_still_valid(db, registry, record_id, row["active"], codes)
         _set_qualifications(db, record_id, codes)
+        if not row["active"]:
+            now_end = time.time()
+            if end_duties:
+                duties = db.execute("SELECT * FROM staff_duties WHERE staff_id=? AND ended_at IS NULL",
+                                    (record_id,)).fetchall()
+                for duty in duties:
+                    db.execute("UPDATE staff_duties SET ended_at=?,ended_by=? WHERE duty_id=? AND ended_at IS NULL",
+                               (now_end, actor, duty["duty_id"]))
+                    audit(db, actor, "duty.end", duty["duty_id"], dict(duty),
+                          {**dict(duty), "ended_at": now_end, "ended_by": actor})
+            if end_identities:
+                identities = db.execute("SELECT * FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                                        (record_id,)).fetchall()
+                for ident in identities:
+                    db.execute("UPDATE staff_identities SET ended_at=?,ended_by=? WHERE identity_id=? AND ended_at IS NULL",
+                               (now_end, actor, ident["identity_id"]))
+                    audit(db, actor, "identity.end", ident["identity_id"], dict(ident),
+                          {**dict(ident), "ended_at": now_end, "ended_by": actor})
         table, key = "staff", "staff_id"
     else:
         values = dict(values)
@@ -314,7 +433,9 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
             raise InvalidFields(["condition_changes"])
         if not isinstance(profile, dict):
             raise InvalidFields(["profile"])
-        row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
+        # Only an imported patient still awaiting their first contact number may remain without one.
+        row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
+                             awaiting_phone=before.get("awaiting_phone") is True)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
@@ -332,7 +453,8 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         import homecare_sessions
         homecare_sessions.revoke_on_staff_change(
             db, record_id, active=bool(row["active"]),
-            login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""), actor=actor)
+            login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""),
+            admin_changed=bool(before["admin"]) != bool(row["admin"]), actor=actor)
     after = get(db, kind, record_id)
     audit(db, actor, f"{kind}.update", record_id, before, after)
     return after
@@ -375,7 +497,41 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
-def patient_rows(db, *, query="", choices=False, patient_id=None):
+def staff_offboarding_summary(db, staff_id, *, today=None):
+    """Counts of remaining visits, open tasks, care-team roles, duties and identities before deactivation."""
+    if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
+        raise ValueError("not_found")
+    if today is None:
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+    upcoming_visits = db.execute(
+        "SELECT COUNT(*) FROM visits WHERE staff_id=? AND status='planned' AND visit_date>=?",
+        (staff_id, today),
+    ).fetchone()[0]
+    has_tasks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_tasks'").fetchone()
+    open_tasks = db.execute(
+        "SELECT COUNT(*) FROM tenant_tasks WHERE assignee_staff_id=? AND status IN ('open','in_progress')",
+        (staff_id,),
+    ).fetchone()[0] if has_tasks else 0
+    active_duties = db.execute(
+        "SELECT COUNT(*) FROM staff_duties WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    active_identities = db.execute(
+        "SELECT COUNT(*) FROM staff_identities WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    active_care_team = db.execute(
+        "SELECT COUNT(*) FROM care_team WHERE staff_id=? AND ended_at IS NULL", (staff_id,),
+    ).fetchone()[0]
+    return {
+        "staff_id": staff_id,
+        "upcoming_visits": upcoming_visits,
+        "open_tasks": open_tasks,
+        "active_duties": active_duties,
+        "active_identities": active_identities,
+        "active_care_team": active_care_team,
+    }
+
+
+def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):
     """Iterate in directory order. A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
@@ -387,7 +543,7 @@ def patient_rows(db, *, query="", choices=False, patient_id=None):
                       (patient_id,) if patient_id is not None else ())
     terms = [patient_name_key(term) for term in query.split()]
     for row in rows:
-        if matches_patient(row, terms):
+        if matches_patient(row, terms, partial_id=partial_id):
             yield strip_legacy_keyperson(dict(row))
 
 

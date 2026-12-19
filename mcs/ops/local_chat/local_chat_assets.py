@@ -1,6 +1,7 @@
 """ケアボードの静的ファイルを認証後に少ない接続で配信する。"""
 from functools import cache
 import gzip
+import hashlib
 from pathlib import Path
 
 
@@ -14,12 +15,12 @@ _SCRIPTS = (
     "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js",
     "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
-    "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js",
+    "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
     "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
     "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
-    "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js",
+    "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js",
 )
 _STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css")
 FILES = {"": ("index.html", _HTML),
@@ -49,6 +50,23 @@ def resident_page():
     return {name: (data, gzip.compress(data, compresslevel=5, mtime=0)) for name, data in files.items()}
 
 
+def build_hash():
+    """A non-secret label covering the resident HTML, CSS and JS bundles."""
+    page = resident_page()
+    digest = hashlib.sha256()
+    for name in ("", "workspace.css", "workspace.js"):
+        digest.update(name.encode("ascii"))
+        digest.update(b"\0")
+        digest.update(page[name][0])
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+def _etag(data):
+    """A strong tag of the exact bytes sent. Each content coding has its own representation."""
+    return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+
+
 def content(route, resident, encodings):
     """Return the bytes, media type and headers for an already authorized static file."""
     if resident and (not route or route in BUNDLES):
@@ -56,8 +74,15 @@ def content(route, resident, encodings):
         mime = BUNDLES.get(route, _HTML)
         headers = (("Vary", "Accept-Encoding"),)
         # Use the explicit, unweighted browser token. Fall back to identity for unknown preferences.
-        if any(part.strip().lower() == "gzip" for value in encodings for part in value.split(",")):
-            return compressed, mime, headers + (("Content-Encoding", "gzip"),)
-        return data, mime, headers
+        gzipped = any(part.strip().lower() == "gzip" for value in encodings for part in value.split(","))
+        body = compressed if gzipped else data
+        if gzipped:
+            headers += (("Content-Encoding", "gzip"),)
+        if route in BUNDLES:
+            # The bundles hold no session or patient data. The browser may keep them, but must ask
+            # again on every load, so an unchanged file costs a 304 and each request still passes
+            # the sign-in check. The page itself stays no-store so a signed-out screen is never restored.
+            headers += (("ETag", _etag(body)), ("Cache-Control", "private, no-cache"))
+        return body, mime, headers
     name, mime = FILES[route]
     return (ASSETS / name).read_bytes(), mime, ()

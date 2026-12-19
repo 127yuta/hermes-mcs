@@ -8,9 +8,11 @@ import json
 import time
 
 import homecare_records as records
+import homecare_settings
 import homecare_visits
 from pharmacy_document import document
 from homecare_store import Conflict, audit
+from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
 # Each field's limit, matching the CHECKs of migration 0012; the order is the record's field order.
@@ -53,9 +55,28 @@ def _record(db, record_id):
 def _visit_version(db, visit_id, expected):
     if expected is None:  # callers without an interactive visit selection
         return
-    if type(expected) is not int or db.execute(
+    if not positive(expected) or db.execute(
             "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
         raise Conflict("version_conflict")
+
+
+def _record_for_write(db, record_id, expected_version, expected_visit_version, status, wrong_status):
+    """The record checked against the visit and record versions the operator saw, then against its status."""
+    row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
+    records.require_same_version(row, expected_version)
+    if row["status"] != status:
+        raise Conflict(wrong_status)
+    return row
+
+
+def _write_texts(db, record_id, cleaned, values):
+    """Replace the record's text fields and its leftover-none mark, bumping the version."""
+    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
+    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
+               "WHERE record_id=?",
+               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
+                time.time(), record_id))
 
 
 def create_tx(db, values, *, actor, expected_visit_version=None):
@@ -66,7 +87,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None):
     row = _clean_texts(values)
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
-    if type(visit_id) is not int or type(patient_id) is not int or db.execute(
+    if not positive(visit_id) or not positive(patient_id) or db.execute(
             "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
@@ -88,20 +109,11 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "draft":
-        raise Conflict("already_confirmed")
+    _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
     cleaned = _clean_texts(values)
-    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
-    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
-               "WHERE record_id=?",
-               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
-                time.time(), record_id))
+    _write_texts(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_visit_version=None):
@@ -110,19 +122,14 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "draft":
-        raise Conflict("already_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
     if not (row["patient_specific"] or "").strip():
         raise records.InvalidFields(["patient_specific"])
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"}, {"status": "confirmed"})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
@@ -131,12 +138,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "confirmed":
-        raise Conflict("not_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "confirmed", "not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_texts(values)
@@ -147,13 +149,9 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
-    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
-    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
-               "WHERE record_id=?",
-               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
-                time.time(), record_id))
+    _write_texts(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def of_patient(db, patient_id):
@@ -178,8 +176,7 @@ def _report(db, report_id, expected_version=None, patient_id=None):
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None or patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version, optional=True)
     return dict(row)
 
 
@@ -187,9 +184,7 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
     row = _record(db, record_id)
     if patient_id is not None and (type(patient_id) is not int or row["patient_id"] != patient_id):
         raise ValueError("not_found")
-    if expected_record_version is not None and (
-            type(expected_record_version) is not int or row["version"] != expected_record_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_record_version, optional=True)
     _visit_version(db, row["visit_id"], expected_visit_version)
     return row
 
@@ -297,6 +292,9 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         if field == "leftover" and snapshot.get("leftover_none"):
             value = "　".join(filter(None, ("残薬なし", value)))
         fields.append((LABELS[field], value))
+    footer_note = homecare_settings.stored_value(db, "pharmacy.report.footer_note") or ""
+    if isinstance(footer_note, str) and footer_note.strip():
+        fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
     changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())

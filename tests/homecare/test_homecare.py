@@ -27,6 +27,7 @@ import homecare_route as route
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
+import homecare_write_requests
 import pharmacy_prescriptions as prescriptions
 import local_chat_homecare as hc
 import mcs_local_chat as chat
@@ -139,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 41), ("pharmacy", 17)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 48), ("pharmacy", 18)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -175,6 +176,41 @@ def test_migrations_must_be_numbered_without_gaps(tmp_path):
         (tmp_path / name).write_text("SELECT 1;\n")
     with pytest.raises(RuntimeError, match="gaps"):
         homecare_store.migrations(tmp_path)
+
+
+def test_compiled_migrations_cache_recomputes_when_sql_file_changes(tmp_path):
+    folder = tmp_path / "migs"
+    folder.mkdir()
+    sql_file = folder / "0001_first.sql"
+    sql_file.write_text("SELECT 1;\n")
+    first = homecare_store._compiled_migrations(folder)
+    second = homecare_store._compiled_migrations(folder)
+    assert first is second
+    sql_file.write_text("SELECT 1; -- updated\n")
+    third = homecare_store._compiled_migrations(folder)
+    assert third != first
+    assert third[0][2] == "SELECT 1; -- updated\n"
+
+
+def test_connect_skips_remigration_for_same_inode_and_rechecks_when_replaced(tmp_path, monkeypatch):
+    path = tmp_path / "homecare.db"
+    homecare_store.connect(path, REGISTRY.modules).close()
+    calls = []
+    real_migrate = homecare_store._migrate
+
+    def counted_migrate(db, modules):
+        calls.append(len(modules))
+        return real_migrate(db, modules)
+
+    monkeypatch.setattr(homecare_store, "_migrate", counted_migrate)
+    homecare_store.connect(path, REGISTRY.modules).close()
+    assert calls == []
+    # Replacing the file with a new inode must trigger re-migration and verification.
+    replacement = tmp_path / "replacement.db"
+    replacement.touch()
+    replacement.replace(path)
+    homecare_store.connect(path, REGISTRY.modules).close()
+    assert len(calls) == 1
 
 
 def test_scope_api_intersects_homecare_resolution_with_the_launch_scope(db):
@@ -596,7 +632,8 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
-                    "specified_kinds": list(facilities.SPECIFIED_KINDS)}
+                    "specified_kinds": list(facilities.SPECIFIED_KINDS),
+                    "request_key_ops": sorted(homecare_write_requests.OPS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
     assert homecare_api.error_body(ValueError("/private/path")) == {"error": "bad_request"}
     # A key the form does not know is reported as the whole input, so request text is never echoed.
@@ -775,6 +812,54 @@ def test_resident_pages_are_bound_to_one_browser_and_server_launch(server):
         "resident": True, "authenticated": False}
 
 
+def test_a_restart_keeps_the_page_tokens(server, tmp_path):
+    """The first save after a service restart or an update is accepted. An unsafe key file is never used."""
+    import hashlib
+    import os
+    import local_chat_assets
+
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o700)
+    sock = folder / "local-chat.sock"
+    first = chat.resident_csrf_key(sock, "workspace")
+    key = folder / "local-chat.sock.csrf"
+    assert key.stat().st_mode & 0o777 == 0o600 and key.stat().st_size == 32
+    assert first == chat.resident_csrf_key(sock, "workspace") and len(first) == 64
+    assert chat.resident_csrf_key(sock, "another-workspace") != first   # separated per host and identity
+    assert not [p.name for p in folder.iterdir() if p.name.endswith(".tmp")]
+    # The page tokens derived from it survive a restart, and a write passes.
+    server.tailnet_host = TAILNET
+    cookie, _staff = enroll_session(server)
+    server.csrf = first
+    before = json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["csrf"]
+    server.csrf = chat.resident_csrf_key(sock, "workspace")
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["csrf"] == before
+    # Never use a key that another user or process could read, replace or redirect: one key per launch.
+    for unsafe in ("mode", "symlink", "size"):
+        key.unlink()
+        if unsafe == "symlink":
+            (folder / "elsewhere").write_bytes(os.urandom(32))
+            (folder / "elsewhere").chmod(0o600)
+            key.symlink_to(folder / "elsewhere")
+        else:
+            key.write_bytes(os.urandom(32 if unsafe == "mode" else 31))
+            key.chmod(0o644 if unsafe == "mode" else 0o600)
+        kept = key.read_bytes()
+        once, twice = chat.resident_csrf_key(sock, "workspace"), chat.resident_csrf_key(sock, "workspace")
+        assert once != twice and key.read_bytes() == kept
+    key.unlink()
+    folder.chmod(0o500)
+    try:
+        assert chat.resident_csrf_key(sock, "workspace") != chat.resident_csrf_key(sock, "workspace")
+    finally:
+        folder.chmod(0o700)
+    # The open page learns the build of the screen it runs, only after signing in.
+    workspace = local_chat_assets.resident_page()["workspace.js"][0]
+    server.build = hashlib.sha256(workspace).hexdigest()[:16]
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])["build"] == server.build
+    assert "build" not in json.loads(resident_request(server, "GET", "/api/session")[1])
+
+
 def test_enrollment_sets_a_host_bound_session_cookie_and_older_cookies_still_sign_in(server):
     server.tailnet_host = TAILNET
     import homecare_sessions
@@ -842,6 +927,30 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
         assert resident_request(server, "POST", "/" + endpoint, BODY, cookie=cookie)[0] == 403
     assert resident_request(server, "POST", "/api/hc/session.signout", {}, cookie=cookie)[0] == 200
     assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
+
+
+def test_resident_bundles_revalidate_with_an_etag_only_after_the_sign_in_check(server):
+    """An unchanged bundle costs a 304, but each load still passes the session check."""
+    server.tailnet_host = TAILNET
+    cookie, _ = enroll_session(server)
+    for asset, encoding in (("/workspace.js", "gzip"), ("/workspace.css", "identity")):
+        sent = {}
+        rows = [("Host", TAILNET), ("Accept-Encoding", encoding)]
+        status, body = resident_request(server, "GET", asset, headers=rows, cookie=cookie, response_headers=sent)
+        etag = sent["ETag"]
+        assert status == 200 and body and sent["Cache-Control"] == "private, no-cache"
+        repeat = {}
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", etag)], cookie=cookie,
+                                response_headers=repeat) == (304, b"")
+        assert repeat["ETag"] == etag and "Content-Encoding" not in repeat
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", '"other"')],
+                                cookie=cookie)[0] == 200
+        # Without a session the tag reveals nothing: the refusal comes first.
+        assert resident_request(server, "GET", asset, headers=rows + [("If-None-Match", etag)])[0] == 403
+    page = {}
+    assert resident_request(server, "GET", "/", headers=[("Host", TAILNET)], cookie=cookie, response_headers=page)[0] == 200
+    # A signed-out screen must never come back from the browser cache.
+    assert "ETag" not in page and "Cache-Control" not in page
 
 
 def test_resident_browser_can_reenroll_and_only_session_loss_signals_a_screen_lock(server):
@@ -939,7 +1048,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None, launch_scope=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1015,6 +1124,8 @@ def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(se
 
     server.tailnet_host = TAILNET
     server.access_log_dir = tmp_path
+    # Both rooms are inside the viewing scope, so only the session can keep the other member's room out of "mine".
+    server.allowed = {11, 12}
     cookie, me = enroll_session(server)
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     other = staff(db, me["staff_id"], name="合成 別の薬剤師", codes=("pharmacy.pharmacist",))
@@ -1052,17 +1163,27 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
     links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
-    # The linked room has left the current snapshot scope: no name is returned, but its id is.
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
+    # A launch limited to other rooms names neither the linked room nor its id (care-board-channel-scope).
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    answer = json.loads(data)
+    assert status == 200 and answer["mcs"] == {"project_id": None, "patient_name": None,
+                                               "kind": "patient_room", "out_of_scope": True}
+    # Nor does its link history or the access record: an id the answer withholds is not recorded either.
+    assert answer["history"] and all(set(entry) == {"link_id"} for entry in answer["history"])
+    assert list(access_log.read(tmp_path)) == []
+    seen = 0
+    # In an unrestricted launch the linked room has left the current snapshot scope: no name is returned, but its id is.
+    server.allowed = None
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
 
     status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
     assert status == 200
-    entries = list(access_log.read(tmp_path))
+    entries = list(access_log.read(tmp_path))[seen:]
     assert [(entry["kind"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
 
@@ -1454,7 +1575,7 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
         period["prescription_id"], created["prescription_id"]]
 
 
-def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
+def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
     links.link(db, row["patient_id"], 11, actor=me["staff_id"])
@@ -1484,8 +1605,16 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
     listed = homecare_api.read(db, "pharmacy/prescriptions", {"patient": str(row["patient_id"])},
                                registry=REGISTRY, mcs_patients=scope)
     assert len(listed["items"]) == 1 and listed["more"] is False
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2026-11-20")
     first = homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
     assert len(first["items"]) == 50 and first["more"] is True
+    # The first page names the next plan from today on (the overdue 11-10 plan is not next), even on another day.
+    assert first["next_visit"] == {"visit_date": "2026-11-30", "start_time": None}
+    assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "on": "2026-11-01"}, registry=REGISTRY,
+                             mcs_patients=scope)["next_visit"]["visit_date"] == "2026-11-30"
+    monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2028-01-01")
+    assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY,
+                             mcs_patients=scope)["next_visit"] is None
     rest = homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "50"}, registry=REGISTRY,
                              mcs_patients=scope)
     # The next page carries on where the first stopped: no gap, no repeat, however long the history.
@@ -1883,6 +2012,7 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
 def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
     import uuid
     server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
     intake = tmp_path / "cmd_int"
     intake.mkdir()
     results = tmp_path / "cmd_results"
@@ -2127,3 +2257,37 @@ def test_output_route_returns_csv_bytes_with_a_download_header(server):
                                                 "scope": {"date": "2026-06-15"}}, op="output")
     assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
     assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)
+
+
+def test_a_seen_version_that_is_missing_or_not_an_integer_is_a_conflict():
+    row = {"version": 1}
+    records.require_same_version(row, 1)
+    records.require_same_version(row, None, optional=True)
+    for seen in (None, True, 1.0, "1", 2):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            records.require_same_version(row, seen)
+    for seen in (True, 1.0, "1", 0):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            records.require_same_version(row, seen, optional=True)
+    # The field-checked variant keeps answering with the field.
+    with pytest.raises(records.InvalidFields):
+        records.require_version(row, "1")
+
+
+def test_staff_security_marks_only_the_screen_that_asks(server):
+    server.tailnet_host = TAILNET
+    first, me = enroll_session(server)
+    second, _other = enroll_session(server)
+
+    def sessions(cookie):
+        status, raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}", cookie=cookie)
+        assert status == 200 and cookie.encode() not in raw
+        return json.loads(raw)["sessions"]
+
+    seen_first, seen_second = sessions(first), sessions(second)
+    assert len(seen_first) == 2 and [row["current"] for row in seen_first].count(True) == 1
+    assert {row["session_id"] for row in seen_first if row["current"]} != {
+        row["session_id"] for row in seen_second if row["current"]}
+    status, _raw = resident_request(server, "GET", f"/api/hc/staff-security?staff_id={me['staff_id']}&current=1",
+                                    cookie=first)
+    assert status == 400, "the page cannot name another session as its own"

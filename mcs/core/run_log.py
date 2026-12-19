@@ -390,6 +390,14 @@ def _new_stage(backup):
         raise
 
 
+def _require_rotated(fd, pending):
+    """Refuse a rotation whose file is not the one the pending record measured."""
+    if (_identity(os.fstat(fd)) != pending["identity"]
+            or os.fstat(fd).st_size != pending["size"]
+            or _digest(fd, pending["size"]) != pending["sha256"]):
+        raise RunLogError("run_log_rotation_changed")
+
+
 def _recover(directory, backup, state):
     pending = state["pending"]
     if pending is None:
@@ -399,16 +407,10 @@ def _recover(directory, backup, state):
             name = _stage_name(pending["archive"])
             try:
                 with _file(backup, name) as archived:
-                    if (_identity(os.fstat(archived)) != pending["identity"]
-                            or os.fstat(archived).st_size != pending["size"]
-                            or _digest(archived, pending["size"]) != pending["sha256"]):
-                        raise RunLogError("run_log_rotation_changed")
+                    _require_rotated(archived, pending)
             except FileNotFoundError:
                 with _file(directory, LOG) as live:
-                    if (_identity(os.fstat(live)) != pending["identity"]
-                            or os.fstat(live).st_size != pending["size"]
-                            or _digest(live, pending["size"]) != pending["sha256"]):
-                        raise RunLogError("run_log_rotation_changed")
+                    _require_rotated(live, pending)
                 os.rename(LOG, name, src_dir_fd=directory, dst_dir_fd=backup)
                 os.fsync(backup)
                 os.fsync(directory)

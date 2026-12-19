@@ -7,7 +7,6 @@ holds and journals constrain operator evidence before any card or part is reboun
 from __future__ import annotations
 
 import json
-import math
 import time
 
 from mcs_requests import replay_receipt
@@ -18,7 +17,8 @@ import notify_journal
 from notify_card_state import _preflight_unsettled_parts, _unstarted_cancelled_renders, latest_render
 from notify_card_state import latest_render as latest_delivery_id  # noqa: F401 - the writer's auto verification reads it here
 import notify_part_receipts
-from notify_scope import (card_projects, card_row, render_row, stored_scope,
+from notify_values import age_seconds
+from notify_scope import (card_projects, card_row, render_part_row, render_row, stored_scope,
                           scope_matches, retired_transports,
                           RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON)
 # The ``name as name`` re-exports below keep a running gateway that still holds
@@ -57,8 +57,7 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
     with the caller, including snapshot readers and the recovery transaction."""
     db = cards.connection(ledger)
     render = render_row(db, delivery_id)
-    part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                      (delivery_id, part_id)).fetchone()
+    part = render_part_row(db, delivery_id, part_id)
     if render is None or part is None:
         return {"error": "unknown_part"}
     dependency = (render["transport"] == "slack" and part["kind"] == "file_group"
@@ -186,9 +185,7 @@ def recovery_worklist(db, cfg=None, *, limit=20, offset=0) -> dict:
                 "error_code": recovery_guidance(row["kind"], row["transport"],
                                                 row["error_code"], row["attempt_id"])["error_code"],
                 "attempt_id": row["attempt_id"],
-                "age_s": (round(max(0, now - at), 1)
-                          if type(at) in (int, float) and math.isfinite(at)
-                          and 0 <= at <= now else None),
+                "age_s": age_seconds(at, now),
                 "flow": flow}
         if "error" in plan:
             item["status"] = "blocked"
@@ -406,8 +403,7 @@ def _discord_recovery_group(db, req):
     render = render_row(db, req["delivery_id"])
     if render is None or render["transport"] != "discord":
         return None
-    part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                      (req["delivery_id"], req["part_id"])).fetchone()
+    part = render_part_row(db, req["delivery_id"], req["part_id"])
     if part is None:
         raise ValueError("missing part")
     if part["kind"] not in ("attachment_part", "file_group"):
@@ -441,16 +437,14 @@ def _part_resolution_journal_error(ledger, req, *, journal_evidence=None):
     if req.get("expected_state") == "not_sent":
         db = cards.connection(ledger)
         render = render_row(db, req["delivery_id"])
-        part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                          (req["delivery_id"], req["part_id"])).fetchone()
+        part = render_part_row(db, req["delivery_id"], req["part_id"])
         error = _preflight_journal_error(attempts, incomplete, req, render, part,
                                         result="not_sent", kind="file_group")
         return "dependency_rejection_unproven" if error else None
     if req["evidence"].get("proof") == PREFLIGHT_PROOF:
         db = cards.connection(ledger)
         render = render_row(db, req["delivery_id"])
-        part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                          (req["delivery_id"], req["part_id"])).fetchone()
+        part = render_part_row(db, req["delivery_id"], req["part_id"])
         if (render["transport"] != "slack" or render["op"] != "update"
                 or part["kind"] != "attachment_part" or part["error_code"] not in PREFLIGHT_ERRORS):
             return "local_preflight_unproven"
@@ -648,8 +642,7 @@ def _preflight_recovery_targets(db, render, card, plans):
             return None
     targets, used_remotes = {}, set()
     for plan in plans:
-        part = dict(db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                               (plan["delivery_id"], plan["part_id"])).fetchone())
+        part = dict(render_part_row(db, plan["delivery_id"], plan["part_id"]))
         part["sha256"] = part["payload_sha256"]
         unavailable = part["payload_sha256"] is None and part["bytes"] is None
         remote_kind = (_delivered_attachment_remote_kind(
@@ -826,8 +819,7 @@ def _discord_file_group_resolution_error(db, render, card, group_row, req):
 
 
 def _file_group_resolution_error(db, render, card, plan, req):
-    group_row = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                           (plan["delivery_id"], plan["part_id"])).fetchone()
+    group_row = render_part_row(db, plan["delivery_id"], plan["part_id"])
     if group_row["kind"] != "file_group":
         return None
     if render["transport"] == "discord":
@@ -864,8 +856,7 @@ def _file_group_resolution_error(db, render, card, plan, req):
         if not stages:
             return "file_group_dependencies_unverified"
         for stage in stages:
-            row = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                             (render["delivery_id"], stage["part_id"])).fetchone()
+            row = render_part_row(db, render["delivery_id"], stage["part_id"])
             if (row is None or row["state"] != "delivered"
                     or row["error_code"] is not None and not (
                         row["error_code"] == "operator_part_resolve"

@@ -10,6 +10,21 @@ from notify_testkit import CFG, _card, _dispatch, _intent, _latest_render, _seed
 __all__ = ["led"]
 
 
+def test_superseded_body_parts_follow_planned_post_order_then_receipt_order():
+    groups = [("m:10", [10]), ("m:1", [1])]
+    lengths = {"m:10": 1, "m:10:header": 0, "m:1": 1, "m:1:header": 1}
+    verified = {
+        "m:1#3": ("remote-1", "a" * 64),
+        "m:10:header#2": ("remote-2", "b" * 64),
+        "m:1:header#1": ("remote-3", "c" * 64),
+        "m:10#2": ("remote-4", "d" * 64),
+        "m:10#3": ("remote-5", notify_parts.text_sha256(notify_parts._THREAD_BODY_COLLECTED)),
+        "m:1#２": ("remote-6", "e" * 64),
+    }
+    assert notify_parts._obsolete_chunks(verified, lengths, groups) == [
+        ("m:10:header#2", "remote-2"), ("m:10#2", "remote-4"), ("m:1#3", "remote-1")]
+
+
 @pytest.mark.parametrize("text", [
     "a" + " " * 10 + "b",
     "a" + "\n" * 30 + "b",

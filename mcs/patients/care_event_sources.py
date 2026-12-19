@@ -1,11 +1,13 @@
 """Read bounded, source-bound care events from one caller-owned patient snapshot."""
 import hashlib
+import json
 import sqlite3
 import artifact_content
 import care_event_timeline
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
+import measurement_sources
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import html_to_text, loads_dict, valid_hash
 from patient_artifact_scope import PATIENT_ARTIFACTS
@@ -81,50 +83,13 @@ def _canonical_events(db, message, projection_row, cfg):
     link of the evidence chain fails. Read-only: no model dispatch, writes
     or transaction ownership (the shared provenance path's contract).
     """
-    import semantic_facts
-    import semantic_policy
-    import semantic_projection
     import semantic_projection_provenance
-    import semantic_publication
-    import semantic_store
 
-    if not isinstance(cfg, dict) or not isinstance(cfg.get("semantic"), dict) \
-            or "mode" not in cfg["semantic"]:
+    chain = measurement_sources.canonical_source_chain(db, message, projection_row, cfg)
+    if chain is None:
         return None
-    policy, errors = semantic_policy.runtime_config(cfg)
-    if errors or policy.get("mode") == "off" or policy.get("fact_source") != "canonical":
-        return None
-    meta = loads_dict(projection_row["meta"]) or {}
-    mid, pid = message["message_id"], message["project_id"]
-    binding = inference_dependency_loss.source_binding(db, pid, mid)
-    if not binding or meta.get("source_binding") != binding:
-        return None
-    bundle = semantic_store.thread_bundle(db, pid, message.get("parent_id") or mid)
-    if (bundle is None or bundle.get("source_fingerprint") != meta.get("fingerprint")
-            or semantic_policy.policy_fingerprint(policy) != meta.get("policy_fingerprint")):
-        return None
-    member = next((item for item in bundle["members"] if item.get("message_id") == mid), None)
-    raw, error = semantic_publication.reproject_doc(db, mid, meta)
-    if member is None or error or raw is None:
-        return None
-    try:
-        clean = semantic_facts.validate_facts_doc(raw)
-    except (semantic_facts.ContractError, KeyError, TypeError, ValueError):
-        return None
-    body = message["body_text"]
-    source = clean["source"]
-    if (member.get("body_state") != "full" or member.get("body_original") != body
-            or member.get("revision") != message.get("content_hash")
-            or source.get("message_id") != str(mid) or source.get("revision") != member.get("revision")
-            or source.get("content_hash") != hashlib.sha256(body.encode("utf-8")).hexdigest()
-            or source.get("body_codepoints") != len(body) or source.get("content_quality") != "full"
-            or source.get("source_fingerprint") != bundle["source_fingerprint"]
-            or loads_dict(projection_row["content"]) != semantic_projection.project_v2_doc_legacy(raw)):
-        return None
-    for evidence in clean["evidence"]:
-        start, end = evidence["start"], evidence["end"]
-        if not 0 <= start < end <= len(body) or body[start:end] != evidence["quote"]:
-            return None
+    _, raw, meta, member = chain
+    pid, mid = message["project_id"], message["message_id"]
     content = loads_dict(projection_row["content"])
     items = content.get("event_records") if isinstance(content, dict) else None
     if isinstance(items, list) and len(items) > _PER_SOURCE_LIMIT:
@@ -221,6 +186,11 @@ def collect(db, project_id, *, cfg=None, limit=_MAX_MESSAGES, event_limit=_MAX_E
     coverage["truncated"] = len(rows) > limit
     model = extract_llm.resolved_model(cfg) if isinstance(cfg, dict) else None
     coverage["state"] = "observed"
+    # Every examined post's canonical presence in one read of the caller's snapshot.
+    canonical_posts = {row[0] for row in db.execute(
+        "SELECT DISTINCT message_id FROM artifacts WHERE message_id IN (SELECT value FROM json_each(?)) "
+        "AND kind IN ('canonical_projection','semantic_facts_v4')",
+        (json.dumps([row[0] for row in rows[:limit]]),))}
     for mid, state, body_length, html_length in rows[:limit]:
         coverage["examined"] += 1
         if state == "deleted":
@@ -248,10 +218,7 @@ def collect(db, project_id, *, cfg=None, limit=_MAX_MESSAGES, event_limit=_MAX_E
             continue
         # A canonical row, current or stale, requires the audited evidence
         # chain; a good local extraction never replaces it.
-        canonical_present = db.execute(
-            "SELECT 1 FROM artifacts WHERE message_id=? AND kind IN "
-            "('canonical_projection','semantic_facts_v4') LIMIT 1",
-            (m["message_id"],)).fetchone() is not None
+        canonical_present = m["message_id"] in canonical_posts
         artifact = db.execute(
             "SELECT a.artifact_id,a.kind,a.meta,a.model,octet_length(a.content) AS content_length,"
             "CASE WHEN octet_length(a.content)<=? THEN a.content END AS content FROM artifacts a "

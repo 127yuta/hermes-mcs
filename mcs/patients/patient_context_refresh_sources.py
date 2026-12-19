@@ -32,6 +32,15 @@ def _source_scope(value):
     return tuple(value)
 
 
+def _source_rows(db, pid, cfg, *, hydrate):
+    """Consume the source cursor inside this snapshot, checking the scan deadline for every row."""
+    rows = []
+    for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg, _snapshot_read=True):
+        _scan_check(db)
+        rows.append(source)
+    return rows
+
+
 def _read_sources(db, pid, cfg):
     """Read a patient's scope and shallow source rows once, for the snapshots of one observation.
 
@@ -39,11 +48,7 @@ def _read_sources(db, pid, cfg):
     the same connection still sees that state."""
     stamp = context_queries._message_read_stamp(db)
     scope = context_queries.patient_context_scope(db, pid)
-    sources = []
-    if scope:
-        for source in context_queries.patient_context_sources(db, pid, hydrate=False, cfg=cfg):
-            _scan_check(db)
-            sources.append(source)
+    sources = _source_rows(db, pid, cfg, hydrate=False) if scope else []
     return {"db": db, "pid": pid, "cfg": cfg, "stamp": stamp, "scope": scope, "sources": sources}
 
 
@@ -70,11 +75,7 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             sources = [dict(source) for source in read["sources"]]
         else:
             scope = context_queries.patient_context_scope(db, pid)
-            sources = []
-            if scope:
-                for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg):
-                    _scan_check(db)
-                    sources.append(source)
+            sources = _source_rows(db, pid, cfg, hydrate=hydrate) if scope else []
         observed_count = len(sources)
         if source_keys is not None:
             selected = set(source_keys)

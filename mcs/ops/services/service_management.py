@@ -304,15 +304,13 @@ def retire_agents(labels, note, dry, *, paths: ServicePaths) -> int:
     if paths.platform != 'darwin' or not os.path.isdir(paths.agents_dir):
         return 0
     problems = 0
-    uid = paths.uid
     for label in sorted(labels):
         path = os.path.join(paths.agents_dir, label + '.plist')
         if not contract.owns_agent(label) or not os.path.exists(path):
             continue
         note(f'常駐処理{label}: 現在の設定では不要なため、停止して設定を削除します')
         if not dry:
-            lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{uid}/{label}'])
-            if not service_launchd.agent_absent(label, paths=paths):
+            if not service_launchd.bootout_confirmed(label, paths=paths):
                 note(f'  常駐処理{label}: 稼働中または停止を確認できないため、設定ファイルを保持します')
                 problems += 1
                 continue
@@ -450,8 +448,7 @@ def retire_previous_runtime(prev, desired_mode, note, dry, *, paths: ServicePath
             note('以前のHermes定期処理の状態を確認できないため、以前の処理を停止せず、新しい処理も起動していません')
             return 1
     for label in sorted(labels):
-        lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{paths.uid}/{label}'])
-        if not service_launchd.agent_absent(label, paths=paths):
+        if not service_launchd.bootout_confirmed(label, paths=paths):
             note(f'以前の常駐処理{label}: 停止を確認できないため、新しい処理は起動していません')
             return 1
         with suppress(FileNotFoundError):

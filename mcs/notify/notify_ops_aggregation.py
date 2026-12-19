@@ -1,12 +1,14 @@
 """運用系通知の重複判定と日次要約のoutbox記録を扱う。"""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, time as day_time, timedelta
 import json
 import time
 
 from mcs_queries import JST
 from mcs_util import loads_dict
+from notify_outbox_contract import delivery_route, same_delivery_attempt
 import notify_system_text
 
 # 運用通知の分類表。classification は daily_summary（同日の同種を1通へ）、
@@ -99,10 +101,6 @@ ROUTINE_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["summary"]
 ACTION_REQUIRED_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["immediate"]
 
 
-def _row_dict(row):
-    return {key: row[key] for key in row.keys()}
-
-
 def _same_day_bounds(stamp):
     day = datetime.fromtimestamp(stamp, JST).date()
     start = datetime.combine(day, day_time.min, tzinfo=JST).timestamp()
@@ -119,75 +117,16 @@ def _backup_receipt_type(payload):
 
 
 def _notice_identity(kind, payload):
-    """The daily repeat identity required for operational notices: the classified notice type."""
+    """Only scheduled routine types have a daily repeat identity."""
     if not isinstance(payload, dict):
         return None
     if kind == "update_notice":
         code = notify_system_text._update_event(payload)[0]
-        return (code,) if code is not None else None
-    if kind == "backup_receipt":
-        code = _backup_receipt_type(payload)
-        sha256 = payload.get("sha256")
-        return (code, sha256) if code is not None and isinstance(sha256, str) else None
-    return None
-
-
-def _summary_type(kind, payload):
-    """The catalogued routine type eligible for daily aggregation."""
-    if kind == "update_notice":
-        code = notify_system_text._update_event(payload)[0] if isinstance(payload, dict) else None
-        return code if code in ROUTINE_UPDATE_NOTICE_CODES else None
+        return (code,) if code in ROUTINE_UPDATE_NOTICE_CODES else None
     if kind == "backup_receipt" and kind in OPS_NOTICE_POLICY["system_alert"]["summary"]:
-        return _backup_receipt_type(payload)
+        if _backup_receipt_type(payload) is not None:
+            return kind, payload["sha256"]
     return None
-
-
-def _accepted_operational_notices(db, kind, identity, start, end, exclude_id):
-    if kind == "backup_receipt":
-        rows = db.execute(
-            "SELECT event_id,payload,created_at FROM notify_outbox WHERE kind=? AND state='accepted' "
-            "AND event_id<>? ORDER BY event_id",
-            (kind, exclude_id)).fetchall()
-    else:
-        rows = db.execute(
-            "SELECT event_id,payload,created_at FROM notify_outbox WHERE kind=? AND state='accepted' "
-            "AND created_at>=? AND created_at<? AND event_id<>? ORDER BY event_id",
-            (kind, start, end, exclude_id)).fetchall()
-    individual, summary = [], []
-    code = identity[0]
-    for row in rows:
-        payload = loads_dict(row["payload"])
-        if (_notice_identity(kind, payload) != identity
-                or not _in_notice_day(kind, payload, row["created_at"], start, end)):
-            continue
-        aggregate = payload.get("ops_aggregate") if isinstance(payload, dict) else None
-        if isinstance(aggregate, dict) and aggregate.get("notice_code") == code:
-            summary.append(row["event_id"])
-        else:
-            individual.append(row["event_id"])
-    return individual, summary
-
-
-def _unsent_operational_notices(db, kind, identity, start, end, after_id, now):
-    if kind == "backup_receipt":
-        rows = db.execute(
-            "SELECT event_id,payload,created_at FROM notify_outbox WHERE kind=? "
-            "AND state IN ('pending','failed') "
-            "AND event_id>? AND next_try<=? AND progress IS NULL ORDER BY event_id",
-            (kind, after_id, now)).fetchall()
-    else:
-        rows = db.execute(
-            "SELECT event_id,payload,created_at FROM notify_outbox WHERE kind=? "
-            "AND state IN ('pending','failed') AND created_at>=? AND created_at<? "
-            "AND event_id>? AND next_try<=? AND progress IS NULL ORDER BY event_id",
-            (kind, start, end, after_id, now)).fetchall()
-    matches = []
-    for row in rows:
-        payload = loads_dict(row["payload"])
-        if (_notice_identity(kind, payload) == identity
-                and _in_notice_day(kind, payload, row["created_at"], start, end)):
-            matches.append(row["event_id"])
-    return matches
 
 
 def _payload_notice_created_at(kind, payload, row_created_at):
@@ -199,31 +138,47 @@ def _payload_notice_created_at(kind, payload, row_created_at):
     return row_created_at
 
 
-def _in_notice_day(kind, payload, row_created_at, start, end):
-    created = _payload_notice_created_at(kind, payload, row_created_at)
-    return type(created) in (int, float) and start <= created < end
+@dataclass
+class _NoticeDay:
+    count: int = 1  # includes the current notice
+    first_accepted: int | None = None
+    already_summarized: bool = False
+    unsent: list[int] = field(default_factory=list)
 
 
-def _same_day_notice_count(db, kind, identity, start, end, current_event_id):
-    if kind == "backup_receipt":
-        rows = db.execute(
-            "SELECT payload,created_at FROM notify_outbox WHERE kind=? "
-            "AND state IN ('pending','in_flight','accepted','failed','suppressed') "
-            "AND event_id<>?",
-            (kind, current_event_id)).fetchall()
-    else:
-        rows = db.execute(
-            "SELECT payload,created_at FROM notify_outbox WHERE kind=? "
-            "AND state IN ('pending','in_flight','accepted','failed','suppressed') "
-            "AND event_id<>? AND created_at>=? AND created_at<?",
-            (kind, current_event_id, start, end)).fetchall()
-    count = 1
+def _notice_day(db, current, identity, start, end, now):
+    """Count the whole day, folding only later, due notices with no send evidence."""
+    kind, eid = current["kind"], current["event_id"]
+    # A backup can arrive days after it was saved. Only update notices
+    # may use the indexed outbox creation date to narrow the scan.
+    date_filter = "" if kind == "backup_receipt" else " AND created_at>=:start AND created_at<:end"
+    rows = db.execute(
+        """SELECT event_id,payload,created_at,state,
+                  (state IN ('pending','failed') AND event_id>:eid
+                   AND next_try<=:now AND progress IS NULL) AS ready
+             FROM notify_outbox WHERE kind=:kind AND event_id<>:eid AND project_id IS NULL
+              AND (route IS NULL OR route IN ('text',''))
+              AND state IN ('pending','in_flight','accepted','failed','suppressed')""" + date_filter,
+        {"kind": kind, "eid": eid, "start": start, "end": end, "now": now})
+    day = _NoticeDay()
     for row in rows:
         payload = loads_dict(row["payload"])
-        if (_notice_identity(kind, payload) == identity
-                and _in_notice_day(kind, payload, row["created_at"], start, end)):
-            count += 1
-    return count
+        if _notice_identity(kind, payload) != identity:
+            continue
+        created = _payload_notice_created_at(kind, payload, row["created_at"])
+        if type(created) not in (int, float) or not start <= created < end:
+            continue
+        day.count += 1
+        if row["state"] == "accepted":
+            aggregate = payload.get("ops_aggregate")
+            if isinstance(aggregate, dict) and aggregate.get("notice_code") == identity[0]:
+                day.already_summarized = True
+                break
+            if day.first_accepted is None or day.first_accepted > row["event_id"]:
+                day.first_accepted = row["event_id"]
+        elif row["ready"]:
+            day.unsent.append(row["event_id"])
+    return day
 
 
 def prepare_operational_notice(ledger, ev):
@@ -234,10 +189,12 @@ def prepare_operational_notice(ledger, ev):
     The original row is never deleted: repeats stay in the outbox as ``suppressed`` rows,
     while the summary row records how many same-day rows it folded.
     """
-    if ev["kind"] not in ("update_notice", "backup_receipt") or ev["project_id"] is not None or ev["progress"]:
+    if (ev["kind"] not in ("update_notice", "backup_receipt") or ev["project_id"] is not None
+            or delivery_route(ev) != "text" or ev["progress"]):
         return "send", None, 0
-    initial = loads_dict(ev["payload"])
-    if initial is None or _summary_type(ev["kind"], initial) is None:
+    payload = loads_dict(ev["payload"])
+    identity = _notice_identity(ev["kind"], payload)
+    if identity is None:
         return "send", None, 0
     if ledger.db.in_transaction:
         raise ValueError("ops_aggregation_transaction_active")
@@ -247,35 +204,24 @@ def prepare_operational_notice(ledger, ev):
         if (row is not None and row["state"] in ("accepted", "suppressed", "withdrawn")
                 and row["payload"] == ev["payload"]):
             return "ignore", None, 0
-        if (row is None or row["state"] != ev["state"] or row["payload"] != ev["payload"]
-                or row["next_try"] != ev["next_try"] or row["progress"] != ev["progress"]):
+        if not same_delivery_attempt(row, ev):
             return "skip", None, 0
-        payload = loads_dict(row["payload"])
-        code = _summary_type(ev["kind"], payload) if payload is not None else None
-        if code is None:
-            return "send", None, 0
-        identity = _notice_identity(ev["kind"], payload)
-        if identity is None:
-            return "send", None, 0
         row_created = row["created_at"] if type(row["created_at"]) in (int, float) else time.time()
         created = _payload_notice_created_at(ev["kind"], payload, row_created)
         day, start, end = _same_day_bounds(created)
-        individual, summaries = _accepted_operational_notices(
-            ledger.db, ev["kind"], identity, start, end, row["event_id"])
-        if summaries:
+        notices = _notice_day(ledger.db, row, identity, start, end, time.time())
+        if notices.already_summarized:
             ledger.db.execute(
                 "UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? WHERE event_id=?",
                 (time.time(), row["event_id"]))
             return "suppressed", None, 1
-        unsent = _unsent_operational_notices(
-            ledger.db, ev["kind"], identity, start, end, row["event_id"], time.time())
-        if not individual and not unsent:
+        if notices.first_accepted is None and not notices.unsent:
             return "send", None, 0
         summary_payload = dict(payload)
         summary_payload["ops_aggregate"] = {
-            "v": 1, "day": day, "notice_code": code,
-            "count": _same_day_notice_count(ledger.db, ev["kind"], identity, start, end, row["event_id"]),
-            "first_event_id": individual[0] if individual else row["event_id"],
+            "v": 1, "day": day, "notice_code": identity[0],
+            "count": notices.count,
+            "first_event_id": notices.first_accepted if notices.first_accepted is not None else row["event_id"],
         }
         frozen = json.dumps(summary_payload, ensure_ascii=False)
         changed = ledger.db.execute(
@@ -285,11 +231,11 @@ def prepare_operational_notice(ledger, ev):
              row["next_try"], row["progress"])).rowcount
         if changed != 1:
             return "skip", None, 0
-        for duplicate in unsent:
+        if notices.unsent:
             ledger.db.execute(
                 "UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? "
-                "WHERE event_id=? AND state IN ('pending','failed')",
-                (time.time(), duplicate))
-        replacement = _row_dict(row)
+                "WHERE event_id IN (SELECT value FROM json_each(?)) AND state IN ('pending','failed')",
+                (time.time(), json.dumps(notices.unsent)))
+        replacement = dict(row)
         replacement["payload"] = frozen
-        return "send", replacement, len(unsent)
+        return "send", replacement, len(notices.unsent)

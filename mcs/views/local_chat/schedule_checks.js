@@ -85,7 +85,7 @@ function checkFinding(item, data, reload, saved) {
     };
     task.controls.append(action);
   }
-  if (patient) task.controls.append(el("button", "患者台帳を開く", "text-button", {type: "button", onclick: () => openPatient(patient.patient_id)}));
+  if (patient) task.controls.append(el("button", "患者情報を開く", "text-button", {type: "button", onclick: () => openPatient(patient.patient_id)}));
   const day = visits[0]?.visit_date;
   if (day && visits.every(row => row.visit_date === day)) {
     task.controls.append(el("button", "この日の訪問を見る", "text-button", {type: "button", onclick: () => setScreen("visits", {date: day})}));
@@ -102,7 +102,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   const buttons = [];
   const toolbar = el("div", null, "check-filter");
   const search = el("input", null, "", {type: "search", value: filters.query, "aria-label": "患者・職員を探す",
-    placeholder: "患者名・台帳ID・職員名", autocomplete: "off"});
+    placeholder: "患者名・患者ID・職員名", autocomplete: "off"});
   const count = el("p", null, "hc-quiet check-count", {role: "status"});
   const message = el("p", receipt, "decision-receipt", {role: "status", tabIndex: -1});
   const list = el("div", null, "check-list", {id: "check-list"});

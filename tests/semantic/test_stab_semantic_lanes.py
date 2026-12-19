@@ -529,6 +529,25 @@ def test_reservation_lock_failure_keeps_existing_scheduler(jobs_db):
         other.close()
 
 
+@pytest.mark.parametrize("state,attempts", [("pending", 1), ("done", 0)])
+def test_served_job_can_refund_but_cannot_reserve_under_an_old_token(jobs_db, state, attempts):
+    now = time.time()
+    job_id = _job(jobs_db, 40, created=now, updated=now, next_try=now)
+    token = runtime.JobToken.from_row(jobs_db.db.execute(
+        "SELECT * FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone())
+    reservation = semantic_drain._reserve_long_defer(jobs_db, token)
+    assert reservation is not None
+    with jobs_db.db:
+        jobs_db.db.execute("UPDATE fetch_jobs SET state=?, attempts=? WHERE job_id=?",
+                           (state, attempts, job_id))
+    before = jobs_db.db.total_changes
+    assert semantic_drain._reserve_long_defer(jobs_db, token) is None
+    assert jobs_db.db.total_changes == before and not jobs_db.db.in_transaction
+    semantic_drain._refund_long_defer(jobs_db, token, reservation)
+    assert semantic_drain._long_defers(jobs_db) == {}
+    assert not jobs_db.db.in_transaction
+
+
 def test_changed_payload_is_not_refunded(jobs_db):
     now = time.time()
     job_id = _job(jobs_db, 40, created=now, updated=now, next_try=now)

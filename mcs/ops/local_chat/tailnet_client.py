@@ -63,26 +63,45 @@ def address(value):
     return ip
 
 
-class Unanswered(Exception):
-    """A local command (tailscale, ifconfig) gave no readable answer: neither the same device nor a change."""
+class Unconfirmed(Exception):
+    """The local state could not be read (a time limit or a temporary error): neither the same nor a change."""
+
+
+Unanswered = Unconfirmed
+
+# Backend states of a Tailscale that is still starting: they say nothing yet about this Mac's identity.
+STARTING_STATES = frozenset({"NoState", "Starting"})
 
 
 def tunnel(ips):
-    """Require all advertised addresses to belong uniquely to the same active macOS tunnel."""
+    """Require all advertised addresses to belong uniquely to the same active macOS tunnel.
+
+    Raises Unconfirmed when the interfaces could not be listed or the tunnel is transiently
+    absent, not yet UP, or vanishes before its index can be resolved."""
     if sys.platform != "darwin":
         return None
     result = run("/sbin/ifconfig", "-a", timeout=3)
     if result is None or result.returncode:
-        raise Unanswered("ifconfig")
+        raise Unconfirmed("interfaces_unavailable")
     blocks = re.split(r"(?m)^(?=[^\s])", result.stdout)
     names = set()
     for ip in ips:
         matches = [b for b in blocks if re.search(rf"(?m)^\s+inet6? {re.escape(ip)}\s", b)]
-        if len(matches) != 1 or not re.match(r"utun[0-9]+: flags=[0-9a-fA-F]+<UP,", matches[0]):
+        if not matches:
+            raise Unconfirmed("tunnel_not_ready")
+        if len(matches) != 1:
             return None
-        names.add(matches[0].split(":", 1)[0])
+        header = matches[0]
+        if not re.match(r"utun[0-9]+:", header):
+            return None
+        if not re.match(r"utun[0-9]+: flags=[0-9a-fA-F]+<UP,", header):
+            raise Unconfirmed("tunnel_down")
+        names.add(header.split(":", 1)[0])
     if len(names) == 1:
-        return socket.if_nametoindex(names.pop())
+        try:
+            return socket.if_nametoindex(names.pop())
+        except OSError:
+            raise Unconfirmed("interface_index_unavailable") from None
     return None
 
 
@@ -175,17 +194,23 @@ def device(cli, host, *, unanswered=None):
     None when this Mac is not that device; ``unanswered`` (None unless given) when tailscale or ifconfig
     did not answer, which proves neither."""
     try:
-        return _device(cli, host)
-    except Unanswered:
+        return current_device(cli, host)
+    except Unconfirmed:
         return unanswered
 
 
-def _device(cli, host):
-    status = None
-    if cli:
-        status = response(run(cli, "status", "--json", timeout=5))
-        if status is None:
-            raise Unanswered("status")
+def current_device(cli, host):
+    """The approved device, or None once Tailscale answered with anything else (signed out, expired, tagged,
+    another account, lost certificate domain or addresses). Raises Unconfirmed when there was no usable
+    answer: a time limit, a failed command, unreadable output, a backend still starting or unreadable interfaces."""
+    if not cli:
+        return None
+    status = response(run(cli, "status", "--json", timeout=5))
+    # A malformed state (missing, or not a string) proves nothing either way: unconfirmed,
+    # never a confirmed change — and never a TypeError escaping into the caller's maintenance.
+    backend = status.get("BackendState") if status is not None else None
+    if not isinstance(backend, str) or backend in STARTING_STATES:
+        raise Unconfirmed("status_unavailable")
     login = owner_login(status, host)
     if not login:
         return None

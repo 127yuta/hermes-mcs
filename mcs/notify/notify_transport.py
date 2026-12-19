@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import time
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 
 import notify_cards as cards
 import notify_scope
@@ -18,21 +17,14 @@ import notify_spool
 import notify_parts
 from notify_render import presenter, quiet_thread_card, source_fingerprint, thread_notification_rows
 from notify_scope import card_row, render_row, scope_matches, stored_scope
-from notify_transport_settle import _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, settle_attempt_tx as settle_attempt_tx
+from notify_transport_settle import (
+    _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, receipt_successor,
+    settle_attempt_tx as settle_attempt_tx, settle_thread_binding, transport_transaction as transport_transaction,
+)
 from notify_part_receipts import _discord_group_part_error as _discord_group_part_error, apply_part_receipt as apply_part_receipt, settle_part_receipt as settle_part_receipt
 
 
 # ---------- settle (receipt / resolve shared finalization) ----------
-
-
-@contextmanager
-def transport_transaction(db):
-    """Own one transport transaction without committing or rolling back a caller's work."""
-    if db.in_transaction:
-        raise sqlite3.ProgrammingError("transport_transaction_already_active")
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        yield
 
 
 def apply_transport_begin(ledger, req, cfg, now=None) -> dict:
@@ -415,24 +407,8 @@ def apply_transport_receipt_tx(ledger, req, cfg, now, specs) -> dict:
                        "delivery_id": attempt["delivery_id"],
                        "attempt_state": result}
             if render["card_id"] is not None:
-                # the successor plan must never undo the settled fact
-                kept = len(specs)
-                db.execute("SAVEPOINT receipt_successor")
-                try:
+                with receipt_successor(db, specs, receipt):
                     cards.issue_render(db, render["card_id"], cfg, now, specs)
-                except sqlite3.Error as exc:
-                    if not isinstance(exc, (sqlite3.IntegrityError, sqlite3.DataError)):
-                        raise  # transient storage failure: retry the whole receipt
-                    failed = exc
-                except Exception as exc:
-                    failed = exc
-                else:
-                    failed = None
-                if failed is not None:
-                    db.execute("ROLLBACK TO receipt_successor")
-                    del specs[kept:]
-                    receipt["successor_error"] = f"crash:{type(failed).__name__}"
-                db.execute("RELEASE receipt_successor")
     return receipt
 
 
@@ -467,8 +443,7 @@ def apply_thread_receipt(ledger, req, cfg, now=None) -> dict:
     card delivery — failure here never resends the card."""
     db = cards.connection(ledger)
     now = time.time() if now is None else now
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with transport_transaction(db):
         render = render_row(db, req["delivery_id"])
         if render is None or render["card_id"] is None:
             return {"applied": False, "error": "unknown_delivery"}
@@ -480,21 +455,9 @@ def apply_thread_receipt(ledger, req, cfg, now=None) -> dict:
         if card["message_id"] is not None \
                 and str(req["message_id"]) != card["message_id"]:
             return {"applied": False, "error": "message_id_mismatch"}
-        tid, err = req.get("thread_id"), req.get("error_code")
-        if isinstance(tid, str) and tid:
-            if card["thread_state"] == "deleted":
-                state, thread_id = "deleted", card["thread_id"]
-            else:
-                state = "created"
-                thread_id = card["thread_id"] or tid   # bind once
-        elif err == "thread_deleted":
-            state, thread_id = "deleted", card["thread_id"]
-        else:
-            state, thread_id = "failed", card["thread_id"]
-        db.execute(
-            "UPDATE notification_cards SET thread_id=?,thread_state=?,"
-            "updated_at=? WHERE card_id=?",
-            (thread_id, state, now, card["card_id"]))
+        state, thread_id = settle_thread_binding(
+            db, card, now, created_id=req.get("thread_id"),
+            fallback_state="deleted" if req.get("error_code") == "thread_deleted" else "failed")
         cards.mark_snapshot_dirty(db)
         return {"applied": True, "thread_state": state,
                 "thread_id": thread_id}

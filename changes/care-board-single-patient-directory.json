@@ -1,0 +1,28 @@
+{
+  "category": "changed",
+  "title": "患者一覧を1つにまとめ、患者情報からMCSの記録を開けるように変更",
+  "summary": "「患者」を押すと患者一覧が開きます。患者を選んで「患者情報」を確認し、「MCS投稿」から両方の部屋の投稿、患者背景、投稿の検索に進めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者一覧ではMCSとケアボードの対応付け、次の訪問日、直近7日の変化を確認できます。患者の登録や編集、訪問・業務と薬局の機能も引き続き使えます。",
+    "MCSにだけある患者や施設のグループも、先に閲覧専用の患者情報を表示します。患者情報と投稿の間を移動しても、同じ一覧の検索語と絞り込みが残ります。",
+    "従来のリンクを引き続き使えます。担当や閲覧範囲、患者と部屋の照合を維持し、連携が保留中のときは別の患者の訪問予定を部屋に表示しません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/facility_residents.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/notifications.js",
+    "mcs/views/local_chat/patient_profile.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/patient_directory.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_patient_channels.py"
+  ]
+}

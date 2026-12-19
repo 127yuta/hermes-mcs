@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "タスク編集・一括操作・フィルタ拡充と二重登録防止・入力保護を強化",
+  "summary": "ケアボードのタスク画面で作成済みタスクの編集、完了メモ入力と未完了手順の確認、担当・優先度・期限・並び順・患者範囲での絞り込み、および複数タスクの一括変更を行えるようになりました。また期限時刻を過ぎたタスクの超過判定、担当変更時の旧担当者通知や第三者完了時の担当者通知、二重登録防止と未保存入力の保護を広げ、シフト申し送りの表記を整理しました。",
+  "upgrade": "追加操作は不要です。既定の絞り込み・並び順は従来のままです。",
+  "details": [
+    "タスクカードにインライン編集（タイトル・詳細・優先度・期限日・期限時刻・チェックリスト項目の編集/削除/並替）と完了時の完了メモ入力・未完了チェックリスト確認ダイアログを追加。",
+    "write_requests の対象を task.create / task.comment / message.create / notice.ack / handover.record / series.create / round.create / duty.create へ広げ、結果不明時にボタンを再有効化せず同じ内容で安全に再送できるようにした。",
+    "チェックリストの連続操作を直列キュー化してバージョン競合を防ぎ、返信・経過メモ・タブ切替・依頼フォーム・日次予定表の操作に未保存入力の保護を適用した。",
+    "当日かつ期限時刻を過ぎたタスクを超過判定に含め、未割当の期限超過フォールバック通知・担当変更時の旧担当者通知・第三者完了時の担当者通知・監査ログの詳細差分・検索の記号エスケープ（手順と担当者名を含む）を追加した。",
+    "タスク一覧の状態フィルタ（未着手・進行中）、担当・優先度・期限・並び順・患者範囲フィルタ、チェック選択による一括操作（task.bulk-update）、施設グループ部屋起点の入居者選択、および「シフト申し送り」への名称整理を行った。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_tasks.py",
+    "mcs/homecare/core/homecare_write_requests.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/collab_feed.js",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/schedule.js"
+  ]
+}

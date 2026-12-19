@@ -85,3 +85,54 @@ def test_confirmation_states_separate_unfetched_from_absent_records(led):
     assert states[200]["confirmations"] == [] and states[200]["indeterminate"] is False
     assert states[201]["confirmations"] == [] and states[201]["indeterminate"] is True
     assert states[201]["stamp_observation"] == "not_fetched"
+
+
+def test_stamp_observation_states_reads_all_posts_in_one_batch(led, monkeypatch):
+    import stamp_read
+    _patient(led)
+    for mid in (300, 301, 302):
+        _msg(led, mid, ts=NOW - 100)
+    led.db.execute(
+        "INSERT INTO message_reaction_actor_fetch(message_id,complete_at,checked_at,last_error) VALUES(300,?,?,NULL)",
+        (NOW, NOW))
+    led.db.commit()
+    calls = []
+    batch = stamp_read.reaction_actor_summaries
+
+    def counted(db, ids, *, now=None):
+        calls.append(list(ids))
+        return batch(db, ids, now=now)
+
+    monkeypatch.setattr(stamp_read, "reaction_actor_summaries", counted)
+    states = confirmation_view.stamp_observation_states(led.db, [300, 301, 302], now=NOW)
+    assert states == {300: "complete", 301: "not_fetched", 302: "not_fetched"}
+    assert calls == [[300, 301, 302]]
+
+
+def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_limit(led, monkeypatch):
+    """有効なカードが多くても、カードの確認の照会は SQLite の変数上限を超えない。"""
+    _patient(led)
+    mids = (400, 401, 402)
+    for mid in mids:
+        _msg(led, mid, ts=NOW - 100)
+    for mid in mids:
+        card_id, manifest_id = _card(led, mid=mid, shown=(mid,))
+        led.db.execute("UPDATE notification_cards SET card_key=? WHERE card_id=?", (f"card-{mid}", card_id))
+        led.db.execute(
+            """INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,receipt_ref,created_at)
+               VALUES(?,?,?,?,?,?)""",
+            (card_id, manifest_id, f"slack:team:user{mid}", f"cmd-{mid}", f"cmd-{mid}", NOW - 20))
+    led.db.commit()
+    monkeypatch.setattr(confirmation_view, "_BATCH", 2)
+    # Other reads on this path bind more variables, so lowering the SQLite limit would
+    # fail them first. Count the acknowledgement reads instead: three cards, two batches.
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        found = confirmation_view.confirmations(led.db, list(mids), as_of=NOW)
+    finally:
+        led.db.set_trace_callback(None)
+    ack_reads = [sql for sql in statements if "FROM notification_acknowledgements" in sql]
+    assert len(ack_reads) == 2
+    assert {mid: [row["actor_ref"] for row in found[mid] if row["source"] == "card_ack"] for mid in mids} == {
+        mid: [f"slack:team:user{mid}"] for mid in mids}

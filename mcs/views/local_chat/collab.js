@@ -8,7 +8,7 @@ const COLLAB_TABS = [
   ["notifications", "通知"],
   ["messages", "メッセージ"],
   ["tasks", "タスク"],
-  ["handover", "引き継ぎ"],
+  ["handover", "シフト申し送り"],
 ];
 
 const MSG_CHANNELS = {general: "全体連絡", patient: "患者連絡", direct: "個別連絡"};
@@ -40,8 +40,11 @@ function freshMessageDraft() {
 const collabState = {
   tab: "notifications",
   focusId: null,
-  notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked"
+  notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked" | "dismissed"
   notifCategory: "",
+  notifSeverity: "",
+  notifQuery: "",
+  notifSort: "newest", // "newest" | "oldest" | "severity"
   notifShowPrefs: false,
   notifNextBefore: null,
   notifItems: [],
@@ -56,6 +59,11 @@ const collabState = {
   msgDraftsByActor: new Map(),
   taskView: "mine",
   taskStatus: "active",
+  taskAssignee: "",
+  taskPriority: "",
+  taskDueBucket: "",
+  taskSort: "default",
+  taskScopeOnly: false,
   taskBookmarkedOnly: false,
   taskQuery: "",
   handoverHours: 24,
@@ -235,31 +243,6 @@ function renderRichMessageBody(text, {compact = false} = {}) {
   return wrap;
 }
 
-function bindDebouncedSearch(searchInput, getCurrentQuery, applyQuery) {
-  let timerId = null;
-  const trigger = () => {
-    if (timerId != null && globalThis.clearTimeout) {
-      clearTimeout(timerId);
-      timerId = null;
-    }
-    if (!searchInput.isConnected) return;
-    const next = searchInput.value.trim();
-    if (next === getCurrentQuery()) return;
-    applyQuery(next);
-  };
-  const schedule = () => {
-    if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
-    if (globalThis.setTimeout) timerId = setTimeout(trigger, 220);
-    else trigger();
-  };
-  searchInput.addEventListener("input", ev => {
-    if (ev?.isComposing) return;
-    schedule();
-  });
-  searchInput.addEventListener("compositionend", schedule);
-  return trigger;
-}
-
 // ---------- Screen Shell ----------
 
 function showCollab(options = {}) {
@@ -270,7 +253,7 @@ function showCollab(options = {}) {
   getActorMessageDraft();
   shell.setMode("collab");
   const strip = tabs(COLLAB_TABS, validTab, key => {
-    if (key !== collabState.tab) showCollab({section: key, focusTab: true});
+    if (key !== collabState.tab) leaveEditors(hc.page, () => showCollab({section: key, focusTab: true}));
   }, {label: "連絡・タスクの表示", controls: "panel-view"});
   const symbols = {notifications: "bell", messages: "chat", tasks: "task", handover: "handover"};
   COLLAB_TABS.forEach(([key], i) => strip.children[i].prepend(icon(symbols[key])));
@@ -320,6 +303,7 @@ function mountNotificationsTab(container) {
     ["unread", "未読のみ"],
     ["snoozed", "後で再通知"],
     ["bookmarked", "しおり"],
+    ["dismissed", "非表示"],
   ]) {
     const btn = el("button", label, collabState.notifFilter === mode ? "chip chip-info" : "chip chip-muted", {
       type: "button", "aria-pressed": String(collabState.notifFilter === mode),
@@ -346,6 +330,37 @@ function mountNotificationsTab(container) {
     loadList();
   };
 
+  const sevSelect = el("select", null, "",
+    new Option("すべての重要度", ""),
+    new Option("緊急", "urgent"),
+    new Option("重要", "important"),
+    new Option("通常", "normal"),
+    new Option("情報", "info"),
+  );
+  sevSelect.value = collabState.notifSeverity;
+  sevSelect.onchange = () => {
+    collabState.notifSeverity = sevSelect.value;
+    collabState.notifNextBefore = null;
+    loadList();
+  };
+
+  const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
+    new Option("新しい順", "newest"),
+    new Option("古い順", "oldest"),
+    new Option("重要度順", "severity"),
+  );
+  sortSelect.value = collabState.notifSort;
+  sortSelect.onchange = () => {
+    collabState.notifSort = sortSelect.value;
+    collabState.notifNextBefore = null;
+    loadList();
+  };
+
+  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", () => {
+    collabState.notifNextBefore = null;
+    loadList();
+  }, () => true);
+
   const readAllBtn = notificationReadAllButton(() => loadList());
 
   const prefsSlot = el("div", null, "collab-prefs-slot");
@@ -366,18 +381,28 @@ function mountNotificationsTab(container) {
   prefsToggle.title = "通知設定";
   prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
   if (notifState.onDuty) filterBar.append(chip("現在当番中", "info"));
-  filterBar.append(modeWrap, el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect), readAllBtn, prefsToggle);
+  filterBar.append(modeWrap,
+    el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
+    el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
+    el("label", null, "collab-inline-select", sortSelect),
+    readAllBtn, prefsToggle);
 
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。"));
+  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
   const listBox = el("div", null, "inbox-list");
-  container.replaceChildren(filterBar, prefsSlot, filterMeta, listBox);
+  const urgent = urgentPin(() => {
+    sortSelect.value = "severity";
+    sortSelect.onchange();
+    sortSelect.focus({preventScroll: true});
+  });
+  container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
 
   const emptyMessage = () => ({
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
-    all: "通知はまだありません。MCSの新着やテナント内連絡・タスク割り当てがあるとここに届きます。",
+    dismissed: "非表示にした通知はありません。",
+    all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
   async function loadList({append = false, moreBtn = null} = {}) {
@@ -399,17 +424,24 @@ function mountNotificationsTab(container) {
       if (collabState.notifFilter === "unread") params.unread = "1";
       else if (collabState.notifFilter === "snoozed") params.snoozed = "1";
       else if (collabState.notifFilter === "bookmarked") params.bookmarked = "1";
+      else if (collabState.notifFilter === "dismissed") params.dismissed = "1";
       if (collabState.notifCategory) params.category = collabState.notifCategory;
+      if (collabState.notifSeverity) params.severity = collabState.notifSeverity;
+      if (collabState.notifQuery.trim()) params.q = collabState.notifQuery.trim();
+      if (collabState.notifSort && collabState.notifSort !== "newest") params.sort = collabState.notifSort;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
       const data = await api("hc/notifications", params, {signal});
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
-      const fetched = notificationRows(data, actor);
+      const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
+      syncUrgentPin(urgent, {unread: collabState.notifFilter === "unread", urgent: notifState.unreadUrgent,
+        newest: collabState.notifSort === "newest",
+        narrowed: Boolean(collabState.notifCategory || collabState.notifSeverity || collabState.notifQuery.trim())});
       if (!append) {
         notifState.listLatestId = Number(data.latest_id || 0);
         readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory, data);
@@ -434,7 +466,8 @@ function mountNotificationsTab(container) {
       collabState.notifNextBefore = data.next_before || null;
 
       const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
-      const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory);
+      const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory)
+        || Boolean(collabState.notifSeverity) || Boolean(collabState.notifQuery.trim());
       if (hasFilter) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
@@ -444,7 +477,11 @@ function mountNotificationsTab(container) {
             onclick: () => {
               collabState.notifFilter = "all";
               collabState.notifCategory = "";
+              collabState.notifSeverity = "";
+              collabState.notifQuery = "";
               catSelect.value = "";
+              sevSelect.value = "";
+              search.input.value = "";
               collabState.notifNextBefore = null;
               syncToolbarState();
               loadList();
@@ -847,10 +884,11 @@ function buildMessageCard(msg, handlers) {
         const bIn = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: msg.body});
         const saveBtn = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
         const cancelBtn = el("button", "キャンセル", "button", {
-          type: "button", onclick: () => bodyBox.replaceChildren(renderRichMessageBody(msg.body)),
+          type: "button",
+          onclick: () => leaveEditors(editForm, () => bodyBox.replaceChildren(renderRichMessageBody(msg.body)), {closing: true}),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
-        guardForm(editForm, "メッセージの編集");
+        const resetEdit = guardForm(editForm, "メッセージの編集");
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = async ev => {
           ev.preventDefault();
@@ -861,6 +899,7 @@ function buildMessageCard(msg, handlers) {
               message_id: msg.message_id,
               values: {title: tIn.value.trim(), body: bIn.value.trim(), version: msg.version},
             }, {quiet: true});
+            resetEdit();
             notifState.pollEtag = "";
             broadcastNotifSync();
             pollNotifications({force: true});
@@ -912,9 +951,10 @@ function buildMessageCard(msg, handlers) {
           const rs = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
           const rc = el("button", "キャンセル", "button", {
             type: "button",
-            onclick: () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true})),
+            onclick: () => leaveEditors(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true})), {closing: true}),
           });
           rf.append(attachMentionAutocomplete(rb), el("div", null, "card-actions", rs, rc));
+          const resetRepEdit = guardForm(rf, "返信の編集");
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = async ev => {
             ev.preventDefault();
@@ -925,6 +965,7 @@ function buildMessageCard(msg, handlers) {
                 message_id: rep.message_id,
                 values: {body: rb.value.trim(), version: rep.version},
               }, {quiet: true});
+              resetRepEdit();
               notifState.pollEtag = "";
               broadcastNotifSync();
               pollNotifications({force: true});
@@ -955,25 +996,72 @@ function buildMessageCard(msg, handlers) {
   }
 
   const replySubmit = el("button", null, "button", el("span", "返信を送信"), {type: "submit"});
-  replyForm.append(attachMentionAutocomplete(replyInput), mentionQuickBar(replyInput), replySubmit);
+  const replyResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
+  replyForm.append(attachMentionAutocomplete(replyInput), mentionQuickBar(replyInput),
+    el("div", null, "card-actions", replySubmit, replyResend));
+  const resetReply = guardForm(replyForm, "メッセージの返信");
+  let uncertainReply = null;
+  let replyInFlight = false;
+  const syncReplyButtons = () => {
+    // A keyed uncertain send owns the form until the same key resolves it: sending different
+    // content with a new key would lose the only handle that can confirm or deduplicate it.
+    const keyed = Boolean(uncertainReply && uncertainReply.key);
+    replySubmit.disabled = replyInFlight || keyed;
+    replyResend.hidden = !keyed;
+  };
+  replyInput.addEventListener("input", syncReplyButtons);
+  const sendReply = async (sentBody, reuseKey = null) => {
+    const startedAt = Date.now();
+    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("message.create") ? newRequestKey() : null);
+    const body = key ? {values: {parent_id: msg.message_id, body: sentBody}, request_key: key}
+      : {values: {parent_id: msg.message_id, body: sentBody}};
+    replyInFlight = true;
+    setButtonBusy(replySubmit, true, "送信中…");
+    replyResend.disabled = true;
+    try {
+      await hcPost("message.create", body, {quiet: true});
+      uncertainReply = null;
+      if (replyInput.value.trim() === sentBody) replyInput.value = "";
+      resetReply();
+      notifState.pollEtag = "";
+      broadcastNotifSync();
+      pollNotifications({force: true});
+      await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
+    } catch (err) {
+      setButtonBusy(replySubmit, false);
+      replyResend.disabled = false;
+      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
+        uncertainReply = {body: sentBody, key: key && !err.requestKeyUnused ? key : null,
+          at: uncertainReply?.at ?? startedAt};
+        status.textContent = uncertainReply.key
+          ? "返信の送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。"
+          : "返信の送信結果を確認できません。画面を更新して確認してください。";
+      } else {
+        if (err.requestKeyUnused) uncertainReply = null;
+        status.textContent = err.message || "返信できませんでした";
+      }
+    } finally {
+      replyInFlight = false;
+      syncReplyButtons();
+    }
+  };
+  replyResend.onclick = () => {
+    if (!uncertainReply?.key || replyResend.disabled || replyInFlight) return;
+    if (Date.now() - uncertainReply.at > RESEND_WINDOW_MS) {
+      uncertainReply = null;
+      status.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      syncReplyButtons();
+      return;
+    }
+    sendReply(uncertainReply.body, uncertainReply.key);
+  };
   bindCtrlEnterSubmit(replyInput, replyForm);
   replyForm.onsubmit = async event => {
     event.preventDefault();
     if (replySubmit.disabled) return;
     const sentBody = replyInput.value.trim();
     if (!sentBody) return;
-    setButtonBusy(replySubmit, true, "送信中…");
-    try {
-      await hcPost("message.create", {values: {parent_id: msg.message_id, body: sentBody}}, {quiet: true});
-      if (replyInput.value.trim() === sentBody) replyInput.value = "";
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
-    } catch (err) {
-      status.textContent = err.message || "返信できませんでした";
-      setButtonBusy(replySubmit, false);
-    }
+    await sendReply(sentBody);
   };
   thread.append(replyList, replyForm);
 
@@ -987,48 +1075,128 @@ function buildMessageCard(msg, handlers) {
 function buildChecklistSection(task, statusLine, onRecordPatched) {
   const items = task.checklist || [];
   const box = el("div", null, "collab-checklist");
+  let currentVersion = task.version;
+  let currentItems = items.map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+  let queue = Promise.resolve();
+  let pendingCount = 0;
+  let lastRecord = null;
+  // A clear rejection proves the write never happened, so only the toggles queued before it
+  // are cancelled (their epoch no longer matches) and later ones may run. An uncertain or
+  // conflicted outcome leaves the version unknowable locally: the section stays blocked until
+  // the drain re-fetches the record, and the card is never rebuilt from a pre-unknown one.
+  let failEpoch = 0;
+  let blocked = false;
+  let interactiveLocked = false;
+  const idleWaiters = [];
+  const inputs = [];
+  const drain = () => {
+    const waiters = idleWaiters.splice(0);
+    if (blocked) {
+      lastRecord = null;
+      onRecordPatched(null);
+    } else if (lastRecord) {
+      const finalRecord = lastRecord;
+      lastRecord = null;
+      onRecordPatched(finalRecord);
+    }
+    for (const wake of waiters) wake();
+  };
+  const ctl = {
+    pending: () => pendingCount > 0,
+    blocked: () => blocked,
+    unchecked: () => currentItems.filter(i => !i.done),
+    whenIdle: () => (pendingCount === 0 ? Promise.resolve() : new Promise(wake => idleWaiters.push(wake))),
+    setEnabled: on => {
+      interactiveLocked = !on;
+      for (const input of inputs) input.disabled = !on;
+    },
+  };
+  const counterEl = items.length
+    ? el("span", `手順 ${task.checklist_done}/${task.checklist_total} 完了`, "hc-quiet")
+    : null;
   if (items.length) {
-    box.append(el("div", null, "collab-checklist-head",
-      el("span", `手順 ${task.checklist_done}/${task.checklist_total} 完了`, "hc-quiet"),
-    ));
+    box.append(el("div", null, "collab-checklist-head", counterEl));
     for (const entry of items) {
       const cb = el("input", null, "", {type: "checkbox", checked: Boolean(entry.done)});
+      inputs.push(cb);
       const row = el("label", null, `collab-check-item${entry.done ? " is-done" : ""}`, cb, el("span", entry.text));
-      cb.onchange = async () => {
-        cb.disabled = true;
-        row.classList.toggle("is-done", cb.checked);
-        try {
-          const res = await hcPost("task.toggle-check", {
-            task_id: task.task_id, item_id: entry.id, done: cb.checked, version: task.version,
-          }, {quiet: true});
-          onRecordPatched(res?.record || null);
-        } catch (err) {
-          statusLine.textContent = err.message || "チェックを更新できませんでした";
+      cb.onchange = () => {
+        if (interactiveLocked) {
           cb.checked = !cb.checked;
-          row.classList.toggle("is-done", cb.checked);
-          cb.disabled = false;
+          return;
         }
+        const nextDone = cb.checked;
+        cb.disabled = true;
+        row.classList.toggle("is-done", nextDone);
+        pendingCount++;
+        const epoch = failEpoch;
+        queue = queue.then(async () => {
+          if (blocked || epoch !== failEpoch) {
+            cb.checked = !nextDone;
+            row.classList.toggle("is-done", cb.checked);
+            cb.disabled = interactiveLocked || blocked;
+            return;
+          }
+          try {
+            const res = await hcPost("task.toggle-check", {
+              task_id: task.task_id, item_id: entry.id, done: nextDone, version: currentVersion,
+            }, {quiet: true});
+            if (res?.record) {
+              currentVersion = res.record.version;
+              task.version = res.record.version;
+              currentItems = (res.record.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+              lastRecord = res.record;
+              if (counterEl) {
+                counterEl.textContent = `手順 ${res.record.checklist_done}/${res.record.checklist_total} 完了`;
+              }
+            }
+            cb.disabled = interactiveLocked;
+          } catch (err) {
+            statusLine.textContent = err.message || "チェックを更新できませんでした";
+            cb.checked = !nextDone;
+            row.classList.toggle("is-done", cb.checked);
+            if (err.code === "outcome_unknown" || err.code === "version_conflict") {
+              blocked = true;
+            } else {
+              failEpoch++;
+              cb.disabled = interactiveLocked;
+            }
+          } finally {
+            pendingCount--;
+            if (pendingCount === 0) drain();
+          }
+        });
       };
       box.append(row);
     }
   }
   if ((task.status === "open" || task.status === "in_progress") && items.length < 30) {
     const addForm = el("form", null, "collab-check-add");
-    const addInput = el("input", null, "", {type: "text", maxlength: "160", placeholder: "＋ 手順項目を追加…"});
+    const addInput = el("input", null, "", {type: "text", maxlength: "160", placeholder: "＋ 手順項目を追加…", "aria-label": "手順項目を追加"});
     const addBtn = el("button", null, "text-button", el("span", "追加"), {type: "submit"});
+    inputs.push(addInput, addBtn);
     addForm.append(addInput, addBtn);
+    const resetAdd = guardForm(addForm, "手順の追加");
     addForm.onsubmit = async ev => {
       ev.preventDefault();
-      if (addBtn.disabled) return;
+      if (addBtn.disabled || interactiveLocked) return;
       const text = addInput.value.trim();
       if (!text) return;
       setButtonBusy(addBtn, true);
       try {
-        const nextList = [...items.map(i => ({id: i.id, text: i.text, done: Boolean(i.done)})), {text, done: false}];
+        await queue;
+        if (blocked) throw Object.assign(new Error("チェックの保存結果を確認できません。最新の状態に更新されてから追加してください。"), {code: "checklist_blocked"});
+        const nextList = [...currentItems, {text, done: false}];
         const res = await hcPost("task.update", {
-          task_id: task.task_id, values: {checklist: nextList, version: task.version},
+          task_id: task.task_id, values: {checklist: nextList, version: currentVersion},
         }, {quiet: true});
+        if (res?.record) {
+          currentVersion = res.record.version;
+          task.version = res.record.version;
+          currentItems = (res.record.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+        }
         if (addInput.value.trim() === text) addInput.value = "";
+        resetAdd();
         onRecordPatched(res?.record || null, {sentStepText: text});
       } catch (err) {
         statusLine.textContent = err.message || "項目を追加できませんでした";
@@ -1037,11 +1205,13 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     };
     box.append(addForm);
   }
-  return box;
+  return {node: box, ctl};
 }
 
 function taskMatchesActiveFilters(task) {
   if (collabState.taskStatus === "active" && task.status !== "open" && task.status !== "in_progress") return false;
+  if (collabState.taskStatus === "open" && task.status !== "open") return false;
+  if (collabState.taskStatus === "in_progress" && task.status !== "in_progress") return false;
   if (collabState.taskStatus === "done" && task.status !== "done") return false;
   if (collabState.taskStatus === "cancelled" && task.status !== "cancelled") return false;
   if (collabState.taskView === "mine" && task.assignee_staff_id !== hc.actor) return false;
@@ -1049,13 +1219,189 @@ function taskMatchesActiveFilters(task) {
   if (collabState.taskView === "unassigned" && task.assignee_staff_id != null) return false;
   if (collabState.taskView === "overdue" && !task.overdue) return false;
   if (collabState.taskView === "due_today" && !task.due_today) return false;
+  if (collabState.taskAssignee === "unassigned" && task.assignee_staff_id != null) return false;
+  if (collabState.taskAssignee && collabState.taskAssignee !== "unassigned"
+      && String(task.assignee_staff_id) !== String(collabState.taskAssignee)) return false;
+  if (collabState.taskPriority && task.priority !== collabState.taskPriority) return false;
+  if (collabState.taskDueBucket === "overdue" && !task.overdue) return false;
+  if (collabState.taskDueBucket === "today" && !task.due_today) return false;
+  if (collabState.taskDueBucket === "none" && task.due_date) return false;
+  if (collabState.taskDueBucket === "this_week") {
+    const today = siteToday();
+    const weekEnd = shiftDay(today, 6);
+    if (!task.due_date || task.due_date < today || task.due_date > weekEnd
+        || (task.status !== "open" && task.status !== "in_progress")) return false;
+  }
+  if (collabState.taskScopeOnly && hc.scope && hc.scope !== "all") {
+    const allowed = task.patient_id ? scopeAllowsPatient(task.patient_id)
+      : task.project_id ? scopeAllowsProject(task.project_id) : false;
+    if (!allowed) return false;
+  }
   if (collabState.taskBookmarkedOnly && !task.bookmarked) return false;
   if (collabState.taskQuery) {
     const q = collabState.taskQuery.toLowerCase();
-    const hay = `${task.title || ""} ${task.detail || ""} ${task.patient_name || ""}`.toLowerCase();
+    const checks = (task.checklist || []).map(i => i.text || "").join(" ");
+    const hay = `${task.title || ""} ${task.detail || ""} ${task.patient_name || ""} ${task.assignee_name || ""} ${checks}`.toLowerCase();
     if (!hay.includes(q)) return false;
   }
   return true;
+}
+
+function confirmIncompleteTaskComplete(task, initialNote = "", uncheckedCount = null) {
+  const unchecked = uncheckedCount ?? (task.checklist || []).filter(i => !i.done).length;
+  const dialogNote = el("textarea", null, "", {
+    rows: "3", maxLength: 500, value: initialNote,
+    placeholder: "申し送りや対応結果があれば入力（任意）",
+    "aria-label": "完了メモ（任意）",
+  });
+  return reviewAction({
+    title: "未完了の手順が残っています",
+    fields: [["タスク", task.title], ["未完了の手順", `${unchecked}件`]],
+    description: "未完了の手順が残ったまま完了にしますか？必要があれば完了メモを記入できます。",
+    controls: [reviewField("完了メモ（任意）", dialogNote)],
+    accept: "完了にする",
+    collect: () => ({note: dialogNote.value.trim()}),
+  });
+}
+
+function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
+  const editForm = el("form", null, "collab-edit-form", {autocomplete: "off", "aria-label": "タスクを編集"});
+  const titleIn = el("input", null, "", {
+    type: "text", name: "title", maxLength: 160, required: true, value: task.title || "",
+    placeholder: "タスク名（必須）", "aria-label": "タスク名",
+  });
+  const detailIn = el("textarea", null, "", {
+    name: "detail", rows: "3", maxLength: 2000, value: task.detail || "",
+    placeholder: "詳細・背景（@で職員にメンション）", "aria-label": "詳細",
+  });
+  const prioIn = el("select", null, "", {name: "priority", "aria-label": "優先度"},
+    ...Object.entries(TASK_PRIORITIES).map(([k, v]) => new Option(v, k)));
+  prioIn.value = task.priority || "normal";
+  const dueDateIn = el("input", null, "", {type: "date", name: "due_date", value: task.due_date || "", "aria-label": "期限日"});
+  const dueTimeIn = el("input", null, "", {type: "time", name: "due_time", value: task.due_time || "", "aria-label": "期限時刻"});
+
+  const itemsState = (task.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
+  const checkListBox = el("div", null, "collab-edit-checklist", {role: "group", "aria-label": "チェックリスト項目の編集"});
+  const checkRevision = el("input", null, "", {type: "hidden", name: "checklist_rev", value: "0"});
+  let revCounter = 0;
+  let resetEdit = null;
+  const markChecklistChanged = () => {
+    checkRevision.value = String(++revCounter);
+    resetEdit?.compare();
+  };
+  const renderChecklistEditor = () => {
+    checkListBox.replaceChildren();
+    itemsState.forEach((entry, idx) => {
+      const textIn = el("input", null, "", {
+        type: "text", maxLength: 160, value: entry.text, "aria-label": `手順 ${idx + 1}`,
+      });
+      textIn.addEventListener("input", () => {
+        entry.text = textIn.value;
+        markChecklistChanged();
+      });
+      const upBtn = el("button", "↑", "text-button", {
+        type: "button", disabled: idx === 0, "aria-label": `手順 ${idx + 1} を上へ移動`,
+        onclick: () => {
+          if (idx <= 0) return;
+          [itemsState[idx - 1], itemsState[idx]] = [itemsState[idx], itemsState[idx - 1]];
+          renderChecklistEditor();
+          markChecklistChanged();
+        },
+      });
+      const downBtn = el("button", "↓", "text-button", {
+        type: "button", disabled: idx === itemsState.length - 1, "aria-label": `手順 ${idx + 1} を下へ移動`,
+        onclick: () => {
+          if (idx >= itemsState.length - 1) return;
+          [itemsState[idx], itemsState[idx + 1]] = [itemsState[idx + 1], itemsState[idx]];
+          renderChecklistEditor();
+          markChecklistChanged();
+        },
+      });
+      const delBtn = el("button", "削除", "text-button", {
+        type: "button", "aria-label": `手順 ${idx + 1} を削除`,
+        onclick: () => {
+          itemsState.splice(idx, 1);
+          renderChecklistEditor();
+          markChecklistChanged();
+        },
+      });
+      checkListBox.append(el("div", null, "collab-edit-check-row", textIn, upBtn, downBtn, delBtn));
+    });
+    if (itemsState.length < 30) {
+      const addItemBtn = el("button", "＋ 手順を追加", "text-button", {
+        type: "button",
+        onclick: () => {
+          if (itemsState.length >= 30) return;
+          itemsState.push({text: "", done: false});
+          renderChecklistEditor();
+          markChecklistChanged();
+          const inputs = checkListBox.querySelectorAll('input[type="text"]');
+          inputs[inputs.length - 1]?.focus();
+        },
+      });
+      checkListBox.append(addItemBtn);
+    }
+  };
+  renderChecklistEditor();
+
+  const errNote = el("p", "", "state-note", {role: "alert"});
+  const saveBtn = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
+  const cancelBtn = el("button", "キャンセル", "button", {
+    type: "button",
+    onclick: () => leaveEditors(editForm, onCancel, {closing: true}),
+  });
+  editForm.append(
+    checkRevision,
+    reviewField("タスク名（必須）", titleIn),
+    el("div", null, "collab-due-row",
+      reviewField("優先度", prioIn),
+      reviewField("期限日", dueDateIn),
+      reviewField("期限時刻", dueTimeIn)),
+    reviewField("詳細", attachMentionAutocomplete(detailIn)),
+    reviewField("チェックリスト", checkListBox),
+    errNote,
+    el("div", null, "card-actions", saveBtn, cancelBtn),
+  );
+  resetEdit = guardForm(editForm, "タスクの編集");
+  bindCtrlEnterSubmit(detailIn, editForm);
+
+  editForm.onsubmit = async ev => {
+    ev.preventDefault();
+    if (saveBtn.disabled) return;
+    const nextTitle = titleIn.value.trim();
+    if (!nextTitle) {errNote.textContent = "タスク名を入力してください。"; titleIn.focus(); return;}
+    if (dueTimeIn.value && !dueDateIn.value) {
+      errNote.textContent = "時刻を指定する場合は期限日も入力してください。"; dueDateIn.focus(); return;
+    }
+    const cleanedChecklist = itemsState
+      .map(i => (i.id ? {id: i.id, text: String(i.text || "").trim(), done: Boolean(i.done)}
+        : {text: String(i.text || "").trim(), done: Boolean(i.done)}))
+      .filter(i => i.text);
+    if (cleanedChecklist.length > 30 || cleanedChecklist.some(i => i.text.length > 160)) {
+      errNote.textContent = "チェックリストは30項目、各160文字までです。"; return;
+    }
+    errNote.textContent = "";
+    setButtonBusy(saveBtn, true, "保存中…");
+    try {
+      const res = await updateCollabTask(task, {
+        title: nextTitle,
+        detail: detailIn.value.trim(),
+        priority: prioIn.value,
+        due_date: dueDateIn.value || null,
+        due_time: dueTimeIn.value || "",
+        checklist: cleanedChecklist,
+      });
+      resetEdit();
+      collabChanged();
+      await onSaved(res?.record || null);
+    } catch (err) {
+      errNote.textContent = err.message || "保存できませんでした。";
+      statusLine.textContent = err.message || "保存できませんでした。";
+      setButtonBusy(saveBtn, false);
+      if (err.code === "outcome_unknown") saveBtn.disabled = true;
+    }
+  };
+  return {editForm, titleIn};
 }
 
 function buildTaskCard(task, handlers) {
@@ -1099,13 +1445,14 @@ function buildTaskCard(task, handlers) {
     ),
   );
   const detailNode = task.detail ? renderRichMessageBody(task.detail) : null;
+  const editSlot = el("div", null, "collab-task-edit-slot");
   const doneNote = task.status === "done" && task.completed_at
     ? el("p", `完了: ${staffName(task.completed_by, task.completed_by_name) || ""}（${postTime(task.completed_at)}）${task.completion_note ? ` — ${task.completion_note}` : ""}`, "hc-quiet")
     : null;
 
   const actions = el("div", null, "card-actions");
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
-  const checklistNode = buildChecklistSection(task, statusLine, patchCard);
+  const checklist = buildChecklistSection(task, statusLine, patchCard);
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);
@@ -1113,16 +1460,54 @@ function buildTaskCard(task, handlers) {
     try {
       const actor = hc.actor;
       const res = await updateCollabTask(task, patch);
-      if (actor !== hc.actor) return;
+      if (actor !== hc.actor) return true;
       collabChanged();
       await patchCard(res?.record || null, {refreshCounts: true});
+      return true;
     } catch (err) {
       if (btn) {
         setButtonBusy(btn, false);
         if (err.code === "outcome_unknown") btn.disabled = true;
       }
       statusLine.textContent = err.message || `${label}できませんでした`;
+      return err;
     }
+  };
+
+  const completionNoteInput = (task.status === "open" || task.status === "in_progress")
+    ? el("input", null, "collab-completion-note", {
+      type: "text", maxLength: 500, placeholder: "完了メモ（任意）", "aria-label": "完了メモ（任意）",
+    })
+    : null;
+
+  const completeWithPrompt = async (extraPatch, btn) => {
+    // The completion check must reflect the checklist as actually saved: queued toggles change
+    // the answer, and an uncertain one makes it unknowable until the record is re-fetched.
+    if (checklist.ctl.pending()) {
+      statusLine.textContent = "手順の保存を確認しています…";
+      if (btn) btn.disabled = true;
+      await checklist.ctl.whenIdle();
+      statusLine.textContent = "";
+      if (!card.isConnected) return;
+      if (btn) btn.disabled = false;
+    }
+    if (checklist.ctl.blocked()) {
+      statusLine.textContent = "手順の保存結果を確認できません。最新の状態に更新されてから完了にしてください。";
+      return;
+    }
+    const initialNote = completionNoteInput?.value.trim() || "";
+    const unchecked = checklist.ctl.unchecked();
+    if (!unchecked.length) {
+      const patch = {...extraPatch, status: "done"};
+      if (initialNote) patch.completion_note = initialNote;
+      return applyUpdate(patch, "完了", btn);
+    }
+    return confirmIncompleteTaskComplete(task, initialNote, unchecked.length).then(res => {
+      if (!res) return;
+      const patch = {...extraPatch, status: "done"};
+      if (res.note) patch.completion_note = res.note;
+      return applyUpdate(patch, "完了", btn);
+    });
   };
 
   if (task.status === "open") {
@@ -1130,23 +1515,59 @@ function buildTaskCard(task, handlers) {
       type: "button", onclick: () => applyUpdate({status: "in_progress", assignee_staff_id: task.assignee_staff_id || hc.actor}, "着手", startBtn),
     });
     const doneBtn = el("button", null, "button button-primary", el("span", "完了にする"), {
-      type: "button", onclick: () => applyUpdate({status: "done", assignee_staff_id: task.assignee_staff_id || hc.actor}, "完了", doneBtn),
+      type: "button", onclick: () => completeWithPrompt({assignee_staff_id: task.assignee_staff_id || hc.actor}, doneBtn),
     });
-    actions.append(startBtn, doneBtn);
+    actions.append(startBtn, doneBtn, completionNoteInput);
   } else if (task.status === "in_progress") {
     const doneBtn = el("button", null, "button button-primary", el("span", "完了にする"), {
-      type: "button", onclick: () => applyUpdate({status: "done"}, "完了", doneBtn),
+      type: "button", onclick: () => completeWithPrompt({}, doneBtn),
     });
     const reopenBtn = el("button", null, "text-button", el("span", "未着手へ戻す"), {
       type: "button", onclick: () => applyUpdate({status: "open"}, "戻す", reopenBtn),
     });
-    actions.append(doneBtn, reopenBtn);
+    actions.append(doneBtn, completionNoteInput, reopenBtn);
   } else {
     const restartBtn = el("button", null, "button", el("span", "再開する"), {
       type: "button", onclick: () => applyUpdate({status: "open"}, "再開", restartBtn),
     });
     actions.append(restartBtn);
   }
+  const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
+    type: "button",
+    onclick: async () => {
+      const existing = editSlot.querySelector(".collab-edit-form");
+      if (existing) {existing.querySelector('input[name="title"]')?.focus(); return;}
+      // The edit form saves the whole checklist, so it must not race the toggles: opening
+      // waits for their saves, and they stay locked until the edit is saved or cancelled.
+      if (checklist.ctl.pending()) {
+        statusLine.textContent = "手順の保存を確認しています…";
+        await checklist.ctl.whenIdle();
+        statusLine.textContent = "";
+        if (!card.isConnected) return;
+      }
+      if (checklist.ctl.blocked()) {
+        statusLine.textContent = "手順の保存結果を確認できません。最新の状態に更新されてから編集してください。";
+        return;
+      }
+      checklist.ctl.setEnabled(false);
+      const {editForm, titleIn} = buildTaskEditForm(
+        task,
+        statusLine,
+        async record => {
+          editSlot.replaceChildren();
+          await patchCard(record, {refreshCounts: true});
+        },
+        () => {
+          editSlot.replaceChildren();
+          checklist.ctl.setEnabled(true);
+        },
+      );
+      editSlot.replaceChildren(editForm);
+      titleIn.focus();
+    },
+  });
+  actions.append(editBtn);
+
   if (task.assignee_staff_id !== hc.actor && (task.status === "open" || task.status === "in_progress")) {
     const claimBtn = el("button", null, "text-button", el("span", "自分が引き受ける"), {
       type: "button", onclick: () => applyUpdate({assignee_staff_id: hc.actor}, "引き受け", claimBtn),
@@ -1160,10 +1581,17 @@ function buildTaskCard(task, handlers) {
       reassign.append(new Option(`${staffName(s.staff_id, s.name)} へ変更`, String(s.staff_id)));
     }
     reassign.setAttribute("aria-label", "担当者を変更");
-    reassign.onchange = () => {
-      if (!reassign.value) return;
+    reassign.onchange = async () => {
+      if (!reassign.value || reassign.disabled) return;
       const nextStaff = reassign.value === "none" ? null : Number(reassign.value);
-      applyUpdate({assignee_staff_id: nextStaff}, "担当変更");
+      reassign.disabled = true;
+      const outcome = await applyUpdate({assignee_staff_id: nextStaff}, "担当変更");
+      if (outcome !== true) {
+        if (outcome?.code !== "outcome_unknown") {
+          reassign.value = "";
+          reassign.disabled = false;
+        }
+      }
     };
     actions.append(reassign);
     const cancelTaskBtn = el("button", null, "text-button", el("span", "取消"), {
@@ -1212,29 +1640,75 @@ function buildTaskCard(task, handlers) {
   const commentInput = el("textarea", null, "", {rows: "2", maxlength: "1000", required: true, placeholder: "進捗や申し送りメモを追記（@で候補表示、Ctrl/Cmd+Enterで送信）"});
   if (preserveCommentDraft) commentInput.value = preserveCommentDraft;
   const commentBtn = el("button", null, "button", el("span", "メモを追加"), {type: "submit"});
-  commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput), commentBtn);
+  const commentResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
+  commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
+    el("div", null, "card-actions", commentBtn, commentResend));
+  const resetComment = guardForm(commentForm, "タスクの経過メモ");
+  let uncertainComment = null;
+  let commentInFlight = false;
+  const syncCommentButtons = () => {
+    // A keyed uncertain save owns the form until the same key resolves it; see the reply form.
+    const keyed = Boolean(uncertainComment && uncertainComment.key);
+    commentBtn.disabled = commentInFlight || keyed;
+    commentResend.hidden = !keyed;
+  };
+  commentInput.addEventListener("input", syncCommentButtons);
+  const sendComment = async (sentComment, reuseKey = null) => {
+    const startedAt = Date.now();
+    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("task.comment") ? newRequestKey() : null);
+    const body = key ? {task_id: task.task_id, body: sentComment, request_key: key}
+      : {task_id: task.task_id, body: sentComment};
+    commentInFlight = true;
+    setButtonBusy(commentBtn, true, "追加中…");
+    commentResend.disabled = true;
+    try {
+      await hcPost("task.comment", body, {quiet: true});
+      uncertainComment = null;
+      if (commentInput.value.trim() === sentComment) commentInput.value = "";
+      resetComment();
+      notifState.pollEtag = "";
+      broadcastNotifSync();
+      pollNotifications({force: true});
+      await patchCard(null, {forceCommentsOpen: true, sentCommentText: sentComment});
+    } catch (err) {
+      setButtonBusy(commentBtn, false);
+      commentResend.disabled = false;
+      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
+        uncertainComment = {body: sentComment, key: key && !err.requestKeyUnused ? key : null,
+          at: uncertainComment?.at ?? startedAt};
+        statusLine.textContent = uncertainComment.key
+          ? "経過メモの保存結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
+          : "経過メモの保存結果を確認できません。画面を更新して確認してください。";
+      } else {
+        if (err.requestKeyUnused) uncertainComment = null;
+        statusLine.textContent = err.message || "追記できませんでした";
+      }
+    } finally {
+      commentInFlight = false;
+      syncCommentButtons();
+    }
+  };
+  commentResend.onclick = () => {
+    if (!uncertainComment?.key || commentResend.disabled || commentInFlight) return;
+    if (Date.now() - uncertainComment.at > RESEND_WINDOW_MS) {
+      uncertainComment = null;
+      statusLine.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      syncCommentButtons();
+      return;
+    }
+    sendComment(uncertainComment.body, uncertainComment.key);
+  };
   bindCtrlEnterSubmit(commentInput, commentForm);
   commentForm.onsubmit = async event => {
     event.preventDefault();
     if (commentBtn.disabled) return;
     const sentComment = commentInput.value.trim();
     if (!sentComment) return;
-    setButtonBusy(commentBtn, true, "追加中…");
-    try {
-      await hcPost("task.comment", {task_id: task.task_id, body: sentComment}, {quiet: true});
-      if (commentInput.value.trim() === sentComment) commentInput.value = "";
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await patchCard(null, {forceCommentsOpen: true, sentCommentText: sentComment});
-    } catch (err) {
-      statusLine.textContent = err.message || "追記できませんでした";
-      setButtonBusy(commentBtn, false);
-    }
+    await sendComment(sentComment);
   };
   commentBox.append(commentList, commentForm);
 
-  card.append(...[head, detailNode, checklistNode, doneNote, actions, statusLine, commentBox].filter(Boolean));
+  card.append(...[head, detailNode, editSlot, checklist.node, doneNote, actions, statusLine, commentBox].filter(Boolean));
   return card;
 }
 
@@ -1368,7 +1842,7 @@ function focusBriefItem(root, action) {
 function mountHandoverTab(container) {
   const actor = hc.actor;
   let selected = "messages";
-  const hours = el("select", null, "brief-hours", {"aria-label": "引き継ぎの期間"});
+  const hours = el("select", null, "brief-hours", {"aria-label": "シフト申し送りの期間"});
   for (const h of [12, 24, 48, 72]) hours.append(new Option("直近" + h + "時間", String(h)));
   hours.value = String(collabState.handoverHours);
   hours.onchange = () => {
@@ -1376,12 +1850,12 @@ function mountHandoverTab(container) {
     loadHandover();
   };
   const compose = el("button", null, "button button-primary", {
-    type: "button", onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト引き継ぎ",
+    type: "button", onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト申し送り",
       onCreated: () => {selected = "messages"; loadHandover();}}),
-  }, icon("chat"), el("span", "引き継ぎを書く"));
+  }, icon("chat"), el("span", "申し送りを書く"));
   const duty = el("span", null, "brief-duty");
   const toolbar = el("div", null, "brief-toolbar", hours,
-    actionHelp("引き継ぎの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
+    actionHelp("シフト申し送りの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
     duty, compose);
   const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
@@ -1392,11 +1866,11 @@ function mountHandoverTab(container) {
     const current = () => req === collabState.request && content.isConnected && hc.actor === actor;
     const duration = collabState.handoverHours;
     const keep = content.dataset.hours === String(duration) && content.querySelector(".brief-section");
-    const progress = keep ? buildRevalidateBar("引き継ぎを更新しています…") : null;
+    const progress = keep ? buildRevalidateBar("シフト申し送りを更新しています…") : null;
     if (progress) content.prepend(progress);
     else {
       duty.textContent = "";
-      content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎを読み込んでいます…"}));
+      content.replaceChildren(buildLoadingSkeleton(3, {label: "シフト申し送りを読み込んでいます…"}));
     }
     try {
       const data = await api("hc/handover", {actor, hours: duration}, {signal});
@@ -1407,7 +1881,7 @@ function mountHandoverTab(container) {
       const context = {actor, staffName: collabStaffNames(), refresh: loadHandover};
       const people = data.duty_staff.map(s => context.staffName(s.staff_id, s.name));
       duty.textContent = people.length ? "当番　" + people.join("、") : "";
-      const choose = el("div", null, "brief-choices", {role: "group", "aria-label": "引き継ぎの種類"});
+      const choose = el("div", null, "brief-choices", {role: "group", "aria-label": "シフト申し送りの種類"});
       const grid = el("div", null, "brief-columns");
       const switchSection = key => {
         selected = key;
@@ -1441,7 +1915,7 @@ function mountHandoverTab(container) {
     } catch (err) {
       if (!current() || err?.name === "AbortError") return;
       duty.textContent = "";
-      content.replaceChildren(readProblem("引き継ぎを読み込めませんでした。", null, () => loadHandover()));
+      content.replaceChildren(readProblem("シフト申し送りを読み込めませんでした。", null, () => loadHandover()));
     } finally {
       progress?.remove();
     }
@@ -1495,6 +1969,11 @@ function patientCollabCard(patient, current) {
 function resetTaskFilters(view = "mine") {
   collabState.taskView = view;
   collabState.taskStatus = "active";
+  collabState.taskAssignee = "";
+  collabState.taskPriority = "";
+  collabState.taskDueBucket = "";
+  collabState.taskSort = "default";
+  collabState.taskScopeOnly = false;
   collabState.taskBookmarkedOnly = false;
   collabState.taskQuery = "";
 }
@@ -1531,10 +2010,12 @@ function attachTodayCollabStrip(host) {
     const unread = metric("未読通知", "info", () => {
       collabState.notifFilter = "unread";
       collabState.notifCategory = "";
+      collabState.notifSeverity = "";
+      collabState.notifQuery = "";
       setScreen("collab", {section: "notifications"});
     });
     const items = el("div", null, "today-metrics", unread);
-    const more = el("button", "引き継ぎ", "text-button", icon("chevron"), {
+    const more = el("button", "シフト申し送り", "text-button", icon("chevron"), {
       type: "button", onclick: () => setScreen("collab", {section: "handover"}),
     });
     const banner = el("section", null, "today-collab-banner", el("strong", "事業所内"), items, more);
@@ -1581,7 +2062,7 @@ function attachTodayCollabStrip(host) {
 
 hcScreens.register("collab", {
   label: "連絡・タスク",
-  order: 15,
+  order: 30,
   show: options => showCollab(options),
   available: () => Boolean(hc.enabled && !hc.readOnly),
   listKind: "none",

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "投稿の検索結果を届いた順に表示",
+  "summary": "本文・添付の検索と投稿者名の検索で、先に見つかった投稿から読めます。片方が失敗した場合も、表示できた結果を残して失敗した検索だけをやり直せます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "別の患者や検索語に切り替えた後に届いた結果や、選択中の部屋と一致しない結果は表示しません。",
+    "後から結果が届いても、操作中の投稿の位置とキーボードのフォーカスを保ちます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/panels.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

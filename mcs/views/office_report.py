@@ -7,8 +7,17 @@ import re
 import sqlite3
 
 from site_time import JST
+from snapshot_access import table_exists
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# A row value the report could not read. It leaves as null like a figure with nothing to measure
+# (no denominator), and the row is named in ``unavailable`` so the two are never shown alike.
+UNREAD = object()
+
+
+def _read(value):
+    """A source that reports an unread total as None (the usage tally) marks the row unread."""
+    return UNREAD if value is None else value
 
 
 def day_at(ts):
@@ -60,9 +69,20 @@ def options(query):
     kind, value = args.get("filter", [""])[0], args.get("value", [""])[0]
     if kind not in ("", "staff", "patient", "facility", "profession", "organization") or bool(kind) != bool(value):
         raise ValueError("bad_filter")
-    if kind and (not value.isascii() or not value.isdigit() or not 0 < int(value) < 2**63):
-        raise ValueError("bad_value")
-    return (start, end), earlier, kind, int(value or 0)
+    if kind in ("staff", "patient", "facility"):
+        if not value.isascii() or not value.isdigit() or not 0 < int(value) < 2**63:
+            raise ValueError("bad_value")
+        return (start, end), earlier, kind, int(value)
+    if kind in ("profession", "organization"):
+        if len(value) > 200 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError("bad_value")
+        parts = [part.strip() for part in value.replace("、", ",").split(",") if part.strip()]
+        if not parts or len(parts) > 20:
+            raise ValueError("bad_value")
+        # The verified string is kept as sent: a name carrying the separator (Clinic, Inc.) must
+        # reach the filter intact, or it can never match its own choice exactly.
+        return (start, end), earlier, kind, value.strip()
+    return (start, end), earlier, kind, 0
 
 
 class Report:
@@ -72,14 +92,26 @@ class Report:
         self.lo, self.hi = midnight(self.start), midnight(self.end + timedelta(days=1))
         self.kind, self.value = kind, value
         self.sections = {}
+        self.tables = {}
         self.missing = []
         self.series = {}
+        self.series_coverage = {}
+        self.unavailable = {}
 
     def add(self, title, *rows):
+        unread = [row[0] for row in rows if row[1] is UNREAD]
+        if unread:
+            self.unavailable[title] = unread
+            rows = tuple((row[0], None, *row[2:]) if row[1] is UNREAD else row for row in rows)
         self.sections[title] = rows
 
-    def trend(self, key, days):
+    def add_table(self, key, rows):
+        self.tables[key] = rows
+
+    def trend(self, key, days, covered_through=None):
         self.series[key] = dict(Counter(str(d) for d in days))
+        if covered_through is not None:
+            self.series_coverage[key] = str(covered_through)
 
     def collect(self, title, fn, *args):
         try:
@@ -89,7 +121,19 @@ class Report:
 
     def export(self):
         return {"start": str(self.start), "end": str(self.end), "sections": self.sections,
-                "series": self.series, "missing": self.missing}
+                "tables": self.tables, "series": self.series, "missing": self.missing,
+                "series_coverage": self.series_coverage, "unavailable": self.unavailable}
+
+
+def _coverage_boundary(db):
+    """The date through which the ledger's history is verified contiguous for every room that has
+    any verified coverage, as the worst of their watermarks. Rooms with no verified coverage yet
+    do not drag it: a single never-backfilled room would otherwise mark every month forever.
+    None means no room has verified coverage at all, so nothing is claimed."""
+    marks = [row[0] for row in db.execute(
+        "SELECT coverage_ts FROM patients WHERE is_archived=0 AND COALESCE(fetch_state,'')!='forbidden'"
+        " AND COALESCE(coverage_ts,0)>0")]
+    return day_at(min(marks)) if marks else None
 
 
 def chat(r, db, stamp, links, choices):
@@ -116,10 +160,28 @@ def chat(r, db, stamp, links, choices):
             return
         where = " AND m.project_id IN ("+",".join("?" for _ in rooms)+")"
         params.extend(rooms)
-    elif r.kind:
-        where = " AND m."+r.kind+"=?"
-        params.append(choices[r.kind][r.value-1])
-    has_metadata = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_metadata'").fetchone()
+    elif r.kind in ("profession", "organization"):
+        raw = str(r.value)
+        available = choices.get(r.kind, [])
+        # A value identical to one verified choice is that single name, even when the name
+        # itself carries the separator (Clinic, Inc.); only anything else is read as a list.
+        if raw.strip() in available:
+            targets = [raw.strip()]
+        else:
+            targets = [part.strip() for part in raw.replace("、", ",").split(",") if part.strip()]
+        if (len(targets) == 1 and targets[0].isascii() and targets[0].isdigit()
+                and targets[0] not in available):
+            idx = int(targets[0])
+            if 1 <= idx <= len(available):
+                targets = [available[idx - 1]]
+        column = "m.profession" if r.kind == "profession" else "m.organization"
+        clauses = []
+        for target in targets:
+            # instr, not LIKE: "_" and "%" in a name are literal characters, never wildcards.
+            clauses.append(f"({column}=? OR instr(',' || replace(replace(replace(coalesce({column},''), '、', ','), ' ', ''), '　', '') || ',', ?) > 0)")
+            params.extend([target, "," + target.replace(" ", "").replace("　", "") + ","])
+        where = " AND (" + " OR ".join(clauses) + ")"
+    has_metadata = table_exists(db, "message_metadata")
     meta_cols = "d.content,d.checked_at,d.last_error" if has_metadata else "NULL,NULL,NULL"
     meta_join = " LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture'" if has_metadata else ""
     rows = db.execute("""SELECT m.message_id,m.project_id,m.sender_id,m.parent_id,m.posted_at_ts,
@@ -195,14 +257,15 @@ def chat(r, db, stamp, links, choices):
             pending.append((until-ts)/3600)
         if observed and identity is not None:
             counts[bool(sent),replied]+=1
-    r.trend("投稿",posts)
+    coverage = _coverage_boundary(db)
+    r.trend("投稿",posts,covered_through=coverage)
     r.add("投稿・削除済みを除く",("投稿",len(posts)),("親投稿",len(posts)-counts["reply"]),("返信",counts["reply"]),
           ("スレッドあたり投稿",round(len(posts)/len(threads),2) if threads else None,"件"),("職種",len(roles),"種類"),("組織",len(orgs),"種類"),
-          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else None),
+          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else UNREAD),
           ("本人・自局宛を判定できない記録",counts["mention_unknown"]),
           ("現在の個別連携患者あたり投稿",round(counts["linked"]/len(people),2) if people else None,"件"))
     if own:
-        r.trend("他者の投稿",received_days)
+        r.trend("他者の投稿",received_days,covered_through=coverage)
         r.add("期間内の同一スレッド・自局の初回返信",("自局投稿",counts["out"]),("他者投稿",counts["in"]),
              ("自局投稿後の他者返信率",ratio(counts["answered"],counts["out"]),"%"),
              ("平均",average(waits),"分"),("中央値",middle(waits),"分"),("当日",counts["day"]),("翌日",counts["next"]),
@@ -213,13 +276,13 @@ def chat(r, db, stamp, links, choices):
           ("未観測・取得失敗",len(posts)-counts["observed"]))
     if identity is not None and own:
         n = sum(counts[a,b] for a in (True,False) for b in (True,False))
-        # 観測できた母集団がなければ未取得の明示として None（観測済みで反応がないときだけ0）
+        # 観測できた母集団がなければ未取得の明示として UNREAD（観測済みで反応がないときだけ0）
         observed_any = counts["observed"] > 0
-        r.add("本人のスタンプと自局返信",("送信",counts["sent"] if observed_any else None),
-              ("受信",counts["received"] if counts["own_observed"] else None),
+        r.add("本人のスタンプと自局返信",("送信",counts["sent"] if observed_any else UNREAD),
+              ("受信",counts["received"] if counts["own_observed"] else UNREAD),
               ("受信した投稿の割合",ratio(counts["got"],counts["own_observed"]),"%"),
               ("他者投稿への送信率",ratio(counts[True,True]+counts[True,False],n),"%"),
-              *((label,counts[a,b] if observed_any else None) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
+              *((label,counts[a,b] if observed_any else UNREAD) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
               (True,True,"両方"),(False,False,"いずれも記録なし"))))
     else:
         r.missing.append("本人のスタンプ")
@@ -255,9 +318,9 @@ def system(r,db,stamp):
     # rows のない返り値は通知表を読めなかった縮退で、測定した0件ではない
     unavailable = "rows" not in cards
     waits = [(x["ack_at"]-x["created_at"])/3600 for x in cards.get("rows",()) if x["ack_at"] is not None]
-    total = None if unavailable else cards["cards"]
-    r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",None if unavailable else middle(waits),"時間"),
-          *((f"{n}時間以内",None if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
+    total = UNREAD if unavailable else cards["cards"]
+    r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",UNREAD if unavailable else middle(waits),"時間"),
+          *((f"{n}時間以内",UNREAD if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
     kinds = Counter(dict(db.execute("SELECT kind,count(*) FROM artifacts WHERE created_at>=? AND created_at<? GROUP BY kind",(r.lo,r.hi))))
     states=Counter(state for state, in db.execute("""SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END
         FROM artifacts WHERE kind='mcs_stamp_operation_v1' AND created_at>=? AND created_at<?""",(r.lo,r.hi)))
@@ -279,33 +342,46 @@ def build(view,path,parsed):
     import homecare_links
     import homecare_visits
     period,earlier,kind,value=parsed
-    today=date.fromisoformat(homecare_visits.site_today())
+    site_now=homecare_visits.site_now()
+    today=site_now.date()
     reports=[Report(p,kind,value) for p in (period,earlier)]
     now=Report((today,today),kind,value)
     links={}
     favorites=[]
+    favorite_actors={}
     if path is not None:
         try:
             with closing(homecare_store.connect_readonly(path)) as db:
                 db.execute("BEGIN")
                 import homecare_report_favorites
                 favorites=homecare_report_favorites.sections(db)
+                favorite_actors=homecare_report_favorites.section_actors(db)
                 if kind not in ("profession","organization"):
-                    links={x["project_id"]:x["patient_id"] for x in homecare_links.current_rows(db) if x["kind"]=="patient_room"}
+                    current=homecare_links.current_rows(db, mcs_db=view.db)
+                    links={x["project_id"]:x["patient_id"] for x in current if x["kind"]=="patient_room"}
+                    linked={x["patient_id"] for x in current}
                     for r in reports:
                         if kind in ("","patient"):
                             r.collect("処方箋",hc.prescriptions,db)
                         try:
-                            done=hc.visits(r,db)
+                            done=hc.visits(r,db,today=today)
                             r.collect("記録・報告書",hc.documents,db,done)
                         except (sqlite3.Error,ValueError,TypeError,KeyError):
                             r.missing.append("訪問")
+                        if kind in ("","staff","facility"):
+                            r.collect("職員別負荷",hc.staff_period_load,db)
+                        if kind in ("","staff","patient"):
+                            r.collect("事業所内連絡・タスク",hc.collaboration,db,today,site_now.strftime("%H:%M"))
                         if not kind:
-                            r.collect("患者",hc.patients,db,today)
+                            r.collect("患者",hc.patients,db,today,linked)
                             r.collect("協力薬局",hc.cooperation,db)
                             for key in list(r.sections):
                                 if key.endswith("・現在"):
                                     now.sections[key]=r.sections.pop(key)
+                        else:
+                            for key in list(r.sections):
+                                if key.endswith("・現在"):
+                                    r.sections.pop(key)
                     now.collect("記録・報告書の残り", hc.current_documents, db)
                     if kind in ("","staff"):
                         now.collect("予定・処方",hc.forecast,db,today)
@@ -320,8 +396,29 @@ def build(view,path,parsed):
         old=db.row_factory
         try:
             db.row_factory=sqlite3.Row
-            for k in ("profession","organization"):
-                choices[k]=[x[0] for x in db.execute("SELECT DISTINCT "+k+" FROM messages WHERE "+k+" IS NOT NULL AND "+k+"!='' ORDER BY 1")]
+            prof_set = set()
+            for x in db.execute("SELECT DISTINCT profession FROM messages WHERE profession IS NOT NULL AND profession!=''"):
+                full = str(x[0]).strip()
+                if full:
+                    prof_set.add(full)
+                for part in full.replace("、", ",").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        prof_set.add(cleaned)
+            choices["profession"] = sorted(prof_set)
+            org_set = set()
+            for x in db.execute("SELECT DISTINCT organization FROM messages WHERE organization IS NOT NULL AND organization!=''"):
+                # The stored value itself stays a verified choice: a single organization whose name
+                # carries the separator (Clinic, Inc.) would otherwise be impossible to aggregate.
+                # The split tokens join it, so a multi-affiliation label still matches each part.
+                full = str(x[0]).strip()
+                if full:
+                    org_set.add(full)
+                for part in full.replace("、", ",").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        org_set.add(cleaned)
+            choices["organization"] = sorted(org_set)
             for r in reports:
                 r.collect("投稿・反応",chat,db,stamp,links,choices)
                 if not kind and r.lo<=stamp:
@@ -332,7 +429,7 @@ def build(view,path,parsed):
         finally:
             db.row_factory=old
     return {"selected":reports[0].export(),"previous":reports[1].export(),"current":now.export(),
-            "choices":choices,"favorites":favorites,"snapshot":view.meta}
+            "choices":choices,"favorites":favorites,"favorite_actors":favorite_actors,"snapshot":view.meta}
 
 
 def pipeline(r, db, stamp):
@@ -354,9 +451,9 @@ def pipeline(r, db, stamp):
     usage=usage_report(SimpleNamespace(db=db),now=stamp)
     cost=usage.get("monthly_cost_usd")
     posts=db.execute("SELECT count(*) FROM messages WHERE posted_at_ts BETWEEN ? AND ?",(midnight(today.replace(day=1)),stamp)).fetchone()[0]
-    r.add("クラウド・公開月の記録",("当日の要求",usage["daily_requests"]),("結果未確定",usage["unresolved_requests"]),
-          ("未確定の予約を含む金額",float(cost) if cost is not None else None,"USD"),
-          ("全投稿あたり",round(float(cost)/posts,6) if cost is not None and posts else None,"USD"))
+    r.add("クラウド・公開月の記録",("当日の要求",_read(usage["daily_requests"])),("結果未確定",_read(usage["unresolved_requests"])),
+          ("未確定の予約を含む金額",float(cost) if cost is not None else UNREAD,"USD"),
+          ("全投稿あたり",UNREAD if cost is None else round(float(cost)/posts,6) if posts else None,"USD"))
 
 
 def analysis(r,db,stamp):

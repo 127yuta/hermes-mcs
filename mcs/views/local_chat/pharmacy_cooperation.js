@@ -136,10 +136,40 @@ function coopCaseForm(patientId, record, onSaved) {
   refreshSuggestion();
   return form;
 }
+// pharmacy.cooperation.default_backup_pharmacy_name initializes a new enrollment, so the field
+// shows what will be stored instead of a blank that the server only fills afterwards. Only a
+// stored value (version > 0) applies; a failed read is retried on the next form, and typing in
+// the field first always wins over the late-arriving default.
+let backupPharmacyRead = null;
+function backupPharmacyDefault() {
+  if (!backupPharmacyRead) {
+    backupPharmacyRead = api("hc/settings", {module: "pharmacy"}).then(data => {
+      const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
+      return entry && Number.isInteger(entry.version) && entry.version > 0 && typeof entry.value === "string" ? entry.value : "";
+    }).catch(() => {
+      backupPharmacyRead = null;
+      return "";
+    });
+  }
+  return backupPharmacyRead;
+}
 function coopEnrollmentForm(patientId, record, onSaved) {
-  return recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
-    createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: "八幡薬剤師会薬局"},
+  const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
+    createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
     idField: "enrollment_id", request: coopSave("enrollment", patientId)});
+  if (!record) {
+    const input = form.querySelector('[name="backup_pharmacy_name"]');
+    if (input) {
+      input.addEventListener("input", () => { input.dataset.touched = "1"; }, {once: true});
+      backupPharmacyDefault().then(name => {
+        // No input event: an untouched form still closes without a warning, and any later
+        // keystroke compares against the empty baseline as usual.
+        if (!name || input.dataset.touched || input.value) return;
+        input.value = name;
+      });
+    }
+  }
+  return form;
 }
 function coopTriStateShape(record) {
   if (!record) return null;
@@ -280,15 +310,15 @@ function coopToggle(label, makeForm) {
   return [button, holder];
 }
 
-function coopPatientSection(patientId, current) {
+function coopPatientSection(patientId, current, readPart = api) {
   const section = registerSection("在宅協力薬局", async (box, reload) => {
     const [enrollmentAnswer, caseAnswer, eventAnswer, profileAnswer, contactAnswer, incidentAnswer] = await Promise.all([
-      api("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
+      readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
     if (!current()) return;
     if (!enrollmentAnswer || !caseAnswer || !eventAnswer || !profileAnswer || !contactAnswer || !incidentAnswer) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を読み込めませんでした。", null, reload));
@@ -432,10 +462,11 @@ function monthValue(date = new Date()) {
 // A patient name in the cross-patient tables opens that patient's register at the cooperation section, through the
 // same screen change as other patient links so the address and 更新 keep the register.
 function openCoopPatient(patientId) {
-  return setScreen("patients", {view: "register", patient: patientId, tab: "edit", section: "cooperation"});
+  return setScreen("patients", {patient: patientId, tab: "edit", section: "cooperation"});
 }
 // The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
-// and offers switching the range to 全体 before opening; access checks are unchanged.
+// and offers switching the range to 全体 before opening; access checks are unchanged. The opened page then offers the
+// way back: the earlier range and the list the row came from.
 function coopScopedOpen(label, allowed, open) {
   if (allowed) {
     const button = el("button", label, "hc-toggle", {type: "button"});
@@ -443,8 +474,24 @@ function coopScopedOpen(label, allowed, open) {
     return [button];
   }
   const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
-  all.onclick = async () => {if (await applyScope("all")) await open();};
+  all.onclick = async () => {
+    const back = {scope: hc.scope, screen: hc.mode};
+    if (!await applyScope("all")) return;
+    await open();
+    coopOfferScopeReturn(back);
+  };
   return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+}
+function coopOfferScopeReturn(back) {
+  const page = hc.page;
+  if (!page?.isConnected || hc.scope !== "all" || back.scope === "all") return;
+  const name = [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
+  const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
+  restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
+  restore.onclick = async () => {if (await applyScope(back.scope)) await setScreen(back.screen);};
+  // Not .hc-notice: showNotice() replaces the page's .hc-notice, which belongs to saved writes.
+  page.prepend(el("div", null, "hc-inline state-note coop-scope-return", {role: "status"},
+    el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore));
 }
 function coopPatientButton(row) {
   const cell = el("td");
@@ -508,10 +555,10 @@ async function showCooperationScreen(options = {}) {
   };
   if (!unlinked.items.length) unlinkedRows.body.append(emptyRow("患者未確定のMCS投稿はありません。", 4));
   const linkReview = el("button", "MCSとの対応付けを確認", "text-button"); linkReview.type = "button";
-  linkReview.onclick = () => setScreen("patients", {view: "register", section: "links"});
+  linkReview.onclick = () => setScreen("patients", {section: "links"});
   const unlinkedMore = historyPages(unlinkedRows.body, unlinked, unlinkedRow,
     offset => api("hc/pharmacy/cooperation/events/unlinked", {offset}), "以前の患者未確定の投稿を表示", current);
-  const unlinkedCard = card("患者未確定のMCS投稿", [el("p", "患者の部屋と対応付くと、次の定期処理で案件へ反映します。施設共用部屋には自動で患者を割り当てません。", "hc-note"), unlinkedRows.table, unlinkedMore, linkReview], {wide: true});
+  const unlinkedCard = card("患者未確定のMCS投稿", [el("p", "自動登録された患者は「登録内容」の「MCS の患者」で対応付けを確認してください。次の定期処理で案件に反映します。カルテや返信先の患者が異なる投稿と、施設の共用部屋の投稿は対象外です。", "hc-note"), unlinkedRows.table, unlinkedMore, linkReview], {wide: true});
   const month = el("input"); month.type = "month"; month.value = options.month || monthValue(); month.setAttribute("aria-label", "対象月");
   const settlementBox = el("div");
   let settlementTurn = 0;
@@ -589,6 +636,6 @@ async function showCooperationScreen(options = {}) {
   hcMain(page);
 }
 hcScreens.register("pharmacy.cooperation", {
-  label: "在宅協力", order: 46, nav: true, available: () => hc.enabled && hc.meta.modules?.some(module => module.name === "pharmacy"),
+  label: "在宅協力", order: 66, nav: true, available: () => hc.enabled && hc.meta.modules?.some(module => module.name === "pharmacy"),
   listKind: "none", show: options => showCooperationScreen(options)
 });

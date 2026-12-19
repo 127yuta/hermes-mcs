@@ -1,14 +1,14 @@
 """1日の締め対象と状態を、投稿本文を含まない形で計算する。"""
 import json
 import time
-from datetime import date, datetime, time as day_time, timedelta, timezone
+from datetime import date, datetime, time as day_time, timedelta
 
 import confirmation_view
 import followup_queue
 from mcs_util import payload_hash
+from site_time import JST
 from snapshot_access import table_exists
 
-JST = timezone(timedelta(hours=9))
 CATEGORIES = ("confirmed", "assigned", "deferred", "external_done", "unconfirmed")
 # A closing names JST today or one of the few days before it; older or future dates are refused.
 MAX_DAYS_BACK = 7
@@ -71,6 +71,21 @@ def without_initial_history(db, rows):
     """``rows`` minus initial-import history posts, as the digest and notification sync treat them."""
     history = followup_queue.initial_history_ids(db, rows)
     return [row for row in rows if row["message_id"] not in history] if history else rows
+
+
+def carryover_rows(db, message_ids, allowed=None):
+    """The posts a closing left unconfirmed, with the patient name and post time a list shows; no post bodies."""
+    if not message_ids:
+        return []
+    # a closing saved before history was excluded may still name initial-import posts
+    rows = without_initial_history(db, [dict(row) for row in db.execute(
+        "SELECT m.message_id,m.project_id,m.posted_at_ts,p.patient_name FROM messages m "
+        "LEFT JOIN patients p ON p.project_id=m.project_id "
+        "WHERE m.message_id IN (SELECT value FROM json_each(?)) ORDER BY m.message_id",
+        (json.dumps(sorted(message_ids)),))])
+    return [{"message_id": row["message_id"], "project_id": row["project_id"],
+             "patient_name": row["patient_name"], "posted_at_ts": row["posted_at_ts"]}
+            for row in rows if allowed is None or row["project_id"] in allowed]
 
 
 def closing_input(db, close_date, project_ids=None, *, now=None):

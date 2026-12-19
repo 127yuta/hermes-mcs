@@ -120,7 +120,7 @@ def _seed_initial_activity_head(ledger, patients, *, adapter, result, deadline):
     if not activity:
         return
     # Keep the bounded list outermost so SQLite traverses json_each only once.
-    candidates = ledger.db.execute("""
+    candidates = ledger.db.execute(f"""
         WITH listed AS (
           SELECT CAST(key AS INTEGER) AS pid, json_extract(value,'$[0]') AS stamp,
                  json_extract(value,'$[1]') AS mid FROM json_each(?)
@@ -134,7 +134,7 @@ def _seed_initial_activity_head(ledger, patients, *, adapter, result, deadline):
               ELSE NOT EXISTS (SELECT 1 FROM fetch_jobs h WHERE h.project_id=p.project_id AND h.kind='history_head'
                                AND h.message_id=a.mid)
                    AND NOT EXISTS (SELECT 1 FROM messages WHERE project_id=p.project_id AND message_id=a.mid
-                               AND (body_state IN ('full','deleted') OR (parent_id IS NULL AND body_state='unknown'))) END
+                               AND {job_ops.ACTIVITY_STORED_SQL}) END
         ORDER BY a.stamp DESC, p.project_id
     """, (json.dumps(activity),)).fetchall()
     # Time alone cannot distinguish posts in the same second. Share one GET
@@ -586,8 +586,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
                 f"backfill {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
-        if batch.reached and not batch.error and merged.checkpoint_safe \
-                and ledger.pending_reply_jobs(pid) == 0:
+        if job_ops.walk_verified(ledger, pid, batch, merged):
             newest = wm or int(time.time())
             ledger.set_coverage(pid, newest)
             lag = ledger.coverage_lag(pid)

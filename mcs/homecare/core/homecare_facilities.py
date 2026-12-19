@@ -6,7 +6,7 @@ import time
 import homecare_store
 import homecare_records as records
 import homecare_visits as visits
-from mcs_util import search_fold
+from mcs_util import positive, search_fold
 
 # The one "resident on day D" rule for scopes, counts and lists: ended_on is the last day of residence,
 # so a future start is not resident yet and a future end still is.  Bind the day twice.
@@ -541,7 +541,7 @@ def residencies_on(db, patient_ids, on_date):
     The row names the facility, unit and room label; ``label`` is the one-line place shared by the
     patient sheet, visit cards and reports. Patients without a residency on that day are absent.
     """
-    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids or not records.calendar_date(on_date):
         return {}
     marks = ",".join("?" for _ in ids)
@@ -562,7 +562,8 @@ def residencies_on(db, patient_ids, on_date):
 
 
 def list_facilities(db, *, today=None):
-    """Every facility with units, contacts, the counts resident and absent on ``today`` and residencies not yet ended."""
+    """Every facility with units, contacts, the counts resident and absent on ``today``, residencies not yet ended
+    and ``next_round``, the next planned round from ``today`` on (None when none is planned)."""
     today = today or visits.site_today()
     absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
                  "AND (a.ended_on IS NULL OR a.ended_on>=?))")
@@ -587,6 +588,14 @@ def list_facilities(db, *, today=None):
         stays.setdefault(row["facility_id"], []).append(dict(row))
     for row in db.execute("SELECT * FROM facility_contacts WHERE active=1 ORDER BY role,time_band,name,contact_id"):
         contacts.setdefault(row["facility_id"], []).append(dict(row))
+    # The next facility visit is the earliest planned round from today on; a past unfinished plan is not next.
+    rounds = {row["facility_id"]: dict(row) for row in db.execute(
+        "SELECT facility_id,round_id,round_date,start_time,unit_name FROM (SELECT r.facility_id,r.round_id,r.round_date,"
+        "r.start_time,u.name AS unit_name,ROW_NUMBER() OVER (PARTITION BY r.facility_id ORDER BY r.round_date,"
+        "r.start_time IS NULL,r.start_time,r.round_id) AS n FROM visit_rounds r "
+        "LEFT JOIN facility_units u ON u.unit_id=r.unit_id WHERE r.status='planned' AND r.round_date>=?) WHERE n=1",
+        (today,))}
     return [{**row, "units": units.get(row["facility_id"], []),
              "residencies": stays.get(row["facility_id"], []),
-             "contacts": contacts.get(row["facility_id"], [])} for row in facilities]
+             "contacts": contacts.get(row["facility_id"], []),
+             "next_round": rounds.get(row["facility_id"])} for row in facilities]

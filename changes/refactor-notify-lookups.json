@@ -1,0 +1,32 @@
+{
+  "category": "changed",
+  "title": "通知の照会と表示用の補助処理を共通化",
+  "summary": "通知の内容、カードの表示、送信順序、再試行、重複防止、受領記録、保存形式は変わりません。通知の復旧、本文の照合、追跡の確認などで手書きしていた同じ照会と整形を共通の関数にまとめました。",
+  "upgrade": "追加操作は不要です。変更は gateway と各アダプターの再起動後に反映されます。再起動までの間は、カード操作の一部が一時的に失敗することがあります（記録や送信は変わらず、再起動で解消します）。",
+  "details": [
+    "送信済みの通知とその分割部分を1件読む照会を、復旧・本文照合・追跡確認・カード更新で共通の関数から行います。",
+    "初回履歴カードの表示状態を保存する処理を一つにまとめ、保存する文字列を一度だけ作ります。",
+    "複数の投稿をまとめたカードで対象の投稿を指定する条件の組み立てを、依頼・反応・服薬・確認の照会で共通にします。",
+    "患者情報の一覧で日時を表示する整形を一つの関数にまとめます。表示形式は変わりません。",
+    "送信状況が確認できない通知の経過時間の計算を、復旧の候補一覧と配送状況の確認で共通にします。",
+    "送信状況が確認できない通知を確認済みにする操作で、人が承認する操作と自動で閉じる操作の依頼形式の検査を共通にします。人の承認（--confirm-human と理由）の要求と受領記録は変わりません。",
+    "カードの「全文を表示」と「確認」の操作で、押したボタンが指す表示内容の記録を読む処理を共通にします。記録がない場合や無効になった場合は、従来どおり操作を受け付けません。",
+    "自動確認で使われていなかった内部関数を削除します。"
+  ],
+  "refs": [
+    "mcs/notify/notify_scope.py",
+    "mcs/notify/notify_recovery.py",
+    "mcs/notify/notify_body_coverage.py",
+    "mcs/notify/notify_tracking_ack.py",
+    "mcs/notify/notify_card_renders.py",
+    "mcs/notify/notify_history.py",
+    "mcs/notify/notify_card_identity.py",
+    "mcs/notify/notify_card_footer.py",
+    "mcs/notify/notify_action_context.py",
+    "mcs/notify/notify_actions.py",
+    "mcs/notify/notify_views.py",
+    "mcs/notify/notify_values.py",
+    "mcs/notify/notify_delivery_health.py",
+    "mcs/notify/notify_auto_verify.py"
+  ]
+}

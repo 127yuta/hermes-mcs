@@ -1,7 +1,6 @@
 """Jev への新しい要求を、設定の期限・日次上限・記録済みのスキップ理由に照らして許可するか確かめる。"""
 from __future__ import annotations
 
-import math
 import os
 import time
 
@@ -84,7 +83,7 @@ def jev_preflight_skip(ledger, scfg, *, lane, has_client=None, key_present=None,
     ``key_present`` let a caller with an injected client reproduce that client's
     state; without a client they answer what the drain would construct."""
     from semantic_jev import REVIEW_HELD, api_key
-    from semantic_policy import BACKLOG_BUDGET_RESERVE
+    from semantic_policy import jev_lane_cap
     if usage_today is None:
         from semantic_store import jev_usage_today as usage_today
     if circuit_open(ledger):
@@ -99,9 +98,7 @@ def jev_preflight_skip(ledger, scfg, *, lane, has_client=None, key_present=None,
         key_present = bool(api_key())
     if not key_present:
         return "not_configured"
-    lane_cap = scfg["daily_request_budget"]
-    if lane == "backlog":
-        lane_cap -= math.ceil(lane_cap * BACKLOG_BUDGET_RESERVE)
+    lane_cap = jev_lane_cap(scfg["daily_request_budget"], lane)
     if lane_cap - usage_today(ledger) <= 0:
         return "backlog_reserved" if lane == "backlog" else "daily_budget"
     return None
@@ -114,13 +111,11 @@ def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None) -> N
     holds (Jev became available), and JevError, ValueError or sqlite3.Error
     when it cannot be verified; callers treat both as "do not write"."""
     from semantic_jev import REVIEW_HELD, api_key
-    from semantic_policy import BACKLOG_BUDGET_RESERVE
+    from semantic_policy import jev_lane_cap
     from semantic_store import jev_usage_today
     _jev_window_check(config_path=cfg_path)
     used = jev_usage_today(ledger)
-    cap = scfg["daily_request_budget"]
-    if lane == "backlog":
-        cap -= math.ceil(cap * BACKLOG_BUDGET_RESERVE)
+    cap = jev_lane_cap(scfg["daily_request_budget"], lane)
     if ((skip_reason in ("daily_budget", "backlog_reserved") and used < cap)
             or (skip_reason == "disabled" and scfg["daily_request_budget"] > 0)
             or (skip_reason == "not_configured" and api_key())

@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者一覧の先頭を先に表示し、患者情報の各欄をまとめて取得",
+  "summary": "患者一覧では先頭の患者から操作でき、描画を待たずに全員を検索・絞り込みできます。患者情報を開くときは、訪問や関係機関、薬局の記録などの初回表示分を一度の通信で取得します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "認証後に起動に必要な情報を並行して読み込みます。患者一覧と患者の選択欄には、連絡先や注意事項などの詳細を送りません。",
+    "患者情報で一部の欄を取得できなかった場合は、その欄だけを再取得します。編集後や次のページの表示時にも最新の情報を取得します。患者ごとの閲覧範囲とMCSのアクセス記録は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/homecare.js","mcs/homecare/core/homecare_api.py","mcs/homecare/core/homecare_registry.py","mcs/homecare/pharmacy/pharmacy_api.py","mcs/ops/local_chat/local_chat_homecare.py","tests/homecare/test_patient_initial_reads.py","tests/views/local_chat_dom_checks.js"]
+}

@@ -6,6 +6,7 @@
 import datetime
 
 import homecare_locations as locations
+import homecare_tasks
 import homecare_visits as visits
 
 
@@ -68,19 +69,48 @@ def _visit_stats(db, today):
     }
 
 
-def _staff_load(db, today):
+def _weekly_counting_kinds(registry):
+    """モジュールの visit_counting 契約から週次計上の対象種類を集める。"""
+    kinds = set()
+    if registry is None:
+        return kinds
+    for module in getattr(registry, "modules", ()):
+        counting = getattr(module, "visit_counting", None) or {}
+        for group, members in counting.items():
+            if "weekly" in group:
+                kinds.update(members)
+    return kinds
+
+
+def _staff_load(db, registry, today):
     """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
+    同一 round_id（施設巡回）は1件にまとめて集計する。
     """
     week_start = _week_start(today)
     week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
     out = []
     counts = {}
-    for row in db.execute("SELECT staff_id,COUNT(*) AS c FROM visits "
-                          "WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') GROUP BY staff_id",
-                          (week_start, week_end)):
+    for row in db.execute(
+            "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
+            "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
+            "FROM visits WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+            "GROUP BY staff_id",
+            (week_start, week_end)):
         counts[row["staff_id"]] = row["c"]
+    weekly_kinds = _weekly_counting_kinds(registry)
+    guide_counts = counts
+    if weekly_kinds:
+        marks = ",".join("?" for _ in weekly_kinds)
+        guide_counts = {}
+        for row in db.execute(
+                "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
+                "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
+                f"FROM visits WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+                f"AND kind IN ({marks}) GROUP BY staff_id",
+                (week_start, week_end, *sorted(weekly_kinds))):
+            guide_counts[row["staff_id"]] = row["c"]
     over_weekly = []
     for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):
         availability = db.execute("SELECT weekdays,daily_target FROM staff_availability WHERE staff_id=?",
@@ -88,10 +118,11 @@ def _staff_load(db, today):
         weekdays = len([d for d in (availability["weekdays"] if availability else "0,1,2,3,4").split(",") if d != ""])
         target_day = availability["daily_target"] if availability else 8
         week_count = counts.get(staff["staff_id"], 0)
+        guide_count = guide_counts.get(staff["staff_id"], 0)
         out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count,
                     "week_target": weekdays * target_day})
-        if week_count > 40:
-            over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count})
+        if guide_count > 40:
+            over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": guide_count})
     return {"items": out, "over_weekly_guide": over_weekly,
             "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
 
@@ -101,38 +132,52 @@ def _patient_stats(db, today):
     day = today.isoformat()
     active = _scalar(db, "SELECT COUNT(*) FROM patients WHERE status='active'")
     hospitalized = _scalar(
-        db, "SELECT COUNT(DISTINCT patient_id) FROM patient_absences WHERE started_on<=? "
-            "AND (ended_on IS NULL OR ended_on>=?) AND kind='hospital'", (day, day))
+        db, "SELECT COUNT(DISTINCT a.patient_id) FROM patient_absences a "
+            "JOIN patients p ON p.patient_id=a.patient_id "
+            "WHERE p.status='active' AND a.started_on<=? "
+            "AND (a.ended_on IS NULL OR a.ended_on>=?) AND a.kind='hospital'", (day, day))
     no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
         "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
         "WHERE p.status='active'"))
-    no_next = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
-            "AND v.status='planned' AND v.visit_date>=?)", (day,))
-    no_team = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
-            "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+    no_next_where = ("FROM patients p WHERE p.status='active' "
+                     "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+                     "AND v.status='planned' AND v.visit_date>=?)")
+    no_team_where = ("FROM patients p WHERE p.status='active' "
+                     "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
+                     "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+    no_next = _scalar(db, "SELECT COUNT(*) " + no_next_where, (day,))
+    no_team = _scalar(db, "SELECT COUNT(*) " + no_team_where)
+
+    # The same sets as the counts, so the screen can open each patient; bounded like the stale list.
+    def first_patients(where, params=()):
+        return [{"patient_id": row["patient_id"], "name": row["name"]} for row in db.execute(
+            "SELECT p.patient_id,p.name " + where + " ORDER BY p.patient_id LIMIT 20", params)]
     no_coverage = None
     if _table_exists(db, "pharmacy_patient_coverages"):
         no_coverage = _scalar(
             db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
-                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id)")
+                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id "
+                "AND c.started_on<=? AND (c.ended_on IS NULL OR c.ended_on='' OR c.ended_on>=?))",
+            (day, day))
+    cutoff = (today - datetime.timedelta(days=14)).isoformat()
     stale = []
     for row in db.execute(
-            "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done FROM patients p "
+            "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done, "
+            "EXISTS(SELECT 1 FROM visits fv WHERE fv.patient_id=p.patient_id "
+            "AND fv.visit_date>=? AND fv.status='planned') AS has_planned "
+            "FROM patients p "
             "JOIN visits v ON v.patient_id=p.patient_id AND v.status='done' "
-            "WHERE p.status='active' GROUP BY p.patient_id"):
+            "WHERE p.status='active' GROUP BY p.patient_id "
+            "HAVING MAX(v.visit_date)<=? "
+            "ORDER BY last_done ASC, p.patient_id ASC LIMIT 20",
+            (day, cutoff)):
         gap = (today - datetime.date.fromisoformat(row["last_done"])).days
-        if gap >= 14:
-            future = db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date>=? AND status='planned' LIMIT 1",
-                                (row["patient_id"], day)).fetchone()
-            stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
-                          "has_planned": future is not None})
+        stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
+                      "has_planned": bool(row["has_planned"])})
     return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
             "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
-            "stale": sorted(stale, key=lambda row: -row["days_since"])[:20]}
+            "no_next_patients": first_patients(no_next_where, (day,)), "no_team_patients": first_patients(no_team_where),
+            "stale": stale}
 
 
 def _record_stats(db, today):
@@ -188,13 +233,80 @@ def _notice_stats(db, registry, today):
             "acked": listing["counts"]["acked"]}
 
 
-def overview(db, registry, today=None):
+def _collab_stats(db, today, now_hhmm):
+    """事業所内の連絡（未確認・未解決）とタスク（状態・期限超過・担当別）の集計。"""
+    day = today.isoformat()
+    tasks = None
+    if _table_exists(db, "tenant_tasks"):
+        row = db.execute(
+            "SELECT "
+            "COALESCE(SUM(t.status='open'), 0) AS open_cnt, "
+            "COALESCE(SUM(t.status='in_progress'), 0) AS in_progress_cnt, "
+            "COALESCE(SUM(t.status='done'), 0) AS done_cnt, "
+            "COALESCE(SUM(t.status='cancelled'), 0) AS cancelled_cnt, "
+            f"COALESCE(SUM(t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) AS overdue_cnt "
+            "FROM tenant_tasks t",
+            (day, day, now_hhmm)).fetchone()
+        open_cnt = row["open_cnt"]
+        in_progress_cnt = row["in_progress_cnt"]
+        done_cnt = row["done_cnt"]
+        cancelled_cnt = row["cancelled_cnt"]
+        overdue_cnt = row["overdue_cnt"]
+        denom = open_cnt + in_progress_cnt + done_cnt
+        by_assignee = []
+        for arow in db.execute(
+                "SELECT t.assignee_staff_id AS staff_id, COALESCE(s.name, '未割当') AS name, "
+                "COALESCE(SUM(t.status='open'), 0) AS open_cnt, "
+                "COALESCE(SUM(t.status='in_progress'), 0) AS in_progress_cnt, "
+                "COALESCE(SUM(t.status='done'), 0) AS done_cnt, "
+                f"COALESCE(SUM(t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) AS overdue_cnt "
+                "FROM tenant_tasks t LEFT JOIN staff s ON s.staff_id=t.assignee_staff_id "
+                "WHERE t.status IN ('open','in_progress','done') "
+                "GROUP BY t.assignee_staff_id "
+                "ORDER BY (t.assignee_staff_id IS NULL), name",
+                (day, day, now_hhmm)):
+            by_assignee.append({
+                "staff_id": arow["staff_id"],
+                "name": arow["name"],
+                "open": arow["open_cnt"],
+                "in_progress": arow["in_progress_cnt"],
+                "done": arow["done_cnt"],
+                "overdue": arow["overdue_cnt"],
+            })
+        tasks = {
+            "open": open_cnt,
+            "in_progress": in_progress_cnt,
+            "done": done_cnt,
+            "cancelled": cancelled_cnt,
+            "overdue": overdue_cnt,
+            "completion_rate": round(done_cnt / denom, 3) if denom else None,
+            "by_assignee": by_assignee,
+        }
+    messages = None
+    if _table_exists(db, "tenant_messages"):
+        unresolved = _scalar(
+            db, "SELECT COUNT(*) FROM tenant_messages WHERE archived_at IS NULL AND needs_resolution=1 AND resolved_at IS NULL")
+        unconfirmed = None
+        if _table_exists(db, "tenant_message_mentions") and _table_exists(db, "tenant_message_acks"):
+            unconfirmed = _scalar(
+                db, "SELECT COUNT(DISTINCT m.message_id) FROM tenant_messages m "
+                    "JOIN tenant_message_mentions mm ON mm.message_id=m.message_id "
+                    "LEFT JOIN tenant_message_acks a ON a.message_id=m.message_id AND a.staff_id=mm.staff_id "
+                    "WHERE m.archived_at IS NULL AND a.staff_id IS NULL")
+        messages = {"unconfirmed": unconfirmed, "unresolved": unresolved}
+    return {"tasks": tasks, "messages": messages}
+
+
+def overview(db, registry, today=None, *, now_hhmm=None):
     """台帳の数字を全部まとめた1枚。読取りだけで、画面から見えないものは計算しない。"""
-    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or datetime.date.fromisoformat(visits.site_today()))
+    observed = visits.site_now()
+    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or observed.date())
+    effective_hhmm = observed.strftime("%H:%M") if now_hhmm is None else now_hhmm
     return {"date": day.isoformat(),
             "visits": _visit_stats(db, day),
-            "staff_load": _staff_load(db, day),
+            "staff_load": _staff_load(db, registry, day),
             "patients": _patient_stats(db, day),
             "records": _record_stats(db, day),
             "outputs": _output_stats(db, day),
-            "notices": _notice_stats(db, registry, day)}
+            "notices": _notice_stats(db, registry, day),
+            "collaboration": _collab_stats(db, day, effective_hhmm)}

@@ -100,6 +100,8 @@ def test_hour_boundary_waits_then_due_day_text_expires(led, monkeypatch):
     captures, res, state = _flush_one(led, monkeypatch, ev, CFG,
                                       _at("2026-10-01", 21))
     assert captures == [] and res["parked"] == 1 and state == "pending"
+    ev = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='task_reminder'").fetchone()
     captures, res, state = _flush_one(led, monkeypatch, ev, CFG,
                                       _at("2026-10-02", 9))
     assert captures == [] and state == "suppressed"

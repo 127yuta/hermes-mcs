@@ -3,6 +3,7 @@ the Slack supervisor for good (until a gateway restart)."""
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from adapters.common import worker
 from hermes_plugin.card_workers import make_slack_factory
@@ -59,6 +60,8 @@ def test_bind_failure_is_retried_until_the_workspace_binds(tmp_path, monkeypatch
     async def scenario():
         sup = make_slack_factory(ctx)(_App(client), None)
         sup._log = lambda event, **fields: logs.append(event)
+        reconcile = AsyncMock(wraps=sup._worker.reload_reconcile)
+        monkeypatch.setattr(sup._worker, "reload_reconcile", reconcile)
         task = asyncio.ensure_future(sup._run())
         async def bound():
             while not sup._actions._active:
@@ -70,6 +73,7 @@ def test_bind_failure_is_retried_until_the_workspace_binds(tmp_path, monkeypatch
         try:
             await asyncio.wait_for(bound(), 5)
             assert sup._actions._active      # bound after the blips
+            reconcile.assert_awaited_once_with()
         finally:
             sup.unload()
             await asyncio.wait_for(task, 5)

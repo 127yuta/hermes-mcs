@@ -14,6 +14,11 @@ function availableFacility(facility) {
 async function showFacilities(selected = null, section = "") {
   const reload = () => showFacilities(selected, section);
   if (preserveEditors(hc.page, reload, "施設の一覧")) return;
+  // Without an explicit choice, the facility and panel left open before come back. Only the return button on the
+  // resident's chart also brings back the scroll position and focus (once); arriving by the navigation does not.
+  const place = facilityPlace(), back = selected == null && place.returning ? place.back : null;
+  place.back = null; place.returning = false;
+  const opening = selected ?? place.id, openSection = selected != null ? section : place.panel;
   shell.heading("施設");
   const change = scopeRequest;
   const host = el("div", "施設を読み込んでいます…", "facility-directory", {"aria-busy": "true"});
@@ -28,7 +33,7 @@ async function showFacilities(selected = null, section = "") {
       if (options.some(option => option.value === hc.scope)) {
         select.replaceChildren(...options);
         select.value = hc.scope;
-        $("scope-name").textContent = options.find(option => option.value === hc.scope).textContent;
+        syncScopeName(hc.scope);
       }
       if (selected && hc.scope !== "all" && !await applyScope(hc.scope)) {
         if (host.isConnected) host.replaceChildren(readProblem("変更後の患者の範囲を確認できませんでした。", null, reload));
@@ -43,7 +48,10 @@ async function showFacilities(selected = null, section = "") {
       "aria-label": "施設名・住所・ユニットで探す"});
     const count = el("p", "", "hc-quiet", {role: "status"});
     const list = el("div", null, "hc-card-list facility-list");
-    tools.append(search);
+    const sortPick = pickList(FACILITY_SORTS.map(([key, label]) => [key, label]));
+    sortPick.setAttribute("aria-label", "施設の並び");
+    sortPick.value = FACILITY_SORTS.some(([key]) => key === hc.facilitySort) ? hc.facilitySort : "name";
+    tools.append(search, sortPick);
     host.replaceChildren(tools);
     const add = adder("施設を登録", () => facilityForm(null, record => showFacilities(record.facility_id)));
     if (hc.scope === "all") {
@@ -55,13 +63,25 @@ async function showFacilities(selected = null, section = "") {
     }
     host.append(count, list);
     if (!patients) host.append(readProblem("患者一覧が取得できないため、入居の登録を休止しています。", null, reload));
-    const rows = facilities.map(facility => {
-      const current = selected === facility.facility_id || (selected == null && facilities.length === 1);
-      const card = facilityCard(facility, patients, current ? section || "people" : "");
+    const rows = facilities.map((facility, index) => {
+      const current = opening === facility.facility_id || (opening == null && facilities.length === 1);
+      const returning = current && back?.facility_id === facility.facility_id ? back : null;
+      const card = facilityCard(facility, patients, current ? openSection || "board" : "", "pending", returning);
       list.append(card);
       const key = directoryKey([facility.name, facility.address, facility.facility_id, ...facility.units.map(row => row.name)].join(" "));
-      return {card, key, active: facility.active};
+      return {card, key, active: facility.active, id: facility.facility_id, index, facility, waiting: "pending"};
     });
+    const arrange = () => {
+      hc.facilitySort = sortPick.value;
+      const ranked = sortFacilityRows(rows, sortPick.value);
+      if (ranked.every((row, i) => list.children[i] === row.card)) return;
+      // Moving a card must not drop the reader's place in it.
+      const active = document.activeElement;
+      list.append(...ranked.map(row => row.card));
+      if (active && active !== document.activeElement && list.contains?.(active)) active.focus({preventScroll: true});
+    };
+    sortPick.onchange = arrange;
+    arrange();
     const filter = () => {
       const key = directoryKey(search.value);
       let shown = 0;
@@ -75,6 +95,18 @@ async function showFacilities(selected = null, section = "") {
     };
     search.oninput = filter;
     filter();
+    // The waiting counts are an MCS read over the whole scope: the directory does not wait for it, and a
+    // failure leaves each card saying 未取得.
+    api("facility-board", scopeParams()).catch(() => null).then(waiting => {
+      for (const row of rows) {
+        row.waiting = waiting ? waiting.items.find(item => item.facility_id === row.id) || {residents: 0} : null;
+        row.card.showWaiting?.(row.waiting);
+      }
+      if (host.isConnected) arrange();
+    });
+    // The board restores its place when it has drawn; any other panel is already drawn.
+    const returned = back && rows.find(row => row.id === back.facility_id)?.card;
+    if (returned && !returned.querySelector(".facility-board")) restoreFacilityPlace(returned, back);
     if (selected) {
       const current = rows.find(row => row.card.open)?.card;
       current?.querySelector("summary")?.focus({preventScroll: true});
@@ -85,7 +117,36 @@ async function showFacilities(selected = null, section = "") {
   } finally {host.setAttribute("aria-busy", "false");}
 }
 
-function facilityCard(facility, patients, initial = "people") {
+// The directory's orders. Each keeps the ended facilities last; ties keep the server's name order.
+const FACILITY_SORTS = [["name", "名前順"], ["waiting", "確認項目の多い順"], ["next", "次の訪問が近い順"]];
+function sortFacilityRows(rows, key) {
+  // A facility whose waiting count is not known yet (still reading, failed, or only uncounted residents) goes last.
+  const waiting = row => {
+    const summary = row.waiting;
+    if (!summary || summary === "pending" || !summary.waiting_people && summary.uncounted) return null;
+    return [summary.waiting_people || 0, summary.waiting || 0];
+  };
+  const next = row => row.facility.next_round ? `${row.facility.next_round.round_date} ${row.facility.next_round.start_time || "99:99"}` : null;
+  const compare = (a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    if (key === "waiting") {
+      const [x, y] = [waiting(a), waiting(b)];
+      if (!x !== !y) return x ? -1 : 1;
+      if (x && (x[0] !== y[0] || x[1] !== y[1])) return y[0] - x[0] || y[1] - x[1];
+    } else if (key === "next") {
+      const [x, y] = [next(a), next(b)];
+      if (!x !== !y) return x ? -1 : 1;
+      if (x && x !== y) return x < y ? -1 : 1;
+    }
+    return a.index - b.index;
+  };
+  return [...rows].sort(compare);
+}
+
+// ``waiting``: the facility's row of api/facility-board, null when that read failed, "pending" while it runs
+// (``showWaiting`` fills it in later), undefined when not asked. ``back``: the place to restore on the board after the
+// return from a resident's chart.
+function facilityCard(facility, patients, initial = "people", waiting = undefined, back = null) {
   const box = el("details", null, "card facility-card");
   const label = el("div", null, "facility-name", el("strong", facility.name), el("span", `施設ID ${facility.facility_id}`, "hc-quiet"));
   if (!facility.active) label.append(chip("利用終了"));
@@ -96,6 +157,21 @@ function facilityCard(facility, patients, initial = "people") {
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}人`));
+  // The heading is read out as the facility and its waiting count only; the address and other counts follow inside.
+  const named = text => head.setAttribute("aria-label", [facility.name, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
+  named("");
+  if (waiting !== undefined) {
+    const slot = el("span", null, "facility-waiting");
+    box.showWaiting = summary => {
+      const node = facilityWaitingChip(summary);
+      slot.replaceChildren(...(node ? [node] : []));
+      named(node?.textContent || "");
+    };
+    if (waiting === "pending") {slot.append(chip("確認項目 読み込み中", "muted")); named("確認項目 読み込み中");}
+    else box.showWaiting(waiting);
+    counts.append(slot);
+  }
+  if (facility.next_round !== undefined && facility.active) counts.append(el("span", nextRoundLabel(facility.next_round), "facility-next"));
   head.append(counts);
   const content = el("div", null, "facility-content");
   box.append(head, content);
@@ -105,6 +181,7 @@ function facilityCard(facility, patients, initial = "people") {
     const facilitiesOnly = hc.scope === "all" || hc.scope === `facility:${facility.facility_id}`;
     const panels = new Map();
     if (facility.active) {
+      panels.set("board", ["ボード", () => {const returning = back; back = null; return facilityBoard(facility, returning);}]);
       panels.set("people", ["入居者", reload => {
         const people = residentsPanel(facility, patients, reload);
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
@@ -115,11 +192,272 @@ function facilityCard(facility, patients, initial = "people") {
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);
     }
     panels.set("info", ["施設情報", reload => facilityInfo(facility, reload)]);
+    // The panel shown is remembered, so the return from a chart or the menu comes back to it.
+    for (const [key, [label, make]] of panels) panels.set(key, [label, reload => {
+      box.panel = key;
+      Object.assign(facilityPlace(), {id: facility.facility_id, panel: key});
+      return make(reload);
+    }]);
     recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
   }
-  box.ontoggle = () => {if (box.open) mount();};
+  box.ontoggle = () => {
+    const place = facilityPlace();
+    if (box.open) {mount(); Object.assign(place, {id: facility.facility_id, panel: box.panel || ""});}
+    else if (place.id === facility.facility_id) place.id = null;
+  };
   if (initial) {box.open = true; mount();}
   return box;
+}
+
+function nextRoundLabel(round) {
+  if (!round) return "次の施設訪問　予定なし";
+  return `次の施設訪問　${dayLabel(round.round_date)}` + (round.start_time ? ` ${round.start_time}` : "") + (round.unit_name ? `　${round.unit_name}` : "");
+}
+// A count that could not be read is never shown as zero.
+function facilityWaitingChip(summary) {
+  if (!summary) return chip(`確認項目 ${acquisitionLabel("not_fetched")}`, "muted");
+  if (!summary.residents) return null;
+  const known = summary.waiting_people ? `確認項目あり ${summary.waiting_people}人（${summary.waiting}件）` : summary.uncounted ? "" : "確認項目なし";
+  const parts = [known, summary.incomplete ? "取得不足あり" : "", summary.uncounted ? `未集計 ${summary.uncounted}人` : ""].filter(Boolean);
+  return chip(parts.join("・"), summary.waiting_people ? "warn" : summary.uncounted ? "muted" : "");
+}
+
+// Where the facility screen was left, kept for this page only (never in the URL): the open facility and panel, the
+// board's unit and filter, and while a resident opened from the board is shown, the resident and scroll to return to.
+function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null, returning: false});}
+// Opens a resident's chart from the board. Only this trip puts a way back on the patient heading.
+function openFacilityResident(facility, patientId, tab = "") {
+  // An editor left open asks first; the way back is recorded only for the move that actually happens.
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab));
+  facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop};
+  const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
+  // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.
+  hc.facilityReturn = {facility_id: facility.facility_id, name: facility.name, patient_id: patientId, request: state.patientRequest};
+  return opened;
+}
+function facilityReturnAction(patientId) {
+  const from = hc.facilityReturn;
+  if (!from || from.patient_id !== patientId || from.request !== state.patientRequest) return [];
+  // The screen change moves the request counter on before the board draws, so the return is marked here, while this
+  // chart is still the one the way back belongs to.
+  const back = () => {
+    if (hasEditors(hc.page)) return leaveEditors(hc.page, back);
+    facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
+    return setScreen("facilities");
+  };
+  return [el("button", `${from.name}のボードへ戻る`, "button facility-return", {type: "button", onclick: back})];
+}
+// After the return from a chart: the scroll position, and focus on the resident who was opened.
+function restoreFacilityPlace(host, back) {
+  if (!back || !host.isConnected) return;
+  if (back.scroll != null) scroller().scrollTop = back.scroll;
+  host.querySelector(`.board-person[data-patient-id="${back.patient_id}"]`)?.focus({preventScroll: true});
+}
+
+// Mirrors facility_board._known: a zero from an incomplete fetch is not a known count.
+function facilityCountKnown(row) {
+  return row.waiting != null && (row.complete || row.waiting > 0);
+}
+const facilityUrgent = row => (row.open?.urgent || 0) > 0;
+// "No urgent item" is known only from a complete fetch of the item table.
+const facilityUrgentKnown = row => row.open != null && (row.complete || facilityUrgent(row));
+// The facility board: residents unit by unit with their open items and the last seven days.
+const FACILITY_ROW_REASONS = {unlinked: "MCSの部屋が未連携", on_hold: "MCSの部屋を確認中", missing: "MCSの部屋を読み込めません"};
+// A linked room without a count (no item table) is only 未集計: the board says why once, above the units.
+function facilityRowWaiting(row) {
+  if (row.waiting == null) return FACILITY_ROW_REASONS[row.state] ? `確認項目 未集計（${FACILITY_ROW_REASONS[row.state]}）` : "確認項目 未集計";
+  if (!row.complete) return row.waiting ? `確認項目 ${row.waiting}件（取得不足あり）` : "確認項目 未確定（取得不足）";
+  return row.waiting ? `確認項目 ${row.waiting}件` : "確認項目なし";
+}
+// The open items by kind, urgent first and emphasised, in the inbox's words: 「緊急 1」「依頼 2・宛先確認 1」.
+function facilityOpenKinds(open) {
+  const counts = Object.entries(open || {}).filter(([, count]) => count > 0);
+  const order = Object.keys(ITEM_KIND_LABELS);
+  const rank = kind => order.includes(kind) ? order.indexOf(kind) : order.length;
+  counts.sort(([a], [b]) => rank(a) - rank(b));
+  const nodes = [];
+  const urgent = counts.find(([kind]) => kind === "urgent");
+  if (urgent) nodes.push(chip(`${itemKindLabel("urgent")} ${urgent[1]}`, "urgent"));
+  // Kinds this screen does not know share one label, so they are added up under it rather than listed twice.
+  const rest = new Map();
+  for (const [kind, count] of counts) {
+    if (kind !== "urgent") rest.set(itemKindLabel(kind), (rest.get(itemKindLabel(kind)) || 0) + count);
+  }
+  if (rest.size) nodes.push(el("span", [...rest].map(([label, count]) => `${label} ${count}`).join("・"), "facility-kinds"));
+  return nodes;
+}
+function facilityUnitSummary(unit, computed) {
+  const parts = [`入居 ${unit.residents}人`];
+  if (computed === false) parts.push("確認項目 未集計");
+  // Like the directory: no "なし" while someone in the unit could not be counted.
+  else if (unit.waiting_people) parts.push(`確認項目あり ${unit.waiting_people}人（${unit.waiting}件）`);
+  else if (!unit.uncounted) parts.push("確認項目なし");
+  if (unit.absent) parts.push(`不在 ${unit.absent}人`);
+  if (unit.uncounted && computed !== false) parts.push(`未集計 ${unit.uncounted}人`);
+  return parts.join("・");
+}
+// The whole facility in one line: waiting people and items, how many of them urgent, absent residents, next round.
+function facilityBoardSummary(data, nextRound) {
+  const totals = data.totals || {}, rows = data.items || [];
+  const line = el("p", null, "facility-board-summary");
+  let parts = 0;
+  const part = (...nodes) => line.append(...(parts++ ? ["　"] : []), ...nodes);
+  if (data.open_computed === false) part(el("span", "確認項目 未集計", "board-missing"));
+  else {
+    if (totals.waiting_people) part(el("strong", `確認項目あり ${totals.waiting_people}人（${totals.waiting}件）`));
+    else if (!totals.uncounted) part(el("span", "確認項目なし"));
+    const urgent = rows.filter(facilityUrgent).length;
+    if (urgent) part(chip(`うち${itemKindLabel("urgent")} ${urgent}人`, "urgent"));
+    if (totals.incomplete) part(el("span", "取得不足あり"));
+    if (totals.uncounted) part(el("span", `未集計 ${totals.uncounted}人`, "board-missing"));
+  }
+  if (totals.absent) part(el("span", `不在 ${totals.absent}人`));
+  if (nextRound === null) part(el("span", nextRoundLabel(null), "hc-quiet"));
+  else if (nextRound) {
+    const go = el("button", nextRoundLabel(nextRound), "text-button facility-next-round", {type: "button"});
+    go.setAttribute("aria-label", `${nextRoundLabel(nextRound)}　この日の訪問を開く`);
+    go.onclick = () => setScreen("visits", {date: nextRound.round_date});
+    part(go);
+  }
+  return line;
+}
+// The meaning of 取得不足・未確認・未集計, only for the words this board actually shows.
+function facilityBoardHelp(data) {
+  const states = new Set((data.items || []).flatMap(row => (row.days || []).map(day => day.state)));
+  const notes = [];
+  if (states.has("incomplete")) notes.push("「取得不足」は一部または全部が未取得です。");
+  if (states.has("unverified")) notes.push("「未確認」はその日の終わりまで取得できたか不明です。");
+  if (data.open_computed !== false && data.totals?.uncounted) notes.push("未集計の方は確認項目の件数に含みません。");
+  return notes.length ? el("p", notes.join(""), "board-help") : null;
+}
+function facilityRowGuide(row, facility) {
+  const cell = el("td", null, "board-day facility-row-guide");
+  cell.colSpan = 7; cell.setAttribute("role", "cell");
+  const reason = FACILITY_ROW_REASONS[row.state];
+  // The next step lives in the chart's 登録内容, where the MCS room is matched to the patient.
+  const guide = {unlinked: "患者情報の「登録内容」でMCSの部屋を対応付けると、確認項目を数えられます。",
+                 on_hold: "患者情報の「登録内容」で対応付けを確認できます。"}[row.state];
+  cell.append(el("span", reason || acquisitionLabel("not_fetched"), "board-missing"));
+  if (guide && facility) {
+    cell.append(el("p", guide, "hc-quiet"));
+    const go = el("button", "登録内容を開く", "text-button", {type: "button"});
+    go.setAttribute("aria-label", `${row.display_name || row.name}の登録内容を開く`);
+    go.onclick = () => openFacilityResident(facility, row.patient_id, "edit");
+    cell.append(go);
+  }
+  return cell;
+}
+function facilityBoardRow(row, facility = null) {
+  const tr = el("tr"), name = el("th");
+  tr.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
+  const person = el("button", null, "board-person", el("b", row.display_name || row.name), el("span", row.room_label ? `居室 ${row.room_label}` : "居室未登録"));
+  person.type = "button";
+  person.dataset.patientId = String(row.patient_id);
+  person.setAttribute("aria-label", `${row.display_name || row.name}（患者ID ${row.patient_id}）の患者情報を開く`);
+  person.onclick = () => facility ? openFacilityResident(facility, row.patient_id) : openPatient(row.patient_id);
+  name.append(person);
+  if (row.absence_kind) name.append(chip(absentLabel(row.absence_kind), "warn"));
+  const waiting = el("div", facilityRowWaiting(row), row.waiting ? "board-status facility-waiting-count" : "board-status");
+  const kinds = facilityOpenKinds(row.open);
+  if (kinds.length) waiting.append(el("span", null, "facility-kind-list", ...kinds));
+  name.append(waiting);
+  if (row.next_visit) name.append(el("div", `次回訪問 ${dayLabel(row.next_visit)}`, "board-status"));
+  tr.append(name);
+  if (row.days?.length) {
+    const subject = {...row, patient_name: row.display_name || row.name};
+    tr.append(...row.days.map(day => boardDay(subject, day)));
+  } else tr.append(facilityRowGuide(row, facility));
+  return tr;
+}
+// ``facility``: the directory's facility (name and next_round); without it the rows open charts the plain way.
+function facilityBoardView(data, facility = null) {
+  const box = el("div", null, "facility-board-body");
+  const units = data.units || [], rows = data.items || [];
+  const computed = data.open_computed !== false;
+  const place = facilityPlace(), id = data.facility?.facility_id;
+  const kept = place.board?.facility_id === id ? place.board : null;
+  const unitPick = pickList([["", `すべてのユニット　${rows.length}人`], ...units.map(unit => [String(unit.unit_id ?? "none"), `${unit.name}　${unit.residents}人`])]);
+  unitPick.setAttribute("aria-label", "表示するユニット");
+  const waitingPick = pickList([["all", "全員"], ["waiting", "確認項目あり"], ["urgent", `${itemKindLabel("urgent")}あり`]]);
+  waitingPick.setAttribute("aria-label", "確認項目で絞り込み");
+  // A unit or filter kept from before the chart was opened applies only while it still exists.
+  if (kept && [...unitPick.options].some(option => option.value === kept.unit)) unitPick.value = kept.unit;
+  if (kept && [...waitingPick.options].some(option => option.value === kept.filter)) waitingPick.value = kept.filter;
+  const range = el("strong", `${dayLabel(data.days[0])} 〜 ${dayLabel(data.days[data.days.length - 1])}`);
+  const taken = data.snapshot?.generated_at;
+  const tools = el("div", null, "board-tools", range);
+  if (taken != null) tools.append(el("span", `MCS集計 ${postTime(taken)}時点`, "hc-quiet facility-board-taken"));
+  tools.append(unitPick, waitingPick);
+  box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined));
+  const notes = el("div", null, "facility-board-notes");
+  if (!computed) notes.append(el("p", "確認項目の件数はまだ集計されていません。0件ではありません。", "visit-caution"));
+  if (data.outside) notes.append(el("p", `MCSの部屋が表示範囲の外の入居者　${data.outside}人（この画面には表示しません）`, "hc-quiet"));
+  if (data.not_selected) notes.append(el("p", `選択中の範囲の外の入居者　${data.not_selected}人`, "hc-quiet"));
+  const help = facilityBoardHelp(data);
+  if (help) notes.append(help);
+  if (notes.firstChild) box.append(notes);
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const sections = units.map(unit => {
+    const members = rows.filter(row => (unit.patient_ids || []).includes(row.patient_id));
+    const table = el("table", null, "patient-board facility-board-table");
+    table.setAttribute("role", "table"); table.setAttribute("aria-label", `${unit.name}の入居者と直近7日の変化`);
+    const body = el("tbody");
+    body.setAttribute("role", "rowgroup");
+    const items = members.map(row => ({row, node: facilityBoardRow(row, facility)}));
+    body.append(...items.map(item => item.node));
+    table.append(boardHeader(data.days, "入居者", "居室・確認項目"), body);
+    const section = el("section", null, "facility-board-unit", el("h4", unit.name), el("p", facilityUnitSummary(unit, data.open_computed), "facility-board-unit-summary"),
+      members.length ? table : el("p", "このユニットの入居者はいません。", "hc-quiet"));
+    return {unit, section, items};
+  });
+  const apply = () => {
+    const filter = waitingPick.value;
+    place.board = {facility_id: id, unit: unitPick.value, filter};
+    const wanted = {waiting: row => row.waiting > 0, urgent: facilityUrgent}[filter];
+    const known = {waiting: facilityCountKnown, urgent: facilityUrgentKnown}[filter];
+    let shown = 0, skipped = 0, waitingHere = 0, urgentHere = 0;
+    for (const {unit, section, items} of sections) {
+      const inUnit = !unitPick.value || unitPick.value === String(unit.unit_id ?? "none");
+      let visible = 0;
+      for (const item of items) {
+        item.node.hidden = !inUnit || !!wanted && !wanted(item.row);
+        if (!item.node.hidden) visible++;
+        if (!inUnit) continue;
+        if (item.row.waiting > 0) waitingHere++;
+        if (facilityUrgent(item.row)) urgentHere++;
+        if (wanted && !wanted(item.row) && !known(item.row)) skipped++;
+      }
+      section.hidden = !inUnit || !!wanted && !visible;
+      shown += visible;
+    }
+    // The choices count the selected unit; a board without the item table has no count to offer.
+    waitingPick.options[1].textContent = computed ? `確認項目あり　${waitingHere}人` : "確認項目あり　未集計";
+    waitingPick.options[2].textContent = computed ? `${itemKindLabel("urgent")}あり　${urgentHere}人` : `${itemKindLabel("urgent")}あり　未集計`;
+    const label = {waiting: "確認項目あり", urgent: `${itemKindLabel("urgent")}あり`}[filter];
+    status.textContent = (label ? `${label}　${shown}人を表示` : `${shown}人を表示`) +
+      (skipped ? `　確認項目が未集計の${skipped}人は含みません。「全員」で確認できます。` : "");
+  };
+  unitPick.onchange = waitingPick.onchange = apply;
+  box.append(status, ...sections.map(item => item.section));
+  if (!rows.length) box.append(el("p", "表示できる入居者はいません。", "hc-quiet"));
+  apply();
+  return box;
+}
+function facilityBoard(facility, back = null) {
+  const host = el("div", null, "board-panel facility-board", {"aria-busy": "true"});
+  const read = async () => {
+    host.setAttribute("aria-busy", "true");
+    host.replaceChildren(el("p", "施設ボードを読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await api("facility-board", scopeParams({facility: facility.facility_id}));
+      host.replaceChildren(facilityBoardView(data, facility));
+      restoreFacilityPlace(host, back);
+    } catch (error) {
+      host.replaceChildren(readProblem("施設ボードを読み込めませんでした。", error, read));
+    } finally {host.setAttribute("aria-busy", "false"); back = null;}
+  };
+  read();
+  return host;
 }
 
 // The facility-kind choices come from api/hc/meta. The free text is the detail of "other" and the

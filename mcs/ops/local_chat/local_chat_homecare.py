@@ -5,7 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 import threading
 import time
 from datetime import datetime, timedelta
@@ -15,11 +15,15 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_links
+import homecare_mcs_import
+import patient_channels
+from patient_context_view import participant_posts
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
 import homecare_sessions
 import homecare_store
+import homecare_write_requests
 from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
@@ -69,15 +73,163 @@ _PATIENTS_CACHE_LOCK = threading.Lock()
 _PATIENTS_CACHE: dict[tuple, list[dict]] = {}
 
 
+def _snapshot_signature(snapshot, allowed):
+    resolved = Path(snapshot).resolve()
+    st = resolved.stat()
+    scope_key = None if allowed is None else tuple(sorted(allowed))
+    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+
+
+class PatientImport:
+    """Observe published snapshots from the server loop, independently of browser sessions.
+
+    The same loop, at start and then hourly, deletes expired resend answers (they may name a patient),
+    so they go after a day even when no one registers anything."""
+
+    def __init__(self, server):
+        self.server = server
+        self.signature = None
+        self.lock = threading.Lock()
+        self.recheck = threading.Event()
+        self.next_check = 0
+        self.next_expiry = 0
+        self.request_retry_at = 0
+        self.request_failed = False
+        self.state = {"state": "waiting"}
+
+    def refresh(self, *, on_request=False):
+        """A new publication can precede the next background tick. Check before combining the stores."""
+        server = self.server
+        if server.homecare is None or server.read_only:
+            return
+        if not on_request and time.monotonic() < self.next_check:
+            return
+        if on_request and self.request_failed and time.monotonic() < self.request_retry_at:
+            raise sqlite3.OperationalError("patient_import_unavailable")
+        if not self.lock.acquire(blocking=on_request):
+            return
+        try:
+            self._sync(on_request)
+            if not on_request:
+                self._expire_write_requests()
+        finally:
+            self.lock.release()
+
+    def _expire_write_requests(self):
+        now = time.monotonic()
+        if now < self.next_expiry:
+            return
+        self.next_expiry = now + 3600
+        server = self.server
+        try:
+            with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
+                db.execute("PRAGMA busy_timeout=250")
+                homecare_write_requests.prune(db)
+        except (OSError, sqlite3.Error, RuntimeError):
+            # A busy or unavailable ledger is tried again soon; keyed creates also prune before every lookup.
+            self.next_expiry = now + 60
+
+    def _sync(self, on_request):
+        server = self.server
+        if not on_request:
+            self.next_check = time.monotonic() + 5
+        published = False
+        try:
+            signature = _snapshot_signature(server.snapshot, server.allowed)
+            if signature == self.signature and (on_request or not self.recheck.is_set()):
+                return
+            self.recheck.clear()
+            with closing(View(server.snapshot)) as view:
+                published = True
+                rows = patient_channels.rooms(view.db, server.allowed)
+                generation = view.meta["generation_id"]
+            registry = server.homecare_registry
+            with closing(homecare_store.connect(server.homecare, registry.modules)) as db:
+                # A busy ledger must not make a listener unresponsive. Retry on the next pass.
+                db.execute("PRAGMA busy_timeout=250")
+                with homecare_store.transaction(db):
+                    counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation,
+                                                      allowed=server.allowed)
+                    # An atomic publication during import must not associate the new data with the
+                    # old file. Inside the same write transaction, a publication that overtook this
+                    # import rolls the registration back instead of committing patients the newer
+                    # generation may already make ambiguous.
+                    if signature != _snapshot_signature(server.snapshot, server.allowed):
+                        raise sqlite3.OperationalError("publication_changed")
+            _remember_patients(signature, rows)
+            self.signature = signature
+            self.request_failed = False
+            self.request_retry_at = 0
+            self.state = {"state": "ready", **counts}
+            recorder = getattr(server, "record_import_outcome", None)
+            if callable(recorder):
+                recorder(True)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError):
+            # Never expose an exception, source path, chart ID or patient in service logs.
+            self.signature = None
+            if on_request:
+                self.request_failed = published
+                self.request_retry_at = time.monotonic() + 5
+            self.state = {"state": "unavailable"}
+            recorder = getattr(server, "record_import_outcome", None)
+            if callable(recorder):
+                recorder(False)
+            # The local register also operates before the first MCS publication.
+            # Never combine a newer, readable snapshot with an older association.
+            if on_request and published:
+                raise sqlite3.OperationalError("patient_import_unavailable") from None
+
+
+def refresh_import(server):
+    """Check an installed watcher before a request combines patient and MCS records."""
+    watcher = getattr(server, "patient_import", None)
+    if watcher is not None:
+        watcher.refresh(on_request=True)
+
+
+@contextmanager
+def directory_snapshot(path):
+    """Read the links, holds and related patient records at the same ledger revision."""
+    if path is None:
+        yield None
+        return
+    with closing(homecare_store.connect_readonly(path)) as db, homecare_store.read_snapshot(db):
+        yield db
+
+
+def channel_exclusions(path, *, view, allowed, project=None):
+    """Consult the same decisions for the native MCS reader and the care-board directory."""
+    if path is None:
+        return set()
+    with directory_snapshot(path) as db:
+        rooms = patient_channels.rooms(view.db, allowed, project=project)
+        scope = {row["project_id"] for row in rooms} if project is not None else allowed
+        held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=scope)
+        # All witnesses to this chart have already been included by rooms(project=...).
+        focus = tuple(scope) if project is not None and len(scope) <= 2 else ()
+        return homecare_links.separate_projects(db, unavailable=held, projects=focus)
+
+
+def _remember_patients(signature, rows):
+    """Prepare the existing scoped directory at publication time. Keep only the latest version for that path/scope."""
+    if signature is None:
+        return
+    prepared = [dict(row) for row in rows]
+    with _PATIENTS_CACHE_LOCK:
+        for key in list(_PATIENTS_CACHE):
+            if key[0] == signature[0] and key[-1] == signature[-1]:
+                del _PATIENTS_CACHE[key]
+        if len(_PATIENTS_CACHE) >= 32:
+            _PATIENTS_CACHE.clear()
+        _PATIENTS_CACHE[signature] = prepared
+
+
 def mcs_patients(snapshot, allowed):
     if snapshot_unpublished(snapshot):
         return []
     sig = None
     try:
-        resolved = Path(snapshot).resolve()
-        st = resolved.stat()
-        scope_key = None if allowed is None else tuple(sorted(allowed))
-        sig = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+        sig = _snapshot_signature(snapshot, allowed)
     except OSError:
         sig = None
     if sig is not None:
@@ -90,15 +242,12 @@ def mcs_patients(snapshot, allowed):
         rows = local_chat_view.patient_names(view, allowed)
     finally:
         view.close()
-    if sig is not None:
-        with _PATIENTS_CACHE_LOCK:
-            if len(_PATIENTS_CACHE) >= 32:
-                _PATIENTS_CACHE.clear()
-            _PATIENTS_CACHE[sig] = [dict(row) for row in rows]
+    if sig is not None and sig == _snapshot_signature(snapshot, allowed):
+        _remember_patients(sig, rows)
     return rows
 
 
-def mcs_activity(snapshot, allowed, project_ids=None):
+def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
     """Metadata-only recent posting activity of the requested in-scope MCS rooms, never post bodies."""
     requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
     if requested is not None and not requested:
@@ -113,24 +262,25 @@ def mcs_activity(snapshot, allowed, project_ids=None):
         visible = [dict(row) for row in rows
                    if (allowed is None or row["project_id"] in allowed)
                    and (requested is None or row["project_id"] in requested)]
-        projects = {row["project_id"] for row in visible}
+        held = (homecare_links.unavailable_sources(homecare_db, mcs_db=view.db, allowed=allowed)
+                if homecare_db is not None else set())
+        projects = {row["project_id"] for row in visible} - held
         activity = {row["project_id"]: {**row, "posts": 0, "professions": [], "window_days": 30}
                     for row in visible}
+        for project in held.intersection(activity):
+            activity[project]["on_hold"] = True
         if not projects:
-            return []
+            return list(activity.values())
         marks = ",".join("?" for _ in projects)
         count_params = [since, view.meta["generated_at"], *sorted(projects)]
-        counts = {row["project_id"]: row["posts"] for row in view.db.execute(
-            "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-            "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id",
-            count_params)}
         professions, unknown = {}, set()
         for row in view.db.execute(
-                "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
+                "SELECT project_id,profession,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
                 "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id,profession",
                 count_params):
             if row["project_id"] not in projects:
                 continue
+            activity[row["project_id"]]["posts"] += row["posts"]
             # One post may name several professions ("薬剤師, ケアマネジャー"); a post without one
             # leaves the room's mix unknown rather than narrowing it to the known ones.
             names = {" ".join(name.split()) for name in str(row["profession"] or "").split(",")}
@@ -139,12 +289,76 @@ def mcs_activity(snapshot, allowed, project_ids=None):
                 unknown.add(row["project_id"])
             professions.setdefault(row["project_id"], set()).update(names)
         for project_id, row in activity.items():
-            row["posts"] = counts.get(project_id, 0)
             row["professions"] = sorted(professions.get(project_id, ()))
             row["profession_unknown_posts"] = project_id in unknown
         return list(activity.values())
     finally:
         view.close()
+
+
+def _related_rooms(view, allowed, projects):
+    """Include every visible witness that could make an existing chart ambiguous."""
+    by_id = {row["project_id"]: row for pid in projects
+             for row in patient_channels.rooms(view.db, allowed, project=pid)}
+    return by_id.values()
+
+
+def sheet_reader(snapshot, allowed):
+    """Pin the published room identities and the sheet's MCS cards to one read-only view."""
+    @contextmanager
+    def read(projects):
+        with closing(View(snapshot)) as view:
+            def render(link, *, timeline=False, cursor=None, section=None, page=None,
+                       part=None, source=None, message=None):
+                from patient_brief import VISIT_SECTIONS
+                project, since = link["project_id"], link["since"]
+                ids = tuple(link.get("project_ids", [project]))
+                if allowed is not None and not set(ids).issubset(allowed):
+                    raise ValueError("project_not_allowed")
+                # A held or independently linked sibling must never widen a single-room sheet.
+                scope = frozenset(ids)
+                if patient_channels.view_projects(view, scope, project) != ids:
+                    raise ValueError("project_not_allowed")
+                if timeline:
+                    return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
+                if part is not None:
+                    # A post id from the other half of a merged channel must not redirect this read.
+                    local_chat_view.require_project(source, scope)
+                    if len(ids) > 1:
+                        view._require_message(source, message)
+                    if part == "meds":
+                        return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
+                    return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)
+                if section is None:
+                    return local_chat_view.brief(view, scope, project, since=since)
+                if section not in (*VISIT_SECTIONS, "signals"):
+                    raise ValueError("bad_arguments")
+                return local_chat_view.panel(view, scope, project, section, page=page,
+                                             since=None if section == "signals" else since)
+
+            yield _related_rooms(view, allowed, projects), render
+    return read
+
+
+def professional_reader(db, snapshot, allowed, *, record_access=None):
+    """Open a single publication for the patient's visible rooms, without reading message bodies."""
+    @contextmanager
+    def read(projects):
+        requested = set(projects) if allowed is None else set(projects).intersection(allowed)
+        with closing(View(snapshot)) as view:
+            rooms = _related_rooms(view, allowed, requested)
+            eligible = {room["project_id"] for room in rooms
+                        if room["project_id"] in requested and patient_channels.eligible(room)}
+            held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
+            visible = [pid for pid in projects if pid in eligible and pid not in held]
+            for project in visible:
+                if record_access and not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+            own_id, colleagues = view._identity()
+            posts = ({**row, "project_id": project} for project in visible
+                     for row in participant_posts(view.db, project, source_details=True))
+            yield visible, posts, colleagues.union((own_id,))
+    return read
 
 
 def room_posts_reader(db, snapshot, allowed, *, record_access=None):
@@ -153,31 +367,41 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
     Read-only over the published snapshot; any failure means 'missing', never a guess.
     """
     projects, recorded = None, set()
+    generation, unavailable = None, None
 
     def read_posts(patient_id, since, until):
-        nonlocal projects
+        nonlocal projects, generation, unavailable
         if projects is None:
-            projects = homecare_links.personal_projects(homecare_links.current_rows(db))
-        project = projects.get(patient_id)
-        if project is None or allowed is not None and project not in allowed:
+            projects = homecare_links.personal_channels(homecare_links.current_rows(db), allowed=allowed)
+        channel = projects.get(patient_id)
+        if not channel:
             return {"state": "missing", "posts": []}
-        if record_access and project not in recorded:
-            if not record_access(project):
-                raise AccessLogError("access_log_unavailable")
-            recorded.add(project)
+        for project in channel:
+            if record_access and project not in recorded:
+                if not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+                recorded.add(project)
         try:
             start = datetime.fromisoformat(since).replace(tzinfo=SITE_TIME)
             end = datetime.fromisoformat(until).replace(tzinfo=SITE_TIME) + timedelta(days=1)
-            local_chat_view.require_project(project, allowed)
             view = View(snapshot)
             try:
+                if unavailable is None or generation != view.meta["generation_id"]:
+                    unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
+                    generation = view.meta["generation_id"]
+                partial = not unavailable.isdisjoint(channel)
+                channel = [pid for pid in channel if pid not in unavailable]
+                if not channel:
+                    return {"state": "missing", "posts": []}
                 # Restrict before paging. A busy room can have hundreds of *newer* posts.
+                marks = ",".join("?" for _ in channel)
                 incomplete = view.db.execute(
-                    "SELECT 1 FROM messages WHERE project_id=? AND parent_id IS NULL AND posted_at_ts IS NULL "
-                    "AND body_state!='deleted' LIMIT 1", (project,)).fetchone() is not None
+                    f"SELECT 1 FROM messages WHERE project_id IN ({marks}) AND parent_id IS NULL AND posted_at_ts IS NULL "
+                    "AND body_state!='deleted' LIMIT 1", channel).fetchone() is not None
                 posts, cursor = [], None
                 for _ in range(10):
-                    page = view.read("timeline", project=project, since=int(start.timestamp()),
+                    page = view.read("timeline", project=channel[0], since=int(start.timestamp()),
+                                     channel_projects=tuple(channel) if len(channel) > 1 else (),
                                      until=int(end.timestamp()) - 1, cursor=cursor)
                     for item in page["items"]:
                         if item.get("body_state") == "deleted":
@@ -186,12 +410,12 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
                             incomplete = True
                             continue
                         day = datetime.fromtimestamp(item["posted_at_ts"], SITE_TIME).date().isoformat()
-                        posts.append({"id": item["message_id"], "date": day,
+                        posts.append({"id": item["message_id"], "project_id": item["project_id"], "date": day,
                                       "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
                     cursor = page.get("next_cursor")
                     if not cursor:
                         break
-                return {"state": "partial" if cursor or incomplete else "ok", "posts": posts}
+                return {"state": "partial" if partial or cursor or incomplete else "ok", "posts": posts}
             finally:
                 view.close()
         except (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError):
@@ -275,7 +499,7 @@ def _homecare_id(value):
         return None
 
 
-def _ids(rows):
+def _ids(rows, *, channels=False):
     projects = []
     for row in rows or ():
         if not isinstance(row, dict):
@@ -284,6 +508,9 @@ def _ids(rows):
         project = _homecare_id(value if value is not None else row.get("project"))
         if project is not None:
             projects.append(project)
+        if channels:
+            projects.extend(pid for pid in row.get("project_ids") or () if _homecare_id(pid) is not None)
+            projects.extend(pid for pid in row.get("decision_projects") or () if _homecare_id(pid) is not None)
     return projects
 
 
@@ -387,10 +614,101 @@ def _project_max_cursors(view, allowed, *, has_first_seen):
 
 _SYNC_LOCK = threading.Lock()
 _SYNC_MEMO: dict[tuple[str, str], dict] = {}
+_BG_SYNC_NEXT: dict[str, float] = {}
+_PRUNE_INTERVAL_S = 86400.0
+_SYSTEM_ALERT_INTERVAL_S = 60.0
+_BG_SYNC_INTERVAL_S = 20.0
 
 
-def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
-    """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently.
+def _batch_pending_messages(view, in_scope_projects, existing_proj_cursors, *, global_last_id, fs_col, batch_limit):
+    """Fetch pending MCS messages across all in-scope rooms using chunked batch queries instead of N+1 SQL."""
+    untracked = sorted(pid for pid in in_scope_projects if pid not in existing_proj_cursors)
+    tracked = sorted(pid for pid in in_scope_projects if pid in existing_proj_cursors)
+    pending_rows = []
+    new_project_baselines = {}
+
+    if untracked:
+        seen_untracked = set()
+        # The scan shares one limit across every untracked room in the chunk. Once it is
+        # filled, a quiet neighbor can hide behind a busy room's rows, so only a chunk that
+        # came back whole may judge its absent rooms empty.
+        scan_complete = {}
+        for start in range(0, len(untracked), 400):
+            chunk = untracked[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = view.db.execute(
+                f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                f"WHERE m.project_id IN ({marks}) AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                (*chunk, global_last_id, batch_limit + 1),
+            ).fetchall()
+            complete = len(rows) <= batch_limit
+            for pid in chunk:
+                scan_complete[pid] = complete
+            for row in rows:
+                seen_untracked.add(int(row["project_id"]))
+            pending_rows.extend(rows)
+        for pid in seen_untracked:
+            new_project_baselines[pid] = (0.0, global_last_id)
+        # Rooms hidden behind the limit stay untracked and are scanned again on the next
+        # pass; initializing them at their latest message would skip those posts forever.
+        empty_untracked = [pid for pid in untracked if pid not in seen_untracked and scan_complete.get(pid)]
+        for start in range(0, len(empty_untracked), 400):
+            chunk = empty_untracked[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            latest_by_pid = {}
+            for row in view.db.execute(
+                f"SELECT project_id, fs, message_id FROM ("
+                f"  SELECT project_id, {fs_col} AS fs, message_id, "
+                f"         ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY {fs_col} DESC, message_id DESC) AS rn "
+                f"  FROM messages m WHERE project_id IN ({marks})"
+                f") WHERE rn = 1",
+                tuple(chunk),
+            ):
+                latest_by_pid[int(row["project_id"])] = (float(row["fs"] or 0.0), int(row["message_id"] or 0))
+            for pid in chunk:
+                new_project_baselines[pid] = latest_by_pid.get(pid, (0.0, 0))
+
+    if tracked:
+        for start in range(0, len(tracked), 200):
+            chunk = tracked[start:start + 200]
+            values_sql = ",".join("(?,?,?)" for _ in chunk)
+            params = []
+            for pid in chunk:
+                cur_fs, cur_mid = existing_proj_cursors[pid]
+                params.extend((pid, float(cur_fs), int(cur_mid)))
+            rows = view.db.execute(
+                f"WITH cursors(pid, fs, mid) AS (VALUES {values_sql}) "
+                f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                f"FROM cursors c "
+                f"JOIN messages m ON m.project_id=c.pid "
+                f"LEFT JOIN patients p ON p.project_id=m.project_id "
+                f"WHERE COALESCE(m.body_state, '') != 'deleted' "
+                f"AND ((c.fs <= 0.0 AND m.message_id > c.mid) "
+                f"     OR (c.fs > 0.0 AND ({fs_col} > c.fs OR ({fs_col} = c.fs AND m.message_id > c.mid)))) "
+                f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                (*params, batch_limit + 1),
+            ).fetchall()
+            pending_rows.extend(rows)
+
+    return pending_rows, new_project_baselines
+
+
+def _maybe_prune_notifications(db, now_wall):
+    row = db.execute("SELECT value FROM notification_sync_state WHERE key='last_pruned_at'").fetchone()
+    try:
+        last_pruned = float(row["value"]) if row is not None else 0.0
+    except (TypeError, ValueError):
+        last_pruned = 0.0
+    if now_wall - last_pruned >= _PRUNE_INTERVAL_S:
+        homecare_notifications.prune_notifications(db, now=now_wall)
+
+
+def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None):
+    """Synchronize overdue task alerts, newly arrived MCS posts, late urgent promotions, system alerts, and pruning.
 
     Non-blocking across concurrent poll threads, scoped per allowed project set, and uses per-project
     ``(first_seen, message_id)`` plus urgent follow-up cursors so catch-up posts, scope widening, and
@@ -403,9 +721,21 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
         memo_key = (str(Path(homecare_path).resolve()), scope_tag) if homecare_path is not None else None
         memo = _SYNC_MEMO.get(memo_key) if memo_key else None
         now_mono = time.monotonic()
+        now_wall = time.time()
         if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
             try:
                 homecare_notifications.sync_overdue_tasks(db)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+            if snapshot is not None:
+                import local_chat_notifications
+                from mcs_util import config_read_state
+                try:
+                    local_chat_notifications.renotify_urgent(db, snapshot, config_read_state()[0], allowed=allowed)
+                except (OSError, sqlite3.Error, ValueError):
+                    pass
+            try:
+                _maybe_prune_notifications(db, now_wall)
             except (OSError, sqlite3.Error, ValueError):
                 pass
             if memo_key is not None:
@@ -413,6 +743,16 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                     _SYNC_MEMO.clear()
                 memo = _SYNC_MEMO.setdefault(memo_key, {})
                 memo["overdue_at"] = now_mono
+
+        if server is not None and (memo is None or now_mono - memo.get("sysalert_at", 0.0) >= _SYSTEM_ALERT_INTERVAL_S):
+            import local_chat_notifications
+            try:
+                local_chat_notifications.sync_system_alerts(db, server, now=now_wall)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+            if memo_key is not None:
+                memo = _SYNC_MEMO.setdefault(memo_key, {})
+                memo["sysalert_at"] = now_mono
 
         if snapshot is None:
             return
@@ -491,56 +831,10 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
             }
 
             batch_limit = 100
-            pending_rows = []
-            new_project_baselines = {}
-            for pid in sorted(in_scope_projects):
-                cur = existing_proj_cursors.get(pid)
-                if cur is None:
-                    # Room not yet tracked per-project: catch messages past legacy global cursor without flooding older history,
-                    # and initialize its baseline to current max if no messages exceed global_last_id.
-                    rows = view.db.execute(
-                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                        f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                        (pid, global_last_id, batch_limit + 1),
-                    ).fetchall()
-                    if not rows:
-                        # Record baseline so future catch-up posts in this room use per-project (first_seen, message_id)
-                        b_row = view.db.execute(
-                            f"SELECT {fs_col} AS fs, m.message_id FROM messages m WHERE m.project_id=? "
-                            f"ORDER BY {fs_col} DESC, m.message_id DESC LIMIT 1",
-                            (pid,),
-                        ).fetchone()
-                        new_project_baselines[pid] = (
-                            (float(b_row["fs"] or 0.0), int(b_row["message_id"] or 0)) if b_row else (0.0, 0)
-                        )
-                    else:
-                        new_project_baselines[pid] = (0.0, global_last_id)
-                        pending_rows.extend(rows)
-                else:
-                    cur_fs, cur_mid = cur
-                    if cur_fs <= 0.0:
-                        rows = view.db.execute(
-                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                            f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                            (pid, cur_mid, batch_limit + 1),
-                        ).fetchall()
-                    else:
-                        rows = view.db.execute(
-                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                            f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
-                            f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
-                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                            (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
-                        ).fetchall()
-                    pending_rows.extend(rows)
+            pending_rows, new_project_baselines = _batch_pending_messages(
+                view, in_scope_projects, existing_proj_cursors,
+                global_last_id=global_last_id, fs_col=fs_col, batch_limit=batch_limit,
+            )
 
             pending_rows.sort(key=lambda r: (float(r["first_seen"] or 0.0), int(r["message_id"])))
             more_msgs = len(pending_rows) > batch_limit
@@ -599,6 +893,29 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
         _SYNC_LOCK.release()
 
 
+def background_sync(server, *, force=False):
+    """Run periodic notification, urgent re-alert, system alert, and pruning sync without any browser open.
+
+    Intended to be called from the server's ``service_actions()`` loop; throttled and non-blocking."""
+    if server is None or getattr(server, "homecare", None) is None or getattr(server, "read_only", False):
+        return False
+    key = str(Path(server.homecare).resolve())
+    now_mono = time.monotonic()
+    if not force and now_mono < _BG_SYNC_NEXT.get(key, 0.0):
+        return False
+    _BG_SYNC_NEXT[key] = now_mono + _BG_SYNC_INTERVAL_S
+    if len(_BG_SYNC_NEXT) > 32:
+        _BG_SYNC_NEXT.clear()
+        _BG_SYNC_NEXT[key] = now_mono + _BG_SYNC_INTERVAL_S
+    try:
+        with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
+            db.execute("PRAGMA busy_timeout=250")
+            sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        return False
+    return True
+
+
 def mcs_subject(method, route, query, body, result):
     """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
 
@@ -609,15 +926,22 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route == "participation":
+    if method == "GET" and route in ("participation", "professional-candidates"):
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet"):
+    if method == "GET" and route == "patient-organizations":
+        ids = list(dict.fromkeys(_ids(result.get("professionals"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
-        ids = _ids([result.get("mcs") or {}]) + _ids(result.get("candidates"))
+        channel = result.get("mcs") or {}
+        ids = _ids([channel], channels=True) + _ids(result.get("candidates"), channels=True)
+        ids += _ids(result.get("professionals"))
         if route == "patient":
             ids += _ids(result.get("history"))
+            organizations = (result.get("register") or {}).get("patient-organizations") or {}
+            ids += _ids((organizations.get("data") or {}).get("professionals"))
         ids = list(dict.fromkeys(ids))
         return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
     if method == "GET" and route == "scope":
@@ -634,14 +958,16 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
+        if result.get("project_ids"):
+            return (None, _ids([result], channels=True))
         return (project, [project]) if project is not None else None
     if method == "GET" and route == "suggestions":
         ids = list(dict.fromkeys(_ids([item.get("evidence") for item in result.get("items") or ()])))
         return (None, ids) if ids else None
     if method == "GET" and route == "link-candidates":
-        ids = _ids(result.get("rooms"))
+        ids = _ids(result.get("rooms"), channels=True)
         for row in result.get("patients") or ():
-            ids += _ids(row.get("candidates"))
+            ids += _ids(row.get("candidates"), channels=True)
         ids = list(dict.fromkeys(ids))
         return (None, ids) if ids else None
     if method == "POST" and route in ("link", "unlink"):
@@ -676,17 +1002,31 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
+    "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
+    "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
+    "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
-    "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
-    "notifications.poll": frozenset({"actor", "after_id", "initial"}),
+    "notifications": frozenset({
+        "actor", "unread", "snoozed", "bookmarked", "dismissed",
+        "category", "severity", "q", "sort", "limit", "before",
+    }),
+    "notifications.poll": frozenset({"actor", "after_id", "initial", "bg"}),
     "notification-prefs": frozenset({"actor"}),
     "handover": frozenset({"actor", "hours", "overview"}),
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
-    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before", "overview"}),
+    "tasks": frozenset({
+        "actor", "view", "status", "patient", "project", "bookmarked", "q",
+        "limit", "before", "overview", "assignee", "priority", "due_bucket", "sort", "scope",
+    }),
     "task": frozenset({"actor", "id"}),
+    "audit-log": frozenset({"actor", "tab", "kind", "kind_label", "staff", "range", "from", "to", "limit", "offset", "through"}),
+    "staff-security": frozenset({"actor", "staff_id"}),
+    "staff-offboarding": frozenset({"actor", "staff_id"}),
+    "settings-history": frozenset({"actor", "module", "limit", "offset"}),
 }
 
 
@@ -714,9 +1054,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             if actor is not None:
                 params["actor"] = str(actor)
             if route in ("notifications", "notifications.poll", "handover", "tasks"):
-                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare)
+                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare, server=server)
             due_snoozes = None
-            if route == "notifications.poll":
+            if route == "notifications.poll" and params.get("bg") != "1":
                 actor_id = _homecare_id(params.get("actor"))
                 if actor_id is not None:
                     try:
@@ -725,20 +1065,28 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
+                                     sheet_reader=sheet_reader(server.snapshot, server.allowed),
+                                     professional_posts=professional_reader(db, server.snapshot, server.allowed),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
-                                     mcs_activity=lambda project_ids=None: mcs_activity(server.snapshot, server.allowed,
-                                                                                        project_ids),
+                                     mcs_activity=lambda project_ids=None: mcs_activity(
+                                         server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes)
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
-        return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
-                                  mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                  route_settings=server.route_settings, followup_items=items,
-                                  actor_context={"staff_id": session_member, "resident": resident,
-                                                 "auth_method": "session" if resident else "none"},
-                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+        result = homecare_api.write(
+            db, route, body, registry=registry, allowed=server.allowed,
+            professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
+            mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+            route_settings=server.route_settings, followup_items=items,
+            actor_context={"staff_id": session_member, "resident": resident,
+                           "auth_method": "session" if resident else "none"},
+            room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+        if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
+            # A pending chart can now be resolved without waiting for another MCS publication.
+            server.patient_import.recheck.set()
+        return result
     finally:
         db.close()
 
@@ -803,8 +1151,27 @@ def session_header(session, *, remember=False):
     return cookie + (f"; Max-Age={homecare_sessions.SESSION_TTL}" if remember else "")
 
 
+def clear_session_headers():
+    """Expire staff session and shared-device unlock cookies on sign-out."""
+    return (
+        ("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+        ("Set-Cookie", f"{LEGACY_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+        ("Set-Cookie", f"{UNLOCK_COOKIE}=; Secure; SameSite=Strict; Path=/; Max-Age=0"),
+    )
+
+
+# Only routes that combine or mutate MCS patient/room linkages need a synchronous import refresh.
+_MCS_IMPORT_ROUTES = frozenset({
+    "patients", "patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post",
+    "linked", "link-candidates", "link", "unlink", "link.bulk",
+    "scope", "mcs-context", "participation", "professional-candidates",
+    "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
+    "patient.create", "patient.update", "output",
+})
+
+
 def browser_csrf(launch_secret, session, user):
-    """A page belongs to one server launch, authenticated browser and staff role."""
+    """A page belongs to one key (resident: kept across launches), authenticated browser and staff role."""
     if not session or not user:
         return None
     scope = f"hermes-mcs/reader/v1/{user['staff_id']}/{int(bool(user.get('admin')))}/"
@@ -872,22 +1239,40 @@ def _failed(handler, method, route, subject, outcome):
         _record(handler, method, route, subject, outcome)
 
 
+def _link_subject(server, subject):
+    """The server's stored membership, never IDs asserted by the page, expands a submission."""
+    if subject is None or not server.tailnet_host:
+        return subject
+    selected, requested = subject
+    ids = []
+    with closing(homecare_store.connect_readonly(server.homecare)) as db:
+        for project in requested:
+            if server.allowed is not None and project not in server.allowed:
+                ids.append(project)
+                continue
+            ids.extend(pid for pid in homecare_links.channel_projects(db, project)
+                       if server.allowed is None or pid in server.allowed)
+    ids = list(dict.fromkeys(ids))
+    return (selected if len(ids) == 1 else None, ids)
+
+
 def handle(handler, method, route, query=None, body=None):
     """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
     allowed = handler.server.allowed
     subject = None
-    if method == "POST" and route in ("link", "unlink", "link.bulk"):
-        # The write validates against MCS rooms before it mutates the ledger.  Record
-        # that access before the mutation: if the log is unavailable nothing is written.
-        subject = mcs_subject(method, route, query, body, None)
-        if subject is not None:
-            outcome = ("project_not_allowed" if allowed is not None
-                       and any(project not in allowed for project in subject[1]) else "submit")
-            if not _record(handler, method, route, subject, outcome):
-                handler._error(503, "access_log_unavailable")
-                return
-    pre_recorded = subject is not None
     try:
+        if route in _MCS_IMPORT_ROUTES:
+            refresh_import(handler.server)
+        if method == "POST" and route in ("link", "unlink", "link.bulk"):
+            # Record both source rooms before any mutation. An unavailable log blocks the write.
+            subject = _link_subject(handler.server, mcs_subject(method, route, query, body, None))
+            if subject is not None:
+                outcome = ("project_not_allowed" if allowed is not None
+                           and any(project not in allowed for project in subject[1]) else "submit")
+                if not _record(handler, method, route, subject, outcome):
+                    handler._error(503, "access_log_unavailable")
+                    return
+        pre_recorded = subject is not None
         # Who reads is the authenticated staff member, never what the page says (POST bodies are set by the caller).
         # The session member is derived for writes too: settings and security-sensitive operations need the
         # server-side actor context, which a body can never spoof.
@@ -899,6 +1284,10 @@ def handle(handler, method, route, query=None, body=None):
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
                         record_access=record_access)
+        if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
+            # The list names which login is this very screen, so ending it can say so first.
+            with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
+                homecare_sessions.mark_current(db, result["sessions"], session_cookie(handler._cookie_header()))
     except AccessLogError:
         handler._error(503, "access_log_unavailable")
     except homecare_store.Conflict as exc:
@@ -932,6 +1321,8 @@ def handle(handler, method, route, query=None, body=None):
                     handler._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
                 else:
                     handler._json(200, result, headers=(("ETag", etag),))
+            elif method == "POST" and route == "session.signout":
+                handler._json(200, result, headers=clear_session_headers())
             else:
                 handler._json(200, result)
         else:

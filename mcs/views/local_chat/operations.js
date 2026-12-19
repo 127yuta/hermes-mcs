@@ -22,6 +22,7 @@ const operationErrors = {
   result_unavailable: "台帳を読み取れません。",
   operation_failed: "操作を完了できませんでした。",
   access_log_unavailable: "操作を記録できないため実行できません。",
+  admin_required: "この操作は管理者だけができます。",
   connection_lost: "サーバーに接続できませんでした。結果は一覧の再読込で確認してください。",
   error_403: "この操作は今は使えません。職員としてログインしているか確かめてください。",
 };
@@ -30,7 +31,7 @@ function operationErrorText(error) {
 }
 async function operationsGet(route) {
   let reply, data;
-  try {reply = await fetch(route, {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
+  try {reply = await workspaceFetch(route);}
   catch {throw new Error("connection_lost");}
   try {data = await reply.json();}
   catch {throw new Error("result_unavailable");}
@@ -40,7 +41,7 @@ async function operationsGet(route) {
 function operationKindLabel(kind) {
   return operationKindLabels[kind] || kind;
 }
-function operationHoldRow(item, redraw) {
+function operationHoldRow(item, redraw, current = () => true) {
   const row = el("article", null, "item-row operation-hold");
   const head = el("div", null, "item-row-head");
   head.append(el("b", operationKindLabel(item.kind), "item-patient"), chip("送信結果不明", "warn"));
@@ -57,7 +58,7 @@ function operationHoldRow(item, redraw) {
   if (item.retirable) {
     const button = el("button", "確認して取り下げる", "button");
     button.type = "button";
-    button.onclick = () => retireOperationHold(item, button, redraw);
+    button.onclick = () => retireOperationHold(item, button, redraw, current);
     tools.append(button);
   } else {
     tools.append(el("span", "取り下げ不可", "stamp-unavailable"));
@@ -65,47 +66,182 @@ function operationHoldRow(item, redraw) {
   row.append(tools);
   return row;
 }
-async function retireOperationHold(item, button, redraw) {
-  const reason = globalThis.prompt("取り下げる理由（必須）。送信済みか未送信かを断定する記録ではなく、運用上の確認理由を書いてください。");
-  if (reason === null) return;
-  if (!reason.trim()) {globalThis.alert("理由は必須です。"); return;}
+async function retireOperationHold(item, button, redraw, current = () => true) {
+  const fields = [
+    ["種別", operationKindLabel(item.kind)],
+    ["通知", String(item.event_id)],
+    ["試行", `${item.attempts}回`],
+  ];
+  const reason = await reviewAction({
+    title: "運用通知の保留を取り下げる",
+    fields,
+    description: "送信済みか未送信かを断定する記録ではなく、運用上の確認理由を書いてください。",
+    reason: {label: "取り下げる理由（必須）", limit: 2000},
+    accept: "内容を確認",
+  });
+  // A cancelled review drops focus with the dialog; give it back to the row's button.
+  if (!reason) {
+    if (button.isConnected && current() && document.activeElement === document.body) button.focus({preventScroll: true});
+    return;
+  }
+  if (!button.isConnected || !current()) return;
   button.disabled = true;
-  const status = el("p", null, "state-note operation-status");
-  button.closest(".operation-hold").append(status);
+  const row = button.closest(".operation-hold");
+  let status = row.querySelector(".operation-status");
+  if (!status) {
+    status = el("p", null, "state-note operation-status");
+    row.append(status);
+  }
   try {
     status.textContent = "状態を固定しています…";
     const preview = await opsPost("api/ops/notification-retire.preview", {event_id: item.event_id});
-    const ok = globalThis.confirm("送信済みか未送信かは断定せず、この通知の運用上の保留だけを終了します。通知が届いていた可能性は残ります。実行しますか？");
-    if (!ok) {status.textContent = ""; button.disabled = false; return;}
+    if (!current()) return;
+    const ok = await reviewAction({
+      title: "運用上の保留を終了しますか",
+      fields: [...fields, ["理由", reason]],
+      description: "送信済みか未送信かは断定せず、この通知の運用上の保留だけを終了します。通知が届いていた可能性は残ります。",
+      accept: "取り下げる",
+    });
+    if (!ok) {
+      if (current()) {status.textContent = ""; button.disabled = false;}
+      return;
+    }
+    if (!current()) return;
     status.textContent = "バックアップを作成して取り下げています…";
     const answer = await opsPost("api/ops/notification-retire.confirm", {
-      command_id: preview.command_id, plan: preview.plan, reason: reason.trim()});
+      command_id: preview.command_id, plan: preview.plan, reason});
+    if (!current()) return;
     status.textContent = answer.receipt?.outcome === "applied"
       ? "取り下げました。配送結果は不明のまま証跡に残ります。" : "結果を確認できませんでした。";
-    setTimeout(redraw, 1200);
+    setTimeout(() => {if (current()) redraw();}, 1200);
   } catch (error) {
+    if (!current()) return;
     status.textContent = operationErrorText(error);
     button.disabled = false;
-    if (error.unknown) setTimeout(redraw, 2500);
+    if (error.unknown) setTimeout(() => {if (current()) redraw();}, 2500);
   }
 }
+// Rows outside the chosen scope say so and offer switching to 全体 before opening — the same rule
+// as the pharmacy cooperation screen's coopScopedOpen, kept local so this screen never depends on a module.
+function opsScopedOpen(label, allowed, open) {
+  if (allowed) {
+    const button = el("button", label, "hc-toggle", {type: "button"});
+    button.onclick = open;
+    return [button];
+  }
+  const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
+  all.onclick = async () => {if (await applyScope("all")) await open();};
+  return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+}
+// Cross-patient MCS requests (#467 read model). Rows keep the links a person already uses elsewhere:
+// the patient opens her room, the source opens the original post. Editing stays in the patient's own panel.
+function opsRequestAllRow(item) {
+  const row = el("article", null, "request-row");
+  const head = el("div", null, "request-head");
+  head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
+  row.append(head);
+  const patientBox = el("span", null, "request-patient");
+  patientBox.append(...opsScopedOpen(item.patient_name || `MCS ID ${item.project_id}`,
+    scopeAllowsProject(item.project_id), () => openLinkedPatient(item.project_id).catch(fail)));
+  const bits = [];
+  if (item.assignee) bits.push(`担当 ${item.assignee}`);
+  if (item.due_date) bits.push(`期限 ${item.due_date}`);
+  bits.push(`更新 ${postTime(item.updated_at)}`);
+  row.append(el("div", null, "request-meta", patientBox, bits.join(" · ")));
+  if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
+  if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
+  const tools = el("div", null, "item-actions");
+  if (item.source_message_id && item.source_state !== "source_missing") {
+    tools.append(...opsScopedOpen("起点の投稿を開く", scopeAllowsProject(item.project_id),
+      () => openLinkedMessage(item.project_id, item.source_message_id).catch(fail)));
+  }
+  if (tools.childElementCount) row.append(tools);
+  return row;
+}
+// Filters never silently discard input: they are search conditions, not a draft. The list itself re-reads.
+function opsRequestsAllCard(current) {
+  const status = pickList([["active", "未完了（受け入れ待ち・対応中）"], ["", "すべての状態"],
+    ...Object.entries(requestStatuses())]);
+  const mine = el("input");
+  mine.type = "checkbox";
+  const mineLabel = el("label", null, "hc-check", mine, el("span", "自分宛てのみ"));
+  const assignee = el("input");
+  assignee.maxLength = 120;
+  assignee.setAttribute("aria-label", "担当で絞り込み");
+  assignee.placeholder = "担当で絞り込み";
+  mine.onchange = () => {assignee.disabled = mine.checked; if (mine.checked) assignee.value = "";};
+  const show = el("button", "絞り込んで表示", "button", {type: "submit"});
+  const form = el("form", null, "hc-inline ops-requests-filter");
+  form.append(el("span", "状態", "hc-quiet"), status, mineLabel, assignee, show);
+  const box = el("div");
+  let turn = 0;
+  const load = async () => {
+    const now = ++turn;
+    box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const params = new URLSearchParams();
+    if (status.value) params.set("status", status.value);
+    if (mine.checked) params.set("mine", "1");
+    else if (assignee.value.trim()) params.set("assignee", assignee.value.trim());
+    params.set("limit", "100");
+    let data;
+    try {data = await operationsGet(`api/ops/requests-all?${params}`);}
+    catch (error) {
+      if (turn !== now || !current() || !box.isConnected) return;
+      // operationsGet errors carry internal codes as their message; show the reader-facing text.
+      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
+      return;
+    }
+    if (turn !== now || !current() || !box.isConnected) return;
+    const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
+    const nodes = [];
+    if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
+    for (const item of items) nodes.push(opsRequestAllRow(item));
+    if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
+    box.replaceChildren(...nodes);
+  };
+  form.onsubmit = event => {event.preventDefault(); load();};
+  return {node: card("MCS依頼の一覧", [
+    el("p", "すべての患者の依頼を横断で確認します。依頼の作成と編集は、患者ごとの依頼一覧から行います。", "hc-note"),
+    form, box], {wide: true}), load};
+}
+
 async function showOperations() {
-  shell.heading("運用", "システム通知の確認");
+  const current = hcScreen();
+  shell.heading("運用", "システム通知とMCS依頼の確認");
   const box = el("div");
   const redraw = () => showOperations().catch(fail);
   hcMain(box);
   box.replaceChildren(el("p", "読込中…", "empty"));
-  let data;
-  try {data = await operationsGet("api/ops/notification-holds");}
-  catch (error) {
-    box.replaceChildren(card("システム通知の保留", [el("p", operationErrorText(error), "empty state-note")], {wide: true}));
-    return;
+  let data = null, holdsError = null;
+  if (hc.staffAdmin) {
+    try {data = await operationsGet("api/ops/notification-holds");}
+    catch (error) {holdsError = error;}
   }
-  const intro = el("p", "外部へ送れたか確かめられず保留されている運用通知です。患者の投稿や通知本文は表示していません。取り下げは配達済み・未配達の断定ではなく、証跡を残したまま運用上の保留を終了する操作です。", "hc-quiet");
-  const nodes = [intro];
-  if (!data.items.length) nodes.push(el("p", "保留中の運用通知はありません。", "empty"));
-  for (const item of data.items) nodes.push(operationHoldRow(item, redraw));
-  if (data.more) nodes.push(el("p", "古い保留がさらにあります。先に表示されている20件から確認してください。", "state-note"));
-  box.replaceChildren(card("システム通知の保留", nodes, {wide: true}));
+  if (!current()) return;
+  let nodes;
+  if (!hc.staffAdmin) {
+    nodes = [el("p", "システム通知の保留は管理者のみ確認できます。MCS依頼は「MCS依頼」タブで確認できます。", "empty")];
+  } else if (holdsError) {
+    nodes = [el("p", operationErrorText(holdsError), "empty state-note")];
+  } else {
+    const intro = el("p", "外部へ送れたか確かめられず保留されている運用通知です。患者の投稿や通知本文は表示していません。取り下げは配達済み・未配達の断定ではなく、証跡を残したまま運用上の保留を終了する操作です。", "hc-quiet");
+    nodes = [intro];
+    if (!data.items.length) nodes.push(el("p", "保留中の運用通知はありません。", "empty"));
+    for (const item of data.items) nodes.push(operationHoldRow(item, redraw, current));
+    if (data.more) nodes.push(el("p", "古い保留がさらにあります。先に表示されている20件から確認してください。", "state-note"));
+  }
+  const requests = opsRequestsAllCard(current);
+  // The cross-patient list reads only when its tab is first opened: opening the screen itself stays one read.
+  let requestsStarted = false;
+  const startRequests = () => {
+    if (requestsStarted || !current()) return;
+    requestsStarted = true;
+    requests.load();
+  };
+  const panels = tabbedPanels([
+    ["holds", "システム通知の保留", [card("システム通知の保留", nodes, {wide: true})]],
+    ["requests", "MCS依頼", [requests.node]],
+  ], "holds", {label: "運用の対象", onSelect: key => {if (key === "requests") startRequests();}});
+  box.replaceChildren(panels.node);
 }
-hcScreens.register("operations", {label: "運用", order: 60, show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});
+hcScreens.register("operations", {label: "運用", order: 90, show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});

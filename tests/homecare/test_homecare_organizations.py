@@ -120,3 +120,83 @@ def test_ending_a_link_needs_an_actor_and_a_real_day_not_before_the_start(world)
     with pytest.raises(ValueError, match="actor_required"):
         with homecare_store.transaction(db):
             organizations.end_link_tx(db, link["link_id"], "2026-03-31", expected_version=1, actor=None)
+
+
+def test_a_non_string_kind_is_a_validation_error_on_create_and_update(world):
+    db, actor, _pid = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        organizations.create(db, {"name": "合成 医院", "kind": []}, actor=actor)
+    assert error.value.fields == ["kind"]
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        organizations.update(db, org["organization_id"], {"kind": []}, expected_version=org["version"], actor=actor)
+    assert error.value.fields == ["kind"]
+
+
+def test_updates_keep_unchanged_legacy_phone_formats_but_reject_new_invalid_ones(world):
+    db, actor, _pid = world
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical", "phone": "03-0000-0000",
+                                    "fax": "03-0000-0001"}, actor=actor)
+    oid = org["organization_id"]
+    with homecare_store.transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": oid, "name": "合成 医師", "phone": "03-0000-0002"},
+                                               actor=actor)
+    db.execute("UPDATE organizations SET phone='内線123',fax='FAX123' WHERE organization_id=?", (oid,))
+    db.execute("UPDATE organization_contacts SET phone='内線124' WHERE contact_id=?", (contact["contact_id"],))
+
+    # 編集画面は未変更の項目も送る。無効化や別項目の更新が、旧形式のままの番号に阻まれない。
+    values = {"name": "合成 医院", "kana": "", "kind": "medical", "phone": "内線123", "fax": "FAX123",
+              "address": "", "note": "午前に連絡", "active": True}
+    updated = organizations.update(db, oid, values, expected_version=org["version"], actor=actor)
+    assert updated["phone"] == "内線123" and updated["fax"] == "FAX123" and updated["note"] == "午前に連絡"
+    with homecare_store.transaction(db):
+        updated_contact = organizations.update_contact_tx(
+            db, contact["contact_id"], {"name": "合成 医師", "role": "主治医", "phone": "内線124", "hours": "", "note": ""},
+            expected_version=contact["version"], actor=actor)
+    assert updated_contact["phone"] == "内線124" and updated_contact["role"] == "主治医"
+
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        organizations.update(db, oid, {"phone": "外線123"}, expected_version=updated["version"], actor=actor)
+    assert error.value.fields == ["phone"]
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        with homecare_store.transaction(db):
+            organizations.update_contact_tx(db, contact["contact_id"], {"phone": "外線124"},
+                                            expected_version=updated_contact["version"], actor=actor)
+    assert error.value.fields == ["phone"]
+def test_a_patients_relations_read_their_contacts_at_once(world):
+    db, actor, pid = world
+    expected = []
+    for index, relation in enumerate(("physician", "nursing", "caremanager")):
+        org = organizations.create(db, {"name": f"合成 機関{index}", "kind": "other"}, actor=actor)
+        with homecare_store.transaction(db):
+            contact = organizations.add_contact_tx(db, {"organization_id": org["organization_id"],
+                                                        "name": f"合成 担当{index}"}, actor=actor)
+            values = {"patient_id": pid, "organization_id": org["organization_id"], "relation": relation,
+                      "started_on": "2026-01-01"}
+            organizations.link_tx(db, values if index == 2 else {**values, "contact_id": contact["contact_id"]},
+                                  actor=actor)
+        expected.append((relation, contact["name"] if index != 2 else None))
+    statements = []
+    db.set_trace_callback(statements.append)
+    rows = organizations.of_patient(db, pid)
+    db.set_trace_callback(None)
+    assert len(statements) == 2  # the relations, then every named contact together
+    assert sorted((row["relation"], (row.get("contact") or {}).get("name")) for row in rows) == sorted(expected)
+    assert "contact" not in next(row for row in rows if row["relation"] == "caremanager")
+
+
+def test_relations_naming_the_same_contact_get_separate_contact_rows(world):
+    db, actor, pid = world
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+    with homecare_store.transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": org["organization_id"], "name": "合成 医師"},
+                                               actor=actor)
+        for relation in ("physician", "nursing"):
+            organizations.link_tx(db, {"patient_id": pid, "organization_id": org["organization_id"],
+                                       "contact_id": contact["contact_id"], "relation": relation,
+                                       "started_on": "2026-01-01"}, actor=actor)
+    first, second = organizations.of_patient(db, pid)
+    assert first["contact"] == second["contact"] and first["contact"]["name"] == "合成 医師"
+    assert first["contact"] is not second["contact"]
+    first["contact"]["name"] = "変更"
+    assert second["contact"]["name"] == "合成 医師"

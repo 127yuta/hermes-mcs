@@ -118,7 +118,7 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 ![訪問記録の入力](docs/screenshots/visit-pharmacy/02-register.png)
 
-患者台帳と訪問記録を患者ごとに更新します。
+患者ごとに連絡先や担当者を確認し、訪問記録を更新できます。
 
 ![処方歴の確認](docs/screenshots/visit-pharmacy/03-prescription.png)
 

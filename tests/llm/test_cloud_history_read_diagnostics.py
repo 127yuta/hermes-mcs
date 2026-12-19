@@ -22,7 +22,8 @@ _READS = {
 
 
 class ReadFailure:
-    def __init__(self, db, phase, error):
+    def __init__(self, db, phase, error, *, once=False):
+        self.once = once
         self.db, self.phase, self.error = db, phase, error
         self.failures = 0
 
@@ -30,24 +31,7 @@ class ReadFailure:
         return getattr(self.db, name)
 
     def execute(self, sql, *args, **kwargs):
-        if _READS[self.phase] in sql:
-            self.failures += 1
-            raise self.error
-        return self.db.execute(sql, *args, **kwargs)
-
-
-class TransientReadFailure:
-    """Fail the matching read exactly once, then let the fresh snapshot through."""
-
-    def __init__(self, db, phase, error):
-        self.db, self.phase, self.error = db, phase, error
-        self.failures = 0
-
-    def __getattr__(self, name):
-        return getattr(self.db, name)
-
-    def execute(self, sql, *args, **kwargs):
-        if self.failures == 0 and _READS[self.phase] in sql:
+        if (not self.once or self.failures == 0) and _READS[self.phase] in sql:
             self.failures += 1
             raise self.error
         return self.db.execute(sql, *args, **kwargs)
@@ -252,7 +236,7 @@ def test_one_transient_busy_recover_read_retries_a_fresh_snapshot_and_reuses_the
             original = _ask(unit(ledger))
         before, sent, slots = _history(ledger), len(calls), len(locks)
         provider = unit(ledger)
-        proxy = TransientReadFailure(ledger.db, "recover_response", busy)
+        proxy = ReadFailure(ledger.db, "recover_response", busy, once=True)
         with monkeypatch.context() as patch:
             patch.setattr(ledger, "db", proxy)
             recovered = _ask(provider, "synthetic prompt")
@@ -261,6 +245,37 @@ def test_one_transient_busy_recover_read_retries_a_fresh_snapshot_and_reuses_the
         assert provider.unresolved is False
         assert _history(ledger) == before and len(calls) == sent and len(locks) == slots
     assert _events(capsys) == []
+
+
+def test_busy_retry_cannot_adopt_an_answer_read_after_the_deadline(paid, monkeypatch):
+    path, _cfg, calls, locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        before, sent, slots = _history(ledger), len(calls), len(locks)
+        provider = unit(ledger)
+        recover = cloud_usage_record.recover_response
+        reads = []
+        now = time.monotonic()
+
+        def delayed_read(led, **kwargs):
+            nonlocal now
+            reads.append(led)
+            if len(reads) == 1:
+                busy = sqlite3.OperationalError(_SECRET)
+                busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise busy
+            saved = recover(led, **kwargs)
+            assert saved is not None
+            now = provider.deadline + 1
+            return saved
+
+        monkeypatch.setattr(cloud_inference, "_EVENT_LOG_STATE", {})
+        monkeypatch.setattr(cloud_inference, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+        monkeypatch.setattr(cloud_usage_record, "recover_response", delayed_read)
+        _assert_refusal(provider, "recover_response", "synthetic prompt")
+        assert reads == [ledger, ledger]
+        assert _history(ledger) == before and len(calls) == sent and len(locks) == slots
 
 
 def test_busy_read_failure_inside_an_owner_transaction_does_not_retry(paid, monkeypatch, capsys):
@@ -275,7 +290,7 @@ def test_busy_read_failure_inside_an_owner_transaction_does_not_retry(paid, monk
         before, sent, slots = _history(ledger), len(calls), len(locks)
         provider = unit(ledger)
         ledger.db.execute("BEGIN")
-        proxy = TransientReadFailure(ledger.db, "recover_response", busy)
+        proxy = ReadFailure(ledger.db, "recover_response", busy, once=True)
         try:
             with monkeypatch.context() as patch:
                 patch.setattr(ledger, "db", proxy)

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "横向きのスマホでも患者を切り替えやすく",
+  "summary": "患者一覧で絞り込みを開いたまま患者情報に移ると、高さの低い画面では選んだ患者が欄の下に隠れていました。表示に必要な高さが足りないときは、条件を保ったまま絞り込み欄を折りたたみます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "スマホでは患者の切り替え欄をスクロールしても「閉じる」が上部に残ります。",
+    "高さの低い画面では連携状態の選択欄を並べ替えの横に置き、検索欄と患者名を一緒に見やすくしました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/style.css"
+  ]
+}

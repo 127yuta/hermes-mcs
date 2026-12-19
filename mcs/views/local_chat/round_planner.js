@@ -62,7 +62,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
       const label = [name(row), row.room_label || "居室未登録"].join("・");
       const main = el("span", null, "resident-heading", el("strong", label));
       for (const flag of flags) main.append(chip(flag, "warn"));
-      main.append(el("span", `台帳ID ${row.patient_id}`, "hc-quiet"));
+      main.append(el("span", `患者ID ${row.patient_id}`, "hc-quiet"));
       group.append(el("label", null, "candidate-pick", check, main));
       check.onchange = counted;
       return {row, check, flags, label};
@@ -89,7 +89,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     const names = new Map();
     for (const {row, label, flags} of chosen) {
       names.set(row.patient_id, patientRef(row)[1]);
-      const item = el("li", null, null, el("strong", label), el("span", `台帳ID ${row.patient_id}`, "hc-quiet"));
+      const item = el("li", null, null, el("strong", label), el("span", `患者ID ${row.patient_id}`, "hc-quiet"));
       for (const flag of flags) item.append(chip(flag, "warn"));
       people.append(item);
     }

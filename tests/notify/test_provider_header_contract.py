@@ -73,6 +73,17 @@ def test_v4_header_rejects_inconsistent_metadata(fault):
         validate(spec)
 
 
+@pytest.mark.parametrize("key", [
+    "provider_scope", "visible_providers", "provider_sequence", "processing_status",
+])
+def test_matching_metadata_on_a_second_container_is_still_ambiguous(key):
+    spec = _v4(sequence=["local", "jev"])
+    containers = spec["parts"]["containers"]
+    containers[2][key] = copy.deepcopy(containers[1][key])
+    with pytest.raises(ValueError, match="bad_provider_states"):
+        validate(spec)
+
+
 def test_display_v4_without_context_progress_uses_unified_pending_mark():
     import copy
     import processing_route

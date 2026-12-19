@@ -4,6 +4,7 @@
 source・heartbeatは全てscripted fake。証拠不確実時はphaseを進めずholdする。
 """
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
@@ -23,7 +24,7 @@ MANIFEST = 'f' * 64
 
 def _resident_obs(deps):
     return {'state': 'running',
-            'process_instance_id': str(uuid.uuid4()),
+            'process_instance_id': deps.resident_id,
             'pid': 4321, 'birth_witness': 'c' * 64,
             'loaded_source_sha256': deps.loaded,
             'previous_heartbeat_at': NOW_MS - 1000}
@@ -37,6 +38,8 @@ class RuntimeDeps(at.ApplyDeps):
         self.desires = {'svc-a': 'resident', 'svc-b': 'timer',
                         'svc-c': 'disabled'}
         self.boot_hex = BOOT  # FakeDeps.boot_id()メソッドと衝突しない名前
+        # A resident creates one witness on startup. Probing reads it again.
+        self.resident_id = str(uuid.uuid4())
         self.loaded = LOADED
         self.manifest = MANIFEST
         self.heartbeats = [
@@ -162,6 +165,51 @@ def test_unknown_service_set_rejected(store):
     assert state.load(store)['active']['phase'] == 'APPLIED'
 
 
+def test_malformed_service_evidence_is_a_coded_hold(store):
+    _, deps = _applied(store)
+    deps.resident_id = 'invalid-instance'
+    info = owner_mod.resume(store, deps)
+    assert info['action'] == 'hold' and info['code'] == 'CONTRACT_INVALID'
+    assert not deps.fence_calls
+    assert state.load(store)['active']['phase'] == 'APPLIED'
+
+
+@pytest.mark.parametrize('phase', ['APPLIED', 'CANDIDATE_READY', 'ACTIVATING'])
+@pytest.mark.parametrize('change', ['complete', 'unknown', 'revision', 'revoke', 'hold'])
+def test_runtime_rechecks_the_operation_after_waiting_for_locks(store, monkeypatch, phase, change):
+    _, deps = _applied(store)
+    owner = _advance_to(store, deps, phase)
+    launches, fences = list(deps.launches), list(deps.fence_calls)
+    load = state.load
+
+    @contextmanager
+    def wait(names):
+        assert names == rt.LOCK_SET
+        after = load(store)
+        if change == 'complete':
+            after['active'] = None
+        elif change == 'unknown':
+            after['active']['phase'] = 'UNKNOWN'
+        elif change == 'revision':
+            after['execution_revision'] += 1
+        elif change == 'revoke':
+            deps.revoke = True
+        else:
+            deps.holds_list.append('restore_hold')
+        with monkeypatch.context() as patch:
+            patch.setattr(state, 'load', lambda _store: after)
+            yield
+
+    monkeypatch.setattr(deps, 'acquire_locks', wait)
+    result = rt.advance_runtime(store, deps)
+    if change in ('revoke', 'hold'):
+        assert result == {'action': 'hold', 'phase': phase}
+    else:
+        assert result == {'action': 'observe_only'}
+    assert deps.launches == launches and deps.fence_calls == fences
+    assert load(store) == owner
+
+
 # --- CANDIDATE_READY → ACTIVATING -------------------------------------------
 
 def test_candidate_ready_begins_activation_and_releases_fence(store):
@@ -184,6 +232,44 @@ def test_service_set_drift_rejected_at_activation(store):
         rt.advance_runtime(store, deps)
     assert e.value.code == 'SERVICE_SET_MISMATCH'
     assert state.load(store)['active']['phase'] == 'CANDIDATE_READY'
+
+
+@pytest.mark.parametrize('phase', ['CANDIDATE_READY', 'ACTIVATING'])
+@pytest.mark.parametrize('change,code', [
+    ('added', 'SERVICE_SET_MISMATCH'), ('kind', 'SERVICE_SET_MISMATCH'),
+    ('instance', 'SERVICE_PROOF_MISMATCH'), ('pid', 'SERVICE_PROOF_MISMATCH'),
+    ('birth_witness', 'SERVICE_PROOF_MISMATCH'), ('loaded_source_sha256', 'SERVICE_PROOF_MISMATCH'),
+    ('boot', 'RUNTIME_PROOF_MISMATCH'), ('source', 'LOADED_SOURCE_MISMATCH'),
+])
+def test_runtime_rechecks_the_same_services_and_processes(store, phase, change, code):
+    _, deps = _applied(store)
+    before = _advance_to(store, deps, phase)
+    fences = list(deps.fence_calls)
+    probe = deps.probe_runtime
+
+    def drifted(active):
+        result = probe(active)
+        if change == 'source':
+            result['loaded_source_sha256'] = '9' * 64
+        elif change in ('pid', 'birth_witness', 'loaded_source_sha256'):
+            result['services']['svc-a'][change] = 4322 if change == 'pid' else '9' * 64
+        return result
+
+    deps.probe_runtime = drifted
+    if change == 'added':
+        deps.desires['svc-extra'] = 'disabled'
+    elif change == 'kind':
+        deps.desires['svc-b'] = 'disabled'
+    elif change == 'instance':
+        deps.resident_id = str(uuid.uuid4())
+    elif change == 'boot':
+        deps.boot_hex = '9' * 64
+    with pytest.raises(owner_mod.OwnerError) as error:
+        rt.advance_runtime(store, deps)
+    assert error.value.code == code
+    assert state.load(store) == before
+    if phase == 'CANDIDATE_READY':
+        assert deps.fence_calls == fences
 
 
 # --- ACTIVATING → VERIFIED ---------------------------------------------------

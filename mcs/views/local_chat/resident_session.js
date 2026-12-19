@@ -1,13 +1,41 @@
 "use strict";
 // An authenticated screen belongs to one staff member. Only the server can change that binding.
 let sessionChannel = null, closingSession = false;
+// Where an expired login comes back to after the next sign-in. The position rides in the sign-in page's own
+// fragment (never browser storage, never sent to the server) and keeps only the screen keys of the address:
+// IDs and fixed words, never free text or a name. enroll.html checks them again, opens the address only for the
+// same staff member, and the screen then reads through the server's scope checks as usual.
+const RETURN_ID = /^[1-9]\d{0,15}$/;
+const RETURN_RULES = {screen: /^[a-z][a-z0-9_.-]{0,39}$/, view: /^(?:mcs|register|unified)$/,
+  scope: /^(?:all|mine|home|(?:facility|unit):[1-9]\d{0,15})$/, patient: RETURN_ID, id: RETURN_ID, project: RETURN_ID,
+  section: /^[a-z][a-z0-9_-]{0,39}$/, filter: /^(?:waiting|mine|unlinked|summary_missing|summary_stale)$/,
+  date: /^\d{4}-\d{2}-\d{2}$/, cols: /^[1-9]\d{0,15}(?:,[1-9]\d{0,15}){0,19}$/};
+function returnPosition(hash) {
+  if (/^#item=[0-9a-f]{32}$/.test(hash)) return hash;
+  const kept = new URLSearchParams();
+  for (const [key, value] of new URLSearchParams(String(hash || "").slice(1))) {
+    if (Object.hasOwn(RETURN_RULES, key) && !kept.has(key) && RETURN_RULES[key].test(value)) kept.set(key, value);
+  }
+  const text = kept.toString();
+  return text && text.length < 512 ? "#" + text : "";
+}
+// "./enroll#expired" plus "&back=<position>&staff=<id>" when this screen has a position to come back to.
+function enrollAddress(word) {
+  const back = returnPosition(location.hash || ""), staff = hc.user?.staff_id;
+  return `./enroll#${word}` + (back && Number.isSafeInteger(staff) ? `&back=${encodeURIComponent(back)}&staff=${staff}` : "");
+}
 function closeResidentScreen(reason = "expired") {
   if (!hc.resident || closingSession) return;
   closingSession = true;
   // Even with an unsaved editor, a revoked screen must not stay visible behind
   // a leave-page prompt or be printable while the registration page loads.
   document.documentElement.hidden = true;
+  hideConnectionWait();
   document.title = "職員認証 | ケアボード";
+  // Read before the address is cleared below. A sign-out or a change of staff starts from the first screen,
+  // and so does an expired one whose position cannot be read.
+  let ended = reason === "signed-out" ? "./enroll#signed-out" : "";
+  if (reason === "expired") try {ended = enrollAddress("expired");} catch { /* The first screen. */ }
   window.removeEventListener("beforeunload", guardPageLeave);
   if (isSharedPC()) {
     stopSharedClock();
@@ -15,7 +43,7 @@ function closeResidentScreen(reason = "expired") {
     history.replaceState(null, "", "./");
     document.body.replaceChildren();
     if (reason === "signed-out" && !switchingStaff) releaseSharedBrowser();
-    location.replace(reason === "signed-out" ? "./enroll#signed-out" : "./enroll#expired");
+    location.replace(ended || "./enroll#expired");
     return;
   }
   if (reason === "changed") {
@@ -25,7 +53,7 @@ function closeResidentScreen(reason = "expired") {
     return;
   }
   if (reason === "signed-out") sessionChannel?.postMessage("signout");
-  location.replace(reason === "signed-out" ? "./enroll#signed-out" : "./enroll#expired");
+  location.replace(ended || "./enroll#expired");
 }
 function sameResident(session) {
   return session.user.staff_id === hc.user.staff_id && session.login === hc.login &&
@@ -33,7 +61,17 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled &&
     session.device?.session === hc.device?.session && session.device?.mode === hc.device?.mode;
 }
-let checkingSession = null, sessionRevision = 0;
+// The latest check got no answer from the board (a restart, a dropped network, a stalled reply, a body cut off
+// mid-read, the 502/504 a proxy gives while the board is stopped, or the board's 503 while its ledger is briefly
+// unavailable — what reachServer counts as a lost connection). That proves nothing
+// about the login. Any other answer, including a refusal without X-MCS-Session or a reply that is not JSON, is the
+// server's: a shared PC locks as before.
+let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
+// The server answered that this login has ended. On a shared PC the local unlock value goes with it.
+function endResidentSession() {
+  if (isSharedPC()) releaseSharedBrowser();
+  closeResidentScreen();
+}
 async function checkResidentSession({fresh = false} = {}) {
   if (!hc.resident || !hc.user || closingSession) return false;
   // A sign-out or registration can happen after an earlier check left this tab.
@@ -47,7 +85,8 @@ async function checkResidentSession({fresh = false} = {}) {
       const sent = Date.now();
       const session = await api("session", {}, {signal: controller?.signal});
       if (closingSession || checkingSession !== current) return false;
-      if (session.authenticated === false) {closeResidentScreen(); return false;}
+      sessionUnreachable = false;
+      if (session.authenticated === false) {endResidentSession(); return false;}
       if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
           typeof session.csrf !== "string" || !session.csrf ||
           ![session.read_only, session.staff_admin, session.personal_viewer, session.homecare].every(v => typeof v === "boolean")) return false;
@@ -59,10 +98,23 @@ async function checkResidentSession({fresh = false} = {}) {
       if (session.device) hc.device = session.device;
       if (isSharedPC()) {
         if (!armSharedClock(hc.device.idle_seconds, sent)) return false;
-        if (!document.hidden && !switchingStaff) document.documentElement.hidden = false;
+        if (!document.hidden && !switchingStaff) {
+          hideConnectionWait();
+          document.documentElement.hidden = false;
+          // armSharedClock ran while the screen was still hidden, so its warning update was
+          // cancelled by the hidden guard. Re-arm it now that the screen is visible again.
+          updateSharedWarn();
+          if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
+        }
       }
       return true;
-    } catch {return false;} // A temporary failure cannot establish that a session ended.
+    } catch (error) {
+      // A temporary failure cannot establish that a session ended: no reply, a proxy's 502/504, or the
+      // board's 503 while its ledger is briefly unavailable. The screen stays hidden while it retries.
+      const answered = Number.isInteger(error?.status) && ![502, 503, 504].includes(error.status);
+      if (checkingSession === current) sessionUnreachable = !answered;
+      return false;
+    }
     finally {if (controller) clearTimeout(timer);}
   })();
   checkingSession = current;
@@ -88,24 +140,25 @@ function watchResidentSession(sent = Date.now()) {
   if (isSharedPC()) watchSharedPC(sent);
 }
 // The outcome belongs next to the decision, including when the page header is out of view.
-// Only an explicit “サインアウト” submits a write. A lost response offers a session check first.
+// Only an explicit “ログアウト” submits a write. A lost response offers a session check first.
 function reviewSignOut(step) {
   const check = step === "check";
-  const title = check ? "サインアウトの結果が不明です" : step === "retry" ? "サインアウトしていません" : "このブラウザからサインアウトしますか";
-  const description = check ? "接続を確かめてから、ログイン状態を確認してください。確認だけではサインアウトしません。" :
+  const title = check ? "ログアウトできたか分かりません" : step === "retry" ? "ログアウトしていません" : "このブラウザからログアウトしますか";
+  const description = check ? "接続を確かめてから、ログイン状態を確認してください。確認だけではログアウトしません。" :
     (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
-    "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。" +
+    "このブラウザのほかのタブもログアウトします。ほかの端末では引き続き使えます。" +
     (hc.device ? "次回はパスキーか新しい登録コードでログインしてください。" : "再登録には新しいコードが必要です。");
   return reviewAction({title, fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description, accept: check ? "状態を確認" : "サインアウト"});
+    description, accept: check ? "状態を確認" : "ログアウト"});
 }
 async function signOut(event) {
   if (isSharedPC()) return switchStaff();
   const button = event.currentTarget || event.target;
   if (button.disabled || !hc.user) return;
+  const restore = button.closest(".hc-account, .viewer-account")?.querySelector("summary") || button;
   let step = "confirm";
   while (!closingSession) {
-    button.focus({preventScroll: true});
+    restore.focus({preventScroll: true});
     if (!await reviewSignOut(step) || button.disabled || closingSession) return;
     button.disabled = true;
     try {
@@ -127,23 +180,78 @@ async function signOut(event) {
 function isSharedPC() {return hc.device?.mode === "shared";}
 
 function installDeviceButton() {
-  const control = $("staff-session");
-  const shared = isSharedPC();
-  const label = shared ? "職員切替" : "ログイン設定";
-  control.hidden = false;
-  $("hc-actor").closest("label").hidden = true;
-  control.replaceChildren(icon("user"), el("span", hc.user.name), el("strong", label));
-  control.title = shared ? "この職員をサインアウトして画面をロック" : "パスキー・端末の追加・サインアウト";
-  if (!shared) control.setAttribute("aria-haspopup", "dialog");
-  control.onclick = shared ? switchStaff : () => showDeviceGuide(hc.user, {
-    personal: hc.personalViewer, manage: hc.staffAdmin, settings: true
-  });
+  const login = $("account-login");
+  if (!login) return;
+  login.hidden = isSharedPC();
+  login.replaceChildren(icon("user"), el("span", "ログイン設定"));
+  login.title = "パスキー・端末の追加・ログアウト";
+  login.onclick = () => {
+    const account = $("hc-account");
+    if (account) account.open = false;
+    return showDeviceGuide(hc.user, {personal: hc.personalViewer, manage: hc.staffAdmin, settings: true});
+  };
+  if (typeof updateAccountMenu === "function") updateAccountMenu();
 }
 
-let idleTimer, renewTimer, switchingStaff = false, idleUntil = 0;
+const SHARED_WARN_MS = 30000;
+// The countdown is for the eye only. A screen reader hears the warning twice per idle period: at 30 and at 10 seconds.
+const SHARED_WARN_SPOKEN = [[10000, "あと10秒で画面をロックします。続けるには画面に触れてください。"],
+  [SHARED_WARN_MS, "操作がないため、まもなく画面をロックします。続けるには画面に触れてください。"]];
+let idleTimer, renewTimer, warnTimer, warnBanner = null, switchingStaff = false, idleUntil = 0, waitingTitle = "";
+let warnSpoken = {until: 0, at: Infinity}, warnCount = null, warnVoice = null;
+function clearSharedWarn() {
+  clearTimeout(warnTimer);
+  warnTimer = null;
+  if (warnBanner) {
+    warnBanner.hidden = true;
+    warnVoice.textContent = "";
+  }
+}
+function ensureSharedWarnBanner() {
+  if (!warnBanner || !warnBanner.isConnected) {
+    warnCount = el("strong", "", "shared-idle-count", {"aria-hidden": "true"});
+    warnVoice = el("p", "", "sr-only", {role: "alert"});
+    warnBanner = el("div", null, "shared-idle-warning", {hidden: true},
+      el("p", "操作がないため、まもなく画面をロックします。続けるには画面に触れてください。"), warnCount, warnVoice);
+    document.body.prepend(warnBanner);
+  }
+  return warnBanner;
+}
+function speakSharedWarn(remain) {
+  if (warnSpoken.until !== idleUntil) warnSpoken = {until: idleUntil, at: Infinity};
+  const due = SHARED_WARN_SPOKEN.find(([at]) => remain <= at);
+  if (!due || due[0] >= warnSpoken.at) return;
+  warnSpoken.at = due[0];
+  warnVoice.textContent = due[1];
+}
+function updateSharedWarn() {
+  clearTimeout(warnTimer);
+  warnTimer = null;
+  if (closingSession || switchingStaff || !isSharedPC() || document.hidden || document.documentElement.hidden) {
+    clearSharedWarn();
+    return;
+  }
+  const remain = idleUntil - Date.now();
+  if (remain <= 0) {
+    clearSharedWarn();
+    return;
+  }
+  if (remain > SHARED_WARN_MS) {
+    clearSharedWarn();
+    warnTimer = setTimeout(updateSharedWarn, remain - SHARED_WARN_MS);
+    return;
+  }
+  const seconds = Math.max(1, Math.ceil(remain / 1000));
+  const banner = ensureSharedWarnBanner();
+  banner.hidden = false;
+  warnCount.textContent = `あと${seconds}秒`;
+  speakSharedWarn(remain);
+  warnTimer = setTimeout(updateSharedWarn, Math.min(1000, remain));
+}
 function stopSharedClock() {
   clearTimeout(idleTimer);
   clearTimeout(renewTimer);
+  clearSharedWarn();
 }
 
 function releaseSharedBrowser() {
@@ -162,6 +270,7 @@ async function switchStaff() {
     if (switchingStaff || closingSession) return;
     switchingStaff = true;
     stopSharedClock();
+    hideConnectionWait();
     document.documentElement.hidden = true;
     window.removeEventListener("beforeunload", guardPageLeave);
     history.replaceState(null, "", "./");
@@ -187,11 +296,40 @@ function armSharedClock(seconds, sent) {
   const now = Date.now();
   idleUntil = Math.min(sent, now) + Math.floor(seconds * 1000);
   const wait = idleUntil - now;
-  if (wait <= 0) document.documentElement.hidden = true;
+  if (wait <= 0) {
+    clearSharedWarn();
+    document.documentElement.hidden = true;
+  } else {
+    updateSharedWarn();
+  }
   idleTimer = setTimeout(verifySharedScreen, wait <= 0 ? 100 : wait);
   return wait > 0;
 }
 
+// While a shared PC waits for the server, the page still hides every patient element (body stays out of the
+// rendering, dialogs and print included) and shows only this fixed note, placed outside body. style.css draws it;
+// without the stylesheet the whole page simply stays hidden.
+let connectionWait = null, connectionWaitLocked = null;
+function showConnectionWait(locked = false) {
+  const root = document.documentElement;
+  if (!connectionWait || connectionWaitLocked !== locked) {
+    connectionWait?.remove();
+    connectionWait = el("div", null, "connection-wait", {role: "status"},
+      el("p", locked
+        ? "操作期限を過ぎたため画面をロックしました。接続が戻ったあと、もう一度ログインしてください。"
+        : "サーバーとの接続を待っています。つながると自動で戻ります。"),
+      el("p", "続かないときは事業所のネットワークを確認してください。"));
+    connectionWaitLocked = locked;
+  }
+  if (connectionWait.parentNode !== root) root.append(connectionWait);
+  root.classList.add("connection-waiting");
+}
+function hideConnectionWait() {
+  document.documentElement.classList?.remove("connection-waiting");
+  connectionWait?.remove();
+  connectionWait = null;
+  connectionWaitLocked = null;
+}
 async function verifySharedScreen() {
   if (closingSession || switchingStaff) return;
   // Hide before asking. A suspended tab, a restored page or an offline browser must not
@@ -201,9 +339,28 @@ async function verifySharedScreen() {
   const revision = sessionRevision;
   // A newer check may already have finished and cleared checkingSession.
   if (await check || revision !== sessionRevision || closingSession || switchingStaff) return;
+  if (sessionUnreachable) {
+    // An update restart or a dropped network is not a sign-out. A short interruption can recover, but the
+    // shared-PC idle deadline is a local privacy boundary too: once it passes with no server answer, erase
+    // this browser's unlock value and discard the previous member's rendered document.
+    if (Date.now() >= idleUntil) {
+      releaseSharedBrowser();
+      clearSharedWarn();
+      document.body.replaceChildren();
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "画面をロックしました | ケアボード";}
+      showConnectionWait(true);
+    } else {
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | ケアボード";}
+      showConnectionWait();
+    }
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(verifySharedScreen, sharedRetryMs);
+    return;
+  }
   releaseSharedBrowser();
   closeResidentScreen();
 }
+const sharedRetryMs = 5000;
 
 function watchSharedPC(sent) {
   armSharedClock(hc.device.idle_seconds, sent);
@@ -241,6 +398,7 @@ function watchSharedPC(sent) {
     document.addEventListener(name, activity, {capture: true, passive: true});
   }
   const hide = () => {
+    clearSharedWarn();
     document.documentElement.hidden = true;
     lastInput = 0;
     clearTimeout(renewTimer);

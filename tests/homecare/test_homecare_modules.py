@@ -190,6 +190,33 @@ def test_the_system_audit_columns_arrive_on_a_ledger_at_0006_and_keep_its_rows(t
         homecare_store.connect(path, [homecare_modules.Module("core", "共通", partial)])
 
 
+def test_a_wal_migration_forward_still_reaches_the_old_runner_refusal(tmp_path):
+    """A resident server holds its ledger open while a newer process migrates it forward: the
+    write lands in the WAL sidecar and the main file keeps its stamp, so a content key without
+    the sidecar would let the old process skip the "newer than this code" refusal forever."""
+    partial = tmp_path / "core-0006"
+    partial.mkdir()
+    for source in sorted(homecare_modules.CORE.migrations.glob("*.sql"))[:6]:
+        shutil.copy(source, partial / source.name)
+    old_modules = [homecare_modules.Module("core", "共通", partial)]
+    path = tmp_path / "homecare.db"
+    # The long-running old server: it migrated the ledger itself and keeps a connection open,
+    # so the newer process's close never checkpoints the WAL back into the main file.
+    runner = homecare_store.connect(path, old_modules)
+    newer = None
+    try:
+        # The newer process migrates and stays up: its writes sit in the WAL sidecar it keeps
+        # open, exactly the overlap a rolling upgrade or a newer batch job produces.
+        newer = homecare_store.connect(path, REGISTRY.modules)
+        assert (tmp_path / "homecare.db-wal").exists()
+        with pytest.raises(RuntimeError, match="newer"):
+            homecare_store.connect(path, old_modules)
+    finally:
+        if newer is not None:
+            newer.close()
+        runner.close()
+
+
 # --- inner (_tx) functions make the input checks themselves -------------------------------------------------------
 
 def test_inner_record_functions_check_their_input(db):
@@ -254,7 +281,7 @@ _PROFESSION = re.compile(r"薬剤師|薬局")
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js"))
+                     for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))

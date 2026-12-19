@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "投稿一覧と投稿者検索で解析の進み具合を表示する処理を軽くしました",
+  "summary": "ケアボードで投稿を開いたり投稿者名で検索したりするとき、解析結果や途中経過がまだ保存されていない投稿では、結果の照合にしか使わない計算を省きます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "保存済みの結果を確かめる手順や、進み具合の判定条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_progress.py",
+    "mcs/extract/llm/extract_llm_proofs.py",
+    "tests/views/test_chat_page_reads.py"
+  ],
+  "meaning_contract": "unchanged"
+}

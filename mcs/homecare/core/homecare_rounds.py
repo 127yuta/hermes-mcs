@@ -168,7 +168,11 @@ def _planned(db, round_id, expected_version):
 
 def _review_digest(db, day, children):
     """Bind the review to the visits and the absence flags displayed alongside them, in stable ID order."""
-    absences = homecare_absences.active_on(db, day, [visit["patient_id"] for visit in children])
+    return _digest_with(children, homecare_absences.active_on(db, day, [visit["patient_id"] for visit in children]))
+
+
+def _digest_with(children, absences):
+    """Mark each visit with its patient's absence of the day and hash what the reviewer sees."""
     for visit in children:
         visit["absence_kind"] = absences.get(visit["patient_id"], {}).get("kind")
     rows = sorted((v["visit_id"], v["version"], v["absence_kind"]) for v in children)
@@ -315,15 +319,24 @@ def for_day(db, round_date, *, facility_id=None):
         params.append(facility_id)
     rows = [dict(row) for row in db.execute(sql + " ORDER BY f.name,r.unit_id IS NULL,r.unit_id,r.start_time IS NULL,"
                                             "r.start_time,r.round_id", params)]
-    for row in rows:
-        row["visits"] = [dict(visit) for visit in db.execute(
+    if not rows:
+        return rows
+    # One read for the visits of every round of the day, and one for their patients' absences.
+    children = {row["round_id"]: [] for row in rows}
+    marks, args = homecare_store.in_values(list(children))
+    for visit in db.execute(
             "SELECT v.*,p.name AS patient_name,p.kana,s.name AS staff_name,r.room_label,r.round_order "
             "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
             "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.started_on<=v.visit_date "
             "AND (r.ended_on IS NULL OR r.ended_on>=v.visit_date) "
-            "WHERE v.round_id=? ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id",
-            (row["round_id"],))]
-        row["visits_digest"] = _review_digest(db, round_date, row["visits"])
+            f"WHERE v.round_id IN ({marks}) "
+            "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args):
+        children[visit["round_id"]].append(dict(visit))
+    absences = homecare_absences.active_on(
+        db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
+    for row in rows:
+        row["visits"] = children[row["round_id"]]
+        row["visits_digest"] = _digest_with(row["visits"], absences)
     return rows
 
 

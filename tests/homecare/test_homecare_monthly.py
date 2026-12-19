@@ -75,6 +75,28 @@ def test_review_counts_and_anomalies(world):
     assert result["tallies"]["by_staff"].get("合成 職員") == 1
 
 
+def test_done_count_collision_with_the_unassigned_label_preserves_both_counts(world):
+    db, actor, pid = world
+    named = homecare_records.create(db, "staff", {"name": "未定", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=actor, registry=REGISTRY)["staff_id"]
+    day = homecare_visits.site_today()
+    for start_time in ("09:00", "10:00"):
+        homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": named, "kind": "pharmacy.home_visit",
+                                              "visit_date": day, "start_time": start_time, "status": "done"}, actor=actor)
+    # 旧い台帳や移行データには、現在の CHECK より前の担当なし実施済み行が残り得る。
+    db.execute("PRAGMA ignore_check_constraints=ON")
+    try:
+        db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,start_time,status,note,version,created_at,updated_at) "
+                   "VALUES(?,NULL,'pharmacy.home_visit',?,NULL,'done','',1,1.0,1.0)", (pid, day))
+    finally:
+        db.execute("PRAGMA ignore_check_constraints=OFF")
+    result = monthly.review(db, REGISTRY, day[:7])
+    by_staff = result["tallies"]["by_staff"]
+    assert by_staff["未定"] == 1
+    assert by_staff[f"未定（職員ID {named}）"] == 2
+    assert sum(by_staff.values()) == 3
+
+
 def test_review_mark_and_change_detection(world):
     db, actor, pid = world
     month = _month()

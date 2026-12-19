@@ -8,6 +8,7 @@ import os
 import re
 from functools import partial
 
+from notify_card_budget import MAX_PARTS as MAX_PARTS
 from mcs_util import canonical, positive
 from mcs_util import text_sha256, valid_hash
 from local_chat_vocabulary import ACQUISITION_STATES
@@ -16,10 +17,20 @@ from notify_preview import notification_preview, preview_header, preview_privacy
 from notify_card_identity import batch_message_ids, own_post
 from notify_scope import active_transport, interactive_enabled, notify_cfg, scope_matches, stored_scope
 from notify_part_chunks import THREAD_PART_LIMIT as THREAD_PART_LIMIT, split_body_chunks as split_body_chunks
-from notify_attachment_identity import _confirmed_upload_identities as _confirmed_upload_identities, _manual_edit_receipts as _manual_edit_receipts, _part_resolution_request as _part_resolution_request, _same_thread_delivered_parts as _same_thread_delivered_parts, _sealed_attachment_identity as _sealed_attachment_identity, attachment_identity_witness as attachment_identity_witness
-from notify_part_order import _order_chat_attachment_parts as _order_chat_attachment_parts, _order_discord_file_groups as _order_discord_file_groups, _provider_visibility, _reusable_lineworks_card, _slack_pruned_reuse, face_posts as face_posts
+from notify_attachment_identity import (
+    _confirmed_upload_identities as _confirmed_upload_identities,
+    _manual_edit_receipts as _manual_edit_receipts,
+    _part_resolution_request as _part_resolution_request,
+    _same_thread_delivered_parts as _same_thread_delivered_parts,
+    _sealed_attachment_identity as _sealed_attachment_identity,
+    attachment_identity_witness as attachment_identity_witness,
+)
+from notify_attachment_reuse import AttachmentHistory, reuse_pruned_files
+from notify_part_order import (
+    _order_chat_attachment_parts, _order_discord_file_groups, _provider_visibility,
+    _reusable_lineworks_card, face_posts as face_posts, seal_discord_file_groups,
+)
 
-MAX_PARTS = 256
 LINEWORKS_POST_UPDATES = 3
 _TRUNCATED_PART = "（配送上限のため更新を保留 — 原本を参照）"
 _THREAD_BODY_COLLECTED = "（この区画の内容は更新済みの本文に集約しました）"
@@ -175,57 +186,28 @@ def _thread_plan_ids(db, card, shown, waiting=frozenset()) -> list:
         if r["message_id"] in wanted]
 
 
-def _prior_remote_ids(db, card) -> tuple[dict, set, dict, set, set, dict]:
-    """Return latest remote ids, attachment ids and the remote-id history.
-
-    Updates re-plan the thread's attachments; naming the message that already
-    carries an identical file lets the worker reuse it without posting a copy.
-    """
-    out: dict = {}
-    attachment_ids = set()
-    remotes = {}
-    file_attachment_ids = set()
-    uncertain = set()
-    receipt_counts = {}
-    for r in db.execute(
-            """SELECT p.part_id, p.remote_id, p.payload_sha256, p.attachment_id,p.state
-               FROM notification_render_parts p
-               JOIN notification_renders r ON r.delivery_id=p.delivery_id
-               WHERE r.card_id=?
-                 AND p.kind='attachment_part'
-                 AND (p.state IN ('delivered','unknown')
-                      OR (p.state='pending' AND r.state IN ('sending','delivered')))
-               ORDER BY r.render_rev, p.idx""", (card["card_id"],)):
-        if r["state"] != "delivered" or not isinstance(r["remote_id"], str) or not r["remote_id"]:
-            uncertain.add(("part", r["part_id"]))
-            if type(r["attachment_id"]) is int:
-                uncertain.add(("attachment", r["attachment_id"]))
-            continue
-        out[r["part_id"]] = (str(r["remote_id"]), r["payload_sha256"])
-        receipt_counts[r["remote_id"]] = receipt_counts.get(r["remote_id"], 0) + 1
-        remotes.setdefault((r["part_id"], r["payload_sha256"]), set()).add(str(r["remote_id"]))
-        if type(r["attachment_id"]) is int:
-            attachment_ids.add(r["attachment_id"])
-            if valid_hash(r["payload_sha256"]):
-                file_attachment_ids.add(r["attachment_id"])
-    return out, attachment_ids, remotes, file_attachment_ids, uncertain, receipt_counts
-
-
 def prior_body_posts(db, card) -> dict:
     """post key -> remote id of the newest delivered body chunk. Chunks
     from before per-reply posts carry no key; they are the ``legacy``
     group's posts by chunk index."""
-    out: dict = {}
-    for r in db.execute(
-            """SELECT p.part_id, p.name, p.remote_id
+    return _prior_body_records(db, card)[0]
+
+
+def _prior_body_records(db, card):
+    """Read targets and immutable-post hashes from the same ordered receipts."""
+    posts, hashes = {}, {}
+    for row in db.execute(
+            """SELECT p.part_id, p.name, p.remote_id, p.payload_sha256
                FROM notification_render_parts p
                JOIN notification_renders r ON r.delivery_id=p.delivery_id
                WHERE r.card_id=? AND p.kind='body_part'
                  AND p.state='delivered' AND p.remote_id IS NOT NULL
                ORDER BY r.render_rev, p.idx""", (card["card_id"],)):
-        key = r["name"] or f"legacy#{int(r['part_id'].rsplit(':', 1)[1])}"
-        out[key] = str(r["remote_id"])
-    return out
+        key = row["name"] or f"legacy#{int(row['part_id'].rsplit(':', 1)[1])}"
+        posts[key] = str(row["remote_id"])
+        if row["name"] is not None:
+            hashes[row["name"]] = row["payload_sha256"]
+    return posts, hashes
 
 
 def delivered_members(db, card, *, legacy: bool) -> set:
@@ -316,20 +298,6 @@ def _body_groups(db, card, planned, prior) -> list:
 
 def _signal_post_key(key) -> str:
     return "s:" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
-
-
-def _prior_body_sha(db, card) -> dict:
-    """post key -> payload sha256 of the newest delivered body chunk."""
-    out: dict = {}
-    for r in db.execute(
-            """SELECT p.name, p.payload_sha256
-               FROM notification_render_parts p
-               JOIN notification_renders r ON r.delivery_id=p.delivery_id
-               WHERE r.card_id=? AND p.kind='body_part' AND p.name IS NOT NULL
-                 AND p.state='delivered' AND p.remote_id IS NOT NULL
-               ORDER BY r.render_rev, p.idx""", (card["card_id"],)):
-        out[r["name"]] = r["payload_sha256"]
-    return out
 
 
 def _attachment_captions(db, card, attachments, cfg=None) -> dict:
@@ -454,416 +422,263 @@ def _lineworks_update_budget(db, card, keyed):
     return out
 
 
+def _delivery_history(db, card, op):
+    """Load each card's evidence once. Body edits always belong to the current card."""
+    source, inherited = attachment_history_card(db, card, op)
+    hold = "attachment_upload_identity_unverified" if source is None else None
+    parent = None
+    if inherited and source is not None:
+        _, verified, identities = _same_thread_delivered_parts(db, source)
+        parent = AttachmentHistory.read(db, source, verified, identities, as_parent=True)
+    if op != "update" and parent is None:
+        return {}, AttachmentHistory(), None, hold
+    body, verified, identities = _same_thread_delivered_parts(db, card)
+    own = AttachmentHistory.read(db, card, verified, identities)
+    return body if op == "update" else {}, own, parent, hold
+
+
+def _attachment_bindings(db, card, planned, *, history, parent, update):
+    """Resolve reused uploads before reserving room for the Slack group itself."""
+    bindings = []
+    for attachment in _plan_attachments(db, planned):
+        aid = attachment["attachment_id"]
+        pid = f"attach:{aid:04d}"
+        owner = parent if parent is not None and parent.tracks(pid, aid) else history
+        bindings.append((owner, {"part_id": pid, "kind": "attachment_part", **attachment}))
+    if card["transport"] == "slack" and (update or parent is not None):
+        reuse_pruned_files(db, bindings)
+    return bindings
+
+
+def _attachment_entries(db, card, cfg, bindings, *, update, first_index, history):
+    """Bind only attachments that fit the complete plan to their proven targets."""
+    entries = [entry for _, entry in bindings]
+    captions = _attachment_captions(db, card, entries, cfg)
+    hold = None
+    for index, (owner, entry) in enumerate(bindings, first_index):
+        entry["index"] = index
+        if caption := captions.get(entry["attachment_id"]):
+            entry["caption"] = caption
+        if not owner.bind(entry, transport=card["transport"], update=update,
+                          child=history if owner is not history else None):
+            hold = "attachment_upload_identity_unverified"
+    return entries, hold
+
+
+def card_part(parts):
+    """Seal exactly the card fields checked by the shared transport validator."""
+    from adapters.common.spec import card_part_payload
+
+    payload = canonical(card_part_payload(parts))
+    return {"part_id": "card", "kind": "card", "index": 0,
+            "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
+
+
+def thread_part(name):
+    """The thread anchor always follows the card."""
+    return {"part_id": "thread", "kind": "thread", "index": 1,
+            "name": name, "sha256": text_sha256(name)}
+
+
+def body_part(number, key, text):
+    """Body numbering starts at one, after the card and thread in the manifest."""
+    return {"part_id": f"body:{number:04d}", "kind": "body_part", "index": number + 1,
+            "name": key, "sha256": text_sha256(text), "bytes": len(text.encode("utf-8"))}
+
+
+def _obsolete_chunks(verified, lengths, groups):
+    """Keep post order, then receipt order, without rescanning all receipts per post."""
+    grouped = {}
+    collected_sha = text_sha256(_THREAD_BODY_COLLECTED)
+    for name, (remote_id, sha) in verified.items():
+        prefix, sep, number = name.rpartition("#")
+        if (not sep or prefix not in lengths or not number.isascii() or not number.isdecimal()
+                or int(number) <= lengths[prefix] or sha == collected_sha):
+            continue
+        key = prefix.removesuffix(":header")
+        grouped.setdefault(key, []).append((name, remote_id))
+    return [item for key, _mids in groups for item in grouped.get(key, ())]
+
+
+class _ThreadBody:
+    """Plan each source post, retaining the exact target of any subsequent edit."""
+
+    def __init__(self, db, card, spec, planned, verified):
+        self.update = spec["op"] == "update"
+        self.present = presenter(card["transport"])
+        self.posts, self.hashes = _prior_body_records(db, card) if self.update else ({}, {})
+        self.verified = verified
+        self.announce = card["transport"] in ANNOUNCE_TRANSPORTS and card["kind"] == "thread"
+        self.announced = (_announced_ids(
+            db, card, event_ids=set(spec["delivery"]["intent_event_ids"]), body_only=True)
+            if self.update and self.announce else set())
+        self.groups = _body_groups(db, card, planned, self.posts)
+        self.split = split_body_chunks
+        if hasattr(self.present, "THREAD_PART_WIRE_LIMIT"):
+            self.split = partial(split_body_chunks, wire_limit=self.present.THREAD_PART_WIRE_LIMIT,
+                                 wire_size=self.present.thread_part_wire_size)
+        self.chunks = []
+        self.cleanup = []
+
+    def _face_notice(self, key, header, mids, card):
+        """A whole post on the card keeps only its original reply notice in the thread."""
+        notice = header.split("\n", 1)[0] + "\n新しい返信をカードに追加しました。"
+        prior = self.verified.get(key + ":header#1")
+        if (any(mid in self.announced and mid != card["root_message_id"] for mid in mids)
+                or prior and prior[1] == text_sha256(notice)):
+            return [notice]
+        return []
+
+    def _split_post(self, body, key, mids, card, parts, face_mids):
+        header, divider, original = body.partition("\n" + SECTION_RULE + "\n")
+        if mids and set(mids) <= face_mids:
+            notice = self._face_notice(key, header, mids, card) if divider and self.update else []
+            return notice, []
+        if not divider or card["layout"] < 3:
+            # Existing post names remain stable until a new source post is issued.
+            return [], self.split(body)
+        headers = self.split(header)
+        if parts.get("section_divider_version") == 1 and headers:
+            suffix = "\n" + SECTION_RULE
+            combined = headers[-1] + suffix
+            wire_limit = getattr(self.present, "THREAD_PART_WIRE_LIMIT", None)
+            if (len(combined) <= THREAD_PART_LIMIT
+                    and (wire_limit is None or self.present.thread_part_wire_size(combined) <= wire_limit)):
+                headers[-1] = combined
+            else:
+                headers.append(suffix)
+        return headers, self.split(original)
+
+    def render(self, db, card, parts, *, cfg, face_mids, visible_providers):
+        lengths = {}
+        if hasattr(self.present, "overflow"):
+            self.chunks.extend(self.present.overflow(parts, self.split))
+        for key, mids in self.groups:
+            man = {"shown": json.dumps(mids, ensure_ascii=False)}
+            body = card_body_text(db, card, man, max_chars=None, cfg=cfg,
+                                  visible_providers=visible_providers)[1]
+            headers, chunks = self._split_post(body, key, mids, card, parts, face_mids)
+            for prefix, texts in ((key + ":header", headers), (key, chunks)):
+                lengths[prefix] = len(texts)
+                self.chunks.extend((f"{prefix}#{i}", text) for i, text in enumerate(texts, 1))
+        if self.present.EDITABLE:
+            obsolete = _obsolete_chunks(self.verified, lengths, self.groups)
+            self.posts.update(obsolete)
+            self.cleanup = [key for key, _remote in obsolete]
+        elif self.update:
+            self.chunks = _lineworks_update_budget(db, card, self.chunks)
+
+    def fit(self, attachments, *, slack_group, hold):
+        """Reserve the card, thread and Slack file group before fitting a complete plan."""
+        if any(not chunk.strip() for _key, chunk in self.chunks):
+            hold = "blank_part_unrepresentable"
+        available = MAX_PARTS - 2 - int(slack_group)
+        if len(self.chunks) + len(attachments) > available:
+            # Hold the whole render. Keep only the LINE WORKS card continuation
+            # needed for validation, never an arbitrary subset of the source posts.
+            hold = "part_budget_exceeded"
+            self.chunks = [kc for kc in self.chunks if kc[0].startswith("display#")]
+            self.chunks.append(("truncated#1", _TRUNCATED_PART))
+            attachments = []
+        if len(self.chunks) + len(attachments) + len(self.cleanup) > available:
+            # Never report success while a proven old chunk remains untouched.
+            hold = hold or "thread_cleanup_budget_exceeded"
+        else:
+            self.chunks.extend((key, _THREAD_BODY_COLLECTED) for key in self.cleanup)
+        return attachments, hold
+
+    def entries(self, cleanup_keys):
+        for number, (key, chunk) in enumerate(self.chunks, 1):
+            entry = body_part(number, key, chunk)
+            # Immutable posts are reusable only with byte-identical payloads.
+            if key in self.posts and (self.present.EDITABLE or self.hashes.get(key) == entry["sha256"]):
+                entry["prior_remote_id"] = self.posts[key]
+                proven = self.verified.get(key)
+                if key in cleanup_keys:
+                    entry["edit_only"] = True
+                elif proven and valid_hash(proven[1]) and proven[1] != entry["sha256"]:
+                    # Another same-text post cannot stand in for a changed post.
+                    entry["prior_remote_id"] = proven[0]
+                    entry["edit_only"] = True
+            if self.announce:
+                post = BODY_POST_KEY.fullmatch(key)
+                # Page moves and edits may add chunks beside a new intent.
+                # Broadcast only that intent's source posts, and only once.
+                entry["broadcast"] = bool(post and int(post[1]) in self.announced
+                                          and not entry.get("prior_remote_id"))
+            yield entry
+
+
 def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
-                         face_mids=frozenset(), face_posts=(),
-                         waiting=frozenset()) -> tuple[dict, str | None]:
+                   face_mids=frozenset(), face_posts=(),
+                   waiting=frozenset()) -> tuple[dict, str | None]:
     """Return new parts and an optional hold reason using borrowed read-only DB access.
 
     Inputs are unchanged. The caller owns render/part persistence and its transaction.
-    The card is always
-    part 0; a thread-bound render adds the thread, every body chunk and
+    The card is always part 0. A thread-bound render adds the thread, every body chunk and
     every covered attachment as individually journaled parts. An update
     names, per body chunk and unchanged attachment, the message that
     already carries it (``prior_remote_id``) so each stays one post.
     A post in ``face_mids`` is shown whole on the card: only its new-reply
     notice remains in the thread; earlier body chunks become collected."""
     parts = dict(spec["parts"])
-    budget_hold = None
     visible_providers = _provider_visibility(parts)
     reused_card = _reusable_lineworks_card(db, card, spec, parts, content,
                                          face_posts, visible_providers)
-    visible = {"containers": parts["containers"], "footer": parts["footer"],
-               "action_rows": parts["action_rows"]}
-    if "preview_text" in parts:
-        visible["preview_text"] = parts["preview_text"]
-    if "processing_display_version" in parts:
-        visible["processing_display_version"] = parts["processing_display_version"]
-    if "processing_header_quiet" in parts:
-        visible["processing_header_quiet"] = parts["processing_header_quiet"]
-    if "section_divider_version" in parts:
-        visible["section_divider_version"] = parts["section_divider_version"]
-    if "slack_thread_policy" in parts:
-        visible["slack_thread_policy"] = parts["slack_thread_policy"]
-    card_payload = canonical(visible)
-    manifest = [{"part_id": "card", "kind": "card", "index": 0,
-                 "sha256": hashlib.sha256(card_payload).hexdigest(),
-                 "bytes": len(card_payload)}]
+    manifest = [card_part(parts)]
     if reused_card:
         manifest[0]["prior_remote_id"] = reused_card
     if not in_thread_body or spec["op"] == "revoke":
         parts["manifest"] = manifest
         return parts, None
-    idx = 1
-    tname = parts.get("thread_name") or card["card_key"]
-    manifest.append({"part_id": "thread", "kind": "thread",
-                     "index": idx, "name": tname,
-                     "sha256": text_sha256(tname)})
-    idx += 1
+    manifest.append(thread_part(parts.get("thread_name") or card["card_key"]))
     if content.get("frozen"):
         # frozen thread card: the face is the terminal display and no patient
         # content — new or edited — may flow to this route anymore
         planned = []
     else:
         planned = _thread_plan_ids(db, card, content["shown"], waiting)
-    update = spec["op"] == "update"
-    posts = prior_body_posts(db, card) if update else {}
-    keyed = []                             # (post key, chunk)
-    cleanup = []
-    attachment_card, inherited_attachments = attachment_history_card(db, card, spec["op"])
-    if attachment_card is None:
-        attachment_card, inherited_attachments = card, False
-        budget_hold = "attachment_upload_identity_unverified"
-    verified_body, verified_attachments, attachment_identities = (
-        _same_thread_delivered_parts(db, attachment_card)
-        if update or inherited_attachments else ({}, {}, {}))
-    if inherited_attachments:
-        verified_body = _same_thread_delivered_parts(db, card)[0] if update else {}
-    present = presenter(card["transport"])
-    split_chunks = (partial(split_body_chunks,
-                           wire_limit=present.THREAD_PART_WIRE_LIMIT,
-                           wire_size=present.thread_part_wire_size)
-                    if hasattr(present, "THREAD_PART_WIRE_LIMIT") else split_body_chunks)
-    editable = present.EDITABLE
-    # Discord may add a channel notice for a new reply.
-    announce_thread = card["transport"] in ANNOUNCE_TRANSPORTS and card["kind"] == "thread"
-    announced = (_announced_ids(db, card, event_ids=set(spec["delivery"]["intent_event_ids"]),
-                               body_only=True)
-                 if update and announce_thread else set())
-    if hasattr(present, "overflow"):
-        keyed.extend(present.overflow(parts, split_chunks))
-    groups = _body_groups(db, card, planned, posts)
-    for key, mids in groups:
-        man = {"shown": json.dumps(mids, ensure_ascii=False)}
-        body = card_body_text(db, card, man, max_chars=None, cfg=cfg,
-                              visible_providers=visible_providers)[1]
-        # lossless — no chunk dropped
-        header, divider, original = body.partition("\n" + SECTION_RULE + "\n")
-        header_chunks = []
-        if mids and set(mids) <= face_mids:
-            chunks = []                    # the card face carries this post whole
-            notice = header.split("\n", 1)[0] + "\n新しい返信をカードに追加しました。"
-            prior_notice = verified_body.get(key + ":header#1")
-            if divider and update and (
-                    any(mid in announced and mid != card["root_message_id"] for mid in mids)
-                    or (prior_notice and prior_notice[1] == text_sha256(notice))):
-                # Keep the existing journaled header identity: a new reply
-                # broadcasts once; later renders reuse/edit that exact post.
-                header_chunks = [notice]
-        elif divider and card["layout"] >= 3:
-            header_chunks = split_chunks(header)
-            if parts.get("section_divider_version") == 1 and header_chunks:
-                suffix = "\n" + SECTION_RULE
-                combined = header_chunks[-1] + suffix
-                if (len(combined) <= THREAD_PART_LIMIT
-                        and (getattr(present, "THREAD_PART_WIRE_LIMIT", None) is None
-                             or present.thread_part_wire_size(combined) <= present.THREAD_PART_WIRE_LIMIT)):
-                    header_chunks[-1] = combined
-                else:
-                    header_chunks.append(suffix)
-            chunks = split_chunks(original)
-        else:
-            # Existing names remain stable until a new source post is issued.
-            chunks = split_chunks(body)
-        keyed += [(f"{key}:header#{k}", c)
-                  for k, c in enumerate(header_chunks, 1)]
-        keyed += [(f"{key}#{k}", c) for k, c in enumerate(chunks, 1)]
-        if editable:
-            for old_key, (remote_id, sha) in verified_body.items():
-                prefix, separator, number = old_key.rpartition("#")
-                counts = {key: len(chunks), key + ":header": len(header_chunks)}
-                if (separator and prefix in counts and number.isascii() and number.isdecimal()
-                        and int(number) > counts[prefix] and sha != text_sha256(_THREAD_BODY_COLLECTED)):
-                    cleanup.append((old_key, _THREAD_BODY_COLLECTED))
-                    posts[old_key] = remote_id
-    if not editable and update:
-        keyed = _lineworks_update_budget(db, card, keyed)
-    if any(not chunk.strip() for _key, chunk in keyed):
-        budget_hold = "blank_part_unrepresentable"
-    attachments = _plan_attachments(db, planned)
-    group_cost = int(card["transport"] == "slack" and card["kind"] == "thread"
-                     and any(not a.get("unavailable") for a in attachments))
-    if len(keyed) + len(attachments) + group_cost > MAX_PARTS - 2:
-        # Hold the render as a whole: retaining the earliest chunks silently
-        # loses new replies and can overwrite already delivered content.
-        budget_hold = "part_budget_exceeded"
-        # LINE WORKS card text continues in display#k (cards.validate needs
-        # them); only the per-post groups are withheld.
-        keyed = [kc for kc in keyed if kc[0].startswith("display#")] + [
-            ("truncated#1", _TRUNCATED_PART)]
-        attachments = []
-    if len(keyed) + len(attachments) + len(cleanup) + group_cost > MAX_PARTS - 2:
-        # Keep the resource bound and withhold this whole render: never
-        # report success while a proven old summary chunk remains untouched.
-        budget_hold = budget_hold or "thread_cleanup_budget_exceeded"
-    else:
-        keyed += cleanup
-    cleanup_keys = {key for key, _text in cleanup}
-    parts["thread_body_parts"] = [c for _k, c in keyed]
-    prior, prior_attachment_ids, prior_remotes, prior_file_attachment_ids, uncertain_attachments, receipt_counts = (
-        _prior_remote_ids(db, attachment_card)
-        if update or inherited_attachments else ({}, set(), {}, set(), set(), {}))
-    if inherited_attachments:
-        # A still-live parent plan may send later. Its pending/held parts
-        # cannot be treated as absence of a previous upload.
-        for pending in db.execute(
-                "SELECT p.part_id,p.attachment_id FROM notification_render_parts p "
-                "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                "WHERE r.card_id=? AND p.kind='attachment_part' "
-                "AND r.state IN ('queued','held','sending','unknown')",
-                (attachment_card["card_id"],)):
-            uncertain_attachments.add(("part", pending["part_id"]))
-            uncertain_attachments.add(("attachment", pending["attachment_id"]))
-    same = _prior_body_sha(db, card) if update and not editable else {}
-    for i, (key, chunk) in enumerate(keyed):
-        entry = {"part_id": f"body:{i + 1:04d}",
-                 "kind": "body_part", "index": idx, "name": key,
-                 "sha256": text_sha256(chunk),
-                 "bytes": len(chunk.encode("utf-8"))}
-        if key in posts and (editable
-                             or same.get(key) == entry["sha256"]):
-            # Slack/Discord rewrite the post in place; LINE WORKS only
-            # skips a byte-identical post (it cannot edit, so any other
-            # change is posted anew)
-            entry["prior_remote_id"] = posts[key]
-            proven = verified_body.get(key)
-            if key in cleanup_keys:
-                entry["edit_only"] = True
-            elif proven and valid_hash(proven[1]) and proven[1] != entry["sha256"]:
-                # A changed post must rewrite its exact delivered target;
-                # another same-text post can never stand in for it.
-                entry["prior_remote_id"] = proven[0]
-                entry["edit_only"] = True
-        if announce_thread:
-            post = BODY_POST_KEY.fullmatch(key)
-            # An edit/page move can create a first thread part beside a new
-            # intent. Only that intent's source posts may notify the channel.
-            entry["broadcast"] = bool(post and int(post[1]) in announced
-                                      and not entry.get("prior_remote_id"))
-        manifest.append(entry)
-        idx += 1
-    parent_history = (prior, prior_attachment_ids, prior_remotes, prior_file_attachment_ids,
-                      uncertain_attachments, receipt_counts, verified_attachments, attachment_identities)
-    own_history = None
-    parent_attachment_ids = set()
-    if inherited_attachments:
-        parent_attachment_ids = prior_attachment_ids | {
-            value for kind, value in uncertain_attachments if kind == "attachment"}
-        _, own_verified, own_identities = _same_thread_delivered_parts(db, card)
-        own_history = (*_prior_remote_ids(db, card), own_verified, own_identities)
-    if card["transport"] == "slack" and (update or inherited_attachments):
-        # a pruned file whose remote identity is already proven stays
-        # deliverable by FID reuse — the blob is never read again
-        attachments = [
-            _slack_pruned_reuse(db, a, inherited_attachments=inherited_attachments,
-                                parent_history=parent_history, own_history=own_history,
-                                parent_attachment_ids=parent_attachment_ids)
-            for a in attachments]
-    captions = _attachment_captions(db, card, attachments, cfg)
-    att_entries = []
-    for a in attachments:
-        inherited_part = inherited_attachments and (
-            a["attachment_id"] in parent_attachment_ids
-            or f"attach:{a['attachment_id']:04d}" in parent_history[0]
-            or ("part", f"attach:{a['attachment_id']:04d}") in parent_history[4])
-        if inherited_attachments:
-            (prior, prior_attachment_ids, prior_remotes, prior_file_attachment_ids,
-             uncertain_attachments, receipt_counts, verified_attachments, attachment_identities) = (
-                parent_history if inherited_part else own_history)
-        entry = {"part_id": f"attach:{a['attachment_id']:04d}",
-                 "kind": "attachment_part", "index": idx, **a}
-        if captions.get(a["attachment_id"]):
-            entry["caption"] = captions[a["attachment_id"]]
-        rid, sha = prior.get(entry["part_id"], (None, None))
-        if inherited_part:
-            own_prior, own_ids, own_remotes, _, own_uncertain, own_counts, _, own_proofs = own_history
-            own_rid, own_sha = own_prior.get(entry["part_id"], (None, None))
-            child_proofs = own_proofs.get(own_rid, [])
-            expected_child = (entry["part_id"], a["attachment_id"], a.get("sha256"), a.get("bytes"))
-            if (("part", entry["part_id"]) in own_uncertain
-                    or ("attachment", a["attachment_id"]) in own_uncertain):
-                budget_hold = budget_hold or "attachment_upload_identity_unverified"
-            elif own_rid or a["attachment_id"] in own_ids:
-                # Parent proof cannot erase a conflicting or unverified child
-                # receipt, including a second file with identical bytes.
-                if (own_rid != rid or own_sha != sha or not child_proofs
-                        or len(child_proofs) != own_counts.get(own_rid)
-                        or own_remotes.get((entry["part_id"], own_sha)) != {rid}
-                        or any(proof is None or proof[:4] != expected_child
-                               or proof[5] not in ("file", "private_stage") for proof in child_proofs)):
-                    budget_hold = budget_hold or "attachment_upload_identity_unverified"
-        if inherited_part and a.get("unavailable") and (
-                rid or ("attachment", a["attachment_id"]) in uncertain_attachments):
-            budget_hold = budget_hold or "attachment_upload_identity_unverified"
-        if card["transport"] == "slack" and (update or inherited_attachments) and not a.get("unavailable"):
-            if (("part", entry["part_id"]) in uncertain_attachments
-                    or ("attachment", a["attachment_id"]) in uncertain_attachments):
-                budget_hold = budget_hold or "attachment_upload_identity_unverified"
-            elif rid:
-                proofs = attachment_identities.get(rid, [])
-                # operator_verified is a receipt-attested upload identity: it is
-                # honoured like a sealed file proof for reuse but never created
-                # by the writer — only by an applied human approval.
-                sealed = [proof for proof in proofs if proof is not None
-                          and proof[5] in ("file", "private_stage", "operator_verified")]
-                collected = [proof for proof in proofs if proof is not None and proof[5] == "collected"]
-                manual_edits = [proof for proof in proofs if proof is not None
-                                and proof[5] in ("operator_edit", "private_operator_edit")]
-                expected = (entry["part_id"], a["attachment_id"], a.get("sha256"), a.get("bytes"))
-                unavailable_only = (sha is None and proofs
-                    and len(proofs) == receipt_counts.get(rid)
-                    and all(proof is not None and proof[:4] == (entry["part_id"], a["attachment_id"], None, None)
-                            and proof[5] == "unavailable" for proof in proofs)
-                    and len({proof[4] for proof in proofs}) == 1
-                    and a["attachment_id"] not in prior_file_attachment_ids
-                    and not any(part_id == entry["part_id"] and valid_hash(previous_hash)
-                                for part_id, previous_hash in prior_remotes))
-                if unavailable_only:
-                    rid = None  # the previous receipt was an unavailable-text post, not a file
-                elif (not valid_hash(a.get("sha256")) or type(a.get("bytes")) is not int
-                        or a["bytes"] < 0 or not (sealed or collected and manual_edits)
-                        or len(proofs) != receipt_counts.get(rid)
-                        or len(prior_remotes.get((entry["part_id"], sha), ())) != 1
-                        or any(proof is None or proof[:4] != expected or proof[5] not in ("file", "private_stage", "collected", "operator_edit", "private_operator_edit", "operator_verified")
-                               for proof in proofs)
-                        or len({proof[4] for proof in proofs}) != 1 or sha != a.get("sha256")):
-                    budget_hold = budget_hold or "attachment_upload_identity_unverified"
-                elif any(not any(later[6] > previous[6] and later[7] for later in sealed + manual_edits)
-                         for previous in collected):
-                    budget_hold = budget_hold or "attachment_upload_identity_unverified"
-                elif any(not any(previous[6] < edit[6] and (
-                                     previous[8] or previous[5] == "collected" and any(
-                                         native[7] and previous[6] < native[6] < edit[6] for native in sealed))
-                                 for previous in sealed + collected)
-                         for edit in manual_edits):
-                    budget_hold = budget_hold or "attachment_upload_identity_unverified"
-                else:
-                    entry["name"] = (sealed or collected)[0][4]
-                    if any(proof[5] == "operator_verified" for proof in sealed):
-                        entry["operator_verified"] = True
-            elif a["attachment_id"] in prior_attachment_ids:
-                budget_hold = budget_hold or "attachment_upload_identity_unverified"
-        if rid and a.get("unavailable") and entry.get("caption"):
-            if card["transport"] != "slack":
-                # its 取得失敗 line is already in the thread — never repeat it
-                entry["prior_remote_id"] = rid
-            else:
-                proofs = attachment_identities.get(rid, [])
-                unavailable_only = (sha is None and proofs
-                    and len(proofs) == receipt_counts.get(rid)
-                    and all(proof is not None and proof[:4] == (entry["part_id"], a["attachment_id"], None, None)
-                            and proof[5] == "unavailable" for proof in proofs)
-                    and len({proof[4] for proof in proofs}) == 1
-                    and a["attachment_id"] not in prior_file_attachment_ids
-                    and not any(part_id == entry["part_id"] and valid_hash(previous_hash)
-                                for part_id, previous_hash in prior_remotes))
-                def file_proof(proof):
-                    return (proof is not None and proof[:2] == (entry["part_id"], a["attachment_id"])
-                            and proof[5] in ("file", "private_stage", "collected",
-                                             "operator_edit", "private_operator_edit", "operator_verified"))
-
-                def unavailable_reuse(proof):
-                    return (proof is not None
-                            and proof[:4] == (entry["part_id"], a["attachment_id"], None, None)
-                            and proof[5] == "unavailable")
-                file_only = (proofs and len(proofs) == receipt_counts.get(rid)
-                    and all((file_proof(proof) or unavailable_reuse(proof)) for proof in proofs)
-                    and len({proof[4] for proof in proofs}) == 1
-                    and len({(proof[2], proof[3]) for proof in proofs if file_proof(proof)}) == 1)
-                if unavailable_only:
-                    # its 取得失敗 line is already in the thread — never repeat it
-                    entry["prior_remote_id"] = rid
-                elif file_only:
-                    # the prior remote is a file id, not the caption's message
-                    # ts — seal its kind so delivery never binds it as text
-                    entry["prior_remote_id"] = rid
-                    entry["prior_kind"] = "file"
-                else:
-                    budget_hold = budget_hold or "attachment_upload_identity_unverified"
-        elif rid and a.get("sha256") and sha == a["sha256"]:
-            # the same bytes are already in the thread — reuse, never
-            # upload a second copy on every update render
-            entry["prior_remote_id"] = rid
-            if inherited_part:
-                entry["prior_owner_message_id"] = attachment_card["message_id"]
-            proven = verified_attachments.get(entry["part_id"])
-            if (update and not inherited_part and proven and proven[0] == rid and proven[1] == sha
-                    and entry.get("caption") and entry["caption"] != proven[2]):
-                entry["edit_only"] = True
-        att_entries.append(entry)
+    verified, history, parent, budget_hold = _delivery_history(db, card, spec["op"])
+    body = _ThreadBody(db, card, spec, planned, verified)
+    body.render(db, card, parts, cfg=cfg, face_mids=face_mids, visible_providers=visible_providers)
+    bindings = _attachment_bindings(db, card, planned, history=history, parent=parent, update=body.update)
+    slack_group = (card["transport"] == "slack" and card["kind"] == "thread"
+                   and any(not entry.get("unavailable") for _owner, entry in bindings))
+    bindings, budget_hold = body.fit(bindings, slack_group=slack_group, hold=budget_hold)
+    cleanup_keys = set(body.cleanup)
+    parts["thread_body_parts"] = [text for _key, text in body.chunks]
+    manifest.extend(body.entries(cleanup_keys))
+    att_entries, attachment_hold = _attachment_entries(
+        db, card, cfg, bindings, update=body.update, first_index=len(manifest), history=history)
+    budget_hold = budget_hold or attachment_hold
     if (card["transport"] == "discord" and att_entries
             and spec.get("kind") == "thread"
             and spec.get("op") in ("create", "update")
             and parts.get("chat_format_version") == 1):
-        # Discord chat-format file groups: each post's files ride the
-        # surface carrying that post's original as one atomic upload;
-        # unmapped or over-budget files hold the whole render.
-        from adapters.common import spec as _spec
-        manifest, unmapped = _order_discord_file_groups(
-            db, manifest, att_entries, groups, face_mids, cleanup_keys)
-        if unmapped:
-            budget_hold = budget_hold or "attachment_surface_unmapped"
         rules = [i for i, c in enumerate(parts["containers"])
                  if c.get("rule") and c.get("type") == "text"]
-        face_at = dict(zip(content["shown"], rules))
-        for member in manifest:
-            if member.get("kind") != "attachment_part" or member.get("unavailable"):
-                continue
-            source = db.execute("SELECT message_id FROM attachments WHERE attachment_id=?",
-                                (member["attachment_id"],)).fetchone()
-            if source and source[0] in face_mids:
-                member["face_at"] = face_at.get(source[0])
-            proofs = [row for row in db.execute(
-                "SELECT p.remote_id,p.remote_file_id,r.* FROM notification_render_parts p "
-                "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                "WHERE r.card_id=? AND r.state='delivered' AND p.state='delivered' "
-                "AND p.kind='attachment_part' AND p.attachment_id=? AND p.payload_sha256=? "
-                "AND p.bytes=? AND p.name=? AND p.remote_file_id IS NOT NULL",
-                (card["card_id"], member["attachment_id"], member["sha256"],
-                 member["bytes"], member["name"])) if scope_matches(row, stored_scope(card))]
-            proven = {(row["remote_id"], row["remote_file_id"]) for row in proofs}
-            if len(proven) == 1:
-                member["prior_remote_id"], member["prior_remote_file_id"] = proven.pop()
-            elif member.get("prior_remote_id"):
-                budget_hold = budget_hold or "attachment_upload_identity_unverified"
-
-        by_id = {e["part_id"]: e for e in manifest}
-        over = False
-        for e in manifest:
-            if e.get("kind") != "file_group":
-                continue
-            members = [by_id[m] for m in e["members"]]
-            if (len(members) > _spec.DISCORD_GROUP_MAX_MEMBERS
-                    or any(m.get("bytes", 0) > _spec.DISCORD_GROUP_MAX_FILE_BYTES
-                           for m in members)
-                    or sum(m.get("bytes", 0) for m in members)
-                    > _spec.DISCORD_GROUP_MAX_REQUEST_BYTES
-                    - _spec.DISCORD_GROUP_REQUEST_OVERHEAD):
-                over = True
-            e["sha256"] = _spec.discord_file_group_sha256(
-                {**spec, "parts": parts}, e["surface"], members)
-        if over or len(manifest) > _spec.MAX_PARTS:
-            budget_hold = budget_hold or "discord_file_group_budget"
+        manifest, unmapped = _order_discord_file_groups(
+            db, manifest, att_entries, body.groups, face_mids, cleanup_keys,
+            face_at=dict(zip(content["shown"], rules)))
+        if unmapped:
+            budget_hold = budget_hold or "attachment_surface_unmapped"
+        group_hold = seal_discord_file_groups(db, card, {**spec, "parts": parts}, manifest)
+        budget_hold = budget_hold or group_hold
     elif (card["transport"] == "lineworks" and att_entries
             and parts.get("chat_format_version") == 1):
         # Chat-format order is sealed here: each post's files are the
         # journaled messages right after that post's own thread content;
         # a post carried whole on the card face leads with its files.
         manifest = _order_chat_attachment_parts(
-            db, manifest, att_entries, groups, face_mids, cleanup_keys)
-        idx = len(manifest)
+            db, manifest, att_entries, body.groups, face_mids, cleanup_keys)
     else:
-        for entry in att_entries:
-            entry["index"] = idx
-            manifest.append(entry)
-            idx += 1
-    if (card["transport"] == "slack" and card["kind"] == "thread"
-            and any(e["kind"] == "attachment_part" and not e.get("unavailable")
-                    for e in att_entries)):
+        manifest.extend(att_entries)
+    if slack_group and att_entries:
         from adapters.common.spec import file_group_sha256
         parts["manifest"] = manifest
-        manifest.append({"part_id": "file_group", "kind": "file_group", "index": idx,
+        manifest.append({"part_id": "file_group", "kind": "file_group", "index": len(manifest),
                          "sha256": file_group_sha256({**spec, "parts": parts})})
-        parts.setdefault("slack", {})["file_group"] = True
+        parts["slack"] = {**parts.get("slack", {}), "file_group": True}
     parts["manifest"] = manifest
     return parts, budget_hold
 

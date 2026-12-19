@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者一覧でMCSの並べ替えと絞り込みに対応",
+  "summary": "患者一覧で最新の投稿日順や確認項目の多い順を選べるようにしました。ケアボードとMCSで名前が違うときも、閲覧範囲内の部屋ならどちらの名前でも検索できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "名前順を標準とし、投稿の集計が必要な条件を選んだときだけ読み取ります。医療者側と患者側の記録は1人分として扱います。",
+    "自分の担当で絞ると、ログインした職員の担当患者のうち、選択中の範囲に含まれる人だけを表示します。"
+  ],
+  "refs": [
+    "mcs/core/patient_name_search.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/patient_directory.py",
+    "mcs/ops/mcs_local_chat.py",
+    "tests/views/test_patient_channels.py"
+  ]
+}

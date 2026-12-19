@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "統計画面に開いているシグナルの件数を表示します",
+  "summary": "事業所の「統計」の「MCS」に、集計時点で開いているシグナルの件数を事業所全体で表示します。シグナルの記録の一部を読み取れないときは件数を出さず「未取得」と表示します。",
+  "upgrade": "更新後にケアボードを読み直してください。追加の設定は不要です。",
+  "details": [
+    "件数はシグナルごとの最新の状態が「開いている」ものだけを数えます。職員別の件数は出しません。",
+    "閲覧範囲を限った起動では、これまでどおり事業所の統計を表示しません。通知・既読・承認条件・モデルに変更はありません。"
+  ],
+  "refs": [
+    "mcs/views/mcs_stats.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "mcs/views/local_chat/statistics.js",
+    "tests/views/test_mcs_stats.py",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

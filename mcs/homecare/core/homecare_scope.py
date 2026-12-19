@@ -2,6 +2,7 @@
 import homecare_facilities as facilities
 import homecare_links
 import homecare_visits as visits
+from mcs_util import positive
 
 
 def ledger_version(db):
@@ -29,14 +30,15 @@ def scope_patients(db, scope, *, actor=None, today=None):
     kind, value = _parse(scope)
     today = today or visits.site_today()
     if kind == "mine":
-        if type(actor) is not int or actor <= 0:
+        if not positive(actor):
             raise ValueError("actor_required")
         return {r[0] for r in db.execute(
             "SELECT patient_id FROM care_team WHERE staff_id=? AND ended_at IS NULL", (actor,))}
     if kind == "all":
         return {r[0] for r in db.execute("SELECT patient_id FROM patients")}
     if kind == "home":
-        return scope_patients(db, "all", today=today) - facilities.residents(db, today=today)
+        active = {r[0] for r in db.execute("SELECT patient_id FROM patients WHERE status!='ended'")}
+        return active - facilities.residents(db, today=today)
     if kind == "person":
         return {value} if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (value,)).fetchone() else set()
     if kind == "facility":
@@ -49,7 +51,7 @@ def visit_filter(db, scope, *, actor):
     return None if scope == "all" else scope_patients(db, scope, actor=actor)
 
 
-def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
+def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):
     """Resolve ``scope`` to home-care patients and linked MCS project ids.
 
     ``unlinked`` counts selected ledger patients with no current MCS link;
@@ -58,10 +60,11 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
     than confirmed individual-home patients.
     """
     patients = scope_patients(db, scope, actor=actor, today=today)
-    links = homecare_links.current(db)
-    linked_projects = {links[patient] for patient in patients if patient in links}
+    links = homecare_links.current_rows(db, mcs_db=mcs_db, rooms=rooms, allowed=allowed)
+    linked_patients = {row["patient_id"] for row in links}
+    linked_projects = {row["project_id"] for row in links if row["patient_id"] in patients}
     available = None if mcs_projects is None else {int(p) for p in mcs_projects}
-    linked_inverse = set(links.values())
+    linked_inverse = {row["project_id"] for row in links}
     unlinked_mcs = available - linked_inverse if available is not None else set()
     projects = set(linked_projects)
     kind, _value = _parse(scope)
@@ -70,5 +73,5 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
         if kind == "all":
             projects |= unlinked_mcs
     return {"projects": frozenset(projects), "patients": frozenset(patients),
-            "unlinked": sum(patient not in links for patient in patients),
+            "unlinked": len(patients - linked_patients),
             "unlinked_mcs": len(unlinked_mcs), "as_of": ledger_version(db)}

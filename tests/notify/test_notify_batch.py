@@ -552,7 +552,7 @@ def test_keep_mode_assignee_keeps_a_patient_batch_that_reaches_the_assignee(led,
                         lambda c, pid, **kw: "assignee1" if pid == 1 else None)
     import notify_scope
     monkeypatch.setattr(notify_assignment, "_assignee_routes",
-                        lambda c, pid: [notify_scope.route_by_id(c, "assignee1")] if pid == 1 else [])
+                        lambda c, pid, **kw: [notify_scope.route_by_id(c, "assignee1")] if pid == 1 else [])
     stg = notify_batch.settings(cfg)
     with led.db:
         led.db.execute("BEGIN IMMEDIATE")

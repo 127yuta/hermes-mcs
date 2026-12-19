@@ -613,3 +613,19 @@ def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(
     finally:
         db.close()
 
+
+
+def test_the_facility_list_names_the_next_planned_round_from_today_on(db):
+    actor = _actor(db)
+    facility, unit = _place(db, actor)
+    other = _write(db, "facility.create", {"values": {"name": "合成施設二"}, "actor": actor})["record"]["facility_id"]
+    with db:
+        for day, start, status in (("2026-06-10", None, "planned"),      # an overdue plan is not next
+                                   ("2026-06-20", "10:00", "planned"), ("2026-06-20", "09:00", "planned"),
+                                   ("2026-06-16", None, "cancelled"), ("2026-06-17", None, "done")):
+            db.execute("INSERT INTO visit_rounds(facility_id,unit_id,staff_id,round_date,start_time,status,created_at,updated_at) "
+                       "VALUES(?,?,?,?,?,?,0,0)", (facility, unit, actor, day, start, status))
+    listed = {row["facility_id"]: row for row in facilities.list_facilities(db, today=TODAY)}
+    assert {key: listed[facility]["next_round"][key] for key in ("round_date", "start_time", "unit_name")} == {
+        "round_date": "2026-06-20", "start_time": "09:00", "unit_name": "北棟"}
+    assert listed[other]["next_round"] is None

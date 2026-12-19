@@ -36,27 +36,20 @@ def settings(cfg) -> dict | None:
             "grouping": grouping}
 
 
-def residency_group(cfg, project_id: int, *, today: str) -> tuple[str, int] | None:
+def residency_group(cfg, project_id: int, *, today: str, mcs_db=None) -> tuple[str, int] | None:
     """The facility or unit grouping key of a project's residents on ``today``, or None
     when no linked patient is resident or the ledger cannot answer; ``patient`` grouping never applies."""
     stg = settings(cfg)
     if stg is None or stg["grouping"] == "patient" or not project_id:
         return None
     def query(hc):
-        import homecare_links
-        patients = homecare_links.patients_of(hc, project_id)
-        if not patients:
+        placement = notify_homecare.common_residency(hc, [project_id], today=today, mcs_db=mcs_db)
+        if not placement:
             return None
-        marks = ",".join("?" for _ in patients)
-        row = hc.execute(
-            "SELECT facility_id,unit_id FROM patient_residencies r WHERE r.patient_id IN (" + marks + ")"
-            " AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)"
-            " ORDER BY r.residency_id LIMIT 1", (*patients, today, today)).fetchone()
-        if row is None:
-            return None
-        if stg["grouping"] == "unit" and row["unit_id"]:
-            return ("unit", row["unit_id"])
-        return ("facility", row["facility_id"])
+        facility, unit = placement
+        if stg["grouping"] == "unit" and unit:
+            return ("unit", unit)
+        return ("facility", facility)
 
     # An older ledger (no link kinds yet) or an unreadable one groups by patient:
     # this runs inside the outbox claim transaction and must never fail the tick.
@@ -170,7 +163,7 @@ def _today_jst(now: float) -> str:
     return datetime.fromtimestamp(now, JST).strftime("%Y-%m-%d")
 
 
-def _routes_to_own_assignee(cfg, project_id: int) -> bool:
+def _routes_to_own_assignee(cfg, project_id: int, *, mcs_db) -> bool:
     """Whether the patient's routine posts must leave the facility batch for their assignee.
 
     A facility batch delivers to the shared and on-duty routes only. With ``shared=replace``
@@ -183,7 +176,7 @@ def _routes_to_own_assignee(cfg, project_id: int) -> bool:
     if stg is None:
         return False
     office_default = stg["shared"] == "replace"
-    return notify_assignment.assigned_route_id(cfg, project_id, office_default=office_default) is not None
+    return notify_assignment.assigned_route_id(cfg, project_id, office_default=office_default, mcs_db=mcs_db) is not None
 
 
 def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: float, stg: dict,
@@ -192,8 +185,8 @@ def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: flo
     Patient-level posts and patients routed to their own assignee stay patient-keyed; a facility
     or unit grouping key shares one event across the other residents' projects."""
     ids = sorted(set(message_ids))
-    group = residency_group(cfg, project_id, today=_today_jst(now)) if cfg is not None else None
-    if group is not None and _routes_to_own_assignee(cfg, project_id):
+    group = residency_group(cfg, project_id, today=_today_jst(now), mcs_db=db) if cfg is not None else None
+    if group is not None and _routes_to_own_assignee(cfg, project_id, mcs_db=db):
         group = None
     group_key = group or ("patient", project_id)
     row, payload = _active_batch(db, group_key)

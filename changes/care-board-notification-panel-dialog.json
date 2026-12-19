@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "通知パネルをダイアログとして読み上げ、背景を暗くする",
+  "summary": "ベルで開く通知パネルが、読み上げでは「通知」という名前のダイアログとして伝わるようになりました。開いている間は後ろの画面を少し暗くし、パネルの下端が投稿とつながって見えないようにしました。開いたときに見出しへ移り、Escapeで閉じるとベルへ戻る動作と、パネルの外を押すと閉じる動作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "index.html の通知パネルを role=\"dialog\" の div にした（aside には dialog の役割を付けられないため）。閉じている間も DOM に残るため aria-modal は静的に付けない。",
+    "Tab の閉じ込めと背景の操作停止（モーダル化）はまだ行わない。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

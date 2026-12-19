@@ -25,42 +25,56 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty", {role: "status"});
   body.append(loading);
+  week.append(el("p", "7日分の件数を読み込んでいます。", "hc-quiet", {role: "status"}));
   hcMain(nav, week, body);
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
-  if (focus === "week-day" || (target && target.disabled)) {loading.tabIndex = -1; loading.focus();}
+  if (focus === "week-day" || (target && target.disabled)) {
+    toggle.setAttribute("aria-expanded", "true");
+    week.tabIndex = -1; week.focus();
+  }
   const readWeek = async () => {
-    // On a retry, the visits below the seven-day strip are already readable.
+    // The visits below the strip may already be readable, even on the first request.
     const retry = week.querySelector("button");
-    const reader = retry && trackEarlierPage(scroller(), retry, body);
-    const result = await api("hc/days", scopeParams({from})).catch(() => null);
+    const reader = trackEarlierPage(scroller(), retry || week, body);
+    const shared = !retry && pendingBadges?.current() && from === pendingBadges.from && pendingBadges.visits;
+    const result = await (shared || api("hc/days", scopeParams({from}))).catch(() => null);
     if (!current()) return;
-    const reading = reader?.();
-    const restore = !reading && (document.activeElement === loading || week.contains?.(document.activeElement));
+    const reading = reader();
+    const restore = !reading && week.contains(document.activeElement);
     if (!result?.days?.length || restore) toggle.setAttribute("aria-expanded", "true");
     week.replaceChildren(result?.days?.length ? weekStrip(date, result.days, navigate) :
       readProblem("7日分の件数を読み込めませんでした。", null, readWeek));
     if (reading) reading();
     else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
   };
-  const [schedule, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null),
-    api("hc/rounds", {date}).catch(() => null), readWeek()]);
-  if (!current()) return;
-  const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-  body.replaceChildren(dayBoard(date, data, rounds));
+  const readDay = async () => {
+    const [schedule, rounds, meetings] = await Promise.all([
+      api("hc/schedule", {date}).catch(() => null),
+      api("hc/rounds", {date}).catch(() => null),
+      api("hc/meetings-on", {day: date}).catch(() => null),
+    ]);
+    if (!current()) return;
+    const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
+    body.replaceChildren(dayBoard(date, data, rounds, meetings));
+  };
+  await Promise.all([readDay(), readWeek()]);
 }
 function dayNav(date, navigate = next => showDay(next)) {
   const bar = el("div", null, "day-nav", {role: "group", "aria-label": "訪問日を選択"});
+  const move = (target, cls) => leaveEditors(hc.page, () => navigate(target, cls));
   const step = (label, target, cls) => {
     const button = el("button", label, `button ${cls}`, {type: "button", disabled: !target});
-    button.onclick = () => navigate(target, cls);
+    button.onclick = () => move(target, cls);
     return button;
   };
   const input = el("input", null, "day-date", {type: "date", value: date, min: "0001-01-01", max: "9999-12-31", "aria-label": "表示する日"});
   let typing = false;
   const change = () => {
-    if (input.value && input.validity?.valid !== false && input.value !== date) navigate(input.value, "day-date");
-    else input.value = date;
+    if (input.value && input.validity?.valid !== false && input.value !== date) {
+      const next = input.value;
+      Promise.resolve(move(next, "day-date")).then(moved => {if (moved === false) input.value = date;});
+    } else input.value = date;
   };
   // Some browsers send a change after each digit of the year.
   input.onkeydown = event => {
@@ -133,7 +147,7 @@ function visitCard(visit) {
       box.scrollIntoView({block: "start", inline: "nearest"});
   };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
-  top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `台帳ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
+  top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
   body.append(top, el("span", null, "visit-top", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line")));
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
@@ -205,7 +219,7 @@ function dayOutputForm(date) {
       return false;
     });
     warning.hidden = !ambiguous;
-    warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに台帳IDは入りません。出力前に画面で台帳IDと訪問先を確かめてください。" : "";
+    warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに患者IDは入りません。出力前に画面で患者IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
   box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message,
@@ -265,7 +279,7 @@ function roundDecision(round, op, values, candidate) {
     const list = el("ol", null, "round-confirm");
     for (const visit of planned) {
       const entry = el("li", null, null, el("strong", visit.patient_name),
-        el("span", [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
+        el("span", [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
       if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
       list.append(entry);
     }
@@ -286,12 +300,15 @@ function roundCard(round) {
   const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
   for (const visit of round.visits) {
     const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
-    const where = [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
+    const where = [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
     link.append(el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・"))));
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.append(visitChip(visit));
     link.onclick = () => openPatient(visit.patient_id);
-    item.append(link); rows.append(item);
+    item.append(link);
+    if (notifEnabled()) item.append(visitQuickTaskButton({...visit, visit_date: round.round_date}));
+    if (typeof chatOpenButton === "function" && chatFlowAvailable()) item.append(chatOpenButton(visit.patient_id, visit.patient_name));
+    rows.append(item);
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
@@ -324,10 +341,13 @@ function roundCard(round) {
   form.querySelector("textarea").maxLength = 500;
   const save = el("button", "巡回を保存", "button", {type: "submit", "aria-haspopup": "dialog"});
   form.append(save);
-  form.onsubmit = event => {
+  const resetEdit = guardForm(form, "巡回の編集");
+  form.onsubmit = async event => {
     event.preventDefault();
     const values = formValues(form, spec);
-    return send("round.update", {...values, start_time: values.start_time || null});
+    const result = await send("round.update", {...values, start_time: values.start_time || null});
+    if (result) resetEdit();
+    return result;
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
   actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), edit, roundAdder(round, send));
@@ -341,6 +361,7 @@ function roundAdder(round, send) {
   const status = el("div", null, "hc-quiet", {role: "status"});
   const add = el("button", "巡回に追加", "button", {type: "submit", disabled: true, "aria-haspopup": "dialog"});
   form.append(el("label", "追加する入居者", "hc-field", who), add);
+  const resetAdd = guardForm(form, "巡回への入居者追加");
   area.append(el("summary", "入居者を巡回に追加"), status, form);
   let turn = 0, digest = "";
   const load = async () => {
@@ -350,6 +371,7 @@ function roundAdder(round, send) {
     status.textContent = "入居者を読み込んでいます…";
     who.disabled = add.disabled = true;
     who.replaceChildren(new Option("入居者を選択", ""));
+    resetAdd();
     const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
     if (turn !== request || !area.isConnected || scope !== hc.scope) return;
     if (!data?.digest || data.facility_id !== round.facility_id || data.unit_id !== (round.unit_id ?? null) ||
@@ -358,20 +380,23 @@ function roundAdder(round, send) {
     const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
     const left = scopedRows(data.items, "patient").filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
     for (const row of left) {
-      const label = [name(row), row.room_label, `台帳ID ${row.patient_id}`];
+      const label = [name(row), row.room_label, `患者ID ${row.patient_id}`];
       if (row.absence_kind) label.push(absentLabel(row.absence_kind));
       if (row.patient_status && row.patient_status !== "active") label.push(`利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`);
       who.append(new Option(label.filter(Boolean).join("・"), String(row.patient_id)));
     }
     status.textContent = left.length ? "" : "この範囲で追加できる入居者はいません。";
     who.disabled = !left.length;
+    resetAdd();
   };
   area.addEventListener("toggle", load);
   who.onchange = () => {add.disabled = !who.value;};
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault();
     if (add.disabled || !digest || !who.value || !scopeAllowsPatient(Number(who.value))) return;
-    return send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
+    const result = await send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
+    if (result) resetAdd();
+    return result;
   };
   return area;
 }
@@ -595,15 +620,24 @@ async function changeVisit(visit, button, status, reload) {
     }
   }
 }
-function visitMoveWrap(visit, reload) {
+function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
   const wrap = el("div", null, "visit-wrap", visitCard(visit));
-  if (visit.status !== "planned" || hc.readOnly) return wrap;
+  const tools = el("div", null, "schedule-buttons");
+  // Quick task creation keeps the visit's patient, day and time as context; it never navigates away.
+  if (notifEnabled()) tools.append(visitQuickTaskButton(visit));
+  if (typeof chatOpenButton === "function" && chatFlowAvailable()) tools.append(chatOpenButton(visit.patient_id, visit.patient_name));
+  const movable = allowMove && visit.status === "planned" && !hc.readOnly;
+  if (!movable) {
+    if (tools.children.length) wrap.append(tools);
+    return wrap;
+  }
   const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
   button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
   button.setAttribute("aria-haspopup", "dialog");
   const status = el("div", null, "visit-result", {role: "status"});
   button.onclick = () => changeVisit(visit, button, status, reload);
   wrap.append(button, status);
+  if (tools.children.length) wrap.append(tools);
   return wrap;
 }
 // Preserve the actual start time within each half-hour row, including early and late appointments.
@@ -672,7 +706,32 @@ function dayTools(date) {
   return {box, grid};
 }
 
-function dayBoard(date, data, roundsData) {
+function dayMeetingsSection(rows) {
+  const items = scopedRows(rows || [], "patient");
+  if (!items.length) return null;
+  const kinds = {
+    "core.discharge_conference": "退院前カンファレンス",
+    "core.care_team_meeting": "サービス担当者会議",
+    ...(hc.meta?.meeting_kinds || {}),
+  };
+  const attendanceLabels = hc.meta?.meeting_attendance || {attend: "出席", absent_with_reply: "欠席して照会に回答", absent: "欠席"};
+  const list = el("ul", null, "visit-review-list", {"aria-label": "この日のカンファレンス・会議一覧"});
+  for (const row of items) {
+    const time = row.start_time ? [row.start_time, row.end_time].filter(Boolean).join("〜") : "時刻未定";
+    const kind = kinds[row.kind] || row.kind || "会議";
+    const who = el("button", ledgerIdentity(row.patient_name, row.patient_id), "text-button", {type: "button"});
+    who.onclick = () => openPatient(row.patient_id);
+    const attendees = (row.staff_ids || []).map(assignedName).join("・");
+    const details = [row.place, attendees && `出席: ${attendees}`, row.attendance && attendanceLabels[row.attendance]].filter(Boolean).join("　");
+    const entry = el("li", null, null, el("strong", time), " ", chip(kind, "info"), " ", who);
+    if (details) entry.append(" ", el("span", details, "hc-quiet"));
+    if (row.note) entry.append(el("p", row.note, "hc-quiet"));
+    list.append(entry);
+  }
+  return card(`カンファレンス・会議 ${items.length}件`, [list]);
+}
+
+function dayBoard(date, data, roundsData, meetingsData = null) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -691,19 +750,27 @@ function dayBoard(date, data, roundsData) {
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
   const people = el("span", null, "chips day-staff", {role: "group", "aria-label": "この日の担当で絞り込む"});
   const entriesBox = el("div", null, "day-entries");
-  let who = "all";
   const staff = new Map([...data.items.map(visit => [visit.staff_id ?? "none", visit.staff_name || "未定"]),
     ...(roundsData?.items || []).map(round => [round.staff_id ?? "none", round.staff_name || "未定"]),
     ...events.map(event => [event.staff_id, event.staff_name])]);
+  let who = dayStaffStart(staff);
   const filters = new Map(), options = [["all", "全員"], ...staff];
   const selectStaff = key => {
     if (who === key) return;
-    who = key; route.pick(key); draw();
+    return leaveEditors(entriesBox, () => {
+      who = key; hc.dayStaff = {actor: hc.actor, key}; route.pick(key); draw();
+    });
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});
     for (const [key, name] of options) select.append(new Option(name, String(key)));
-    select.onchange = () => selectStaff(options[select.selectedIndex][0]);
+    select.value = String(who);
+    select.onchange = () => {
+      const prev = String(who);
+      Promise.resolve(selectStaff(options[select.selectedIndex][0])).then(moved => {
+        if (moved === false) select.value = prev;
+      });
+    };
     people.append(el("label", "担当", null, select));
   } else if (staff.size > 1) {
     for (const [key, name] of options) {
@@ -714,7 +781,10 @@ function dayBoard(date, data, roundsData) {
     }
   }
   if (data.items.length || events.length || staff.size) bar.append(counts, people);
-  list.append(bar, ...roundNote, tools.box, entriesBox);
+  // A failed meetings read is null; a genuine empty day is an empty array and stays omitted.
+  const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items)
+    : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => showDay(date));
+  list.append(bar, ...roundNote, tools.box, entriesBox, ...(meetingsSection ? [meetingsSection] : []));
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
     output.pick(who, staff.get(who) || "全員", shown);
@@ -733,7 +803,7 @@ function dayBoard(date, data, roundsData) {
     // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...separate.map(visit => ({time: visit.start_time, card: visit.round_id && partial ? visitCard(visit) : visitMoveWrap(visit, () => showDay(date))})),
+      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => showDay(date), {allowMove: !(visit.round_id && partial)})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
     entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);
@@ -741,8 +811,16 @@ function dayBoard(date, data, roundsData) {
     const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
     entriesBox.replaceChildren(...split, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問と予定は登録されていません。" : "この日の訪問と職員の予定は登録されていません。", "empty")]));
   };
+  if (who !== "all") route.pick(who);
   draw();
   return board;
+}
+// The day's staff filter starts on the person last chosen by this operator (kept across days), or on the
+// operator when they have something that day. A chosen person absent that day shows everyone, keeping the choice.
+function dayStaffStart(staff) {
+  const chosen = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
+  if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
+  return hc.actor != null && staff.has(hc.actor) ? hc.actor : "all";
 }
 function routeCard(date) {
   if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービスが未設定です。設定すると住所や位置を送信して、訪問の順番を調べられます。", "hc-quiet")]), pick() {}};

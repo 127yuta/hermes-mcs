@@ -1,6 +1,6 @@
 "use strict";
 // 訪問・業務 and 台帳 share the same history, editor, preview and directory refresh.
-function patientVisitSection(patient, current, title) {
+function patientVisitSection(patient, current, title, readPart = api) {
   let generation = 0, read, date = "";
   const filter = (body, selected) => leaveEditors(body, () => {
     date = selected;
@@ -14,7 +14,7 @@ function patientVisitSection(patient, current, title) {
   const section = registerSection(title, (box, refresh, first) => {
     read = refresh;
     const turn = ++generation;
-    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter);
+    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart);
   }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async () => {
     await added();
     if (current()) await loadHcPatients();
@@ -38,7 +38,7 @@ async function reviewPatientVisit(patient, values, record, form) {
   const moved = record && !sameMove(record, values);
   if (record && !moved && record.kind === values.kind && record.status === values.status) return true;
   const fields = [patientRef(patient)];
-  if (record) fields.push(["訪問番号", String(record.visit_id)], ["変更前", visitDescription(record)]);
+  if (record) fields.push(["変更前", `${visitWhen(record)}　${visitDescription(record)}`]);
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
   if (values.note) fields.push(["申し送り", values.note]);
   const detached = moved && record.round_id;
@@ -65,7 +65,7 @@ function patientVisitForm(patient, record, saved, date = "") {
     review: (values, current, form) => reviewPatientVisit(patient, values, current, form),
   });
   form.classList.add("patient-visit-form");
-  const name = record ? `訪問番号 ${record.visit_id}の編集` : "訪問の登録";
+  const name = record ? `${visitWhen(record)}の訪問の編集` : "訪問の登録";
   form.setAttribute("aria-label", name);
   form.prepend(el("div", null, "visit-form-title", el("h4", name), el("span", patientRef(patient)[1], "hc-quiet")));
   form.querySelector('[name="note"]').maxLength = 500;
@@ -88,11 +88,20 @@ function visitHistoryFilter(date, apply) {
   return tools;
 }
 
-async function patientVisits(box, patient, reload, current, first, date, filter) {
+// One line on top names the next planned visit, whatever day the history is narrowed to. A reply without the
+// field (an older server) shows nothing rather than "none".
+function nextVisitLine(data) {
+  if (!Object.hasOwn(data, "next_visit")) return el("p", "次の訪問を確認できませんでした。「訪問を読み直す」で読み直してください。", "hc-quiet visit-next");
+  const next = data.next_visit;
+  const when = next ? `${dayLabel(next.visit_date)} ${next.start_time || "時刻未定"}` : "予定なし";
+  return el("p", null, "visit-next", el("strong", "次の訪問"), `　${when}`);
+}
+
+async function patientVisits(box, patient, reload, current, first, date, filter, readPart = api) {
   const patientId = patient.patient_id;
   if (first) box.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
   const params = {patient: patientId, on: date};
-  const data = await api("hc/visits", params).catch(() => null);
+  const data = await readPart("hc/visits", params).catch(() => null);
   if (!current()) return;
   if (preserveEditors(box, reload, "訪問")) return;
   if (!Array.isArray(data?.items)) {
@@ -103,7 +112,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter)
   table.classList.add("visit-records");
   const visitRow = visit => {
     const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
-    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), el("small", `訪問番号 ${visit.visit_id}`), memo);
+    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
     if (visit.round_id) key.append(chip("施設巡回"));
     if (visit.series_id) key.append(chip("繰り返し"));
     const changed = dirty => {
@@ -111,14 +120,21 @@ async function patientVisits(box, patient, reload, current, first, date, filter)
       memo.classList.toggle("memo-dirty", dirty);
     };
     return expandRow([key, kindLabel(visit.kind), visitChip(visit), staffLabel(visit.staff_id), clipped(visit.note)],
-      () => el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload)), 5);
+      () => {
+        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload));
+        if (notifEnabled()) {
+          editor.prepend(el("div", null, "schedule-buttons",
+            visitQuickTaskButton({patient_id: patient.patient_id, ...visit, patient_name: patient.name})));
+        }
+        return editor;
+      }, 5);
   };
   if (!data.items.length) body.append(emptyRow(date ? "指定した日の訪問の記録はありません。" : "訪問の記録はまだありません。", 5));
   const update = el("button", "訪問を読み直す", "text-button", {type: "button"});
   update.onclick = () => {if (!update.disabled) {update.disabled = true; refreshAfterWrite(reload, false).finally(() => {update.disabled = false;});}};
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);
-  box.replaceChildren(visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
+  box.replaceChildren(nextVisitLine(data), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
     historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current));
   if (!first) heading.focus({preventScroll: true});
 }

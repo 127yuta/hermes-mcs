@@ -449,3 +449,44 @@ def test_serving_rejects_damaged_bytes_and_links_without_logging_a_view(db):
     assert db.execute("SELECT count(*) FROM audit_events WHERE kind='file.view'").fetchone()[0] == 0
     files.add(db, values, _jpeg(), actor=actor)
     assert not path.is_symlink() and path.read_bytes() == original
+
+
+def test_add_checks_and_stores_inside_the_write_transaction_and_serve_reads_outside(db, monkeypatch):
+    actor, patient = _setup(db)
+    states = {}
+    real_enough_free = files.enough_free
+    real_store = files._store
+    real_read = files.read_verified
+
+    def tracked_enough_free(root, needed, **kw):
+        states["free_in_tx"] = db.in_transaction
+        return real_enough_free(root, needed, **kw)
+
+    def tracked_store(root, digest, data):
+        states["store_in_tx"] = db.in_transaction
+        return real_store(root, digest, data)
+
+    def tracked_read(root, digest, size):
+        states["read_in_tx"] = db.in_transaction
+        return real_read(root, digest, size)
+
+    monkeypatch.setattr(files, "enough_free", tracked_enough_free)
+    monkeypatch.setattr(files, "_store", tracked_store)
+    monkeypatch.setattr(files, "read_verified", tracked_read)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    row, content = files.serve(db, written["file_id"], actor=actor)
+    assert states["free_in_tx"] is True
+    assert states["store_in_tx"] is True
+    assert states["read_in_tx"] is False
+    assert row["file_id"] == written["file_id"] and content.startswith(b"\xff\xd8")
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='file.view'").fetchone()[0] == 1
+
+
+def test_check_ignores_temporary_and_hidden_files(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    (root / f".{written['sha256']}.abc123").write_bytes(b"in-flight")
+    (root / "partial.tmp").write_bytes(b"temp")
+    (root / "partial.part").write_bytes(b"part")
+    assert files.check(db, root) == {"missing_content": 0, "size_mismatch": 0, "orphan_content": 0}

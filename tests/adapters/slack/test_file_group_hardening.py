@@ -203,6 +203,28 @@ def test_pruned_attachment_reuses_proven_remote_in_update(led, tmp_path, monkeyp
     assert len(groups) == 2 and groups[0] == groups[1]
 
 
+def test_reused_pruned_file_reserves_its_group_before_publication(led, tmp_path, monkeypatch):
+    import notify_parts
+
+    world = _world(led, tmp_path, monkeypatch, count=1)
+    asyncio.run(_granted_card(world.worker, led, world.root))
+    first = _latest_render(led)
+    manifest = json.loads(first["spec_json"])["parts"]["manifest"]
+    assert manifest[-1]["kind"] == "file_group"
+    monkeypatch.setattr(notify_parts, "MAX_PARTS", len(manifest) - 1)
+    specs = []
+    with led.db:
+        led.db.execute("UPDATE attachments SET state='pruned', local_path=NULL")
+        notify_cards.issue_render(led.db, first["card_id"], SLACK, NOW + 1, specs, force=True)
+    held = _latest_render(led)
+    assert not specs and held["state"] == held["parts_state"] == "held"
+    rows = led.db.execute(
+        "SELECT error_code FROM notification_render_parts WHERE delivery_id=?",
+        (held["delivery_id"],)).fetchall()
+    assert 0 < len(rows) <= notify_parts.MAX_PARTS
+    assert {r["error_code"] for r in rows} == {"part_budget_exceeded"}
+
+
 def test_pruned_attachment_without_proof_stays_unavailable(led, tmp_path, monkeypatch):
     """Pruning alone never invents a remote: with no delivered prior the
     file is still disclosed as unavailable, never silently reused."""

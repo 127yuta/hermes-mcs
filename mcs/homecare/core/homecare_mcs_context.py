@@ -8,7 +8,7 @@ from homecare_facilities import RESIDENT_ON
 from homecare_links import current_rows
 
 
-def projects(db, project_ids, *, on_date):
+def projects(db, project_ids, *, on_date, mcs_db=None):
     """``{project_id: {"kind", "residents"}}`` for the requested MCS rooms, with names for display now.
 
     ``on_date`` is the calendar day whose residency and absence are meant; no row is invented for an unlinked
@@ -17,7 +17,7 @@ def projects(db, project_ids, *, on_date):
     if db is None:
         return {}
     wanted = {int(project) for project in project_ids if type(project) is int or str(project).isdigit()}
-    rows = [row for row in current_rows(db) if row["project_id"] in wanted] if wanted else []
+    rows = [row for row in current_rows(db, mcs_db=mcs_db) if row["project_id"] in wanted] if wanted else []
     patient_ids = sorted({row["patient_id"] for row in rows})
     if not patient_ids:
         return {}

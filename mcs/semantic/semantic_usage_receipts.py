@@ -413,13 +413,35 @@ def patient_source_answer_binding(db, pid, identity, reservation, fact_ids):
                   "qid": questions[fid][0]} for fid in fact_ids}
 
 
-def patient_source_question_evidence(db, pid, identity, fact_ids):
-    """Reuse original source answers, unknowns and invalid counts across candidate audits."""
+def _source_question_keys(identity, pid, fact_ids, *, max_ids=None):
+    """Source identity keys, once ``fact_ids`` are proven to be this source's questions."""
     keys = _quality_identity(identity, purpose="source")
     if (type(pid) is not int or pid <= 0 or not isinstance(fact_ids, (list, tuple, set, frozenset))
-            or len(fact_ids) > 12
+            or max_ids is not None and len(fact_ids) > max_ids
             or any(not valid_hash(fid) or fid not in keys["question_keys"] for fid in fact_ids)):
         raise ValueError("patient_source_question_invalid")
+    return keys
+
+
+def _source_choices(passing_choice):
+    return ({"supports", "contradicts", "not_supported", "ambiguous"}
+            if passing_choice == "supports" else {"complete", "missing", "ambiguous"})
+
+
+def _purpose_of(meta):
+    return next((key for key, (operation, _) in _QUALITY_PURPOSES.items()
+                 if meta.get("operation") == operation), None)
+
+
+def _seal_usage_meta(db, artifact_id, candidate, raw):
+    """Compare-and-set a usage receipt's meta; the caller owns the transaction."""
+    return db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind='semantic_usage' AND meta=?",
+                      (json.dumps(candidate, separators=(",", ":")), artifact_id, raw)).rowcount
+
+
+def patient_source_question_evidence(db, pid, identity, fact_ids):
+    """Reuse original source answers, unknowns and invalid counts across candidate audits."""
+    keys = _source_question_keys(identity, pid, fact_ids, max_ids=12)
     requested = set(fact_ids)
     result = {"answers": {}, "references": {}, "problems": {}}
     if not requested:
@@ -457,8 +479,7 @@ def patient_source_question_evidence(db, pid, identity, fact_ids):
                 invalid_counts[fid] += 1
                 continue
             answer = checked[fid]
-            choices = ({"supports", "contradicts", "not_supported", "ambiguous"}
-                       if keys["passing_choices"][fid] == "supports" else {"complete", "missing", "ambiguous"})
+            choices = _source_choices(keys["passing_choices"][fid])
             if fid in result["answers"] or answer["choice"] not in choices:
                 result["problems"][fid] = "unknown"
                 continue
@@ -507,8 +528,7 @@ def _quality_result(db, project_id, meta, request, usage_id=None):
         return bool(parts is not None and usage_id is not None and all(
             _source_answer_record(db, project_id, usage_id, meta, request, fid, ref) is not None
             for fid, ref in parts[0].items()))
-    purpose = next((key for key, (operation, _) in _QUALITY_PURPOSES.items()
-                    if meta.get("operation") == operation), None)
+    purpose = _purpose_of(meta)
     return bool(purpose is not None and parts is not None
                 and _quality_answer_evidence(db, project_id, request, parts[0], purpose=purpose))
 
@@ -525,8 +545,7 @@ def patient_summary_usage_prunable(db, project_id, raw):
     meta = _quality_json(raw)
     if meta is None:
         return False
-    purpose = next((key for key, (operation, _) in _QUALITY_PURPOSES.items()
-                    if meta.get("operation") == operation), None)
+    purpose = _purpose_of(meta)
     if purpose is None:
         return not ("quality_request" in meta or "quality_result" in meta)
     if purpose == "source":
@@ -542,10 +561,7 @@ def patient_summary_usage_prunable(db, project_id, raw):
 def patient_summary_request_problem(db, pid, identity, fact_ids, *, purpose="summary"):
     """Return a durable unknown or exhausted-invalid reason for logical questions."""
     if purpose == "source":
-        keys = _quality_identity(identity, purpose="source")
-        if (type(pid) is not int or pid <= 0 or not isinstance(fact_ids, (list, tuple, set, frozenset))
-                or any(not valid_hash(fid) or fid not in keys["question_keys"] for fid in fact_ids)):
-            raise ValueError("patient_source_question_invalid")
+        keys = _source_question_keys(identity, pid, fact_ids)
         ordered, problems = sorted(set(fact_ids)), set()
         for start in range(0, len(ordered), 12):
             ids = ordered[start:start + 12]
@@ -617,8 +633,7 @@ def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, i
                            for value in request["questions"].values())):
                 raise ValueError("patient_source_request_invalid")
             for fid, value in answers.items():
-                choices = ({"supports", "contradicts", "not_supported", "ambiguous"}
-                           if keys["passing_choices"].get(fid) == "supports" else {"complete", "missing", "ambiguous"})
+                choices = _source_choices(keys["passing_choices"].get(fid))
                 if not isinstance(value, dict) or value.get("choice") not in choices:
                     raise ValueError("patient_source_result_invalid")
             refs = _source_new_answer_refs(ledger.db, project_id, reservation.artifact_id, meta, request, answers)
@@ -636,8 +651,7 @@ def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, i
         if meta["quality_result"] != result:
             raise ValueError("patient_summary_result_conflict")
         return 0
-    updated = ledger.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind='semantic_usage' AND meta=?",
-                                (json.dumps(candidate, separators=(",", ":")), reservation.artifact_id, row[1])).rowcount
+    updated = _seal_usage_meta(ledger.db, reservation.artifact_id, candidate, row[1])
     saved = ledger.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (reservation.artifact_id,)).fetchone()
     if updated != 1 or not saved or _quality_json(saved[0]) != candidate:
         raise ValueError("patient_summary_result_unverified")
@@ -698,8 +712,7 @@ def supersede_unresolved_source_requests_tx(db, now):
         candidate = {**meta, "quality_result": {"answers": {}, "invalid": [], "superseded": SUPERSEDED_UNRESOLVED}}
         if not _quality_result(db, project_id, candidate, request, artifact_id):
             continue
-        sealed += db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind='semantic_usage' AND meta=?",
-                             (json.dumps(candidate, separators=(",", ":")), artifact_id, raw)).rowcount
+        sealed += _seal_usage_meta(db, artifact_id, candidate, raw)
     db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,parent_id,payload,state,next_try,created_at,updated_at) "
                "VALUES(?,?,?,NULL,?,'done',NULL,?,?)",
                (*_SUPERSEDE_MARKER, json.dumps({"v": 1, "superseded": sealed}, separators=(",", ":")), now, now))
@@ -711,10 +724,7 @@ def _unanswered_source_requests(db, pid, identity, fact_ids):
 
     A request that asked a question already asked again after no answer is left out:
     its outcome stays unknown."""
-    keys = _quality_identity(identity, purpose="source")
-    if (type(pid) is not int or pid <= 0 or not isinstance(fact_ids, (list, tuple, set, frozenset))
-            or any(not valid_hash(fid) or fid not in keys["question_keys"] for fid in fact_ids)):
-        raise ValueError("patient_source_question_invalid")
+    keys = _source_question_keys(identity, pid, fact_ids)
     qkeys = sorted({keys["question_keys"][fid] for fid in fact_ids})
     if not qkeys:
         return []
@@ -761,8 +771,7 @@ def seal_unanswered_source_requests_tx(db, pid, identity, fact_ids, now):
         candidate = {**meta, "quality_result": {"answers": {}, "invalid": [], "superseded": SUPERSEDED_UNANSWERED}}
         if not _quality_result(db, pid, candidate, request):
             continue
-        updated = db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind='semantic_usage' AND meta=?",
-                             (json.dumps(candidate, separators=(",", ":")), usage_id, raw)).rowcount
+        updated = _seal_usage_meta(db, usage_id, candidate, raw)
         sealed += updated
         if updated:
             asked_again |= asked

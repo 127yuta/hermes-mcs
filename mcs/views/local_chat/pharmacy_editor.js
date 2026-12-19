@@ -4,7 +4,7 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["institution",
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
-  return person ? patientRef(person) : ["患者", `台帳ID ${patientId}`];
+  return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
 }
 function rxPatientHeading(patientId) {
   return el("p", rxPatient(patientId)[1], "rx-person");

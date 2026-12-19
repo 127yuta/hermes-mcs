@@ -410,23 +410,32 @@ def job_deadline(scfg: dict, tick_deadline: float) -> float:
     return min(float(tick_deadline), time.monotonic() + max(0.0, seconds))
 
 
-def accepts_keyword(fn, name: str) -> bool:
-    """Whether an injected callable takes one keyword — inspect the signature
-    rather than catch a TypeError that could hide a real model failure."""
+def accepted_keywords(fn, names) -> set[str]:
+    """Inspect an injected model once, before calling it. An internal TypeError must propagate."""
     try:
-        params = inspect.signature(fn).parameters.values()
+        params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
-        return False
-    return any(p.name == name
-               and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                               inspect.Parameter.KEYWORD_ONLY)
-               or p.kind is inspect.Parameter.VAR_KEYWORD
-               for p in params)
+        return set()
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return set(names)
+    return {name for name in names if name in params and params[name].kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+
+
+def accepts_keyword(fn, name: str) -> bool:
+    """Whether an injected callable takes one keyword."""
+    return name in accepted_keywords(fn, (name,))
 
 
 def accepts_timeout(fn) -> bool:
     """Whether an injected callable takes a ``timeout`` kwarg."""
     return accepts_keyword(fn, "timeout")
+
+
+def model_kwargs(fn, **options):
+    """Keep the model's supported options in their original order."""
+    accepted = accepted_keywords(fn, options)
+    return {name: value for name, value in options.items() if name in accepted}
 
 
 def llm_call(fn, prompt: str, deadline: float,
@@ -445,11 +454,7 @@ def llm_call(fn, prompt: str, deadline: float,
     if requested is not None:
         timeout_cap = float(requested) if timeout_cap is None else min(float(requested), timeout_cap)
     timeout = remaining if timeout_cap is None else min(remaining, timeout_cap)
-    call_kwargs = {"timeout": timeout} if accepts_timeout(fn) else {}
-    for key, value in kwargs.items():
-        if accepts_keyword(fn, key):
-            call_kwargs[key] = value
-    return fn(prompt, **call_kwargs)
+    return fn(prompt, **model_kwargs(fn, timeout=timeout, **kwargs))
 
 
 # Budget a follow-up local-model call must see before it is dispatched.

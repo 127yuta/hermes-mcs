@@ -3,6 +3,13 @@ from __future__ import annotations
 
 import re
 
+from notify_card_budget import (
+    MAX_TOTAL_TEXT as PARTS_TEXT_BUDGET,
+    SECTION_RULE as SECTION_RULE,
+    blocks_cost as _blocks_len,
+    footer_cost as _footer_len,
+)
+
 
 PAGE_TEXT_BUDGET = 3200
 
@@ -10,11 +17,6 @@ PAGE_TEXT_BUDGET = 3200
 def display_text(parts: dict) -> str:
     """カードの可視本文を順序どおり連結し、通知を発生させるメンションを除く。"""
     return render_text(parts, head="{}")
-
-
-# the shared display model's text budget (adapters/common/spec.py
-# MAX_TOTAL_TEXT — the tightest transport, Discord Components V2)
-PARTS_TEXT_BUDGET = 4000
 
 
 _FOLD_RE = re.compile(r"^・…他([0-9]+)件$")
@@ -125,20 +127,6 @@ def parts_text(parts: dict, dialect: str = "plain") -> str:
     return render_text(parts)
 
 
-def _blocks_len(blocks) -> int:
-    """Rendered length of container blocks under the same accounting the
-    Components-V2 validator applies (text +4, field name+value +6)."""
-    n = 0
-    for b in blocks:
-        if b["type"] in ("heading", "text"):
-            n += len(b.get("text") or "") + 4
-        elif b["type"] == "quote":
-            n += sum(len(line) + 3 for line in (b.get("text") or "").splitlines())
-        elif b["type"] == "field":
-            n += len(b.get("name") or "") + len(b.get("value") or "") + 6
-    return n
-
-
 def _cap_card_text(text, cap=PAGE_TEXT_BUDGET) -> str:
     """Full text on the card, bounded only by the physical per-page
     ceiling — an explicit marker points at 本文表示/原本 for the tail
@@ -199,12 +187,6 @@ def _pack_pages(lengths, max_count, budget=PAGE_TEXT_BUDGET) -> list:
     return pages or [[]]
 
 
-def _footer_len(footer) -> int:
-    """Count every footer line, including the transport's subtext prefix."""
-    return sum(len(line) + 4 for item in footer if item["type"] == "text"
-               for line in item["text"].splitlines())
-
-
 _PAGE_RESERVE = 20
 
 
@@ -220,7 +202,6 @@ def _add_page_marker(containers, page, pages) -> None:
         containers.insert(1, {"type": "text", "text": mark})
 
 
-SECTION_RULE = "─" * 12
 
 
 MENTION_TOKEN_PATTERN = re.compile(r"<@([^>\n]+)>")

@@ -9,6 +9,7 @@ here is deterministic over the ledger so content fingerprints (source_fp
 """
 from __future__ import annotations
 
+import notify_card_budget as card_budget
 from notify_render_layout import (
     MENTION_TOKEN_PATTERN as MENTION_TOKEN_PATTERN,
     PAGE_TEXT_BUDGET as PAGE_TEXT_BUDGET,
@@ -41,6 +42,7 @@ from mcs_util import payload_hash, positive
 from mcs_config import positive_number_problem
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender, mentions_self
+from processing_route import PROCESSING_STATUS_LABELS as PROCESSING_STATUS_LABELS
 from stamp_format import stamp_counts, thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
@@ -63,7 +65,7 @@ PAGE_THREAD = 8           # messages per page on a thread card (count cap)
 # items including heading/footer/wrappers (cards.py MAX_TOTAL_TEXT).
 # Pages pack items until this budget — a signal item alone over budget
 # gets its own page and a hard cap marker.
-CARD_TEXT_BUDGET = 4000
+CARD_TEXT_BUDGET = PARTS_TEXT_BUDGET
 BODY_MAX_CHARS = 6000
 
 
@@ -114,33 +116,17 @@ def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
         return None, None, 0
 
     def query(hc):
-        import homecare_links
-        patients = []
-        for project_id in groups:
-            patients += homecare_links.patients_of(hc, project_id)
-        if not patients:
-            return None, None
         from datetime import datetime
         from mcs_queries import JST
         today = datetime.now(JST).strftime("%Y-%m-%d")
-        marks = ",".join("?" for _ in patients)
-        rows = hc.execute(
-            "SELECT DISTINCT r.facility_id,r.unit_id FROM patient_residencies r"
-            " WHERE r.patient_id IN (" + marks + ")"
-            " AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)",
-            (*patients, today, today)).fetchall()
-        facilities = {row["facility_id"] for row in rows}
-        units = {row["unit_id"] for row in rows if row["unit_id"]}
-        facility = unit = None
-        if len(facilities) == 1:
-            row = hc.execute("SELECT name FROM facilities WHERE facility_id=?",
-                             (next(iter(facilities)),)).fetchone()
-            facility = row["name"] if row else None
-        if len(units) == 1 and len(facilities) == 1:
-            row = hc.execute("SELECT name FROM facility_units WHERE unit_id=?",
-                             (next(iter(units)),)).fetchone()
-            unit = row["name"] if row else None
-        return facility, unit
+        placement = notify_homecare.common_residency(hc, groups, today=today, mcs_db=db)
+        if not placement:
+            return None, None
+        facility, unit = placement
+        row = hc.execute("SELECT f.name,u.name FROM facilities f LEFT JOIN facility_units u "
+                         "ON u.facility_id=f.facility_id AND u.unit_id=? WHERE f.facility_id=?",
+                         (unit, facility)).fetchone()
+        return (row[0], row[1]) if row else (None, None)
 
     facility, unit = notify_homecare.read(query, (None, None))
     return facility, unit, len(groups)
@@ -204,12 +190,6 @@ def progress_state(db, mid, cfg):
     import extraction_progress
     row = db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone()
     return extraction_progress.message_progress(db, row, cfg=cfg) if row is not None else None
-
-
-PROCESSING_STATUS_LABELS = {
-    "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
-    "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
-}
 
 
 def _extraction_completion(progresses):
@@ -694,7 +674,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         if isinstance(cfg, dict):
             if audience_open is None:
                 import notify_assignment
-                audience_open = notify_assignment.card_may_update(cfg, card)
+                audience_open = notify_assignment.card_may_update(cfg, card, mcs_db=db)
             if not audience_open:
                 return _terminal_content(db, card)
         import processing_route
@@ -851,7 +831,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     reserve_rules = (layout >= 3 and not legacy_scope and "transport" in card.keys()
                      and card["transport"] == "discord")
     def divider_cost(blocks):
-        return 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in blocks) if reserve_rules else 0
+        return card_budget.divider_cost(blocks) if reserve_rules else 0
     containers = _fit_item(containers, CARD_TEXT_BUDGET - PAGE_TEXT_BUDGET - divider_cost(containers))
     budget = PAGE_TEXT_BUDGET
     pages_idx = _pack_pages([_blocks_len(b) + divider_cost(b) for b in rendered], max_count)

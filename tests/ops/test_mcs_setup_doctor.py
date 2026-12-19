@@ -311,6 +311,21 @@ def test_doctor_restart_receipt_is_supervisor_evidence_only(tmp_path, monkeypatc
     assert "synthetic-secret" not in json.dumps(source)
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+def test_doctor_restart_receipt_must_be_utf8(tmp_path, monkeypatch, encoding):
+    """json.loads(bytes) also decodes UTF-16/32; the receipt is read as UTF-8 only."""
+    monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "gateway_restart.json").write_bytes(json.dumps(
+        {"status": "failed", "pid": 123, "at": environment_diagnostics.time.time()}).encode(encoding))
+    monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
+    monkeypatch.setattr(lifecycle_io.subprocess, "run", lambda *a, **k:
+                        SimpleNamespace(returncode=0, stdout="a" * 40))
+    monkeypatch.setattr(lifecycle_io, 'run_bounded', lambda argv, **kw:
+                        SimpleNamespace(returncode=0, stdout="pid = 123\n" if argv[0] == "launchctl" else "invalid"))
+    source = environment_diagnostics.source_status({}, probe=True, paths=mcs_setup._service_paths())
+    assert source["restart_request"]["status"] == "unknown"
+
 @pytest.mark.parametrize("rc,out,expected", [(0, "", False), (0, " M mcs/ops/x.py\n", True),
                                              (128, "", None)])
 def test_doctor_dirty_comes_from_a_refreshing_status(monkeypatch, rc, out, expected):

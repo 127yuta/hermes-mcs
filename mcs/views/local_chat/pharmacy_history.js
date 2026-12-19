@@ -91,8 +91,7 @@ function rxRestore(rx, reload) {
 }
 
 function rxComparisonLabel(other) {
-  return other ? [other.issued_on, other.institution, other.department,
-    `処方ID ${other.prescription_id}`].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
+  return other ? [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i) {
   return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, line.days ? `${line.days}日分` : ""].filter(Boolean).join(" ・ ");
@@ -159,7 +158,7 @@ function rxCopyButtons(rx, reload) {
 
 // Only a prescription voided for the wrong patient can be copied across records.
 function rxRecipient(sourceId, choose) {
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・かな・台帳ID", autocomplete: "off", disabled: true});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・かな・患者ID", autocomplete: "off", disabled: true});
   const picker = pickList([]);
   picker.disabled = true;
   const status = el("div", null, "state-note", {role: "status"});
@@ -178,7 +177,7 @@ function rxRecipient(sourceId, choose) {
     picker.value = ""; picker.disabled = !rows.length;
     choose(null);
     status.textContent = !candidates.length ? "この範囲に写せるほかの患者はいません。" :
-      !rows.length ? "氏名やかなの一部か、台帳IDの全桁で検索してください。" : "";
+      !rows.length ? "氏名やかなの一部か、患者IDの全桁で検索してください。" : "";
   };
   const load = async () => {
     picker.replaceChildren(el("option", "患者を読み込んでいます…", "", {value: ""}));
@@ -260,7 +259,7 @@ function rxHeadline(rx, reason) {
   const state = rx.voided_at ? `取消し済み（${reason}）` : rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
   const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
   return el("summary", null, "rx-headline",
-    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on)), el("span", `処方ID ${rx.prescription_id}`, "hc-quiet")),
+    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on))),
     el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
 }
 function rxReadView(rx) {
@@ -273,6 +272,60 @@ function rxSheetEntry(rx, expanded) {
   entry.open = expanded;
   return entry;
 }
+// Rule-based date candidates for the next visit after a prescription arrived (#690).
+// The rules only offer; a person adopts anything in the schedule itself. A candidate only opens that day's schedule.
+function scheduleDayButton(label, day, accessible = label) {
+  const button = el("button", label, "text-button", {type: "button"});
+  button.setAttribute("aria-label", accessible);
+  button.onclick = () => setScreen("visits", {date: day});
+  return button;
+}
+function rxVisitCandidates(rx) {
+  const box = el("div", null, "rx-visit-candidates");
+  // The live region is in place before the read so the loading text is announced.
+  const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
+  box.append(status, result);
+  let turn = 0;
+  const load = async () => {
+    const now = ++turn;
+    status.textContent = "訪問候補を読み込んでいます…";
+    result.replaceChildren();
+    try {
+      const reply = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
+      if (turn !== now || !box.isConnected) return;
+      status.textContent = "";
+      const data = reply?.candidates;
+      if (data?.prescription_id !== rx.prescription_id || data?.patient_id !== rx.patient_id) {
+        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
+        return;
+      }
+      const nodes = [];
+      nodes.push(el("p", `服用開始の見込みは ${data.first_dosing_day ? longDay(data.first_dosing_day) : "未定"} です。決まった規則で出した空きの候補で、患者の都合や入院は考慮していません。採用は人が確かめてから行います。`, "hc-note"));
+      if (data.patient_absent) nodes.push(el("p", "この期間は不在期間と重なります。訪問の予定は不在の記録を確かめてから入れてください。", "visit-caution"));
+      const candidates = data.candidates || [];
+      if (!candidates.length) {
+        const day = data.first_dosing_day && data.first_dosing_day > siteToday() ? data.first_dosing_day : siteToday();
+        nodes.push(el("p", "担当の薬剤師に空きの候補はありませんでした。", "hc-quiet"),
+          scheduleDayButton("予定表で別の日を探す", day, `予定表で別の日を探す（${longDay(day)}から）`));
+      } else {
+        const list = el("ul", null, "hc-list");
+        for (const candidate of candidates) {
+          list.append(el("li", null, "", [longDay(candidate.date), candidate.start || "時刻未定", staffLabel(candidate.staff_id)].join("　"), " ",
+            scheduleDayButton("この日で予定表を開く", candidate.date, `${longDay(candidate.date)}の予定表を開く`)));
+        }
+        nodes.push(list);
+      }
+      result.replaceChildren(...nodes);
+    } catch (error) {
+      if (turn !== now || !box.isConnected) return;
+      status.textContent = "";
+      result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
+    }
+  };
+  load();
+  return box;
+}
+
 function rxEntry(rx, reload) {
   const item = el("details", null, "rx-record");
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
@@ -291,6 +344,7 @@ function rxEntry(rx, reload) {
       if (!rx.voided_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
       return view;
     }]]]);
+    if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
     if (!rx.voided_at) panels.set("edit", ["編集", () => rxForm(rx.patient_id, rx, reload)]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
     panels.set("draft", [rx.void_kind === "wrong_patient" ? "患者を選び直す" : "下書き", () => rxDraftFrom(rx, reload)]);
@@ -301,12 +355,12 @@ function rxEntry(rx, reload) {
   return item;
 }
 
-function rxSourceManagement() {
+function rxSourceManagement(readPart = api) {
   const box = el("div", null, "rx-sources");
   const name = row => `${rxSourceLabel(row)}（処方元ID ${row.source_id}）`;
   const load = async () => {
     try {
-      const found = await api("hc/pharmacy/sources");
+      const found = await readPart("hc/pharmacy/sources");
       if (!box.isConnected) return;
       const sources = new Map(found.items.map(row => [row.source_id, row]));
       const merged = found.items.filter(row => row.merged_into);
@@ -346,9 +400,9 @@ function rxSourceManagement() {
   return box;
 }
 
-function rxHistory(patientId, current, refreshBrief) {
+function rxHistory(patientId, current, refreshBrief, readPart = api) {
   const fetchPage = async offset => {
-    const data = await api("hc/pharmacy/prescriptions", {patient: patientId, offset});
+    const data = await readPart("hc/pharmacy/prescriptions", {patient: patientId, offset});
     if (data.items.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
     return data;
   };
@@ -360,7 +414,7 @@ function rxHistory(patientId, current, refreshBrief) {
       const list = el("div", null, "rx-history");
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
-      box.replaceChildren(list, more, rxSourceManagement());
+      box.replaceChildren(list, more, rxSourceManagement(readPart));
     } catch (error) {
       if (!current()) return;
       if (!initial && box.querySelector(".rx-history")) throw error;

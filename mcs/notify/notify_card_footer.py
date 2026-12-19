@@ -101,12 +101,10 @@ def open_tasks(db, card, *, legacy_scope=False) -> list:
     if card["kind"] != "thread" or not positive(card["root_message_id"]) \
             or not positive(card["project_id"]):
         return []
-    from notify_card_identity import batch_message_ids, batch_pairs
+    from notify_card_identity import batch_message_ids, batch_values
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
-        pairs = batch_pairs(card, batch_ids)
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        marks, args = batch_values(card, batch_ids)
         return db.execute(
             """SELECT request_id,title,assignee,due_date FROM requests
                WHERE status IN ('open','in_progress')
@@ -139,12 +137,10 @@ def card_reactions(db, card, shown=None, *, legacy_scope=False) -> list:
         if shown is not None:
             selected = " AND message_id IN (" + ",".join("?" for _ in shown) + ")"
             params.extend(shown)
-        from notify_card_identity import batch_message_ids, batch_pairs
+        from notify_card_identity import batch_message_ids, batch_values
         batch_ids = batch_message_ids(card)
         if batch_ids is not None:
-            pairs = batch_pairs(card, batch_ids)
-            marks = ",".join("(?,?)" for _ in pairs)
-            params = [v for pair in pairs for v in pair]
+            marks, params = batch_values(card, batch_ids)
             if shown is not None:
                 params.extend(shown)
                 selected = " AND message_id IN (" + ",".join("?" for _ in shown) + ")"
@@ -219,12 +215,10 @@ def feedback_pending(db, card, *, legacy_scope=False) -> bool:
     a v4 read model became the message's current extraction."""
     if card["kind"] != "thread":
         return False
-    from notify_card_identity import batch_message_ids, batch_pairs
+    from notify_card_identity import batch_message_ids, batch_values
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
-        pairs = batch_pairs(card, batch_ids)
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        marks, args = batch_values(card, batch_ids)
         return db.execute(
             f"""SELECT 1 FROM artifacts h
                 JOIN messages hm ON hm.message_id=h.message_id

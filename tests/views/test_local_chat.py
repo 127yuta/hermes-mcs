@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import socket
 import re
 import subprocess
 
@@ -18,6 +19,7 @@ import local_chat_view
 import local_chat_vocabulary
 import mcs_local_chat as chat
 import mcs_view
+from mcs_contract import project_url
 from patient_context import extract_context
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_projection import PROJECTION_VERSION
@@ -281,6 +283,222 @@ def test_search_includes_replies_and_normalizes_japanese(snapshot):
     assert all("body_html" not in row and "source_url" not in row for row in page["items"])
 
 
+def test_chats_feed_is_newest_first_across_patients_and_processed(snapshot):
+    page = chat.response(snapshot, None, "chats", "")
+    assert page["items"], "the feed carries the synthetic posts"
+    assert {row["project_id"] for row in page["items"]} == {1, 2}
+    assert all(row["parent_id"] is None for row in page["items"])
+    times = [(row["posted_at_ts"] if row["posted_at_ts"] is not None else -1, row["message_id"]) for row in page["items"]]
+    assert times == sorted(times, reverse=True)
+    row = next(item for item in page["items"] if item["message_id"] == 123)
+    assert row["patient_name"] == "非対象 太郎"
+    first = next(item for item in page["items"] if item["project_id"] == 1)
+    assert first["patient_name"] == "合成 花子"
+    # The same processing as the room timeline: summary lines, stamps and states ride on every card.
+    for key in ("summary_lines", "summary_zones", "stamp_line", "summary_state", "body_text"):
+        assert key in first
+    assert "非対象" not in json.dumps(
+        chat.response(snapshot, {1}, "chats", ""), ensure_ascii=False)
+    assert chat.response(snapshot, set(), "chats", "")["items"] == []
+
+
+def test_chats_feed_surfaces_late_replies_independently(snapshot):
+    page = chat.response(snapshot, {1}, "chats", "")
+    # The roots-only stream is unchanged: no reply rows in items.
+    assert all(row["parent_id"] is None for row in page["items"])
+    replies = page["replies"]
+    assert replies, "the first page carries the scope's newest replies"
+    assert all(row["parent_id"] is not None for row in replies)
+    # Root 1 is too old for the first roots page, yet answers to it are new activity.
+    assert 1 not in {row["message_id"] for row in page["items"]}
+    assert all(row["parent_id"] == 1 for row in replies)
+    times = [(row["posted_at_ts"] if row["posted_at_ts"] is not None else -1, row["message_id"]) for row in replies]
+    assert times == sorted(times, reverse=True)
+    # The card leads with the root's opening lines; a stored root quotes its text.
+    card = replies[0]["reply_card"]
+    assert card["parent_id"] == 1 and card["sender_name"] == "合成 看護師"
+    assert card["snippet"].startswith("病名: 合成疾患1")
+    assert replies[0]["parent_available"] is True
+    # The same processing as the timeline rides on reply cards too.
+    for key in ("summary_lines", "stamp_line", "summary_state", "body_text"):
+        assert key in replies[0]
+    # Paging older roots does not re-read replies.
+    older = chat.response(snapshot, {1}, "chats", "cursor=" + page["next_cursor"])
+    assert older["replies"] == [] and older["replies_truncated"] is False
+    # The patient filter narrows replies to the patient's rooms exactly like the roots.
+    assert all(row["project_id"] == 1 for row in chat.response(snapshot, None, "chats", "project=1")["replies"])
+    assert chat.response(snapshot, {2}, "chats", "")["replies"] == []
+
+
+def test_chats_pages_have_no_gaps_or_duplicates(snapshot):
+    seen, cursor = [], None
+    while True:
+        query = "cursor=" + cursor if cursor else ""
+        page = chat.response(snapshot, {1}, "chats", query)
+        seen.extend(row["message_id"] for row in page["items"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert len(seen) == len(set(seen)) == 67
+    assert chat.read_subject("chats", "", page) == (None, [1], False)
+
+
+def test_chats_project_filter_narrows_within_the_scope(snapshot):
+    page = chat.response(snapshot, None, "chats", "project=2")
+    assert [row["message_id"] for row in page["items"]] == [123]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(snapshot, {1}, "chats", "project=2")
+    for query in ("project=abc", "project=%2B1", "q=合成", "message=1", "project=1&message=1"):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(snapshot, None, "chats", query)
+
+
+FEED_TS = 1797559300
+
+
+def _feed_snapshot(root, posts, patients=(1, 2), revisions=()):
+    """A published synthetic ledger from ``(message_id, project_id, parent_id, posted_at_ts, state)`` rows and
+    ``message_revisions`` rows."""
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.executemany("INSERT INTO patients(project_id,patient_name) VALUES(?,?)",
+                                 [(pid, f"合成 患者{pid}") for pid in patients])
+            store.db.executemany(
+                "INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,body_text,"
+                "body_state,content_hash) VALUES(?,?,?,7,'合成 職員',?,?,?,?)",
+                [(mid, pid, parent, ts, f"合成本文 {mid}", state, f"{mid:064x}")
+                 for mid, pid, parent, ts, state in posts])
+            store.db.executemany("INSERT INTO message_revisions(message_id,seq,content_hash,prev_content_hash,"
+                                 "body_state,observed_at) VALUES(?,?,?,?,?,?)", revisions)
+        return ledger.publish_snapshot(str(path), str(root / "snapshots"))
+    finally:
+        store.close()
+
+
+def _reply_pages(snapshot, allowed, query=""):
+    """Every reply page of one chats scope, following ``replies_next_cursor`` from the first page."""
+    page = chat.response(snapshot, allowed, "chats", query)
+    pages = [page]
+    while page["replies_next_cursor"]:
+        page = chat.response(snapshot, allowed, "chats",
+                             "&".join(filter(None, [query, "replies_cursor=" + page["replies_next_cursor"]])))
+        pages.append(page)
+    return pages
+
+
+def test_chats_access_record_names_rooms_shown_only_by_replies(tmp_path):
+    # Room 1 fills the roots page; room 2's old root is not on it, but its late reply is.
+    posts = [(mid, 1, None, FEED_TS + mid, "full") for mid in range(100, 160)]
+    posts += [(1, 2, None, FEED_TS - 100, "full"), (2, 2, 1, FEED_TS + 500, "full")]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    page = chat.response(snapshot, None, "chats", "")
+    assert {row["project_id"] for row in page["items"]} == {1}
+    assert [(row["project_id"], row["message_id"]) for row in page["replies"]] == [(2, 2)]
+    assert chat.read_subject("chats", "", page) == (None, [1, 2], False)
+    # A replies-only page shows no roots: its rooms still come from the replies.
+    only = {"items": [], "replies": page["replies"]}
+    assert chat.read_subject("chats", "", only) == (None, [2], False)
+
+
+@pytest.mark.parametrize("count,same_time", [(0, False), (1, False), (29, False), (30, False), (31, False),
+                                             (51, False), (51, True)])
+def test_chats_reply_pages_reach_every_reply_once_in_order(tmp_path, count, same_time):
+    posts = [(1, 1, None, FEED_TS - 10_000, "full"), (2, 2, None, FEED_TS - 9_000, "full")]
+    posts += [(1000 + n, 1 + n % 2, 1 + n % 2, FEED_TS if same_time else FEED_TS + n, "full") for n in range(count)]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    pages = _reply_pages(snapshot, None)
+    first = pages[0]
+    assert first["replies_truncated"] is (count > 30)
+    assert [len(page["replies"]) for page in pages] == ([min(count, 30)] + ([count - 30] if count > 30 else []))
+    for page in pages[1:]:
+        # A continuation carries replies only: the roots stay on their own cursor.
+        assert page["items"] == [] and page["next_cursor"] is None
+        assert page["replies_truncated"] is (page["replies_next_cursor"] is not None)
+    assert pages[-1]["replies_next_cursor"] is None
+    seen = [(row["project_id"], row["parent_id"], row["message_id"]) for page in pages for row in page["replies"]]
+    expected = sorted(((1 + n % 2, 1 + n % 2, 1000 + n) for n in range(count)),
+                      key=lambda key: (FEED_TS if same_time else FEED_TS + key[2] - 1000, key[2]), reverse=True)
+    assert seen == expected
+    assert all(row["reply_card"]["parent_id"] == row["parent_id"] for page in pages for row in page["replies"])
+
+
+def test_chats_reply_cursor_is_bound_to_scope_kind_and_generation(tmp_path):
+    posts = [(1, 1, None, FEED_TS, "full"), (2, 2, None, FEED_TS, "full")]
+    posts += [(1000 + n, 1, 1, FEED_TS + n, "full") for n in range(35)]
+    posts += [(3000 + n, 1, None, FEED_TS - n - 1, "full") for n in range(55)]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    first = chat.response(snapshot, None, "chats", "")
+    replies_cursor, roots_cursor = first["replies_next_cursor"], first["next_cursor"]
+    assert replies_cursor and roots_cursor
+    for allowed, query in ((None, "replies_cursor=" + roots_cursor),             # a roots cursor is not a reply page
+                           ({1}, "replies_cursor=" + replies_cursor),            # another room set
+                           (None, "project=1&replies_cursor=" + replies_cursor),  # another column
+                           (None, "replies_cursor=" + replies_cursor[:-4])):     # a damaged cursor
+        with pytest.raises(ValueError, match="cursor_scope_or_generation_changed"):
+            chat.response(snapshot, allowed, "chats", query)
+    view = mcs_view.View(snapshot)
+    try:
+        view.meta["generation_id"] = "another-synthetic-generation"
+        with pytest.raises(ValueError, match="cursor_scope_or_generation_changed"):
+            local_chat_view.chats(view, None, replies_cursor=replies_cursor)
+    finally:
+        view.close()
+    for route, query in (("chats", f"cursor={roots_cursor}&replies_cursor={replies_cursor}"),
+                         ("chats", "replies_cursor="), ("timeline", f"project=1&replies_cursor={replies_cursor}")):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(snapshot, None, route, query)
+    # Paging older roots neither repeats the replies nor offers their continuation.
+    older = chat.response(snapshot, None, "chats", "cursor=" + roots_cursor)
+    assert older["replies"] == [] and older["replies_next_cursor"] is None
+    assert chat.response(snapshot, set(), "chats", "")["replies_next_cursor"] is None
+
+
+def test_chats_reply_card_tells_a_deleted_root_from_a_missing_one(tmp_path):
+    posts = [(1, 1, None, FEED_TS, "full"), (2, 1, None, FEED_TS + 1, "deleted"),
+             (10, 1, 1, FEED_TS + 10, "full"), (11, 1, 2, FEED_TS + 11, "full"), (12, 1, 999, FEED_TS + 12, "full")]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    replies = {row["message_id"]: row for row in chat.response(snapshot, None, "chats", "")["replies"]}
+    stored, deleted = replies[10]["reply_card"], replies[11]["reply_card"]
+    assert stored["body_state"] == "full" and stored["snippet"] == "合成本文 1"
+    # A deleted root is named as deleted and never quotes its retained text.
+    assert deleted["body_state"] == "deleted" and deleted["snippet"] is None
+    assert replies[11]["parent_available"] is True
+    # A root the collection never stored has no card at all.
+    assert replies[12]["reply_card"] is None and replies[12]["parent_available"] is False
+
+
+def test_changes_panel_pages_past_eight_items_and_counts_from_the_given_moment(tmp_path):
+    """The chat column's change panel needs no new argument: api/panel already pages and takes ``since``."""
+    posts = [(mid, 1, None, FEED_TS + mid, "deleted") for mid in range(1, 11)]
+    # Ten deletions the collector observed one second apart (a revision after a full read).
+    revisions = [row for mid in range(1, 11) for row in ((mid, 1, f"{mid:064x}", None, "full", FEED_TS),
+                                                          (mid, 2, f"{mid:064x}", f"{mid:064x}", "deleted",
+                                                           FEED_TS + 100 + mid))]
+    snapshot = _feed_snapshot(tmp_path, posts, revisions=revisions)
+
+    def panel(**params):
+        query = "&".join(f"{key}={value}" for key, value in {"project": 1, "section": "changes", **params}.items())
+        return chat.response(snapshot, None, "panel", query)["panel"]
+
+    def shown(data):
+        return sorted(item["message_id"] for item in data["items"])
+
+    first, second = panel(since=FEED_TS, page=0), panel(since=FEED_TS, page=1)
+    assert (first["page"], first["pages"], second["page"]) == (0, 2, 1)
+    assert len(first["items"]) == 8 and shown(second) and set(shown(first)).isdisjoint(shown(second))
+    assert sorted(shown(first) + shown(second)) == list(range(1, 11))
+    # Just before, at and just after one observation: the moment itself counts as "since".
+    assert 5 in shown(panel(since=FEED_TS + 104, page=0)) and 5 in shown(panel(since=FEED_TS + 105, page=0))
+    assert 5 not in shown(panel(since=FEED_TS + 106, page=0))
+
+
+def test_chats_is_a_snapshot_route_in_the_read_only_workspace():
+    assert "chats" in chat.SNAPSHOT_ROUTES and "chats" in chat.SCOPED_VIEWS
+
+
 def test_thread_paginates_and_attachment_detail_has_no_paths(snapshot):
     first = chat.response(snapshot, {1}, "thread", "project=1&message=1")
     second = chat.response(snapshot, {1}, "thread", "project=1&message=1&cursor=" + first["next_cursor"])
@@ -290,6 +508,8 @@ def test_thread_paginates_and_attachment_detail_has_no_paths(snapshot):
     assert files["items"][0]["name"] == "合成資料.pdf"
     assert files["items"][0]["state"] == "failed"
     assert "private" not in json.dumps(files)
+    # A failed original can still be checked in its MCS room, the medical-room page derived from the project.
+    assert files["items"][0]["mcs_url"] == project_url(1)
 
 
 def test_deleted_post_hides_retained_body_and_attachment(snapshot):
@@ -383,7 +603,10 @@ def handler(path, headers=None):
     [("Host", "127.0.0.1:8765"), ("Host", "127.0.0.1:8765")],
     [("Host", "127.0.0.1:8765"), ("Origin", "http://evil.invalid")],
     [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "cross-site")],
-    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "same-site")]])
+    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "same-site")],
+    # Only the resident workspace opens a login page for a link in another site; a capability URL never does.
+    [("Host", "127.0.0.1:8765"), ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"),
+     ("Sec-Fetch-Dest", "document")]])
 def test_http_rejects_rebinding_and_cross_site(headers):
     obj, result = handler("/synthetic-capability/", headers)
     obj.do_GET()
@@ -612,7 +835,7 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js")
+                 "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -645,6 +868,70 @@ def test_resident_compression_is_confined_to_static_files_and_preserves_bytes(ro
     for path in ("../config.json", "enroll.html", "api/session", "api/patients"):
         with pytest.raises(KeyError):
             content(path, True, ["gzip"])
+
+
+def test_reads_share_a_connection_while_writes_refusals_and_limits_close_it():
+    class Probe(chat.ChatHandler):
+        KEEPALIVE_REQUESTS = 3
+
+        def do_GET(self):
+            timeouts.append(self.request.gettimeout())
+            self._send(403 if self.path == "/refused" else 200, b"ok")
+
+        def do_POST(self):
+            self._send(200, b"ok")
+
+    def exchange(*requests, peer=SimpleNamespace(login="synthetic@example.invalid")):
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            theirs.sendall(b"".join(requests))
+            theirs.shutdown(socket.SHUT_WR)
+            Probe(ours, ("", 0), SimpleNamespace(tailnet_host=None, https_identity=None), verified_peer=peer)
+            ours.close()
+            answer = b""
+            while chunk := theirs.recv(65536):
+                answer += chunk
+        # The interim 100 Continue of an Expect header is not an answer.
+        return [part for part in answer.split(b"HTTP/1.1 ")[1:] if not part.startswith(b"100 ")]
+
+    def get(path="/"):
+        return f"GET {path} HTTP/1.1\r\nHost: synthetic\r\n\r\n".encode()
+
+    post = b"POST / HTTP/1.1\r\nHost: synthetic\r\nContent-Length: 2\r\n\r\n{}"
+    timeouts = []
+    first, second = exchange(get(), get())
+    assert timeouts == [10, 10], "the short idle wait never limits reading or answering a request"
+    assert first.startswith(b"200") and b"Connection: close" not in first and second.startswith(b"200")
+    refused, = exchange(get("/refused"), get())
+    assert refused.startswith(b"403") and b"Connection: close" in refused
+    written, = exchange(post, get())
+    assert b"Connection: close" in written
+    *kept, last = exchange(get(), get(), get(), get())
+    assert len(kept) == 2 and all(b"Connection: close" not in answer for answer in kept)
+    assert b"Connection: close" in last, "the last answer within the limit says the connection ends"
+    closing = b"GET / HTTP/1.1\r\nHost: synthetic\r\nConnection: close\r\n\r\n"
+    assert len(exchange(closing, get())) == 1
+    # Serve multiplexes several people over its upstream connection: never keep it open.
+    alone, = exchange(get(), get(), peer=None)
+    assert b"Connection: close" in alone
+    # An unread request body must never be parsed as the next request.
+    for header in (b"Content-Length: 5\r\n", b"Transfer-Encoding: chunked\r\n", b"Expect: 100-continue\r\n"):
+        smuggled = b"GET / HTTP/1.1\r\nHost: synthetic\r\n" + header + b"\r\n" + get("/refused")
+        answers = exchange(smuggled, get())
+        assert len(answers) == 1 and answers[0].startswith(b"200") and b"Connection: close" in answers[0]
+
+
+def test_resident_bundles_carry_one_tag_per_representation():
+    content = chat.local_chat_assets.content
+    for route in ("workspace.js", "workspace.css"):
+        plain, _, plain_headers = content(route, True, [])
+        packed, _, packed_headers = content(route, True, ["gzip"])
+        tags = dict(plain_headers)["ETag"], dict(packed_headers)["ETag"]
+        assert tags[0] != tags[1] and all(re.fullmatch(r'"[0-9a-f]{32}"', tag) for tag in tags)
+        assert tags[0] == '"' + hashlib.sha256(plain).hexdigest()[:32] + '"'
+        assert dict(plain_headers)["Cache-Control"] == "private, no-cache"
+    assert "ETag" not in dict(content("", True, ["gzip"])[2])
+    assert content("app.js", False, [])[2] == ()
 
 
 def test_page_loads_scripts_in_dependency_order():
@@ -790,10 +1077,10 @@ def test_orphan_reply_remains_readable_without_exposing_foreign_parent(tmp_path)
         store.close()
 
 
-def test_sections_list_every_card_view_except_slack_only_measurements():
+def test_sections_list_every_card_view_including_measurements():
     keys = [item["key"] for item in chat.response("unused", {1}, "sections", "")["items"]]
     assert keys[0] == "summary" and "previsit" in keys and "timeline" in keys and "signals" in keys
-    assert "measurements" not in keys and "meds" not in keys
+    assert "measurements" in keys and "meds" not in keys
 
 
 @pytest.mark.parametrize("section", [item["key"] for item in local_chat_view.sections()["items"]])
@@ -1011,3 +1298,118 @@ def test_local_chat_css_custom_properties_are_defined():
     defined = set(re.findall(r"(?m)^\s*(--[A-Za-z0-9-]+)\s*:", css))
     used = set(re.findall(r"var\((--[A-Za-z0-9-]+)", css))
     assert not (used - defined)
+
+
+def test_collab_feed_grid_areas_do_not_leak_to_other_sections():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    for cls, area in (("collab-composer", "create"), ("collab-search-form", "search"), ("feed-groups", "filters")):
+        assert re.search(rf"^\.feed-controls > \.{cls} {{ grid-area: {area};", css, re.M)
+        assert not re.search(rf"^\.{cls} {{[^}}]*grid-area:", css, re.M)
+
+
+def test_main_navigation_drops_icons_before_wrapping():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    match = re.search(r"@container main-navigation \(max-width: 65rem\) {([^}]|}(?!@))+", css)
+    assert match and ".hc-modes > button .icon" in match.group(0) and "display: none" in match.group(0)
+    base = re.search(r"^\.hc-modes > button, \.nav-other > summary \{([^}]+)}", css, re.M)
+    assert base and "padding: 5px 9px" in base.group(1)
+
+
+def test_patient_list_is_one_space_efficient_drawer_on_every_screen():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    body = re.search(r"^body {([^}]+)}", css, re.M)
+    assert body and "grid-template-columns: minmax(0, 1fr);" in body.group(1)
+    drawer = re.search(r"^\.sidebar {([^}]+)}", css, re.M)
+    assert drawer and "position: fixed" in drawer.group(1) and "visibility: hidden" in drawer.group(1)
+    assert "transform: translateX(-105%)" in drawer.group(1)
+    assert 'body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .patients-toggle' in css
+    assert re.search(r"^\.patient-filters {[^}]*border: 1px solid var\(--line\)", css, re.M)
+
+
+def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu():
+    root = Path(__file__).resolve().parents[2]
+    js = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
+    assert "nav-extra" not in js
+    assert "for (const definition of extras) list.append(navButton(definition));" in js
+    narrow = re.search(r"@media \(max-width: 899px\) {\s*body:has\(#hc-tools[\s\S]+?\.hc-modes \{ position: fixed", css)
+    assert narrow, "small tablets use the same bottom navigation as phones instead of squeezing the patient header"
+
+
+def test_scope_control_joins_the_main_menu_at_every_width():
+    root = Path(__file__).resolve().parents[2]
+    html = (root / "mcs/views/local_chat/index.html").read_text(encoding="utf-8")
+    js = (root / "mcs/views/local_chat/boot.js").read_text(encoding="utf-8")
+    css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    assert html.index('id="hc-modes"') < html.index('id="hc-scope-bar"') < html.index('id="hc-account"') < html.index('id="hc-actor"')
+    assert '<details id="hc-account" class="hc-account" hidden>' in html
+    assert html.index('id="hc-actor"') < html.index('id="account-settings"') < html.index('id="account-system"') < html.index('id="account-logout"')
+    assert 'id="staff-session"' not in html
+    assert html.index('id="hc-scope-bar"') < html.index('id="scope-outside"')
+    assert "const dock = wideBoard.matches;" not in js
+    assert '.app-bar .hc-scope-bar' in css
+    assert '.app-bar .scope-choice { flex: 0 1 auto; min-width: 6rem; max-width: 12rem; }' in css
+
+
+def test_scope_recovery_keeps_navigation_controls_available():
+    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    recovery = re.search(r'if \(!options\.some\(option => option\.value === requested\)[\s\S]+?return false;', js)
+    assert recovery
+    assert recovery.group(0).index('$("hc-tools").hidden = false;') < recovery.group(0).index('shell.heading("範囲を選んでください");')
+    assert "renderScreenNav();" in recovery.group(0)
+    assert "installAccountMenu();" in recovery.group(0)
+
+
+def test_scope_compact_label_keeps_the_full_scope_discoverable():
+    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    assert "label.replace(/^(施設|ユニット): /, \"\")" in js
+    assert 'const title = `患者の範囲: ${label}`;' in js
+    assert 'syncScopeName(scope);' in js
+
+
+def test_patient_drawer_outside_press_and_chat_column_flow():
+    root = Path(__file__).resolve().parents[2]
+    app = (root / "mcs/views/local_chat/app.js").read_text(encoding="utf-8")
+    chat_js = (root / "mcs/views/local_chat/chat.js").read_text(encoding="utf-8")
+    assert 'document.addEventListener("pointerdown"' in app
+    assert 'shell.openList(false);' in app
+    assert 'const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");' in chat_js
+    assert '「一覧」ボタンか、投稿の患者帯を押すと' in chat_js
+
+
+def test_account_menu_actions_restore_keyboard_focus():
+    root = Path(__file__).resolve().parents[2]
+    homecare = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    resident = (root / "mcs/views/local_chat/resident_session.js").read_text(encoding="utf-8")
+    assert "function openMenuScreen" in homecare and '$("patient-name").focus({preventScroll: true});' in homecare
+    assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
+
+
+def test_stale_patient_sheet_layout_hooks_are_removed():
+    root = Path(__file__).resolve().parents[2]
+    sources = "".join((root / name).read_text(encoding="utf-8") for name in (
+        "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/style.css"))
+    assert "usesPatientSheet" not in sources
+    assert "patientSheet" not in sources
+    assert "#viewer-tools { display: grid" not in sources
+
+
+def test_chat_columns_use_available_width_before_scrolling_horizontally():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
+    match = re.search(r"^\.chat-col {([^}]+)}", css, re.M)
+    assert match and "flex: 1 0 clamp(310px, 31vw, 420px)" in match.group(1)
+
+
+def test_directory_search_uses_free_width_and_link_filter_is_labelled():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    block = re.search(r"@container patient-directory \(max-width: 60rem\) {([^@]+)", css)
+    assert block and "grid-template-columns: minmax(0, 1fr) auto" in block.group(1)
+    assert '.directory-filter:not(:empty)::before' in css and 'content: "連携状態"' in css
+
+
+def test_patient_header_grid_has_a_real_patient_list_track():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/patient_profile.css").read_text(encoding="utf-8")
+    assert '"list name meta refresh edit"' in css
+    assert '"list name refresh edit" "meta meta meta meta"' in css
+    assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto" in css

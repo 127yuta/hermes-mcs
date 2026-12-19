@@ -350,6 +350,17 @@ class Runtime(RestartCoordination):
         if self.write_error.pop(name, None) is not None:
             log("state_write_recovered", file=name)
 
+    def _write_state(self, name, body) -> bool:
+        """Replace one private state file with JSON; a failure is logged, never raised."""
+        try:
+            atomic_write(str(self.data / name),
+                         lambda stream: json.dump(body, stream), mode=0o600)
+        except OSError as exc:
+            self._write_failed(name, exc)
+            return False
+        self._write_ok(name)
+        return True
+
     def _load_fired(self):
         """(fired, inflight): the newest slot fired per job, and for a slot
         whose run has not been seen to end, the mark to restore if it never
@@ -369,14 +380,7 @@ class Runtime(RestartCoordination):
             return fired, {}
 
     def _save_fired(self):
-        body = {"v": 1, "fired": self.fired, "inflight": self.inflight}
-        try:
-            atomic_write(str(self.data / SCHEDULE_FILE),
-                         lambda stream: json.dump(body, stream), mode=0o600)
-        except OSError as exc:
-            self._write_failed(SCHEDULE_FILE, exc)
-        else:
-            self._write_ok(SCHEDULE_FILE)
+        self._write_state(SCHEDULE_FILE, {"v": 1, "fired": self.fired, "inflight": self.inflight})
 
     def _publish_status(self, now, updating):
         body = {"pid": os.getpid(), "generation": self.generation, "started_at": self.started_at,
@@ -399,14 +403,8 @@ class Runtime(RestartCoordination):
                 and 0 <= now - self.status_written < HEARTBEAT_S:
             return
         snapshot = {**json.loads(text), "updated_at": now}
-        try:
-            atomic_write(str(self.data / service.STATUS_FILE),
-                         lambda stream: json.dump(snapshot, stream), mode=0o600)
-        except OSError as exc:
-            self._write_failed(service.STATUS_FILE, exc)
-            return
-        self._write_ok(service.STATUS_FILE)
-        self.status_body, self.status_written = text, now
+        if self._write_state(service.STATUS_FILE, snapshot):
+            self.status_body, self.status_written = text, now
 
     # ------------------------------------------------------------- children
 
@@ -943,23 +941,68 @@ class Runtime(RestartCoordination):
         log("connector_ended", code=code, failures=row["failures"], retry_in=delay)
 
 
-async def serve(root, cfg, connector=None, *, restart_provision=None):
-    if threading.current_thread() is not threading.main_thread():
-        raise RuntimeError("standalone_main_thread_required")
-    runtime = Runtime(root, cfg)
+def _prepare_data_dir(runtime):
+    """Create the private data directory and refuse a foreign or linked one."""
     runtime.data.mkdir(mode=0o700, parents=True, exist_ok=True)
     if runtime.data.is_symlink() or runtime.data.stat().st_uid != os.getuid():
         raise config.ConfigError("standalone_data_directory_invalid")
     os.chmod(runtime.data, 0o700)
+
+
+def _lock_host(fd):
+    """Take the single-host lock on standalone.lock, or refuse."""
+    if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_uid != os.getuid():
+        raise config.ConfigError("standalone_lock_invalid")
+    os.fchmod(fd, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise config.ConfigError("standalone_already_running") from None
+
+
+def _reap_connector(runtime, worker, now):
+    """Record an ended connector task (None) or a still running one (itself)."""
+    if worker is not None and worker.done():
+        runtime.delivery_admission.end_connector(runtime._delivery_identity)
+        runtime._delivery_identity = None
+        runtime.connector_ended(worker, now)
+        return None
+    if worker is not None:
+        runtime.connector_running(now)
+    return worker
+
+
+def _start_connector(runtime, root, cfg, connector, stopping):
+    """Start the connector task: (credential file it waits on, task)."""
+    # Taken before the connector reads: a JSON saved after this
+    # point differs from it even if the connector ends first.
+    waiting_file = _credential_file(root, config.interactive(cfg))
+    runtime._delivery_identity = runtime.delivery_admission.begin_connector()
+    worker = asyncio.create_task(connector(
+        root, stopping, native_admission=runtime.native_admission,
+        delivery_admission=runtime.delivery_admission,
+        delivery_identity=runtime._delivery_identity))
+    return waiting_file, worker
+
+
+def _release_host(runtime, registered):
+    """Release a held restart reservation, then restore the signal handlers."""
+    try:
+        if runtime._restart_reservation is not None:
+            runtime.release_restart(runtime._restart_reservation["handle"])
+    finally:
+        for sig, previous in reversed(registered):
+            signal.signal(sig, previous)
+
+
+async def serve(root, cfg, connector=None, *, restart_provision=None):
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("standalone_main_thread_required")
+    runtime = Runtime(root, cfg)
+    _prepare_data_dir(runtime)
     fd = safe_io.open_lock_file(runtime.data / "standalone.lock")
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_uid != os.getuid():
-            raise config.ConfigError("standalone_lock_invalid")
-        os.fchmod(fd, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise config.ConfigError("standalone_already_running") from None
+        _lock_host(fd)
         runtime._planning_host_fd = fd
         stopping = asyncio.Event()
         registered = []
@@ -1087,13 +1130,7 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                     # start) backs off and reconnects without stopping the
                     # scheduler or the workers.
                     now = time.time()
-                    if worker is not None and worker.done():
-                        runtime.delivery_admission.end_connector(runtime._delivery_identity)
-                        runtime._delivery_identity = None
-                        runtime.connector_ended(worker, now)
-                        worker = None
-                    elif worker is not None:
-                        runtime.connector_running(now)
+                    worker = _reap_connector(runtime, worker, now)
                     if (worker is None and not runtime.restarting
                             and now < runtime.connector["retry_at"]
                             and runtime.connector.get("last_error") == "credentials_missing"
@@ -1107,14 +1144,7 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                     if worker is None and not runtime.restarting \
                             and runtime._restart_reservation is None and not runtime._restart_reservation_uncertain \
                             and now >= runtime.connector["retry_at"]:
-                        # Taken before the connector reads: a JSON saved after this
-                        # point differs from it even if the connector ends first.
-                        waiting_file = _credential_file(root, config.interactive(cfg))
-                        runtime._delivery_identity = runtime.delivery_admission.begin_connector()
-                        worker = asyncio.create_task(connector(
-                            root, stopping, native_admission=runtime.native_admission,
-                            delivery_admission=runtime.delivery_admission,
-                            delivery_identity=runtime._delivery_identity))
+                        waiting_file, worker = _start_connector(runtime, root, cfg, connector, stopping)
                         runtime.connector_started(now)
                 if runtime.tick():
                     break
@@ -1129,12 +1159,7 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
             try:
                 await await_settled(drain())
             finally:
-                try:
-                    if runtime._restart_reservation is not None:
-                        runtime.release_restart(runtime._restart_reservation["handle"])
-                finally:
-                    for sig, previous in reversed(registered):
-                        signal.signal(sig, previous)
+                _release_host(runtime, registered)
     finally:
         runtime._planning_host_fd = None
         os.close(fd)
