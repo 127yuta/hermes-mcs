@@ -8,13 +8,18 @@ const CHECK_RULES = {
   availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当が未定",
   availability_outside_preferred_day: "希望曜日以外の訪問", availability_before_preferred_hours: "希望時間より早い訪問",
   availability_after_preferred_hours: "希望時間より遅い訪問",
-  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定",
-  pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録",
-  pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）",
-  pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"
+  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定"
 };
 
-function checkLabel(item) {return CHECK_RULES[item.rule] || item.detail.label || "訪問予定の確認";}
+// An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.
+function checkLabel(item) {return CHECK_RULES[item.rule] || hc.meta?.check_rules?.[item.rule] || item.detail.label || "訪問予定の確認";}
+function moduleCheckExplanation(item, data) {
+  for (const module of Object.values(hc.modules)) {
+    const text = module.checkExplanation?.(item, data);
+    if (text) return text;
+  }
+  return "";
+}
 function checkExplanation(item, data) {
   const d = item.detail;
   switch (item.rule) {
@@ -23,13 +28,8 @@ function checkExplanation(item, data) {
     case "staff_event_overlap": return `職員の不在・業務予定が${d.events.length}件あります。`;
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
-    case "pharmacy_weekly_limit": return `${dayLabel(d.week)}からの週に期間内で${d.count}件 ・ 目安 ${d.limit}件`;
-    case "pharmacy_no_coverage": return "期間の初日の保険の別が分からず、訪問間隔を判定できません。";
-    case "pharmacy_spacing_medical_weekly": return "週1回までが目安です。";
-    case "pharmacy_spacing_exception": return "週2回までが目安です。";
-    case "pharmacy_spacing_care_six_days": case "pharmacy_spacing_six_days": return "6日以上の間隔が目安です。";
     case "no_start_time": return "訪問時間の重なりを判定できません。";
-    default: return "";
+    default: return moduleCheckExplanation(item, data);
   }
 }
 
@@ -166,8 +166,10 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
     el("p", `訪問の重なりは1件${data.overlap_minutes}分で見ます。同じ巡回の訪問はまとめて1件と数えます。時刻未定の予定は、担当や曜日の確認にも表示されることがあります。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
-  const pharmacy = hc.meta.modules?.find(module => module.name === "pharmacy");
-  if (pharmacy) foot.append(el("p", `${pharmacy.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。`));
+  for (const module of hc.meta.modules || []) {
+    const help = hc.modules[module.name]?.checkHelp?.(module);
+    if (help) foot.append(el("p", help));
+  }
   target.replaceChildren(nav, toolbar, count, message, list, more, foot);
   paint();
   if (receipt) {
