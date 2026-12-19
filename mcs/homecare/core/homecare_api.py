@@ -353,17 +353,17 @@ def _read_series(db, params, ctx):
 
 
 def _read_history_visit(db, params, ctx):
-    return homecare_history.of_visit(db, _id(params.get("id")), offset=int(params.get("offset") or 0))
+    return homecare_history.of_visit(db, _id(params.get("id")), offset=records.page_offset(params))
 
 
 def _read_history_patient(db, params, ctx):
     through = _id(params.get("through")) if "through" in params else None
-    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0),
+    return homecare_history.of_patient(db, _id(params.get("patient")), offset=records.page_offset(params),
                                        through=through)
 
 
 def _read_history_day(db, params, ctx):
-    return homecare_history.of_day(db, params.get("date") or "", offset=int(params.get("offset") or 0))
+    return homecare_history.of_day(db, params.get("date") or "", offset=records.page_offset(params))
 
 
 def _read_history_batch(db, params, ctx):

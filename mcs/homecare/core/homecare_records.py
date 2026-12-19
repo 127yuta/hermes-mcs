@@ -156,14 +156,21 @@ def _clean_patient(values):
     return row
 
 
-def page(fetch, params, *, size):
-    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
-    screen already shows, so every stored entry stays in reach however long the history grows."""
+def page_offset(params):
+    """``params["offset"]`` as a checked number of entries to skip: a non-negative integer or digit string, 0 when
+    absent; anything else is a bad request."""
     offset = params.get("offset", 0)
     if isinstance(offset, str) and offset.isdigit():
         offset = int(offset)
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
+    return offset
+
+
+def page(fetch, params, *, size):
+    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
+    screen already shows, so every stored entry stays in reach however long the history grows."""
+    offset = page_offset(params)
     rows = fetch(size + 1, offset)
     return {"items": rows[:size], "more": len(rows) > size}
 
