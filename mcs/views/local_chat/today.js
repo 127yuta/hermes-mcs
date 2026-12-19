@@ -779,7 +779,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   host.append(queue);
   queue.append(toolbar, controls);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
+  host.prepend(staleBand());
   hcMain(host);
+  snapshotNote();
   const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
     .map(kind => [kind, itemKindLabel(kind)]));
   const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
