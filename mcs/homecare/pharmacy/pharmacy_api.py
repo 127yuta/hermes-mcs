@@ -299,6 +299,11 @@ def _read_usage(db, params, ctx):
 
 def _read_sources(db, params, ctx):
     patient = params.get("patient")
+    if params.get("purpose") == "entry":
+        # Opening the editor does not need the office-wide pairwise merge analysis.
+        patient_id = _id(patient)
+        return {"items": sources.for_office(db), "patient_items": sources.for_patient(db, patient_id),
+                "institutions": sources.institution_names(db, patient_id)}
     return {"items": sources.for_office(db),
             "patient_items": sources.for_patient(db, _id(patient)) if patient not in (None, "") else [],
             "candidates": sources.candidates(db)}
@@ -320,8 +325,11 @@ def _read_prescriptions(db, params, ctx):
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         return {"items": [record], "more": False}
-    return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
-                params, size=20)
+    result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
+                  params, size=20)
+    if params.get("previous") == "1":
+        result["previous"] = sources.previous_for_patient(db, patient_id)
+    return result
 
 
 def _read_cooperation_enrollment(db, params, ctx):
@@ -787,7 +795,7 @@ def register_sections(db, ctx, patient_id):
                                          "cooperation/enrollment", "cooperation/cases", "cooperation/events",
                                          "cooperation/profile", "cooperation/contacts", "cooperation/incidents")}
     requests.update({"requirements": {**patient, "month": visits.site_today()[:7]},
-                     "prescriptions": {**patient, "offset": "0"}, "sources": {},
+                     "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
     return homecare_registry.initial_reads(db, ctx, READS, requests)
 

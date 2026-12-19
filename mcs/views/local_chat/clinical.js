@@ -206,7 +206,7 @@ function allergyNotice(allergies, cls = "hc-caution") {
 }
 
 // This read follows the prescription's actual target, including a draft copied to another patient.
-function prescriptionAllergies(patientId) {
+function prescriptionAllergies(patientId, initial) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
   let turn = 0;
   const load = async () => {
@@ -234,7 +234,8 @@ function prescriptionAllergies(patientId) {
       notice.append(el("p", lines.join("\n") || `${label}：確認の記録なし`, items.length ? "hc-caution" : "hc-quiet"));
     }
   };
-  load();
+  if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);
+  else load();
   return notice;
 }
 

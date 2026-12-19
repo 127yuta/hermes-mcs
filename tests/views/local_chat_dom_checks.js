@@ -1,21 +1,27 @@
 "use strict";
 // Dependency-free DOM contract checks, run by the Python test when Node is available.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+// Insertion reconnects the subtree, matching what a browser reports for isConnected.
+function reconnect(node) {
+  node.isConnected = true;
+  for (const child of node.children || []) reconnect(child);
+}
 class Element {
   constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
-  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; this.children.push(node);}}}
-  prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) item.parentNode = this; this.children.unshift(...items);}
+  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
+  prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) {item.parentNode = this; reconnect(item);} this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; this.isConnected = false;}
-  after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
-  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode;} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
+  after(node) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); const siblings = this.parentNode.children; node.parentNode = this.parentNode; reconnect(node); siblings.splice(siblings.indexOf(this) + 1, 0, node);}
+  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this.parentNode; reconnect(node);} siblings.splice(siblings.indexOf(this), 0, ...nodes);}
   insertBefore(node, ref) {
     if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node);
     node.parentNode = this;
+    reconnect(node);
     const at = ref ? this.children.indexOf(ref) : -1;
     if (at < 0) this.children.push(node);
     else this.children.splice(at, 0, node);
@@ -7146,8 +7152,258 @@ async function checkPrescriptionReads() {
   } finally {Object.assign(sandbox, prior);}
 }
 
+
+async function checkPrescriptionEntry() {
+  // #629: typeahead master search with keyboard selection, line deletion undo, explicit over-limit,
+  // 60-row editing that never rebuilds rows, and the three-operation copy flow.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxForm") !== "function") return;
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost,
+    setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
+    patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  const lines = count => Array.from({length: count}, (_, i) => ({drug_name: `合成薬${i + 1}`, dose: "1錠", days: 7}));
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all", scopeResolved: null,
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    sandbox.AbortController = AbortController;
+
+    // ---- 1. Typeahead: candidates appear without the search button, after the 300ms debounce.
+    const scheduled = [];
+    const pendingTimers = new Map();
+    let timerSerial = 0;
+    sandbox.setTimeout = (callback, ms) => {
+      const id = ++timerSerial;
+      pendingTimers.set(id, [callback, ms]);
+      scheduled.push(ms);
+      return id;
+    };
+    sandbox.clearTimeout = id => {pendingTimers.delete(id);};
+    const fireLastTimer = () => {
+      const last = [...pendingTimers.entries()].at(-1);
+      assert.ok(last, "a debounce timer is waiting");
+      pendingTimers.delete(last[0]);
+      last[1][0]();
+    };
+    const searches = [];
+    sandbox.api = async (kind, params) => {
+      if (kind === "drugs") return new Promise(resolve => searches.push([params.q, resolve]));
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
+      throw new Error(kind);
+    };
+    const row = run("rxLineRow")();
+    row.dispatchEvent = () => {};
+    const name = row.querySelector('[name="drug_name"]');
+    name.dispatchEvent = () => {};
+    const type = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    const key = (input, keyName) => input.listeners.keydown({key: keyName, preventDefault() {}, stopPropagation() {}, isComposing: false});
+    type(name, "合");
+    type(name, "合成");
+    assert.equal(searches.length, 0, "no search before the debounce");
+    assert.equal(pendingTimers.size, 1, "typing again inside the delay resets the debounce instead of piling up timers");
+    assert.equal(scheduled.at(-1), 300);
+    fireLastTimer();
+    assert.deepEqual(searches.map(([q]) => q), ["合成"], "only the latest input is searched, without any button");
+    type(name, "合成薬");
+    searches[0][1]({items: [{name: "合成薬A錠", code: "c1", code_system: "demo", unit: "錠"}], status: "active"});
+    await settle();
+    const stale = row.querySelector(".rx-choices");
+    assert.equal(stale.children.length, 0, "a response for older input never appears");
+    assert.equal(scheduled.at(-1), 300);
+    fireLastTimer();
+    searches[1][1]({items: [
+      {name: "合成薬A錠5mg", generic_name: "合成一般名", code: "c1", code_system: "demo", unit: "錠"},
+      {name: "合成薬B散", code: "c2", code_system: "demo", unit: "g"}], status: "active"});
+    await settle();
+    const choices = row.querySelector(".rx-choices");
+    assert.equal(choices.children.length, 2);
+    assert.equal(choices.children[0].getAttribute("role"), "option");
+    assert.equal(name.getAttribute("aria-expanded"), "true");
+    assert.match(row.querySelector(".rx-code").textContent, /候補2件/);
+
+    // ---- 2. Keyboard selection: arrows move the active option, Enter adopts it with its master code.
+    key(name, "ArrowDown");
+    assert.equal(choices.children[0].getAttribute("aria-selected"), "true");
+    assert.equal(name.getAttribute("aria-activedescendant"), choices.children[0].id);
+    key(name, "ArrowDown");
+    assert.equal(choices.children[1].getAttribute("aria-selected"), "true");
+    key(name, "ArrowUp");
+    key(name, "Enter");
+    assert.equal(name.value, "合成薬A錠5mg");
+    assert.equal(row.dataset.code, "c1");
+    assert.equal(row.dataset.system, "demo");
+    assert.equal(choices.children.length, 0, "selection closes the candidates");
+    assert.match(row.querySelector(".rx-code").textContent, /マスターのコード　c1/);
+
+    // ---- 3. Editing the name after a master choice clears the code for reconfirmation; free input stays.
+    type(name, "合成薬A錠5mgの変更");
+    assert.equal(row.dataset.code, "", "a hand-edited name is not silently kept under the old code");
+    assert.equal(name.value, "合成薬A錠5mgの変更", "free input is never replaced");
+    fireLastTimer();
+    searches[2][1]({items: [{name: "別の合成薬", code: "c9", code_system: "demo"}], status: "active"});
+    await settle();
+    assert.equal(row.querySelector(".rx-choices").children.length, 1);
+    key(name, "Escape");
+    assert.equal(row.querySelector(".rx-choices").children.length, 0, "Escape closes without choosing");
+    assert.equal(name.value, "合成薬A錠5mgの変更");
+
+    // ---- 4. Deletion can be undone with its values, and the row count follows.
+    sandbox.reviewAction = async () => true;
+    const form = run("rxForm")(1, null, () => {});
+    form.querySelector(".rx-medicines").lastElementChild.dispatchEvent = () => {};
+    const drugInputs = () => [...form.querySelectorAll(".rx-line")].map(line => line.querySelector('[name="drug_name"]'));
+    button(form, "薬剤を追加").onclick();
+    const rows = () => form.querySelectorAll(".rx-line");
+    assert.equal(rows().length, 2);
+    type(drugInputs()[0], "合成薬い");
+    type(drugInputs()[1], "合成薬ろ");
+    searches.splice(0); pendingTimers.clear();
+    const usageReads = [];
+    sandbox.csrfPost = (readPath, body) => {
+      assert.equal(readPath, "api/hc/pharmacy/usage.preview");
+      return new Promise(resolve => usageReads.push([body, resolve]));
+    };
+    const second = rows()[1];
+    second.dispatchEvent = () => {};
+    second.querySelector('[name="comment"]').value = "合成のコメント";
+    const usageInput = second.querySelector('[name="usage"]');
+    type(usageInput, "朝食後服用");
+    usageInput.listeners.blur();
+    assert.equal(usageReads.length, 1, "leaving the usage field starts the read");
+    const removeButton = find(second, node => node.tagName === "button" && node.textContent === "この薬剤を削除");
+    const medicines = form.querySelector(".rx-medicines");
+    await removeButton.onclick();
+    assert.equal(rows().length, 1);
+    assert.match(content(medicines), /合成薬ろを外しました/);
+    usageReads[0][1]({ok: true, data: {read: {timings: ["morning"], line_kind: "regular", per_day: 1}}});
+    await settle();
+    const undo = find(medicines, node => node.tagName === "button" && node.textContent === "削除を取り消す");
+    assert.ok(undo && !undo.disabled);
+    undo.onclick();
+    assert.equal(rows().length, 2);
+    assert.equal(drugInputs()[1].value, "合成薬ろ", "the undone row keeps its input");
+    assert.equal(rows()[1].querySelector('[name="comment"]').value, "合成のコメント");
+    assert.equal(find(medicines, node => node.textContent === "削除を取り消す"), null, "the undo note leaves once restored");
+    assert.match(content(form), /薬剤（2 \/ 60）/);
+    assert.equal(usageReads.length, 2, "the undo restarts the read the deletion discarded");
+    usageReads[1][1]({ok: true, data: {read: {timings: ["morning"], line_kind: "regular", per_day: 1}}});
+    await settle();
+    assert.ok(rows()[1].querySelector('[name="timing-morning"]').checked, "the restarted read fills the breakdown");
+    assert.equal(rows()[1].querySelector('[name="usage_read"]').value, "rule");
+
+    // ---- 5. Over the limit nothing is dropped silently: all rows stay and the shortage is spelled out.
+    const big = run("rxForm")(1, {lines: lines(61)}, () => {});
+    assert.equal(big.querySelectorAll(".rx-line").length, 61, "every row of an oversized record is shown");
+    const problems = run("rxProblems")(big).map(item => item.text).join(" ");
+    assert.match(problems, /薬剤は60行までです。1行分の空きが足りません/);
+    assert.match(content(big.querySelector(".rx-medicines")), /61 \/ 60/);
+
+    // ---- 6. Sixty rows: typing never rebuilds sibling rows, and building the form stays quick.
+    const start = Date.now();
+    const sixty = run("rxForm")(1, {lines: lines(60)}, () => {});
+    const built = Date.now() - start;
+    assert.equal(sixty.querySelectorAll(".rx-line").length, 60);
+    const beforeRows = sixty.querySelectorAll(".rx-line");
+    const first = beforeRows[0].querySelector('[name="drug_name"]');
+    beforeRows[0].dispatchEvent = () => {};
+    type(first, "合成薬1の変更");
+    const typed = Date.now() - start - built;
+    assert.ok(sixty.querySelectorAll(".rx-line").every((line, index) => line === beforeRows[index]),
+      "input in one row never rebuilds the other 59 rows");
+    assert.match(content(sixty.querySelector(".rx-medicines")), /60 \/ 60/);
+    assert.match(content(sixty), /上限の60行です/);
+    assert.equal(button(sixty, "薬剤を追加").disabled, true);
+    assert.ok(built + typed < 3000, `60-row form build ${built}ms + input ${typed}ms must stay light`);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+async function checkPrescriptionCopyShortcut() {
+  // #629 acceptance: a new prescription from the previous one saves in three operations
+  // (choose the previous prescription, enter the issue date, confirm the registration).
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxDraftFrom") !== "function") return;
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
+    patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all", scopeResolved: null,
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const original = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", department: "内科", prescription_kind: "regular", entry_method: "manual",
+      received_at: "2026-11-20T10:00", note: "合成のメモ",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-21", ended_on: "2026-12-04",
+        line_kind: "regular", one_pack: true, comment: "合成のコメント"}],
+      period_confirmed_at: 1, period_confirmed_by: 4};
+    const patient = {patient_id: 1, name: "合成 患者", version: 2, allergies: {items: [{drug_name: "合成薬X"}]}};
+    const reads = [];
+    sandbox.api = async (kind, params) => {
+      reads.push(kind);
+      if (kind === "hc/patient") return {patient};
+      if (kind === "hc/pharmacy/prescriptions") return {items: [original], more: false};
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: ["合成医院"]};
+      throw new Error(kind);
+    };
+    const reviews = [];
+    sandbox.reviewAction = async options => {
+      reviews.push(options);
+      const input = options.controls.map(node => find(node, child => child.tagName === "input" && child.type === "date")).filter(Boolean)[0];
+      if (!input) return true;
+      input.value = "2026-12-05";
+      return options.collect ? options.collect() : true;
+    };
+    const writes = [];
+    sandbox.fetch = async (url, init) => {
+      writes.push([url, JSON.parse(init.body)]);
+      return reply({record: {...original, ...JSON.parse(init.body).values, prescription_id: 8, patient_id: 1, version: 1,
+        entry_method: "copy", copied_from: 7}});
+    };
+    const box = run("rxDraftFrom")(original, async () => {}, true);
+    const go = find(box, node => node.tagName === "button" && node.textContent.includes("から作る"));
+    assert.match(go.textContent, /^合成医院 ・ 内科 ・ (.\/)?11\/20\(.\) ・ 定期から作る$/);
+    await go.onclick();  // operation 1: choose the previous prescription
+    await settle();
+    assert.equal(reviews.length, 1, "the copy review opens on its own, with the date still to enter");
+    const [review] = reviews;
+    assert.equal(review.title, "処方の登録を確認");
+    const labels = review.fields.map(([label, value]) => [label, String(value)]);
+    assert.ok(labels.some(([label, value]) => label === "登録方法" && value === "複製"));
+    assert.ok(labels.some(([label]) => label === "写し元の処方"));
+    assert.match(review.description, /処方日を入力し/);
+    await settle();
+    assert.equal(writes.length, 1, "operation 2 was the date input, operation 3 the confirm: the registration is already sent");
+    const [url, body] = writes[0];
+    assert.ok(url.endsWith("prescription.create"));
+    assert.equal(body.values.issued_on, "2026-12-05");
+    assert.equal(body.values.copied_from, 7);
+    assert.equal(body.expected_source_version, 3);
+    assert.equal(body.expected_patient_version, 2);
+    assert.equal(body.values.received_at, "", "the reception time is never inherited");
+    const copied = body.values.lines[0];
+    assert.equal(copied.started_on, null);
+    assert.equal(copied.ended_on, null, "periods are re-entered, never carried over");
+    assert.equal(copied.one_pack, true, "instructions do carry over");
+    assert.equal(copied.comment, "合成のコメント");
+    const form = box.querySelector("form");
+    assert.ok(form, "the draft editor stays for the next save");
+    assert.equal(form.querySelector('[name="prescription_kind"]').value, "regular");
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
 async function checkPatientEditComparison() {
   const run = code => vm.runInContext(code, sandbox);
+
   const original = {fetch: sandbox.fetch, api: sandbox.api, reviewAction: sandbox.reviewAction};
   const before = {...Object.fromEntries(run("PATIENT_FORM").map(([key]) => [key, ""])), name: "合成 患者", patient_id: 1,
     version: 3, preferred_contact: "patient", phone: "000-001", status: "active", birth_date: null, caution_note: "変更前"};
@@ -9639,12 +9895,22 @@ function checkSheetPrescriptions() {
   const go = (key, label) => run("el")("button", label, key);
   const sheet = prescriptions => run("hc.modules.pharmacy.sheet")({label: "最近の処方", coverage: null, prescriptions}, go);
   assert.match(content(sheet([])), /保険: 未登録[\s\S]*処方の登録はありません/);
-  const row = {issued_on: "2026-10-02", lines: [{drug_name: "合成薬", line_kind: "daily"}], note: "説明の補足"};
+  const row = {issued_on: "2026-10-02", lines: [{drug_name: "合成薬", line_kind: "daily", one_pack: true, mixing: true,
+    comment: "合成のコメント"}], note: "説明の補足", prescription_kind: "regular", entry_method: "copy", received_at: "2026-10-02T09:30"};
   const view = sheet([{...row, prescription_id: 4}, {...row, prescription_id: 3},
     {...row, prescription_id: 2, issued_on: "2026-10-01"}]);
   const entries = view.querySelectorAll(".rx-record");
   assert.deepEqual(entries.map(item => item.open), [true, true, false]);
   assert.match(content(entries[0]), /10\/2[\s\S]*確定待ち[\s\S]*合成薬[\s\S]*説明の補足/);
+  // #629: the visit sheet shows the instructions, the comment, the kind and the entry method of each prescription.
+  assert.match(content(entries[0]), /指示　一包化・混合/);
+  assert.match(content(entries[0]), /コメント　合成のコメント/);
+  assert.match(content(entries[0]), /定期・臨時　定期/);
+  assert.match(content(entries[0]), /登録方法　複製/);
+  assert.match(content(entries[0]), /受付　2026-10-02 09:30（日本時間）/);
+  const unclassified = sheet([{...row, prescription_id: 5, prescription_kind: "", entry_method: "", received_at: null, lines: [{drug_name: "合成薬"}]}]);
+  assert.match(content(unclassified.querySelector(".rx-record")), /定期・臨時　未入力[\s\S]*登録方法　未入力/);
+  assert.doesNotMatch(content(unclassified.querySelector(".rx-record")), /受付　/);
   assert.doesNotMatch(content(view), /処方ID/, "a prescription is named by its date and origin, not an internal number");
   assert.equal(view.querySelectorAll("button").length, 1);
   assert.equal(view.querySelector(".prescriptions").textContent, "処方歴を開く");
@@ -12797,7 +13063,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();

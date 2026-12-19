@@ -4,7 +4,7 @@ const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["u
 const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 const RX_INPUT = {
-  drug_name: {maxLength: 100, required: true}, dose: {maxLength: 60}, usage: {maxLength: 100},
+  drug_name: {maxLength: 100, required: true}, dose: {maxLength: 60}, usage: {maxLength: 100}, comment: {maxLength: 200},
   days: {min: "1", max: "365"}, per_day: {min: "1", max: "24"},
   daily_quantity: {min: "0", step: "any"}, quantity_unit: {maxLength: 10}, interval_days: {min: "1", max: "31"},
 };
@@ -16,35 +16,48 @@ function rxField(spec, source) {
 }
 
 function drugPicker(row, name, line) {
-  const current = el("p", "", "rx-code hc-quiet", {role: "status"}), choices = el("div", null, "rx-choices");
-  let token = 0;
+  const current = el("p", "", "rx-code hc-quiet", {role: "status"});
+  const choices = el("div", null, "rx-choices", {id: name.id + "-choices", role: "listbox", "aria-label": "薬剤の候補"});
+  const search = el("button", "マスターから選ぶ", "text-button", {type: "button"});
+  name.setAttribute("role", "combobox");
+  name.setAttribute("aria-autocomplete", "list");
+  name.setAttribute("aria-controls", choices.id);
+  let token = 0, timer, pending, active = -1, composing = false;
+  const close = () => {
+    token++;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    pending?.abort();
+    pending = null;
+    active = -1;
+    choices.replaceChildren();
+    name.removeAttribute("aria-activedescendant");
+    name.setAttribute("aria-expanded", "false");
+    current.textContent = row.dataset.code ? `マスターのコード　${row.dataset.code}` : "";
+  };
   const select = item => {
     row.dataset.code = item.code || "";
     row.dataset.system = item.code_system || "";
     row.dataset.name = item.name || "";
-    current.textContent = item.code ? `マスターのコード　${item.code}` : "";
-    choices.replaceChildren();
+    close();
   };
   select({code: line.drug_code, code_system: line.code_system, name: line.drug_name});
-  const search = el("button", "マスターから選ぶ", "text-button", {type: "button"});
-  name.addEventListener("input", () => {
-    token++; search.disabled = false; choices.replaceChildren();
-    if (row.dataset.code && name.value.trim() !== row.dataset.name) select({});
-    else if (!row.dataset.code) current.textContent = "";
-  });
-  search.onclick = async () => {
-    const query = name.value.trim(), version = ++token;
-    if (!query) {current.textContent = "薬剤名の一部を入力してください。"; name.focus(); return;}
-    search.disabled = true;
-    current.textContent = "薬剤マスターを検索しています…";
-    choices.replaceChildren();
+  const lookup = async () => {
+    close();
+    const query = name.value.trim(), version = token;
+    if (!query) {current.textContent = "薬剤名の一部を入力してください。"; return;}
+    pending = new AbortController();
     const fresh = () => version === token && row.isConnected && name.value.trim() === query;
+    current.textContent = "薬剤マスターを検索しています…";
     try {
-      const data = await api("drugs", {q: query});
+      const data = await api("drugs", {q: query}, {signal: pending.signal});
       if (!fresh()) return;
       for (const item of data.items) {
         const choice = el("button", [item.name, item.generic_name, item.unit, item.code].filter(Boolean).join(" ・ "),
-          "text-button", {type: "button"});
+          "text-button", {type: "button", role: "option", tabIndex: -1, "aria-selected": "false",
+            id: choices.id + "-" + choices.children.length});
+        // Keep focus on the text field so a pointer selection survives blur.
+        choice.onmousedown = event => event.preventDefault();
         choice.onclick = () => {
           if (!fresh()) return;
           name.value = item.name;
@@ -54,14 +67,59 @@ function drugPicker(row, name, line) {
         };
         choices.append(choice);
       }
-      current.textContent = data.items.length ? `候補は${data.items.length}件です。名前・規格を確認して選んでください。` :
-        data.status === "active" ? "一致する薬剤がありません。薬剤名の一部で検索してください。" :
+      name.setAttribute("aria-expanded", String(data.items.length > 0));
+      current.textContent = data.items.length ? `候補${data.items.length}件。規格を確認し、上下キーとEnterで選べます。` :
+        data.status === "active" ? "一致する薬剤がありません。薬剤名だけでも登録できます。" :
           "薬剤マスターは利用できません。薬剤名だけで登録できます。";
     } catch {
       if (fresh()) current.textContent = "薬剤マスターを検索できませんでした。入力した薬剤名は残っています。";
-    } finally {if (version === token) search.disabled = false;}
+    } finally {if (version === token) pending = null;}
   };
+  const changed = event => {
+    if (row.dataset.code && name.value.trim() !== row.dataset.name) select({});
+    else close();
+    if (composing || event?.isComposing || !name.value.trim() || row.dataset.code) return;
+    const turn = token;
+    timer = setTimeout(() => {
+      if (turn === token && row.isConnected) return lookup();
+    }, 300);
+  };
+  name.addEventListener("compositionstart", () => {composing = true; close();});
+  name.addEventListener("compositionend", () => {composing = false; changed();});
+  name.addEventListener("input", changed);
+  name.addEventListener("blur", close);
+  name.addEventListener("keydown", event => {
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    const options = choices.children;
+    if (event.key === "Escape" && (options.length || timer || pending)) {
+      event.preventDefault(); event.stopPropagation(); close();
+    } else if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      if (active >= 0) options[active].setAttribute("aria-selected", "false");
+      active = active < 0 ? (down ? 0 : options.length - 1) : (active + (down ? 1 : -1) + options.length) % options.length;
+      options[active].setAttribute("aria-selected", "true");
+      name.setAttribute("aria-activedescendant", options[active].id);
+      options[active].scrollIntoView({block: "nearest"});
+    } else if (event.key === "Enter" && options.length) {
+      event.preventDefault();
+      if (active >= 0) options[active].click();
+      else close();
+    }
+  });
+  search.onclick = () => {name.focus(); return lookup();};
+  row.closeDrugPicker = close;
   return el("div", null, "rx-search", search, current, choices);
+}
+
+function rxInstructions(line) {
+  const group = el("fieldset", null, "rx-instructions", el("legend", "薬剤ごとの指示"));
+  for (const [key, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
+    const check = el("input", null, "", {name: key, type: "checkbox", checked: !!line[key]});
+    group.append(el("label", null, "rx-timing", check, el("span", label)));
+  }
+  group.append(rxField(["comment", "コメント（200字まで）"], line));
+  return group;
 }
 
 function rxStructuredRow(line) {
@@ -196,6 +254,11 @@ function rxUsage(row, line, group, updatePeriod) {
     await row.usageRead;
     await row.periodRead;
   };
+  row.restartReads = () => {
+    // A delete can discard an in-flight read. After an undo, read again from the settled values.
+    last = null;
+    sync();
+  };
   group.append(message);
 }
 
@@ -207,7 +270,7 @@ function rxLineRow(line = {}, onRemove = node => node.remove()) {
   row.append(el("legend", "薬剤"), labels[0], picker, ...labels.slice(1), group);
   const updatePeriod = rxPeriod(row);
   rxUsage(row, line, group, updatePeriod);
-  row.append(remove);
+  row.append(rxInstructions(line), remove);
   row.refreshPeriod = () => {row.periodRead = updatePeriod();};
   return row;
 }
@@ -220,7 +283,8 @@ function rxLines(form) {
       per_day: value("per_day") ? Number(value("per_day")) : null,
       daily_quantity: value("daily_quantity") ? Number(value("daily_quantity")) : null,
       quantity_unit: value("quantity_unit"), interval_days: value("interval_days") ? Number(value("interval_days")) : null,
-      usage_read: value("usage_read"),
+      usage_read: value("usage_read"), comment: value("comment"),
+      one_pack: rxInput(row, "one_pack").checked || null, mixing: rxInput(row, "mixing").checked || null,
       started_on: value("started_on") || null, ended_on: value("ended_on") || null};
     if (row.dataset.code && row.dataset.name === line.drug_name) {line.code_system = row.dataset.system; line.drug_code = row.dataset.code;}
     return line;

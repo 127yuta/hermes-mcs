@@ -49,6 +49,8 @@ import homecare_route
 import homecare_store
 
 MAX_BODY = 64 * 1024
+# Sixty drug lines with Japanese names, instructions and comments can exceed the usual JSON limit.
+MAX_PRESCRIPTION_BODY = 256 * 1024
 # Only the root-owned Serve proxy may supply this header. Direct TLS always refuses it.
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
@@ -1461,13 +1463,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             else:
                 self._error(503, "access_log_unavailable")
 
-    def _read_json(self):
+    def _read_json(self, limit=MAX_BODY):
         """The JSON request body, or ``_NO_BODY`` once a refusal was sent."""
         length = self.headers.get("Content-Length", "")
         if not length.isdigit():
             self._send(411)
             return _NO_BODY
-        if int(length) > MAX_BODY:
+        if int(length) > limit:
             self._send(413)
             return _NO_BODY
         try:
@@ -1487,7 +1489,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
-        body = self._read_json()
+        prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update")
+        body = self._read_json(MAX_PRESCRIPTION_BODY if prescription else MAX_BODY)
         if body is _NO_BODY:
             return
         if route in REQUEST_OPS:
