@@ -1,0 +1,51 @@
+# 在宅文書の種別・項目の共通契約（documents A02）
+
+この文書は、在宅台帳の職種横断の文書について、種別・項目・生成方式・確認条件・版の語彙と検証規則の正本である。実装の正本は `mcs/homecare/core/homecare_document_contract.py` で、ここに書く規則はコードが機械的に強制する。登録の配線（職種モジュールの宣言と Registry への搭載）は A03（#1101）が行うため、この契約自体は DB・API・画面を持たない。
+
+## 用語
+
+- **文書種別（document kind）**: `<module>.<name>` の名前空間つきの符号（例: `pharmacy.care_plan`）。名前空間の検査は職種モジュール契約と同じ形で、Registry への搭載時に `<module>.` の接頭辞が強制される。
+- **版（version）**: 種別ごとに1から増える整数。同じ種別の複数の版は共存できる。
+- **項目（field）**: 文書の1項目。`item`（スキーマ内で一意のID）・`type`・`required`・`choices`・`max_length` を持つ。
+- **生成方式（generation）**: 文書の内容の作られ方。`rule`（台帳から規則で起こす）・`manual`（人が書く）・`llm_candidate`（推論の候補。#664 のとおり候補は永続化せず確定は人の操作）。
+- **確認条件（confirmation）**: 確定に必要な条件の宣言。`qualification`（確定する人に必要な資格の符号）と `role`（必要なケアチームの役割）。実際の照合は確定の経路（B04）が行い、この契約は宣言の形だけを定める。
+- **文書対象（subject）**: 文書が誰・何についてのものか。`patient`・`encounter`・`period`・`facility`・`office` の語彙を持つ型付き識別子で、初期実装では単一患者（`patient` 1件）だけを許可する。将来の施設・事業所の文書は語彙の検査を緩めるだけで足せる。
+
+## 項目の型
+
+| 型 | 値 |
+| --- | --- |
+| `text` | 改行を含まない文字列（`max_length` まで） |
+| `multiline` | 改行を含んでよい文字列（`max_length` まで） |
+| `date` | `YYYY-MM-DD` の実在する日付 |
+| `integer` | 整数（真偽値を除く） |
+| `number` | 数値（真偽値を除く） |
+| `boolean` | 真偽値 |
+| `choice` | `choices` に挙げた値のいずれか |
+| `lines` | 文字列（各 `max_length` まで）の並び |
+
+## 検証規則
+
+定義の登録時（`Contract` を作るとき）に拒むもの:
+
+- 種別+版の重複（`duplicate_version`）、スキーマ内の項目IDの重複（`duplicate_item`）
+- 名前空間の無い種別（`invalid_document_kind`）、形の不正な項目ID（`invalid_item_id`）、1未満の版（`invalid_version`）
+- 未知の項目の型（`invalid_field_type`）、未知の生成方式（`unknown_generation`）
+- `choices` の無い `choice`、あるいは `choice` でない項目の `choices`、項目の無いスキーマ（`invalid_field`・`invalid_schema`）
+- 未知の文書対象の種類（`unknown_subject_kind`）、名前空間の無い確認条件の符号（`invalid_confirmation`）
+
+読取り時に拒むもの:
+
+- 未知の種別（`unknown_document_kind`）、未知の版（`unknown_version`）、未知の項目（`unknown_item`）
+- 必須項目の欠落・型の合わない値（`invalid_instance`）
+- 単一患者でない文書対象（`unsupported_subject`・`invalid_subject`。初期実装の制限）
+
+## 版の約束
+
+確定した文書は種別と版を記録し、読むときはその版のスキーマで読む（`Contract.schema(kind, version)`・`read_instance`）。項目の追加・型の変更は新しい版として登録し、登録済みの版は変えない。これにより、雛形を直しても過去の確定文書の読み方は変わらない。古い版の文書に、その版に無い項目を混ぜることはできない。
+
+## 非目標
+
+- 文書の保存・確定・出力の経路（B 系列）、共通エディタ（C 系列）、修正フィードバック（D 系列）はこの契約の範囲外。
+- 職種モジュールの宣言への搭載とRegistryの検査は A03（#1101）。
+- 既存の薬局文書（`pharmacy_plan_document.py` 等）のこの契約への移行は A04（#1102）。この契約の追加だけでは実行時の挙動は変わらない。

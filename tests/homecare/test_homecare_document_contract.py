@@ -1,0 +1,135 @@
+"""文書種別・項目の共通契約（documents A02, #1100）の宣言検証と確定文書の読取り。完全合成。"""
+import pytest
+
+import homecare_document_contract as contract
+from homecare_document_contract import Confirmation, Contract, ContractError, Field, Schema, Subject
+
+
+def care_plan(version=1, generation="rule", fields=None):
+    return Schema(
+        kind="pharmacy.care_plan", version=version, generation=generation,
+        fields=(
+            Field("patient_name", "text"),
+            Field("conditions", "multiline", required=False),
+            Field("issued_on", "date"),
+            Field("medications", "lines", required=False),
+            Field("insurance_kind", "choice", required=False, choices=("medical", "care", "mixed")),
+            Field("copay", "integer", required=False),
+            Field("coverage_ratio", "number", required=False),
+            Field("refrigerated", "boolean", required=False),
+        ) if fields is None else fields,
+        confirmation=Confirmation(qualification="pharmacy.pharmacist"),
+    )
+
+
+def reject(fn, code):
+    with pytest.raises(ContractError) as err:
+        fn()
+    assert err.value.code == code, f"{err.value.code} != {code}"
+
+
+# ---- 定義の拒否 ----
+
+def test_duplicate_kind_version_is_refused():
+    reject(lambda: Contract([care_plan(), care_plan()]), "duplicate_version")
+
+
+def test_the_same_kind_may_hold_several_versions():
+    c = Contract([care_plan(version=1), care_plan(version=2)])
+    assert c.versions("pharmacy.care_plan") == [1, 2]
+
+
+def test_duplicate_item_inside_a_schema_is_refused():
+    fields = (Field("name", "text"), Field("name", "text"))
+    reject(lambda: Contract([care_plan(fields=fields)]), "duplicate_item")
+
+
+def test_invalid_field_type_is_refused():
+    reject(lambda: Contract([care_plan(fields=(Field("x", "blob"),))]), "invalid_field_type")
+
+
+def test_unknown_generation_method_is_refused():
+    reject(lambda: Contract([care_plan(generation="magic")]), "unknown_generation")
+
+
+def test_kind_without_a_namespace_is_refused():
+    bad = Schema(kind="care_plan", version=1, generation="rule", fields=(Field("x", "text"),))
+    reject(lambda: Contract([bad]), "invalid_document_kind")
+
+
+def test_invalid_item_ids_and_versions_are_refused():
+    reject(lambda: Contract([care_plan(fields=(Field("1st", "text"),))]), "invalid_item_id")
+    reject(lambda: Contract([care_plan(version=0)]), "invalid_version")
+
+
+def test_choice_without_choices_and_nonchoice_with_choices_are_refused():
+    reject(lambda: Contract([care_plan(fields=(Field("x", "choice"),))]), "invalid_field")
+    reject(lambda: Contract([care_plan(fields=(Field("x", "text", choices=("a",)),))]), "invalid_field")
+
+
+def test_empty_fields_and_unknown_subject_kinds_are_refused():
+    reject(lambda: Contract([care_plan(fields=())]), "invalid_schema")
+    bad = Schema(kind="pharmacy.care_plan", version=1, generation="rule",
+                 fields=(Field("x", "text"),), subjects=("planet",))
+    reject(lambda: Contract([bad]), "unknown_subject_kind")
+
+
+def test_confirmation_codes_must_be_namespaced():
+    bad = care_plan()
+    object.__setattr__(bad, "confirmation", Confirmation(qualification="pharmacist"))
+    reject(lambda: Contract([bad]), "invalid_confirmation")
+
+
+# ---- 確定文書の読取り ----
+
+def test_unknown_kind_version_and_item_are_refused_when_reading():
+    c = Contract([care_plan()])
+    reject(lambda: c.schema("nurse.record", 1), "unknown_document_kind")
+    reject(lambda: c.schema("pharmacy.care_plan", 9), "unknown_version")
+    values = {"patient_name": "合成 花子", "issued_on": "2026-12-20", "smuggled": "x"}
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, values), "unknown_item")
+
+
+def test_a_valid_instance_reads_back_in_schema_order():
+    c = Contract([care_plan()])
+    values = {"patient_name": "合成 花子", "issued_on": "2026-12-20", "insurance_kind": "care",
+              "medications": ["合成薬A 5mg 1日1回"], "copay": 3, "coverage_ratio": 0.9, "refrigerated": False}
+    read = c.read_instance("pharmacy.care_plan", 1, values)
+    assert read["patient_name"] == "合成 花子"
+    assert list(read) == [f.item for f in care_plan().fields if f.item in values]
+
+
+def test_missing_required_and_wrong_types_are_refused():
+    c = Contract([care_plan()])
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {"issued_on": "2026-12-20"}), "invalid_instance")
+    base = {"patient_name": "合成 花子", "issued_on": "2026-12-20"}
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**base, "copay": "3割"}), "invalid_instance")
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**base, "refrigerated": 1}), "invalid_instance")
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**base, "insurance_kind": "unknown"}), "invalid_instance")
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**base, "issued_on": "12/20"}), "invalid_instance")
+
+
+def test_optional_fields_may_be_absent():
+    c = Contract([care_plan()])
+    read = c.read_instance("pharmacy.care_plan", 1, {"patient_name": "合成 花子", "issued_on": "2026-12-20"})
+    assert "conditions" not in read
+
+
+def test_an_old_version_stays_readable_after_a_newer_one_is_added():
+    """確定版の旧スキーマを読める契約: 版を足しても、記録した版で読む限り読み方は変わらない。"""
+    v2 = care_plan(version=2, fields=(*care_plan().fields, Field("pharmacist_note", "multiline", required=False)))
+    c = Contract([care_plan(version=1), v2])
+    old = {"patient_name": "合成 花子", "issued_on": "2026-12-20"}
+    assert c.read_instance("pharmacy.care_plan", 1, old)["patient_name"] == "合成 花子"
+    # v1 には無い項目を v1 の文書へ混ぜることはできない（過去の読み方は新版に引きずられない）。
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**old, "pharmacist_note": "x"}), "unknown_item")
+    assert c.read_instance("pharmacy.care_plan", 2, {**old, "pharmacist_note": "合成メモ"})["pharmacist_note"] == "合成メモ"
+
+
+# ---- 文書対象 ----
+
+def test_only_a_single_patient_subject_is_allowed_initially():
+    contract.validate_subject(Subject("patient", 42))
+    reject(lambda: contract.validate_subject(Subject("facility", 1)), "unsupported_subject")
+    reject(lambda: contract.validate_subject(Subject("planet", 1)), "unknown_subject_kind")
+    reject(lambda: contract.validate_subject(Subject("patient", 0)), "invalid_subject")
