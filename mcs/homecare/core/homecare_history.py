@@ -28,6 +28,7 @@ KIND_LABELS = {
     "organization_contact.create": "機関担当者の登録", "organization_contact.update": "機関担当者の変更",
     "patient_organization.link": "関係機関の紐付け", "patient_organization.end": "関係機関の紐付け終了",
     "settings.update": "設定の変更",
+    "pharmacy.prescription.confirm-periods": "服用期間の確定",
 }
 BATCH_KIND_LABELS = {
     "core.series": "繰り返しの生成", "core.facility_visit": "施設訪問", "core.absence": "不在のまとめての取り消し",

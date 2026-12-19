@@ -400,6 +400,7 @@ def test_the_preview_reads_a_draft_without_saving_anything(ledger):
 def test_the_audit_names_of_the_prescription_series():
     assert homecare_history.kind_label("pharmacy.prescription.create") == "処方の登録"
     assert homecare_history.kind_label("pharmacy.prescription.void") == "処方の取消し"
+    assert homecare_history.kind_label("pharmacy.prescription.confirm-periods") == "服用期間の確定"
     assert homecare_history.kind_label("pharmacy.adopted-drug.add") == "採用薬の追加"
     assert homecare_history.kind_label("pharmacy.usage-preset.reorder") == "用法の候補の並べ替え"
     assert homecare_history.kind_label("pharmacy.source.merge") == "薬局の記録の統合"
