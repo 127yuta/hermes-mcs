@@ -251,9 +251,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         origin = prescription(db, copied_from)
         require_same_version(origin, expected_source_version, optional=True)
         if origin["patient_id"] != row["patient_id"]:
-            # Across patients only a wrong-patient void's re-entry, never a quiet move.
-            if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":
-                raise ValueError("copy_not_allowed")
+            # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
+            raise ValueError("copy_not_allowed")
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
