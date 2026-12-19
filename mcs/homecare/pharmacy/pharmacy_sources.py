@@ -68,6 +68,36 @@ def for_patient(db, patient_id):
         f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
+def previous_for_patient(db, patient_id):
+    """Latest usable draft source per institution/department, even beyond the first history page.
+
+    Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
+    Read only the choice labels and versions here, never every prescription's lines.
+    """
+    from pharmacy_prescriptions import EFFECTIVE
+    return [dict(row) for row in db.execute(f"""
+        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind
+        FROM (
+          SELECT p.*, row_number() OVER (
+            PARTITION BY coalesce(s.merged_into, p.source_id),
+                         CASE WHEN p.source_id IS NULL THEN p.institution END,
+                         CASE WHEN p.source_id IS NULL THEN p.department END
+            ORDER BY p.issued_on DESC, p.prescription_id DESC
+          ) AS rank
+          FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
+          WHERE p.patient_id=? AND {EFFECTIVE}
+        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))]
+
+
+def institution_names(db, patient_id):
+    """Actual spellings used for this patient, including records predating the source directory."""
+    from pharmacy_prescriptions import EFFECTIVE
+    return [row[0] for row in db.execute(
+        "SELECT institution FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {EFFECTIVE} AND institution<>'' "
+        "GROUP BY institution ORDER BY max(issued_on) DESC, institution", (patient_id,))]
+
+
 def candidates(db):
     """Deterministic merge candidates: folded-equal after stripping corporate words, or one folded name inside the other."""
     records = for_office(db)

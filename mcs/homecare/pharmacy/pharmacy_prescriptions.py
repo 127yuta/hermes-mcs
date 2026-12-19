@@ -5,22 +5,23 @@ import json
 import re
 import time
 
-from homecare_records import (InvalidFields, calendar_date, get, require_actor, require_same_version, text_field,
-                              unknown_fields)
+from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
+                              text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
 import pharmacy_sources as sources
 import pharmacy_staff
 
-FIELDS = ("patient_id", "issued_on", "institution", "department", "prescriber", "note", "lines")
+FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note", "lines")
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
               "duplicate": "二重の登録", "other": "その他"}
 # Reads that feed calculations (expected dates, notices, differences, the visit sheet) filter with this one condition.
 EFFECTIVE = "voided_at IS NULL"
 LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
-               "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read")
-MAX_LINES = 30
+               "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
+               "one_pack", "mixing", "comment")
+MAX_LINES = 60
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
 
@@ -37,10 +38,22 @@ def _clean(db, values):
     row["issued_on"] = values.get("issued_on")
     if not calendar_date(row["issued_on"]):
         bad.append("issued_on")
+    received = values.get("received_at")
+    if received not in (None, "") and not (
+            isinstance(received, str) and len(received) == 16 and received[10] == "T"
+            and calendar_date(received[:10]) and clock_time(received[11:])):
+        bad.append("received_at")
+    row["received_at"] = received or None
+    row["prescription_kind"] = values.get("prescription_kind", "")
+    if row["prescription_kind"] not in ("", "regular", "temporary"):
+        bad.append("prescription_kind")
     lines = values.get("lines", [])
     cleaned = []
-    if not isinstance(lines, list) or not 1 <= len(lines) <= MAX_LINES:
+    if not isinstance(lines, list) or not lines:
         bad.append("lines")
+        lines = []
+    elif len(lines) > MAX_LINES:
+        bad.append(f"lines.{MAX_LINES + 1}")
         lines = []
     for index, line in enumerate(lines, 1):
         cleaned.append(_clean_line(line, bad, f"lines.{index}"))
@@ -55,7 +68,14 @@ def _clean_line(line, bad, where):
         return {}
     errors = []
     row = {"drug_name": text_field(line, errors, "drug_name", 100, required=True),
-           "dose": text_field(line, errors, "dose", 60), "usage": text_field(line, errors, "usage", 100)}
+           "dose": text_field(line, errors, "dose", 60), "usage": text_field(line, errors, "usage", 100),
+           "comment": text_field(line, errors, "comment", 200)}
+    # A mark records an instruction. No mark says nothing about the work actually performed.
+    for field in ("one_pack", "mixing"):
+        mark = line.get(field)
+        if mark is not None and not isinstance(mark, bool):
+            errors.append(field)
+        row[field] = True if mark is True else None
     system, code = line.get("code_system") or None, line.get("drug_code") or None
     # A master code is kept with the system it belongs to, or not at all.
     if (system is None) != (code is None) or system is not None and (
@@ -107,7 +127,8 @@ def _clean_line(line, bad, where):
 
 
 def _line(row):
-    return {**dict(row), "timings": json.loads(row["timings"] or "[]")}
+    return {**dict(row), "timings": json.loads(row["timings"] or "[]"),
+            "one_pack": True if row["one_pack"] else None, "mixing": True if row["mixing"] else None}
 
 
 def period_end(started_on, days):
@@ -180,6 +201,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
             # Across patients only a wrong-patient void's re-entry, never a quiet move.
             if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":
                 raise ValueError("copy_not_allowed")
+    row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     prescription_id = db.execute(
