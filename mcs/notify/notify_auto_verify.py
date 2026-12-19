@@ -150,12 +150,6 @@ def _tried_targets_by_kind(db, kind):
     return by_card
 
 
-def _tried_targets(db, kind, card_id):
-    """Targets earlier automatic receipts of ``kind`` covered for the card, or
-    None when one is unreadable (which never licenses a retry)."""
-    return _tried_targets_by_kind(db, kind).get(card_id, set())
-
-
 def _tried_covers(db, kind, card_id, targets, cache) -> bool:
     if db.execute("SELECT 1 FROM command_receipts WHERE command_id=? LIMIT 1",
                   (_command_id(kind, card_id, targets),)).fetchone():
@@ -166,7 +160,8 @@ def _tried_covers(db, kind, card_id, targets, cache) -> bool:
 
 
 def _covers(seen, targets) -> bool:
-    """True when ``seen`` (from _tried_targets) covers any target."""
+    """True when ``seen`` (a card's entry from _tried_targets_by_kind) covers any
+    target; None means an earlier receipt is unreadable, which never licenses a retry."""
     return seen is None or bool(seen & {tuple(target) for target in targets})
 
 
