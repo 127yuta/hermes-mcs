@@ -18,7 +18,7 @@ def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
         # One read each for the day's load and the names of every free member.
         marks, args = in_values(free)
         counts = {row["staff_id"]: row["c"] for row in db.execute(
-            "SELECT staff_id,COUNT(*) AS c FROM visits WHERE visit_date=? AND status NOT IN ('cancelled','voided') "
+            "SELECT staff_id,COUNT(*) AS c FROM visits WHERE visit_date=? AND status!='cancelled' "
             f"AND staff_id IN ({marks}) GROUP BY staff_id", (day, *args))}
         names = {row["staff_id"]: row["name"] for row in db.execute(
             f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", args)}
