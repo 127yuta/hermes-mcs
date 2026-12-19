@@ -60,7 +60,12 @@ HOMECARE_COUNT_TABLES = (
     "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
     "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
     "pharmacy_prescriptions", "pharmacy_prescription_lines",
+    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
 )
+# Tables added to HOMECARE_COUNT_TABLES after inventories were already being saved (#1123): an inventory
+# saved before may omit them, and then the backup must not hold them. Every other table is required.
+HOMECARE_COUNT_TABLES_ADDED = frozenset({
+    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes"})
 
 
 
@@ -1256,11 +1261,18 @@ def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
 def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
                                max_steps: int | None = None,
                                deadline: float | None = None) -> bool:
-    """Compare the fixed redacted home-care inventory saved in the bundle."""
+    """Compare the fixed redacted home-care inventory saved in the bundle, in the saved inventory's table set."""
     if not isinstance(expected, dict) or set(expected) != {"migrations", "counts"}:
         return False
-    return homecare_inventory_snapshot(
-        path, max_steps=max_steps, deadline=deadline) == expected
+    counts = expected["counts"]
+    if (not isinstance(counts, dict)
+            or not set(HOMECARE_COUNT_TABLES) - HOMECARE_COUNT_TABLES_ADDED <= set(counts) <= set(HOMECARE_COUNT_TABLES)):
+        return False
+    actual = homecare_inventory_snapshot(path, max_steps=max_steps, deadline=deadline)
+    # A table the saved inventory predates must be absent from the backup, not merely uncounted.
+    return (actual["migrations"] == expected["migrations"]
+            and {table: actual["counts"][table] for table in counts} == counts
+            and all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts)))
 
 
 def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None = None,

@@ -1,0 +1,134 @@
+# 4職種の Module 宣言の設計案と、契約に足りないもの
+
+訪問看護・訪問クリニック・ケアマネージャー・介護施設の4つの調査文書をもとに、在宅台帳のモジュール契約（`Module`）へ載せるときの宣言の案をまとめます。あわせて、今の契約では書けないものを一覧にします。**この文書は設計案で、どれも実装していません。** 実装は職種ごとに issue（#1012〜#1015）で範囲を決めてから行います。
+
+- 調査文書: [訪問看護](visiting-nursing.md)・[訪問クリニック](visiting-clinic.md)・[ケアマネージャー](care-manager.md)・[介護施設職員](facility-staff.md)
+- 契約の説明: [在宅台帳のモジュール契約](../specs/homecare-module-contract.md)
+- コードの基準: `group/hc-module-slots`（2026-12-20）。統計（`statistics`）・予定チェックの種別の表示名（`check_rules`）・取込みの実行（`api.run_importer`）の口が入った後の契約です。
+
+## 前提にする所有者の判断（2026-12-19）
+
+- **ケアプランは写しを受け取る。** hermes-mcs が持つのは、受け取ったケアプランの写し（版と受け取った日）と進行状態だけです。正本は介護ソフトとケアプランデータ連携システムに置き、hermes-mcs から正本を作ったり送ったりする経路は作りません（[care-manager.md「所有者の決定」](care-manager.md#所有者の決定2026-12-19)）。
+- **施設向けの面は居住系施設を主な対象にする。** 対象はグループホーム・有料老人ホーム・サービス付き高齢者向け住宅で、特養は主な対象にしません。施設職員の業務システムは作らず、訪問側の製品に施設との境界の面を足します（[facility-staff.md「所有者の決定」](facility-staff.md#所有者の決定2026-12-19)）。
+
+## 今の契約でできること
+
+`mcs/homecare/core/homecare_modules.py` の `Module` が宣言を受け、`Registry` が有効なモジュールの宣言を集めます。動きを持つのは次のものです。
+
+| 宣言・口 | 動き |
+| --- | --- |
+| `migrations`・`tables` | モジュールの表を作り、表の分類を検査する |
+| `qualifications`・`roles`・`done_requires` | 職員の資格、患者ごとの担当の役割、実施済みにできる資格 |
+| `visit_kinds`・`visit_counting` | 訪問の種類と、月・週の回数に数える種類 |
+| `event_kinds`・`unavailable_events`・`meeting_kinds` | 訪問以外の予定と会議の種類 |
+| `system_actors` | 取込みなど人でない実行者と、書いてよい監査の種類 |
+| `settings`・`errors` | システム設定のキーと、ブラウザへ返してよいエラーコード |
+| `check_rules` | 予定チェックの判定の種別と表示名（種別は `<名前>_` で始まる） |
+| `importers`＋`api.run_importer` | 定期の導出が起動する取込み（この段階では有効なモジュール全体で1つまで） |
+| `statistics` | 統計の画面への寄与（事業所の件数・台帳の統計・日付つき事業所レポート） |
+| `report_words` | 部屋の投稿を自分の訪問の報告と見なす語 |
+| `api` | `read`・`write`、省略できる `sheet`・`schedule_checks`・`notices`・`outlook`・`tasks` |
+
+`outlook_kinds`・`notices`・`schedule_checks`・`suggesters`・`drafters`・`outputs` の dict は符号と表示名の対応を画面へ渡すだけです。点検はモジュールの `api.schedule_checks`、お知らせは `api.notices` が動かします。帳票は core の `homecare_outputs.py` の `REPORTS` が持ち、今は「その日の訪問の一覧」だけです。
+
+訪問の実際の開始・終了時刻は所有者の決定（2026-12-19）にもとづいて core の `visits` に予定とは別の欄として入りました（`0049_visit_actual_times.sql`）。4職種の調査が「最重要の不足」とした点は、この欄で受けます。
+
+## 職種ごとの設計案
+
+符号はどれも案です。モジュール名は英小文字で、宣言する符号は `<名前>.` で始めます（`check_rules` だけは `<名前>_`）。
+
+### 訪問看護（`nursing`、#1012）
+
+| 宣言 | 案 |
+| --- | --- |
+| `qualifications` | `nursing.nurse`（看護師・保健師・助産師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt`・`nursing.ot`・`nursing.st` |
+| `roles` | `nursing.primary_nurse`（担当看護師。`nursing.nurse` か `nursing.assistant_nurse`）・`nursing.manager`（管理者。`nursing.nurse`） |
+| `visit_kinds` | `nursing.regular`・`nursing.emergency`・`nursing.rehab`・`nursing.mental`（精神科訪問看護。第1段に入れるかは未定） |
+| `done_requires` | 上の全種類。`nursing.rehab` はリハビリ職と看護職員 |
+| `visit_counting` | `nursing.weekly`（週の日数の目安に数える種類） |
+| `outlook_kinds` | `nursing.order_expiry`（指示書の有効期間の終わり） |
+| `event_kinds` | `nursing.oncall`（オンコール当番。訪問に出られる予定なので `unavailable_events` には入れない） |
+| `check_rules` | `nursing_order_expired`・`nursing_order_expiring`・`nursing_weekly_days`（週の日数の目安を超える） |
+| `settings` | `nursing.order.expiry_warning_days` など |
+| 表 | 指示書（`nursing_orders`、種類・指示医・交付日・有効期間・装着医療機器・リハ指示、版は追記専用）、計画書・報告書（薬局の計画書と版の型を踏襲）、訪問記録（訪問1件ごと） |
+| `api` | `read`・`write`・`sheet`（今日の指示書と計画）・`schedule_checks`（指示書の期限と週の日数）・`outlook` |
+| `statistics` | 指示書の期限切れ・計画書と報告書の下書きの件数 |
+| `report_words` | 「看護」「訪看」「バイタル」など（職種別化の不足を参照） |
+
+計画書を作れるのは准看護師を除く看護職員です。`done_requires` は「実施済みにする」ときだけ効くので、作成の資格はモジュールの書込みの経路で確かめます（薬局の計画書が `require_pharmacist` を呼ぶのと同じ形）。
+
+### 訪問クリニック（`clinic`、#1013）
+
+| 宣言 | 案 |
+| --- | --- |
+| `qualifications` | `clinic.doctor`・`clinic.nurse`・`clinic.clerk` |
+| `roles` | `clinic.attending`（主治医。`clinic.doctor`）・`clinic.deputy`（代医。`clinic.doctor`） |
+| `visit_kinds` | `clinic.regular`（定期の訪問診療）・`clinic.house_call`（臨時の往診） |
+| `done_requires` | 両方とも `clinic.doctor` |
+| `visit_counting` | `clinic.monthly`（月2回以上の判定に数える種類） |
+| `outlook_kinds` | `clinic.order_expiry`（発行した指示書の有効期間の終わり） |
+| `event_kinds` | `clinic.oncall`（24時間体制の当番） |
+| `check_rules` | `clinic_order_expiring`・`clinic_monthly_visits` |
+| 表 | 発行した指示書（訪問看護側と同じ骨格。発行・期限・再発行の版）、往診の記録（要請時刻・理由・対応）、訪問先の運用情報（駐車場・玄関・鍵の場所） |
+| `api` | `read`・`write`・`sheet`（訪問先の運用情報）・`schedule_checks`・`outlook` |
+| `importers` | 段階1では宣言しない（取込みは有効なモジュール全体で1つまで） |
+
+診療録の正本、処方箋の発行、算定は範囲外です。訪問診療の診療時間（開始・終了）は core の実時刻の欄で持ちます。
+
+### ケアマネージャー（`caremanager`、#1014）
+
+| 宣言 | 案 |
+| --- | --- |
+| `qualifications` | `caremanager.cm`（介護支援専門員）・`caremanager.chief`（主任介護支援専門員） |
+| `roles` | `caremanager.primary`（担当ケアマネ。`caremanager.cm` か `caremanager.chief`） |
+| `visit_kinds` | `caremanager.assessment`・`caremanager.monitoring` |
+| `done_requires` | 両方とも `caremanager.cm` か `caremanager.chief` |
+| `visit_counting` | `caremanager.monthly`（モニタリングの月1回） |
+| `outlook_kinds` | `caremanager.certification_renewal`（要介護認定の更新時期）・`caremanager.monitoring_due` |
+| `meeting_kinds` | core の `core.care_team_meeting` をそのまま使う。主催側の調整はモジュールの表に持つ |
+| `check_rules` | `caremanager_monitoring_overdue`・`caremanager_renewal_near` |
+| 表 | ケアプランの写し（版・受け取った日・受け取り元。追記専用）、計画の進行状態（アセスメント・原案・会議調整・同意待ち・運用中）、モニタリングの当月の状態、会議の招集と回答 |
+| `api` | `read`・`write`・`sheet`（今月のモニタリングと計画の進行状態）・`schedule_checks`・`outlook` |
+
+判断②により、ケアプランを作る・編集する・外へ送る経路は持ちません。写しの受け取りは人が登録するか、受け取った文書の台帳（不足の一覧を参照）から行います。給付管理と請求は範囲外です。
+
+### 介護施設職員（#1015）: モジュールにしない
+
+調査の結論と判断③により、施設職員の業務を `Module` として足すことはしません。施設は「勤務」と「入居者の24時間」が中心で、訪問と患者の台帳を骨格にする契約と合わないためです。施設向けの面は、訪問側のモジュールと core の次のものとして作ります。
+
+- 施設・入居・巡回の台帳（実装済み）と、施設の1枚（入居者ごとの申し送り票）への各モジュールの寄与
+- 施設の窓口への伝達と確認の記録（[施設在宅の計画](facility-home-care.md) の S12〜S14）
+- 居住系施設を主な対象にした印刷の出力
+
+施設職員の資格や役割を `qualifications`・`roles` に持たせる必要は、今の案ではありません。施設の職員は台帳の利用者ではなく、受け取る側だからです。
+
+## 契約に足りないもの
+
+4職種の案を今の契約で書こうとして、書けなかったものです。実装はしていません。どれも職種の issue で必要になった時点で、core の共通経路として設計します。
+
+| # | 足りないもの | 必要な職種 | 今のコード | 方向の案 |
+| --- | --- | --- | --- | --- |
+| 1 | 投稿の語（`report_words`）の職種別化 | 4職種とも | `Registry.report_words` は全モジュールの語を1つの並びにまとめ、`homecare_post_suggestions.py` はどの訪問にも同じ並びを当てる。薬局の「薬」が看護師の訪問の報告にも当たる | 訪問の種類のモジュールの語だけで照合する |
+| 2 | 出力・点検・お知らせの宣言が表示名だけ | 4職種とも | `outputs`・`schedule_checks`・`notices` などの dict は `describe()` で画面へ渡すだけ。帳票は `homecare_outputs.REPORTS` の1種類 | 帳票をモジュールが寄与する口（`statistics` と同じ形）を足す |
+| 3 | 週の日数の数え方 | 訪問看護 | `visit_counting` は回数を数える種類の束で、週に何日訪問したか（同じ日の2回を1日と数える）は表せない | 数え方（回数・日数）を宣言に持たせる |
+| 4 | 複数名での訪問 | 訪問看護・薬局 | `visits` は1行に職員1人。2人が同時に居たことを表せない | 同行の職員を訪問に結ぶ子の表 |
+| 5 | 資格の重複 | 訪問看護・クリニック | 資格の符号はモジュールごとに名前空間が分かれ、同じ人が看護師として2つのモジュールにいると資格を2つ持つことになる | 職員の資格をモジュールをまたいで対応づけるか、共通の資格を core に置く |
+| 6 | 進行状態の宣言口 | ケアマネ・訪問看護 | 訪問と予定の状態は core が持つが、「計画がどこまで進んだか」のような利用者ごとの工程を宣言する口がない | 工程の状態と遷移をモジュールが宣言し、期限の警告を共通にする |
+| 7 | 会議の種類ごとの項目 | ケアマネ・クリニック | `meeting_kinds` は表示名だけ。会議の種類ごとに要る項目（招集の相手、回答）を持てない | 会議の種類にモジュールの子の表を結ぶ口 |
+| 8 | 営業日 | 4職種とも | 事業所の休業日・祝日の扱いを共通に持たない。期限の計算（翌月10日、14日間）が職種ごとに分かれる | 事業所の暦を core に置く |
+| 9 | 受け取った文書の台帳 | ケアマネ・訪問看護・クリニック | ケアプランの写し・指示書・情報提供書を「いつ、誰から、どの版を受け取ったか」で持つ共通の器がない | 受領文書の台帳を core に置き、モジュールは種類を宣言する |
+| 10 | 保存期間 | 4職種とも | 記録の保存期間は職種と自治体の条例で違う（ケアマネは省令2年、条例で長くなる）。期間を宣言する口がなく、自動削除もない | 期間は運用の設定として持ち、自動削除は設計に入れない |
+| 11 | 施設の1枚への寄与 | 4職種（施設向けの面） | 訪問票（`sheet`）は患者ごとで、施設の入居者を並べた1枚へモジュールが項目を足す口がない | `api.sheet` と同じ形で施設の1枚の口を足す |
+| 12 | 外部の読み手 | 施設向けの面・ケアマネ | 台帳の利用者は事業所の職員だけで、施設の窓口のような外部の読み手と、その確認を記録する主体がない | 伝達と確認の記録（S14）を外部の読み手の入口にする |
+| 13 | `external_visits.kind` の固定値 | 4職種とも | 他事業所の訪問の種類は移行の CHECK で `house_call`・`nursing`・`daycare`・`helper` に固定されている。ケアマネのモニタリング訪問などが入らない | 種類をモジュールの宣言から引ける形にする（移行が要る） |
+| 14 | 医療保険・介護保険の属性 | 訪問看護・クリニック・ケアマネ | 保険の別は薬局の表（`pharmacy_patient_coverages`）にだけある。事業所レポートの「医療保険・介護保険」の人数も薬局の寄与から出ている | 保険の属性を core の患者の属性にし、薬局の表はそこへ寄せる |
+| 15 | 指示書の型 | 訪問看護・クリニック | 指示書は発行側（クリニック）と受ける側（訪問看護）で同じ骨格だが、共通の型がない | 指示書の型を core に置き、発行と履行をモジュールが持つ |
+
+あわせて、今回の作業（#1025）で残った core の薬局の直書きも記録します。事業所レポートの訪問の節は、定期・緊急の数を薬局の訪問の種類名で数え、記録の対象にする訪問を薬局の種類と「配薬のみ」で絞っています（`mcs/views/office_report_homecare.py` の `visits`）。どれも表の読取りではなく種類の判定で、訪問の分類（定期・緊急・記録を伴うか）をモジュールが宣言する口を足すときに移します。
+
+## 未確定の点
+
+- 職種ごとの符号は案です。各職種の issue で、実際の利用者の業務と照らして決めます。
+- 精神科訪問看護、在宅緩和ケア、包括型の訪問看護は、記録の粒度が違う可能性があり、第1段に含めるかを決めていません。
+- 居住系施設の実態は調べていません。施設向けの面は実証先の施設で確かめます（[facility-staff.md「未確定の点」](facility-staff.md#未確定の点仮説と明記)）。
+- 取込みの宣言は、段階1では有効なモジュール全体で1つまでです。2つ目の職種が取込みを持つときの結果の形と件数の配分は、#1019 の段階2で決めます。

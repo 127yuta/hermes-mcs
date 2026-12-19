@@ -630,3 +630,120 @@ def test_cli_prints_counts_and_codes_only(home, monkeypatch, capsys):
     capsys.readouterr()
     with pytest.raises(SystemExit):
         pipeline_doctor.main(["--window-min", "100000"])
+
+
+def test_context_pass_times_interruptions_and_waits_are_summed_from_the_window_only(home):
+    # P-3 (#895 #902): scan / work / save times by quantile, overall and by lane, scan interruptions and the
+    # waiting counters, from the window's pass records only; a worked pass keeps its times too.
+    log(home, (70, context_pass("local", "deferred", NOTHING_DUE, scan_ms=99999, scan_interrupts=1)),
+        *((50 - i, context_pass("local", "deferred", NOTHING_DUE, scan_ms=10 * (i + 1),
+                                wait_no_eligible_sources=2, wait_no_due_lane=1)) for i in range(19)),
+        (20, context_pass("cloud", "progressed", unit="A", done=1, scan_ms=400, work_ms=3000, save_ms=50)),
+        (10, context_pass("local", "progressed", unit="B", done=1, scan_ms=5, work_ms=800, save_ms=True)),
+        (5, context_pass("local", "deferred", "patient_context_scan_incomplete", scan_ms=7, scan_interrupts=1)))
+    timing = report(home)["context_timing"]
+    assert timing["passes"] == 22 and timing["scan_interrupts"] == 1
+    scans = sorted([10 * (i + 1) for i in range(19)] + [400, 5, 7])
+    assert timing["scan_ms"] == {"n": 22, "p50": scans[10], "p95": scans[20], "max": 400}
+    assert timing["work_ms"] == {"n": 2, "p50": 800, "p95": 3000, "max": 3000}
+    # a value that is not a whole count (True) is no sample
+    assert timing["save_ms"] == {"n": 1, "p50": 50, "p95": 50, "max": 50}
+    assert timing["lanes"] == {"A": {"work_ms": {"n": 1, "p50": 3000, "p95": 3000, "max": 3000},
+                                     "save_ms": {"n": 1, "p50": 50, "p95": 50, "max": 50}},
+                               "B": {"work_ms": {"n": 1, "p50": 800, "p95": 800, "max": 800}, "save_ms": None}}
+    assert timing["waits"] == {"wait_no_eligible_sources": 38, "wait_no_due_lane": 19}
+    out = "\n".join(pipeline_doctor._lines(report(home)))
+    assert "患者コンテキストの処理時間: 記録22回、走査の中断1回" in out
+    assert "走査 中央" in out and "p95 190ms" in out and "最大400ms（22回）" in out
+    assert "待たせた患者（延べ） wait_no_eligible_sources 38・wait_no_due_lane 19" in out
+
+
+def test_context_pass_times_are_not_read_as_zero_when_the_log_does_not_cover_the_window(home):
+    (home / "data" / "mcs.log").write_text(json.dumps(
+        {**context_pass("local", "deferred", NOTHING_DUE, scan_ms=5), "ts": NOW - 10 * MIN}) + "\n")
+    result = report(home)
+    assert result["context_timing"] is None
+    assert "患者コンテキストの処理時間: 未取得" in "\n".join(pipeline_doctor._lines(result))
+    # a covered window without a pass is counted as none, with no quantiles
+    (home / "data" / "mcs.log").write_text(json.dumps({"event": "synthetic", "ts": NOW - 90 * MIN}) + "\n")
+    timing = report(home)["context_timing"]
+    assert timing == {"passes": 0, "scan_interrupts": 0, "scan_ms": None, "work_ms": None, "save_ms": None,
+                      "lanes": {}, "waits": {}}
+
+
+def _patients(home, *rows):
+    """Synthetic patients ``(project_id, archived, overview_ago, post_agos)``, minutes before NOW."""
+    with closing(sqlite3.connect(home / "data" / "ledger.db")) as db, db:
+        for pid, archived, made, posts in rows:
+            db.execute("INSERT INTO patients(project_id,is_archived) VALUES(?,?)", (pid, archived))
+            for index, ago in enumerate(posts):
+                db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts) VALUES(?,?,?)",
+                           (pid * 100 + index, pid, int(NOW - ago * MIN)))
+    for pid, _archived, made, _posts in rows:
+        if made is not None:
+            add(home, OVERVIEW, ago=made, project_id=pid, content={}, meta={"model": "local-synthetic"})
+
+
+def _followup(home, pid, *, closed=False):
+    with closing(sqlite3.connect(home / "data" / "ledger.db")) as db, db:
+        db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,"
+                   "last_seen_at,closed_at) VALUES(?,?,'mention',?,1,?,?,?)",
+                   (f"{pid:032x}", f"synthetic:{pid}", pid, NOW - 3600, NOW - 3600, NOW if closed else None))
+
+
+def _homecare_visits(home, visits):
+    """A synthetic home-care ledger: one registered room per patient and ``(project_id, date, status)`` visits."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    db = homecare_store.connect(home / "data" / "homecare.db", registry.modules)
+    try:
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=registry)["staff_id"]
+        patients = {}
+        for project, date, status in visits:
+            if project not in patients:
+                patients[project] = homecare_records.create(db, "patient", {"name": f"合成 患者{project}", "phone": "0"},
+                                                            actor=actor, registry=registry)["patient_id"]
+                db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,registered_patient_id,"
+                           "created_at) VALUES(?,?,'patient',?,1.0)", (project, 500 + project, patients[project]))
+            db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,status,version,created_at,updated_at) "
+                       "VALUES(?,?,'pharmacy.home_visit',?,?,1,1.0,1.0)",
+                       (patients[project], actor, date, status))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_context_freshness_splits_near_visits_and_open_follow_ups_from_the_other_patients(home):
+    # P-2 (#926): NOW is 1970-01-24 at the site; a planned visit up to two site days later or an open
+    # follow-up item puts a patient in the first group. Only counts and seconds are reported.
+    _patients(home, (11, 0, 100, [30]), (12, 0, 10, [60]), (13, 0, None, [300, 200]), (14, 1, None, [500]),
+              (15, 0, None, []), (16, 0, None, [40]))
+    _followup(home, 13)
+    _followup(home, 12, closed=True)
+    _homecare_visits(home, [(11, "1970-01-26", "planned"), (12, "1970-01-27", "planned"),
+                            (16, "1970-01-25", "cancelled")])
+    fresh = report(home)["context_freshness"]
+    assert fresh == {"priority_state": "ok",
+                     "priority": {"patients": 2, "stale": 2, "rate": 1.0, "longest_wait_s": 300 * 60},
+                     "other": {"patients": 3, "stale": 1, "rate": 0.333, "longest_wait_s": 40 * 60},
+                     "never_made": 2, "oldest_wait_s": 300 * 60}
+    out = "\n".join(pipeline_doctor._lines(report(home)))
+    assert "訪問2日以内・対応待ちの患者: 2人中 未更新2人（100.0%）、最長待機 5時間0分" in out
+    assert "それ以外の患者: 3人中 未更新1人、最長待機 40分" in out
+
+
+def test_context_freshness_without_a_readable_home_care_ledger_keeps_every_patient_in_one_group(home):
+    _patients(home, (11, 0, 100, [30]), (12, 0, 10, [60]))
+    _followup(home, 12)
+    fresh = report(home)["context_freshness"]
+    assert fresh["priority_state"] == "missing" and fresh["priority"] is None
+    assert fresh["other"] == {"patients": 2, "stale": 1, "rate": 0.5, "longest_wait_s": 30 * 60}
+    assert "訪問2日以内・対応待ちの患者: 未取得（在宅台帳がありません）" in "\n".join(pipeline_doctor._lines(report(home)))
+    (home / "data" / "homecare.db").write_bytes(b"not a database, synthetic")
+    fresh = report(home)["context_freshness"]
+    assert fresh["priority_state"] == "unreadable" and fresh["priority"] is None
+    # a configuration that keeps the context off reads no freshness
+    assert report(home, {**CFG, "extract": {"patient_context": {"enabled": False}}})["context_freshness"] is None

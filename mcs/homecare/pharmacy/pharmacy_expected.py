@@ -106,6 +106,12 @@ def _effective(db, patient_id):
     return _effective_many(db, [patient_id]).get(patient_id, [])
 
 
+def expected_after(lines, issued_on):
+    """The expected next date (ISO) after one prescription's own lines, by the rule ``expected_next`` uses."""
+    expected = _expected_after(lines, issued_on)
+    return expected.isoformat() if expected else None
+
+
 def expected_next(db, patient_id):
     """The day after the latest non-voided, non-temporary prescription's longest daily dosing period ends.
 

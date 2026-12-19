@@ -1,0 +1,24 @@
+{
+  "category": "changed",
+  "title": "統計と予定チェックの薬局部分を薬局モジュールの宣言から読むように整理",
+  "summary": "ケアボードの統計（台帳の統計・事業所の件数・日付つきの事業所レポート）と予定チェックの画面に出る数値・項目名・説明文は変わりません。保存済みの予定チェックの確認記録の種別の文字列もそのままです。内部では、共通部分が薬局の表を直接読む箇所と、共通の画面スクリプトに書かれていた薬局の種別の表示名・説明文を、薬局モジュールの宣言と薬局の画面スクリプトへ移しました。",
+  "upgrade": "追加操作は不要です。台帳・設定・config.json の書換えはありません。反映には在宅のローカル画面の再起動が必要です。",
+  "details": [
+    "モジュールの宣言に統計の寄与（statistics）の口を追加した。薬局は pharmacy_statistics.py に、事業所の件数（協力薬局の登録と依頼）、台帳の統計の保険未登録と記録・報告書・計画書の下書き、事業所レポートの処方箋・訪問記録と報告書・協力薬局の節と、患者・予定・職員別の節の薬局部分を置く。",
+    "統計は従来どおり台帳にある表で答えるため、有効・無効を問わず同梱の全モジュールに尋ねる。統計のキーは従来の名前のままで、共通部分や別のモジュールと同じキーを出すと集約が拒む。",
+    "モジュールの宣言に予定チェックの種別の表示名（check_rules）の口を追加した。種別は従来の綴り（pharmacy_ で始まる）のまま変えず、モジュール名と下線で始まらない宣言を登録時に拒む。画面はこの宣言から表示名を、薬局の画面スクリプトから説明文と注記を出す。",
+    "事業所レポートの訪問の節の定期・緊急の数え方と、記録の対象にする訪問の種類の絞り込みは、まだ共通部分に薬局の種類名を直接持つ（#1025 の残り）。"
+  ],
+  "refs": [
+    "#1025",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_statistics.py",
+    "mcs/homecare/core/homecare_stats.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/homecare/pharmacy/pharmacy_statistics.py",
+    "mcs/views/office_report_homecare.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "mcs/views/local_chat/schedule_checks.js",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}

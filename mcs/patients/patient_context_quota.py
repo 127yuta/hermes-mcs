@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 
 from mcs_util import strict_json, valid_hash
 from site_time import JST as _JST
@@ -176,6 +177,30 @@ def inspect(db, pid, input_key, *, now, catchup=False):
     if type(catchup) is not bool:
         raise ValueError("patient_context_generation_input_invalid")
     return _decision(_history(db, pid, now), input_key, now, catchup)
+
+
+def next_generation(db, pid, *, now):
+    """When the limits next allow a new overview of this patient, for a status line; read-only.
+
+    ``{"state", "at"}``: ``active`` (a generation holds the right now), ``interval`` or ``daily_limit``
+    (not before ``at``), ``open`` (the limits allow one now; it is made when the patient's turn comes
+    with new input) or ``unknown`` (the records cannot be read or dated). It is the earliest time the
+    limits allow, never a promise that the scan reaches the patient then."""
+    unknown = {"state": "unknown", "at": None}
+    if type(pid) is not int or not 0 < pid < 2**63 or not _time(now):
+        return unknown
+    try:
+        decision = _decision(_history(db, pid, now), None, now, False)
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        return unknown
+    state = {"patient_context_generation_active": "active",
+             "patient_context_generation_interval": "interval",
+             "patient_context_generation_daily_limit": "daily_limit"}.get(decision["reason"])
+    if decision["allowed"]:
+        return {"state": "open", "at": None}
+    if state is None or state != "active" and not _time(decision["next_at"]):
+        return unknown
+    return {"state": state, "at": None if state == "active" else decision["next_at"]}
 
 
 def census(db, *, now):

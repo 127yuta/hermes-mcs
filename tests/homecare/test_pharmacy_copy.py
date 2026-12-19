@@ -146,6 +146,26 @@ def test_cross_source_history_is_never_compared(db):
     assert "同じ処方元の前回の処方はありません" in text and "記載なし" not in text
 
 
+def test_same_day_reissue_compares_the_earlier_same_day_prescription(db):
+    """同日再発行: the same source's reissue of the same day compares against the earlier one (#931 A)."""
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    morning = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
+                  lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+    reissue = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
+                  lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+    info = copying.review(db, reissue["prescription_id"], "diff")
+    assert info["previous"]["prescription_id"] == morning["prescription_id"]
+    assert info["comparison_state"] == "ok"
+    text = copying.copy_text(db, reissue["prescription_id"], "diff", actor=actor)["text"]
+    assert "変更 合成薬A" in text
+    # voiding the morning prescription leaves no partner at all: the reissue reads as a first, never noise
+    morning_now = prescriptions.prescription(db, morning["prescription_id"])
+    prescriptions.void(db, morning["prescription_id"], "duplicate", "", expected_version=morning_now["version"], actor=actor)
+    info = copying.review(db, reissue["prescription_id"], "diff")
+    assert info["previous"] is None and info["comparison_state"] == "first"
+
+
 def test_first_prescription_and_first_of_a_source_read_differently(db):
     actor = _staff(db)
     patient = _patient(db, actor)

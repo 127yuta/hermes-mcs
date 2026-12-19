@@ -60,7 +60,8 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
     nursing = homecare_modules.Module(
         "nursing", "訪問看護",
         outlook_kinds={"nursing.order_expiry": "指示書の期限"},
-        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {}),
+        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {},
+                            run_importer=lambda code, ledger_db, homecare_db, registry, *, limit: {}),
         notices={"nursing.order_expiry": "指示書の期限"},
         schedule_checks={"nursing.visit_frequency": "訪問回数"},
         importers={"nursing.claims": "請求データ"},
@@ -140,7 +141,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 49), ("pharmacy", 20)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 49), ("pharmacy", 21)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -714,7 +715,9 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
     change = {"actor": actor, "id": saved["prescription_id"], "expected_version": saved["version"],
               "values": {"lines": values["lines"]}}
     assert post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)[0] == 200
-    for op in (create, update):
+    preview = "pharmacy/prescription.preview"
+    assert post(server, payload, op=preview)[0] == 200
+    for op in (create, update, preview):
         assert post(server, b"x" * (chat.MAX_PRESCRIPTION_BODY + 1), op=op)[0] == 413
 
 

@@ -9,10 +9,12 @@ from homecare_records import (InvalidFields, calendar_date, clock_time, get, req
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+import pharmacy_rp as rp
 import pharmacy_sources as sources
 import pharmacy_staff
 
-FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note", "lines")
+FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note", "lines",
+          "prep_groups", "mixes")
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
               "duplicate": "二重の登録", "other": "その他"}
@@ -20,7 +22,8 @@ VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力�
 EFFECTIVE = "voided_at IS NULL"
 LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
                "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
-               "one_pack", "mixing", "comment")
+               "one_pack", "mixing", "comment", "rp_no", "times", "total_quantity", "total_unit", "route", "administration",
+               "mix_no", "pack_exclusion", "pack_exclusion_note", "kind_source")
 MAX_LINES = 60
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
@@ -57,9 +60,14 @@ def _clean(db, values):
         lines = []
     for index, line in enumerate(lines, 1):
         cleaned.append(_clean_line(line, bad, f"lines.{index}"))
+    if not bad:
+        bad.extend(rp.rp_errors(cleaned))
+    groups, mixes = [], []
+    if not bad:
+        groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), cleaned, bad)
     if bad:
         raise InvalidFields(bad)
-    return row, cleaned
+    return row, cleaned, {"prep_groups": groups, "mixes": mixes}
 
 
 def _clean_line(line, bad, where):
@@ -83,9 +91,11 @@ def _clean_line(line, bad, where):
             or not _CODE.fullmatch(code)):
         errors.append("drug_code")
     row["code_system"], row["drug_code"] = system, code
-    row["days"] = line.get("days")
-    if row["days"] is not None and (type(row["days"]) is not int or not 1 <= row["days"] <= 365):
-        errors.append("days")
+    for field, low, high in (("days", 1, 365), ("times", 1, 999), ("rp_no", 1, rp.MAX_RP), ("mix_no", 1, rp.MAX_MIXES)):
+        row[field] = line.get(field)
+        if row[field] is not None and (type(row[field]) is not int or not low <= row[field] <= high):
+            errors.append(field)
+            row[field] = None
     for field in ("started_on", "ended_on"):
         row[field] = line.get(field) or None
         if row[field] is not None and not calendar_date(row[field]):
@@ -114,6 +124,16 @@ def _clean_line(line, bad, where):
     row["quantity_unit"] = text_field(line, errors, "quantity_unit", 10)
     if row["daily_quantity"] is not None and not row["quantity_unit"]:
         errors.append("quantity_unit")
+    row["total_quantity"] = line.get("total_quantity")
+    if row["total_quantity"] is not None:
+        if isinstance(row["total_quantity"], bool) or not isinstance(row["total_quantity"], (int, float)) or row["total_quantity"] <= 0:
+            errors.append("total_quantity")
+            row["total_quantity"] = None
+        else:
+            row["total_quantity"] = float(row["total_quantity"])
+    for field, limit in (("total_unit", 10), ("route", 20), ("administration", 100), ("pack_exclusion", 20),
+                         ("pack_exclusion_note", 100), ("kind_source", 10)):
+        row[field] = text_field(line, errors, field, limit)
     row["interval_days"] = line.get("interval_days")
     if row["interval_days"] is not None and (type(row["interval_days"]) is not int or not 1 <= row["interval_days"] <= 31):
         errors.append("interval_days")
@@ -122,6 +142,10 @@ def _clean_line(line, bad, where):
         errors.append("usage_read")
     # Any structured value is a person's save: without the mark the read never happened on this row.
     row["usage_read"] = usage_read if usage_read in ("manual", "rule") else ""
+    # An as-needed count sent as days (the screen before the rp form) is read by the same rule as a stored one.
+    row = rp.prn_times(row)
+    if not errors:
+        errors.extend(rp.kind_errors(row))
     bad.extend(f"{where}.{field}" for field in errors)
     return row
 
@@ -165,8 +189,9 @@ def draft_lines(lines):
 
 
 def _line(row):
-    return {**dict(row), "timings": json.loads(row["timings"] or "[]"),
-            "one_pack": True if row["one_pack"] else None, "mixing": True if row["mixing"] else None}
+    # Every reader goes through here, so an old as-needed count reads as a count everywhere (copy, differences, review).
+    return rp.prn_times({**dict(row), "timings": json.loads(row["timings"] or "[]"),
+                         "one_pack": True if row["one_pack"] else None, "mixing": True if row["mixing"] else None})
 
 
 def period_end(started_on, days):
@@ -178,17 +203,35 @@ def period_end(started_on, days):
 
 
 def _with_lines(db, rows):
-    """Prescription rows with their lines, read in one query for all of them."""
+    """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
+
+    ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back."""
     rows = [dict(row) for row in rows]
-    lines = {row["prescription_id"]: [] for row in rows}
-    if lines:
-        for line in db.execute(
-                f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
-                f"WHERE prescription_id IN ({','.join('?' * len(lines))}) ORDER BY prescription_id, position",
-                tuple(lines)):
+    ids = tuple(row["prescription_id"] for row in rows)
+    lines = {key: [] for key in ids}
+    groups = {key: [] for key in ids}
+    mixes = {key: [] for key in ids}
+    if ids:
+        where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
+        for line in db.execute(f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
+                               f"{where}, position", ids):
             lines[line["prescription_id"]].append({field: value for field, value in _line(line).items()
                                                    if field != "prescription_id"})
-    return [{**row, "lines": lines[row["prescription_id"]]} for row in rows]
+        by_number = {}
+        for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
+                                f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
+            shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
+                     "timings": json.loads(group["timings"]), "note": group["note"], "positions": []}
+            by_number[group["prescription_id"], group["group_no"]] = shown
+            groups[group["prescription_id"]].append(shown)
+        for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
+                                 f"{where}, group_no, position", ids):
+            by_number[member["prescription_id"], member["group_no"]]["positions"].append(member["position"])
+        for mix in db.execute(f"SELECT prescription_id,mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes "
+                              f"{where}, mix_no", ids):
+            mixes[mix["prescription_id"]].append({key: mix[key] for key in ("mix_no", "rp_no", "ratio_text", "note")})
+    return [{**row, "lines": lines[key], "prep_groups": groups[key], "mixes": mixes[key],
+             "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 
 
 def prescription(db, prescription_id):
@@ -208,12 +251,22 @@ def _unvoided(db, prescription_id, expected_version):
     return before
 
 
-def _write_lines(db, prescription_id, lines):
-    db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=?", (prescription_id,))
+def _write_lines(db, prescription_id, lines, prep):
+    """Lines, groups and mixes are rewritten together, inside the caller's transaction."""
+    for table in ("pharmacy_prescription_prep_members", "pharmacy_prescription_prep_groups",
+                  "pharmacy_prescription_mixes", "pharmacy_prescription_lines"):
+        db.execute(f"DELETE FROM {table} WHERE prescription_id=?", (prescription_id,))
     db.executemany(f"INSERT INTO pharmacy_prescription_lines(prescription_id,position,{','.join(LINE_FIELDS)}) "
                    f"VALUES(?,?,{','.join('?' * len(LINE_FIELDS))})",
                    [(prescription_id, position, *(line[field] for field in LINE_FIELDS))
                     for position, line in enumerate(lines, 1)])
+    groups, members = rp.group_rows(prescription_id, prep["prep_groups"])
+    db.executemany("INSERT INTO pharmacy_prescription_prep_groups(prescription_id,group_no,kind,label,timings,note) "
+                   "VALUES(?,?,?,?,?,?)", groups)
+    db.executemany("INSERT INTO pharmacy_prescription_prep_members(prescription_id,group_no,position) VALUES(?,?,?)",
+                   members)
+    db.executemany("INSERT INTO pharmacy_prescription_mixes(prescription_id,mix_no,rp_no,ratio_text,note) VALUES(?,?,?,?,?)",
+                   [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
@@ -224,7 +277,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         raise InvalidFields(["values"])
     require_actor(db, actor)
     copied_from = values.get("copied_from")
-    row, lines = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
     if expected_patient_version is not None:
         if type(expected_patient_version) is not int or get(db, "patient", row["patient_id"])["version"] != expected_patient_version:
             raise Conflict("version_conflict")
@@ -245,7 +298,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     prescription_id = db.execute(
         f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,copied_from,created_at,updated_at) VALUES"
         f"({','.join('?' * len(row))},?,?,?,?)", (*row.values(), source_id, copied_from, now, now)).lastrowid
-    _write_lines(db, prescription_id, lines)
+    _write_lines(db, prescription_id, lines, prep)
     created = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
     return created
@@ -266,12 +319,15 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     before = _unvoided(db, prescription_id, expected_version)
-    row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
+    _check_carry_over(before, values)
+    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
-    _write_lines(db, prescription_id, lines)
+    _write_lines(db, prescription_id, lines, prep)
+    # Both sides are read through prn_times, so reading an old as-needed count as times changes no period.
+    # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
     periods = ("started_on", "ended_on", "days")
     if [[line[field] for field in periods] for line in before["lines"]] != [[line[field] for field in periods] for line in lines]:
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
@@ -280,6 +336,50 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
+
+
+def _rp_form(record):
+    """A record of the rp form: a line with a stored rp number, or a group or mix."""
+    return any(line["rp_no"] is not None for line in record["lines"]) or bool(record["prep_groups"] or record["mixes"])
+
+
+def _check_carry_over(before, values):
+    """What an update takes over from before (the table of design 2.8), judged on what was sent.
+
+    No lines: everything carries over. Lines with rp numbers: groups and mixes are sent too, never filled from
+    before. Lines without: an old screen, refused once the record has the rp form."""
+    lines = values.get("lines")
+    if not isinstance(lines, list):
+        return
+    if any(isinstance(line, dict) and line.get("rp_no") is not None for line in lines):
+        missing = [key for key in ("prep_groups", "mixes") if key not in values]
+        if missing:
+            raise InvalidFields(missing)
+    elif _rp_form(before):
+        raise ValueError("stale_client")
+
+
+def draft(db, values, *, prescription_id=None):
+    """A prescription as a save would write it, through the same checks, with nothing written (no source either).
+
+    ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
+    ``source_id`` is the surviving source of the spelling, None without a spelling, and -1 for a spelling no record
+    has yet (a save would create it, so no earlier prescription shares it)."""
+    if not isinstance(values, dict):
+        raise InvalidFields(["values"])
+    if prescription_id is not None:
+        if "patient_id" in values or "copied_from" in values:
+            raise InvalidFields(["values"])
+        before = prescription(db, prescription_id)
+        _check_carry_over(before, values)
+        values = {field: before[field] for field in FIELDS} | values
+    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    source_id = sources.find(db, row["institution"], row["department"])
+    if source_id is None and sources.fold_of(row["institution"], row["department"]):
+        source_id = -1
+    shown = [_line(line) for line in lines]
+    return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": shown, **prep,
+            "rp_numbers": rp.rp_numbers(shown)}
 
 
 def update(db, prescription_id, values, *, expected_version, actor):
