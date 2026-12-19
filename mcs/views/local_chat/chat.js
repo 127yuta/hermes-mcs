@@ -88,7 +88,9 @@ function chatColumn(key) {
       // Quick filters: the selected conditions (OR), whether the second row is open, whether
       // undecidable posts are shown too, and where the unfiltered reader was.
       filters: new Set(), filtersMore: false, showUndecided: false, unfilteredPlace: null, filterEls: null,
-      visitChanges: null, visitChangesOpen: false, visitPeriod: "visit",
+      // The period of 「…の変化」 (null takes the default, chatVisitPeriod) and the start typed for
+      // 「指定日時以降」: the field as typed, its second once accepted, and why it was not.
+      visitChanges: null, visitChangesOpen: false, visitPeriod: null, visitSinceText: "", visitSince: null, visitSinceProblem: null,
       // This column's density over the deck-wide one (null follows the deck); the threads
       // opened inside cards (keys, and the read sections kept for re-renders).
       density: null, openReplies: new Set(), inlineThreads: new Map(),
@@ -350,22 +352,37 @@ function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value ==
 // Replies open inside the card through the shared thread reader (replySection), with the
 // column as its scroll panel. An opened thread is column state: a re-render re-attaches the
 // same section instead of reading it again, and a new snapshot generation reads it afresh.
-function chatInlineReply(reply) {
+function chatInlineReply(reply, root = null) {
   const card = post(reply, false);
   card.className += " chat-inline-reply";
   const stray = card.querySelector(".chip-info");
   if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
+  // A reply opened in the card is saved like any card: a reference to the reply and its post (#1071).
+  // The thread's rows name no unit; the post they answer was read in the same room by the same column
+  // read, so its unit is the reply's (chatSaveRef takes it only for that same room).
+  const content = card.querySelector(".post-content") || card;
+  const save = chatSaveButton(reply, root);
+  const commands = content.querySelector(".post-commands");
+  if (commands) commands.append(save);
+  else content.append(el("div", null, "post-commands", save));
   return card;
 }
 function chatInlineThread(row, cs, key) {
   const kept = cs.inlineThreads.get(key);
-  if (kept && kept.generation === state.generation) return kept;
+  if (kept && kept.generation === state.generation) {
+    // A thread put back after closing: its save buttons left the registry while it was off the page.
+    for (const button of kept.thread.querySelectorAll(".chat-save")) {
+      chatSaveButtons.add(button);
+      syncChatSaveButton(button);
+    }
+    return kept;
+  }
   const project = row.project_id;
   const entry = {generation: state.generation, thread: null};
   const current = () => chatColumnState.get(cs.key) === cs && cs.inlineThreads.get(key) === entry &&
     project != null && scopeAllowsProject(project);
   const {thread, readReplies} = replySection({source: row, project, current,
-    read: (kind, values) => chatQueueSideRead(cs, signal => api(kind, values, {signal}), current), render: chatInlineReply,
+    read: (kind, values) => chatQueueSideRead(cs, signal => api(kind, values, {signal}), current), render: reply => chatInlineReply(reply, row),
     scrollPanel: () => cs.postsEl || $("timeline")});
   thread.className += " chat-inline-thread";
   entry.thread = thread;
@@ -517,13 +534,15 @@ function chatZoneItems(row) {
 // below defines all three, and the bar, the counts and the note read it. Selected conditions
 // combine with OR; a post counts once however many it matches. Deleted posts are outside every
 // condition; undecidable posts are counted apart by reason and can be shown on request.
+// A post with no summary yet (or an older server that does not say) cannot be judged by its
+// content; only a finished summary with no lines means "nothing classified".
+function chatSummaryPending(row) {
+  return !chatZoneItems(row).length && !(row.summary_lines || []).some(line => line?.trim()) && row.summary_state !== "done";
+}
 function chatRowBasis(row) {
   if (row.body_state === "deleted") return "deleted";
   if (row.body_state && row.body_state !== "full") return "unfetched";
-  // A post with no summary yet (or an older server that does not say) cannot be judged by its
-  // content; only a finished summary with no lines means "nothing classified".
-  if (!chatZoneItems(row).length && !(row.summary_lines || []).some(line => line?.trim()) &&
-      row.summary_state !== "done") return "pending";
+  if (chatSummaryPending(row)) return "pending";
   return "ok";
 }
 const chatZoneTest = key => row => chatZoneItems(row).some(item => item.zone === key) ? true : chatRowBasis(row) === "ok" ? false : null;
@@ -1566,10 +1585,13 @@ function chatSaveKey(row) {return `${row.project_id}:${row.message_id}`;}
 // The server's unit of the row (unit_id, unit_kind) is kept with the reference: the comparison requires
 // the posts read again (evidence, which names the unit at that read) to name this same unit (#1071). An
 // older server's row has none.
-function chatSaveRef(row) {
+// unitRow is the row that names the unit: the row itself, or for a reply read in a thread (whose rows
+// name none) the post it answers, taken only when it was read in the same room.
+function chatSaveRef(row, unitRow = row) {
+  const named = unitRow && unitRow.project_id === row.project_id && Object.hasOwn(unitRow, "unit_id");
   return {project: row.project_id, message: row.message_id, parent: row.parent_id ?? null,
     generation: state.generation ?? null, changedAt: row.change_observed_at ?? null, savedAt: Date.now(),
-    ...(Object.hasOwn(row, "unit_id") ? {unit: row.unit_id ?? null, unitKind: row.unit_kind ?? null} : {})};
+    ...(named ? {unit: unitRow.unit_id ?? null, unitKind: unitRow.unit_kind ?? null} : {})};
 }
 function syncChatSaveButtons() {
   for (const node of [...chatSaveButtons]) {
@@ -1581,10 +1603,10 @@ function syncChatSaved() {
   syncChatSaveButtons();
   syncChatSavedBadge();
 }
-function chatToggleSave(row) {
+function chatToggleSave(row, unitRow = row) {
   const key = chatSaveKey(row);
   if (chatSavedPosts.has(key)) chatSavedPosts.delete(key);
-  else chatSavedPosts.set(key, chatSaveRef(row));
+  else chatSavedPosts.set(key, chatSaveRef(row, unitRow));
   syncChatSaved();
 }
 // Closing a patient's column drops the saved posts of that patient's rooms.
@@ -1617,10 +1639,10 @@ function syncChatSaveButton(button) {
   button.title = on ? "あとで確認から外す" : "あとで確認に一時保存";
   button.replaceChildren(icon("bookmark"), el("span", on ? "一時保存済み" : "あとで確認", "sr-only"));
 }
-function chatSaveButton(row) {
+function chatSaveButton(row, unitRow = row) {
   const button = el("button", null, "chat-save", {type: "button"});
   button.dataset.key = chatSaveKey(row);
-  button.onclick = () => chatToggleSave(row);
+  button.onclick = () => chatToggleSave(row, unitRow);
   syncChatSaveButton(button);
   chatSaveButtons.add(button);
   return button;
@@ -1675,14 +1697,17 @@ async function chatResolveAllSaved(refs) {
 // same for both with both rooms in one room set, of kind "patient", with no room the ledger links as a facility's shared room (ledgerShared, from
 // chatReadLedgerShared; null when the ledger's links could not be read). Anything that cannot confirm the
 // patient (no unit in the answer, rooms separated or joined since saving, a unit of unknown kind, the
-// ledger unread) is "unknown"; everything else that cannot compare is "other". References saved from an
-// older server's rows (no unit) fall back to the loaded patient row. null when the two compare.
+// ledger unread) is "unknown"; everything else that cannot compare is "other". Only when neither reference
+// nor either read names a unit (an older server throughout) does the loaded patient row decide; a pair
+// where any of them names a unit and a reference has none is "unknown". null when the two compare.
 function chatSavedCompareProblem(a, b, ledgerShared) {
   if (!a?.row || !b?.row || a.problem || b.problem) return "other";
   if (a.ref.project === b.ref.project && a.ref.message === b.ref.message) return "other";
   if (ledgerShared == null) return "unknown";
   const linked = room => ledgerShared.has(room);
-  if ("unit" in a.ref && "unit" in b.ref) {
+  const unitNamed = "unit" in a.ref || "unit" in b.ref || Object.hasOwn(a.row, "unit_id") || Object.hasOwn(b.row, "unit_id");
+  if (unitNamed) {
+    if (!("unit" in a.ref && "unit" in b.ref)) return "unknown";
     const now = [a.row.unit_id, b.row.unit_id];
     if (!now.every(Number.isSafeInteger) || now[0] !== a.ref.unit || now[1] !== b.ref.unit) return "unknown";
     if (now[0] !== now[1]) return "other";
@@ -1829,11 +1854,64 @@ function syncChatNewPill(cs) {
 // Either way the change is judged by the collector's times (first seen, edit observed), so the
 // panel names its start and that rule. Later pages must come from the same generation and
 // start as the first page, or the panel says it could not continue.
-const CHAT_VISIT_PERIODS = [["visit", "前回の訪問から"], ["today", "本日"], ["day", "直近24時間"], ["week", "直近7日"]];
-function chatVisitSince(period) {
+const CHAT_VISIT_PERIODS = [["visit", "前回の訪問から"], ["today", "本日"], ["day", "直近24時間"], ["week", "直近7日"], ["since", "指定日時以降"]];
+// 「前回の訪問から」 counts from the ledger's last visit. Without the ledger only the periods remain, read
+// from the room itself, and 直近7日 (the visit start's own fallback) is the default (#1067, D-08).
+function chatVisitPeriods() {
+  return CHAT_VISIT_PERIODS.filter(([key]) => key !== "visit" || hc.enabled);
+}
+function chatVisitPeriod(cs) {
+  return chatVisitPeriods().some(([key]) => key === cs.visitPeriod) ? cs.visitPeriod : hc.enabled ? "visit" : "week";
+}
+// The panel's heading names its period.
+function chatVisitTitle(period) {
+  if (period === "visit") return "前回の訪問からの変化";
+  return `${CHAT_VISIT_PERIODS.find(([key]) => key === period)?.[1] || "期間"}の変化`;
+}
+// The start of a period, in epoch seconds; null for 「指定日時以降」 before a start is accepted.
+function chatVisitSince(period, cs) {
   const now = Math.floor(Date.now() / 1000);
   if (period === "today") return Math.floor((now + 9 * 3600) / 86400) * 86400 - 9 * 3600;  // 0:00 JST
-  return now - (period === "day" ? 86400 : 7 * 86400);
+  if (period === "day") return now - 86400;
+  if (period === "week") return now - 7 * 86400;
+  if (period === "since") return cs?.visitSince ?? null;
+  return null;
+}
+// A datetime field's value ("YYYY-MM-DDTHH:MM", seconds optional) read as Japan time; null when it is
+// not a real date and time.
+function chatJstFieldSeconds(text) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text || "");
+  if (!match) return null;
+  const [year, month, day, hour, minute, second = 0] = match.slice(1).map(part => Number(part || 0));
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const at = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return null;
+  return at.getTime() / 1000 - 9 * 3600;
+}
+function chatJstField(seconds) {
+  return new Date((seconds + 9 * 3600) * 1000).toISOString().slice(0, 16);
+}
+// 「指定日時以降」: the start is typed in Japan time and checked before anything is read. An empty field
+// or a time still to come reads nothing and says why.
+function chatVisitSinceForm(cs, box) {
+  const form = el("form", null, "chat-visit-since", {"aria-label": "変化を数え始める日時"});
+  form.noValidate = true;  // the panel says its own reasons; a max fixed at drawing goes stale
+  const input = el("input", null, "chat-visit-since-input", {type: "datetime-local", "aria-label": "この日時以降（日本時間）"});
+  input.value = cs.visitSinceText || "";
+  input.max = chatJstField(Math.floor(Date.now() / 1000));
+  form.onsubmit = event => {
+    event?.preventDefault?.();
+    const at = chatJstFieldSeconds(input.value);
+    cs.visitSinceText = input.value;
+    cs.visitSinceProblem = at == null ? "日時を入れてください。"
+      : at < 0 ? "1970年より前の日時は選べません。"
+        : at > Date.now() / 1000 ? "未来の日時は選べません。現在より前の日時を入れてください。" : null;
+    cs.visitSince = cs.visitSinceProblem ? null : at;
+    chatStopVisitChanges(cs);
+    syncChatVisitChanges(cs, box);
+  };
+  form.append(input, el("button", "この日時以降を表示", "button", {type: "submit"}));
+  return form;
 }
 async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
   if (cs.visitChanges?.status === "reading" && !turn) return;
@@ -1841,7 +1919,9 @@ async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
   // where AbortController does not exist.
   const controller = globalThis.AbortController ? new AbortController() : null;
   const first = turn ? cs.visitChanges?.first : null;
-  const period = cs.visitPeriod || "visit";
+  const period = chatVisitPeriod(cs);
+  // 「指定日時以降」 reads only once a start is accepted.
+  if (period === "since" && !first && cs.visitSince == null) return;
   const entry = {status: "reading", controller, period, first};
   cs.visitChanges = entry;
   if (turn && cs.visitChangesOpen && cs.el) syncChatVisitChanges(cs);  // a page turn shows it is reading
@@ -1861,7 +1941,7 @@ async function readChatVisitChanges(cs, {page = 0, turn = false} = {}) {
         onHold: Boolean(result.mcs.on_hold), projectIds: result.data.project_ids || null};
     } else {
       // The panel route reads one room channel by the launch scope; it takes no scope argument.
-      const since = first?.since ?? chatVisitSince(period);
+      const since = first?.since ?? chatVisitSince(period, cs);
       const result = await read("panel", {project: cs.project, section: "changes", page, since});
       if (cs.visitChanges !== entry) return;
       if (!result?.panel) throw Object.assign(new Error("visit_changes_unreadable"), {code: "visit_changes_unreadable"});
@@ -1903,13 +1983,16 @@ function chatVisitStartLine(visit) {
 function syncChatVisitChanges(cs, box = null) {
   box = box || cs.el?.querySelector(".chat-visit");
   if (!box) return;
-  if (!hc.enabled) {box.replaceChildren(); return;}  // no ledger, no visit baseline
+  const periodNow = chatVisitPeriod(cs);
+  // A period chosen with the ledger that is not offered now (the ledger went) falls back to the default.
+  if (cs.visitChanges && cs.visitChanges.period !== periodNow) chatStopVisitChanges(cs);
   // An open panel whose read was dropped (a refresh, or a scope, operator or generation
   // change) reads again as soon as it is drawn.
   if (cs.visitChangesOpen && !cs.visitChanges) void readChatVisitChanges(cs);
   const stateNow = cs.visitChanges;
+  const title = chatVisitTitle(periodNow);
   if (!cs.visitChangesOpen) {
-    const open = el("button", "前回の訪問からの変化", "chat-visit-toggle", {type: "button"});
+    const open = el("button", title, "chat-visit-toggle", {type: "button"});
     open.setAttribute("aria-expanded", "false");
     open.onclick = () => {
       cs.visitChangesOpen = true;
@@ -1919,21 +2002,25 @@ function syncChatVisitChanges(cs, box = null) {
     return;
   }
   const wrap = el("div", null, "chat-visit-panel");
-  const close = el("button", "前回の訪問からの変化", "chat-visit-toggle open", {type: "button"});
+  const close = el("button", title, "chat-visit-toggle open", {type: "button"});
   close.setAttribute("aria-expanded", "true");
   close.onclick = () => {cs.visitChangesOpen = false; syncChatVisitChanges(cs, box);};
   wrap.append(close);
-  // The period: the last visit (the ledger's), or a fixed span read from the room itself.
+  // The period: the last visit (the ledger's), a fixed span, or a start typed by the reader, read
+  // from the room itself.
   const period = el("select", null, "chat-visit-period", {"aria-label": "変化を数える期間"});
-  for (const [key, label] of CHAT_VISIT_PERIODS) period.append(new Option(label, key));
-  period.value = cs.visitPeriod || "visit";
+  for (const [key, label] of chatVisitPeriods()) period.append(new Option(label, key));
+  period.value = periodNow;
   period.onchange = () => {
     cs.visitPeriod = period.value;
     chatStopVisitChanges(cs);
     syncChatVisitChanges(cs, box);
   };
   wrap.append(period);
-  if (!stateNow || stateNow.status === "reading") {
+  if (periodNow === "since") wrap.append(chatVisitSinceForm(cs, box));
+  if (periodNow === "since" && !stateNow && cs.visitSince == null) {
+    wrap.append(el("p", cs.visitSinceProblem || "日時を入れてください。入れた日時以降の変化を表示します。", "state-note chat-visit-since-note", {role: "status"}));
+  } else if (!stateNow || stateNow.status === "reading") {
     wrap.append(el("p", "変化を読込んでいます…", "state-note"));
   } else if (stateNow.status === "unlinked") {
     wrap.append(el("p", "この部屋は患者台帳と対応付いていないため、訪問を基準にした変化は表示できません。期間を選ぶと、その期間の変化を表示します。", "state-note"));
@@ -1956,7 +2043,11 @@ function syncChatVisitChanges(cs, box = null) {
     const single = !stateNow.projectIds || stateNow.projectIds.length <= 1;
     const items = panel.items || [];
     if (!items.length && panel.body == null) wrap.append(el("p", panel.empty || "変化はありません。", "state-note"));
-    else if (!stateNow.group && (panel.pages || 1) <= 1) wrap.append(el("p", `変化 ${items.length}件`, "chat-visit-count"));
+    else if (!stateNow.group) {
+      // The panel carries no total: across pages the count line says which page of how many is shown.
+      const pages = panel.pages || 1;
+      wrap.append(el("p", pages <= 1 ? `変化 ${items.length}件` : `変化 全${pages}ページ中 ${(panel.page || 0) + 1}ページ目`, "chat-visit-count"));
+    }
     let group = null, unlinked = 0;
     const list = el("div", null, "chat-visit-items");
     for (const item of items) {
@@ -3052,6 +3143,15 @@ function closeChatSavedTray({restore = true} = {}) {
   sheet.remove();
   if (restore && opener?.isConnected) opener.focus({preventScroll: true});
 }
+const CHAT_COMPARE_LINES = 8;
+// The summary's state as the post card names it (summary_state_label, its tone as the card's): a failed
+// summary is never called waiting. An older server's row without the label names none.
+function chatSummaryStateChip(row) {
+  if (!row.summary_state_label) return null;
+  const node = chip(row.summary_state_label, ["failed", "attention", "unknown"].includes(row.summary_state) ? "warn" : "muted");
+  if (row.summary_state === "unknown") node.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
+  return node;
+}
 // One side of the comparison, read again just now: the original leads, the zone lines follow,
 // and the card names its room and offers the original post and the room's column.
 function chatCompareCard(row) {
@@ -3062,7 +3162,18 @@ function chatCompareCard(row) {
     el("span", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-compare-sender"),
     el("time", postTime(row.posted_at_ts), "timestamp"));
   card.append(head);
-  card.append(el("p", row.body_text || "本文は未取得です。", "chat-compare-body"));
+  // What this side holds beyond its text: attachments (opened from the original), an analysis still
+  // to come, a text not fetched yet (#1071).
+  const states = el("div", null, "chat-compare-states");
+  const files = attachmentChip(row.attachments, row.attachments_ocr);
+  if (files) states.append(files);
+  const summary = chatSummaryStateChip(row);
+  if (summary) states.append(summary);
+  if (chatRowBasis(row) === "unfetched") states.append(chip("本文未取得", "warn"));
+  if (states.children.length) card.append(states);
+  const body = postBody(row);
+  body.className += " chat-compare-body";
+  card.append(body);
   const zones = [];
   for (const zone of row.summary_zones || []) {
     for (const item of zone.items || []) {
@@ -3071,7 +3182,10 @@ function chatCompareCard(row) {
   }
   if (zones.length) {
     const list = el("ul", null, "chat-compare-zones");
-    for (const text of zones.slice(0, 8)) list.append(el("li", text));
+    for (const text of zones.slice(0, CHAT_COMPARE_LINES)) list.append(el("li", text));
+    if (zones.length > CHAT_COMPARE_LINES) {
+      list.append(el("li", `ほか${zones.length - CHAT_COMPARE_LINES}件は「原文を開く」で確かめてください。`, "chat-compare-more"));
+    }
     card.append(list);
   }
   const actions = el("div", null, "chat-compare-actions");
@@ -3260,7 +3374,8 @@ function openChatFlow(opener = document.activeElement) {
         pick.append(el("span", "", "chat-flow-order", {"aria-hidden": "true"}), text);
         pick.onclick = () => {
           const at = picked.findIndex(other => other.visitId === step.visitId);
-          if (at >= 0) picked.splice(at, 1); else picked.push(step);
+          // Each visit keeps the list it was chosen from: a visit chosen as the operator's stays theirs.
+          if (at >= 0) picked.splice(at, 1); else picked.push({...step, from: kind});
           sync();
         };
         item.append(pick);
@@ -3316,10 +3431,12 @@ function closeChatFlow({restore = true} = {}) {
   sheet.remove();
   if (restore && opener?.isConnected) opener.focus({preventScroll: true});
 }
+// Each step names the picker's list it was chosen from (from); the flow keeps the operator it was
+// started by, so a step chosen under 「自分の担当」 checks the visit is still theirs.
 function startChatFlow(steps, {sig, date}) {
   if (!steps.length) return Promise.resolve(false);
   chatFlowEnded = null;
-  chatFlow = {sig, date, steps, at: -1};
+  chatFlow = {sig, date, steps, at: -1, actor: hc.actor ?? null};
   return chatFlowGo(0);
 }
 // Every step checks again before it opens: same scope, the visit still on the day's schedule
@@ -3354,6 +3471,9 @@ async function chatFlowGo(at, {from = null} = {}) {
   if (left()) return end("読み込み中に画面を移ったため、次の患者を開かずに訪問の流れを止めました。「訪問の順に開く」から選び直してください。");
   if (!current || current.patientId !== step.patientId || chatFlowProblem(current) || current.project == null) {
     return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の予定が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
+  }
+  if (step.from === "mine" && (flow.actor == null || current.staffId !== flow.actor)) {
+    return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の担当が変わったため、「自分の担当」の訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
   }
   // Twenty patient columns already open: the step cannot open its column, so the flow ends in
   // the column the reader is on instead of moving to the feed.
@@ -3418,7 +3538,12 @@ function syncChatFlowBars({focus = false} = {}) {
   const actions = el("div", null, "chat-flow-actions");
   const memo = el("button", "訪問メモを開く", "text-button chat-flow-memo", {type: "button"});
   memo.title = `${step.name} の「訪問・業務」を開きます。${chatFlowWhen(step, chatFlow.date)}の訪問の行でメモを書けます`;
-  memo.onclick = () => {chatFlow.back = ".chat-flow-memo"; setScreen("patients", {patient: step.patientId, tab: "visits"});};
+  // The lead names the visit itself (its ID and day): the tab opens on that day with that visit's row
+  // open, also when the patient has two visits that day (#1070).
+  memo.onclick = () => {
+    chatFlow.back = ".chat-flow-memo";
+    setScreen("patients", {patient: step.patientId, tab: "visits", section: {visit: step.visitId, date: step.visitDate || chatFlow.date}});
+  };
   actions.append(memo);
   if (typeof notifEnabled === "function" && notifEnabled()) {
     const context = `${chatFlowWhen(step, chatFlow.date)}の訪問`;
