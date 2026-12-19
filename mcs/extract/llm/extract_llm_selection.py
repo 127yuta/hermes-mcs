@@ -456,6 +456,81 @@ def _stale_gc_write_cursor(db, state_exists: bool, old_payload, next_payload: st
         raise RuntimeError('extract_gc_cursor_unverified')
 
 
+def _stale_gc_read_cursor(db):
+    """(row exists, stored payload, cursor, highwater) of the durable scan cursor; a malformed one raises."""
+    state_row = db.execute(
+        "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
+        "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
+        "WHERE kind=? AND project_id=0 AND message_id=0", (_STALE_GC_KIND,)).fetchone()
+    state_exists = state_row is not None
+    old_payload = state_row[0] if state_exists else None
+    if not state_exists:
+        return state_exists, old_payload, 0, 0
+    try:
+        state = strict_json(old_payload)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError('extract_gc_cursor_invalid') from exc
+    if (not isinstance(state, dict) or set(state) != {'version', 'cursor', 'highwater'}
+            or type(state['version']) is not int or state['version'] != 1
+            or type(state['cursor']) is not int or type(state['highwater']) is not int
+            or not 0 <= state['cursor'] <= state['highwater'] < 2**63):
+        raise ValueError('extract_gc_cursor_invalid')
+    return state_exists, old_payload, state['cursor'], state['highwater']
+
+
+def _stale_gc_reconcile(ledger, row, work_deadline) -> bool:
+    """Record the dependency loss of one stale result and remove (or invalidate) it in its own savepoint.
+
+    False when the pass ran out of time on it: its own changes are rolled back for a later pass."""
+    import inference_dependency_loss as dependency_loss
+    args = (row['artifact_id'], KIND, row['project_id'], row['message_id'], row['content'],
+            row['model'], row['meta'], row['created_at'], row['source_project_id'], row['source_hash'])
+    witness = ("artifact_id=? AND kind IS ? AND project_id IS ? AND message_id IS ? "
+               "AND content IS ? AND model IS ? AND meta IS ? AND created_at IS ? "
+               "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
+               "AND m.project_id IS ? AND m.content_hash IS ? "
+               "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))")
+    if ledger.db.execute('SELECT 1 FROM artifacts WHERE ' + witness, args).fetchone() is None:
+        return True
+    pid = row['source_project_id']
+    try:
+        binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+    except dependency_loss.UnbindableSource:
+        # A source value the occurrence digest cannot encode (a BLOB
+        # body, an infinite timestamp) has no binding to record a loss
+        # against: keep this result and continue with the span.
+        return True
+    ledger.db.execute('SAVEPOINT stale_gc_candidate')
+    footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
+                                          artifact_ids=[row['artifact_id']])
+    added = dependency_loss.record_tx(ledger.db, footprint)
+    import patient_context_scan_snapshot
+    preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+        ledger.db, pid, row['message_id'], [row['artifact_id']])
+    if preserved:
+        patient_context_scan_snapshot.invalidate_preserved_tx(
+            ledger.db, KIND, pid, row['message_id'], preserved)
+    else:
+        deleted = ledger.db.execute('DELETE FROM artifacts WHERE ' + witness, args).rowcount
+        if (deleted != 1 or ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?',
+                                              (row['artifact_id'],)).fetchone() is not None):
+            raise RuntimeError('extract_stale_gc_unverified')
+    if dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding:
+        raise RuntimeError('extract_stale_gc_unverified')
+    if added:
+        ledger.bump_inference_analysis_epoch_tx(pid)
+        if dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding:
+            raise RuntimeError('extract_stale_gc_unverified')
+    if time.monotonic() >= work_deadline:
+        # A slow candidate must not block later ids. Restore its
+        # own changes; a later pass will revisit it.
+        ledger.db.execute('ROLLBACK TO stale_gc_candidate')
+        ledger.db.execute('RELEASE stale_gc_candidate')
+        return False
+    ledger.db.execute('RELEASE stale_gc_candidate')
+    return True
+
+
 def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) -> None:
     """Reconcile one bounded artifact-id span, resuming from durable progress."""
     global _stale_gc_at
@@ -485,25 +560,7 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
             with _stale_gc_transaction(ledger.db, deadline):
                 if not _writer_current() or time.monotonic() >= deadline:
                     raise _StaleGCDeadline()
-                state_row = ledger.db.execute(
-                    "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
-                    "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
-                    "WHERE kind=? AND project_id=0 AND message_id=0", (_STALE_GC_KIND,)).fetchone()
-                state_exists = state_row is not None
-                old_payload = state_row[0] if state_exists else None
-                if not state_exists:
-                    after, highwater = 0, 0
-                else:
-                    try:
-                        state = strict_json(old_payload)
-                    except (TypeError, ValueError, RecursionError) as exc:
-                        raise ValueError('extract_gc_cursor_invalid') from exc
-                    if (not isinstance(state, dict) or set(state) != {'version', 'cursor', 'highwater'}
-                            or type(state['version']) is not int or state['version'] != 1
-                            or type(state['cursor']) is not int or type(state['highwater']) is not int
-                            or not 0 <= state['cursor'] <= state['highwater'] < 2**63):
-                        raise ValueError('extract_gc_cursor_invalid')
-                    after, highwater = state['cursor'], state['highwater']
+                state_exists, old_payload, after, highwater = _stale_gc_read_cursor(ledger.db)
                 if highwater == 0:
                     highwater = ledger.db.execute("SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind=?",
                                                   (KIND,)).fetchone()[0]
@@ -524,7 +581,6 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                     (after, span_end)).fetchall()
                 scan_cursor = after
                 finished_scan = True
-                import inference_dependency_loss as dependency_loss
                 for row in rows:
                     if not _stale_gc_scan_candidate(row):
                         continue
@@ -534,52 +590,9 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                         # the cursor includes it so following rows are reached first.
                         finished_scan = False
                         break
-                    args = (row['artifact_id'], KIND, row['project_id'], row['message_id'], row['content'],
-                            row['model'], row['meta'], row['created_at'], row['source_project_id'], row['source_hash'])
-                    witness = ("artifact_id=? AND kind IS ? AND project_id IS ? AND message_id IS ? "
-                               "AND content IS ? AND model IS ? AND meta IS ? AND created_at IS ? "
-                               "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-                               "AND m.project_id IS ? AND m.content_hash IS ? "
-                               "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))")
-                    if ledger.db.execute('SELECT 1 FROM artifacts WHERE ' + witness, args).fetchone() is None:
-                        continue
-                    pid = row['source_project_id']
-                    try:
-                        binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
-                    except dependency_loss.UnbindableSource:
-                        # A source value the occurrence digest cannot encode (a BLOB
-                        # body, an infinite timestamp) has no binding to record a loss
-                        # against: keep this result and continue with the span.
-                        continue
-                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
-                    footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
-                                                          artifact_ids=[row['artifact_id']])
-                    added = dependency_loss.record_tx(ledger.db, footprint)
-                    import patient_context_scan_snapshot
-                    preserved = patient_context_scan_snapshot.preserved_artifact_ids(
-                        ledger.db, pid, row['message_id'], [row['artifact_id']])
-                    if preserved:
-                        patient_context_scan_snapshot.invalidate_preserved_tx(
-                            ledger.db, KIND, pid, row['message_id'], preserved)
-                    else:
-                        deleted = ledger.db.execute('DELETE FROM artifacts WHERE ' + witness, args).rowcount
-                        if (deleted != 1 or ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?',
-                                                              (row['artifact_id'],)).fetchone() is not None):
-                            raise RuntimeError('extract_stale_gc_unverified')
-                    if dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding:
-                        raise RuntimeError('extract_stale_gc_unverified')
-                    if added:
-                        ledger.bump_inference_analysis_epoch_tx(pid)
-                        if dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding:
-                            raise RuntimeError('extract_stale_gc_unverified')
-                    if time.monotonic() >= work_deadline:
-                        # A slow candidate must not block later ids. Restore its
-                        # own changes; a later pass will revisit it.
-                        ledger.db.execute('ROLLBACK TO stale_gc_candidate')
-                        ledger.db.execute('RELEASE stale_gc_candidate')
+                    if not _stale_gc_reconcile(ledger, row, work_deadline):
                         finished_scan = False
                         break
-                    ledger.db.execute('RELEASE stale_gc_candidate')
 
                 if finished_scan:
                     scan_cursor = span_end
@@ -815,11 +828,22 @@ def selectable_pending(ledger, *, admitted_ids: set | None = None,
                                             terminal_cloud_loss=terminal_cloud_loss,
                                             existence=True), (
         *adm_params,
-        shard[1] if shard else None,
-        shard[1] if shard else 1,
-        shard[0] if shard else 0,
+        *_shard_params(shard),
         now, now, 1)).fetchone() is not None
 
+
+
+def _shard_params(shard: tuple[int, int] | None) -> tuple:
+    """Bind the shard modulus, its non-NULL form and the remainder of the selection SQL."""
+    return (shard[1] if shard else None, shard[1] if shard else 1, shard[0] if shard else 0)
+
+
+def _count_fresh(db, rows) -> int:
+    """Count the never-extracted bodies among rows taken outside the fresh window."""
+    return db.execute(
+        "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
+        "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
+        (json.dumps([r["message_id"] for r in rows]),)).fetchone()[0]
 
 def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                          shard: tuple[int, int] | None,
@@ -933,9 +957,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                                                include_projection=include_projection,
                                                include_protected_holds=include_protected_holds), (
             *params, *scope_params,
-            shard[1] if shard else None,
-            shard[1] if shard else 1,
-            shard[0] if shard else 0,
+            *_shard_params(shard),
             now,
             now, *((n,) if not cloud_only else ())))
         try:
@@ -1156,10 +1178,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if selected:
             rows += selected
             if fresh_selected is not None:
-                fresh_selected += ledger.db.execute(
-                    "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
-                    "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
-                    (json.dumps([r["message_id"] for r in selected]),)).fetchone()[0]
+                fresh_selected += _count_fresh(ledger.db, selected)
             adm_sql += " AND m.message_id NOT IN (SELECT value FROM json_each(?))"
             adm_params.append(json.dumps(sorted({r["message_id"] for r in selected})))
     # Active patients normally precede archived ones; the resident's
@@ -1196,8 +1215,5 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if taken:
             rows += taken
             if fresh_selected is not None:
-                fresh_selected += ledger.db.execute(
-                    "SELECT COUNT(*) FROM messages m WHERE m.message_id IN "
-                    "(SELECT value FROM json_each(?)) AND " + _FRESH_SQL,
-                    (json.dumps([r["message_id"] for r in taken]),)).fetchone()[0]
+                fresh_selected += _count_fresh(ledger.db, taken)
     return rows, fresh_selected

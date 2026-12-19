@@ -10,6 +10,7 @@ from homecare_records import InvalidFields, calendar_date, get, require_actor, t
 import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 JST = timezone(timedelta(hours=9))
 ENROLLMENT_FIELDS = ("patient_id", "status", "contracted", "contracted_on", "patient_explained", "professions_explained",
@@ -105,16 +106,6 @@ def _optional_bool(values, bad, field):
     return None
 
 
-def _optional_positive_id(values, bad, field):
-    value = values.get(field)
-    if value in (None, ""):
-        return None
-    if type(value) is not int or value <= 0:
-        bad.append(field)
-        return None
-    return value
-
-
 def _amount(values, bad, field, *, default=None):
     value = values.get(field, default)
     if value in (None, ""):
@@ -126,7 +117,7 @@ def _amount(values, bad, field, *, default=None):
 
 
 def _patient_exists(db, patient_id):
-    return type(patient_id) is int and db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is not None
+    return positive(patient_id) and db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is not None
 
 
 def _clean_enrollment(db, values):
@@ -141,22 +132,14 @@ def _clean_enrollment(db, values):
     row["status"] = values.get("status", "preparing")
     if row["status"] not in ENROLLMENT_STATUSES:
         bad.append("status")
-    contracted_on = values.get("contracted_on") or None
-    if contracted_on is not None and not calendar_date(contracted_on):
-        bad.append("contracted_on")
-    row["contracted_on"] = contracted_on
-    ended_on = values.get("ended_on") or None
-    if ended_on is not None and not calendar_date(ended_on):
-        bad.append("ended_on")
-    row["ended_on"] = ended_on
-    delivered_on = values.get("initial_document_delivered_on") or None
-    if delivered_on is not None and not calendar_date(delivered_on):
-        bad.append("initial_document_delivered_on")
-    row["initial_document_delivered_on"] = delivered_on
-    row["contracted"] = _bool_field(values, bad, "contracted") or int(contracted_on is not None)
+    for field in ("contracted_on", "ended_on", "initial_document_delivered_on"):
+        row[field] = values.get(field) or None
+        if row[field] is not None and not calendar_date(row[field]):
+            bad.append(field)
+    row["contracted"] = _bool_field(values, bad, "contracted") or int(row["contracted_on"] is not None)
     for field in ("patient_explained", "professions_explained", "initial_document_delivered"):
         row[field] = _bool_field(values, bad, field)
-    row["initial_document_delivered"] = row["initial_document_delivered"] or int(delivered_on is not None)
+    row["initial_document_delivered"] = row["initial_document_delivered"] or int(row["initial_document_delivered_on"] is not None)
     if row["status"] != "ended" and (row["ended_on"] or row["end_reason"]):
         bad.append("status")
     if bad:
@@ -184,7 +167,7 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     candidate = values.get("patient_id")
-    before = enrollment_of(db, candidate) if type(candidate) is int else None
+    before = enrollment_of(db, candidate) if positive(candidate) else None
     merged = values
     if before is not None:
         merged = {field: before[field] for field in ENROLLMENT_FIELDS if field in before} | values
@@ -259,7 +242,7 @@ def _clean_case(db, values):
         rate = 150
     row["rate_percent"] = rate
     for field in ("mcs_project_id", "request_message_id", "response_message_id", "report_message_id"):
-        row[field] = _optional_positive_id(values, bad, field)
+        row[field] = records.optional_positive_id(values, bad, field)
     if row["service_category"] == "nonbillable" and not row["nonbillable_reason"]:
         bad.append("nonbillable_reason")
     if row["service_category"] in ("emergency_1", "emergency_2"):
@@ -414,7 +397,7 @@ def _clean_profile(db, values):
         bad.append("insurance_type")
     for field in ("terminal_cancer_or_injectable_narcotics", "medical_narcotics", "pca", "sterile", "distance_within_16km"):
         row[field] = _optional_bool(values, bad, field)
-    row["source_message_id"] = _optional_positive_id(values, bad, "source_message_id")
+    row["source_message_id"] = records.optional_positive_id(values, bad, "source_message_id")
     if bad:
         raise InvalidFields(bad)
     return row
@@ -461,7 +444,7 @@ def save_profile_tx(db, values, *, actor, expected_version=None):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     candidate = values.get("patient_id")
-    before = profile_of(db, candidate) if type(candidate) is int else None
+    before = profile_of(db, candidate) if positive(candidate) else None
     merged = values if before is None else {field: before[field] for field in PROFILE_FIELDS if field in before} | values
     row = _clean_profile(db, merged)
     now = time.time()
@@ -581,8 +564,8 @@ def _clean_contact(db, values):
     row["response_kind"] = values.get("response_kind", "unknown")
     if row["response_kind"] not in RESPONSE_KINDS:
         bad.append("response_kind")
-    row["case_id"] = _optional_positive_id(values, bad, "case_id")
-    row["message_id"] = _optional_positive_id(values, bad, "message_id")
+    row["case_id"] = records.optional_positive_id(values, bad, "case_id")
+    row["message_id"] = records.optional_positive_id(values, bad, "message_id")
     if row["case_id"] is not None:
         linked_case = db.execute("SELECT patient_id FROM pharmacy_cooperation_cases WHERE case_id=?",
                                  (row["case_id"],)).fetchone()

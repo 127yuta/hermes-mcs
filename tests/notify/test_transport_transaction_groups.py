@@ -287,9 +287,9 @@ def test_stale_source_replan_and_old_spec_cleanup_happen_only_after_commit(led, 
     assert _answers(root)[0]["granted"] is False
 
 
-@pytest.mark.parametrize("owner", ["begin", "receipt", "drain"])
+@pytest.mark.parametrize("owner", ["begin", "receipt", "thread", "part", "drain"])
 def test_existing_caller_transaction_is_not_committed_or_rolled_back(led, owner):
-    req = _requests(led, 1, receipts=owner == "receipt")[0]
+    req = _requests(led, 1, receipts=owner in ("receipt", "thread", "part"))[0]
     root = _queue(led, [req])
     before = led.db.execute("SELECT updated_at FROM notification_cards").fetchone()[0]
     led.db.execute("BEGIN IMMEDIATE")
@@ -300,6 +300,11 @@ def test_existing_caller_transaction_is_not_committed_or_rolled_back(led, owner)
                 notify_transport.apply_transport_begin(led, req, CFG, now=NOW)
             elif owner == "receipt":
                 notify_transport.apply_transport_receipt(led, req, CFG, now=NOW)
+            elif owner == "thread":
+                notify_transport.apply_thread_receipt(led, dict(req, op="thread_receipt"), CFG, now=NOW)
+            elif owner == "part":
+                notify_transport.apply_part_receipt(
+                    led, dict(req, op="part_receipt", part_id="thread"), CFG, now=NOW)
             else:
                 notify_cmds.drain_int_commands(led, {}, CFG, str(root))
         assert led.db.in_transaction

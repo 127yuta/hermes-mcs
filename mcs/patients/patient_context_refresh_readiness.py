@@ -1255,25 +1255,43 @@ def _extraction_qc_ready(db, pid, policy, *, deadline=None, message_id=None, mes
     return True
 
 
-def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False):
+def _intake_check(db):
+    """Use one index check for a read snapshot. Always read live root markers."""
+    import semantic_intake_hold
+    import semantic_intake_unstored
+
+    if db.in_transaction:
+        # has_held_root includes unstored markers in the same snapshot.
+        return semantic_intake_hold.SeedReader(db).has_held_root
+
+    def check(pid, root):
+        # A stand-alone call can see a new failure after the first check.
+        return (semantic_intake_hold.has_held_root(db, pid, root)
+                or semantic_intake_unstored.has_unstored_root(db, pid, root))
+
+    return check
+
+
+def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False,
+                   intake_check=None):
     # locally produced summaries are judged by the supplied config's local
     # model, never by a host configuration read per message
     import semantic_transport
     with semantic_transport.config_model_scope(cfg):
         return _message_ready_scoped(ledger, row, cfg, policy, deadline=deadline,
-                                     attachment_mode=attachment_mode, material=material)
+                                     attachment_mode=attachment_mode, material=material,
+                                     intake_check=intake_check)
 
 
-def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode, material):
-    import semantic_intake_hold
-    import semantic_intake_unstored
+def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode, material,
+                          intake_check=None):
     import semantic_policy
     import semantic_store
     db, pid, mid = ledger.db, row['project_id'], row['message_id']
     if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
         return False
     root = row['parent_id'] or mid
-    if semantic_intake_hold.has_held_root(db, pid, root) or semantic_intake_unstored.has_unstored_root(db, pid, root):
+    if (intake_check or _intake_check(db))(pid, root):
         return False
     empty = row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == ''
     # Nonempty summary-enabled members carry their own bound audit proof below;
@@ -1341,20 +1359,17 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
         **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {})) in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped')
 
 
-def _ocr_parent_ready(db, row, *, deadline):
+def _ocr_parent_ready(db, row, *, deadline, intake_check=None):
     """Parent gates that still apply to a selected OCR original: the parent
     message must exist, stay permitted and undeleted, and carry no intake
     hold. The parent's own chat extraction state never gates the page; its
     clinical extraction readiness is judged by the source itself."""
-    import semantic_intake_hold
-    import semantic_intake_unstored
     if (row is None or row['body_state'] == 'deleted'
             or row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')
             or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline):
         return False
     root = row['parent_id'] or row['message_id']
-    return not (semantic_intake_hold.has_held_root(db, row['project_id'], root)
-                or semantic_intake_unstored.has_unstored_root(db, row['project_id'], root))
+    return not (intake_check or _intake_check(db))(row['project_id'], root)
 
 
 def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
@@ -1375,6 +1390,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
     pending = {row[0] for row in db.execute(f'SELECT m.message_id FROM messages m WHERE m.project_id=? '
         f'AND (({extract_llm.pending_pred(db, include_thin=False)}) OR EXISTS ({extract_llm._hold_sql()}))', (pid,))}
     ocr_invalid = attachment_ocr.config_error(cfg)
+    intake_check = _intake_check(db)
     checked, ocr_parents, keys = {}, {}, []
     for source in snapshot['sources']:
         patient_context_refresh_sources._scan_check(db)
@@ -1386,7 +1402,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
             if source.get('source') == 'attachment_ocr':
                 if mid not in ocr_parents:
                     ocr_parents[mid] = (not ocr_invalid
-                        and _ocr_parent_ready(db, rows.get(mid), deadline=deadline))
+                        and _ocr_parent_ready(db, rows.get(mid), deadline=deadline, intake_check=intake_check))
                 if not ocr_parents[mid]:
                     continue
             else:
@@ -1395,7 +1411,8 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
                     checked[mid] = (mid in rows and mid not in pending
                         and attachments['mode'] != 'invalid'
                         and _message_ready(ledger, rows[mid], cfg, policy, deadline=deadline,
-                                           attachment_mode=attachments['mode'], material=True)
+                                           attachment_mode=attachments['mode'], material=True,
+                                           intake_check=intake_check)
                         and (policy['mode'] == 'off' or policy['extract_qc'] != 'annotate'
                              or _extraction_qc_ready(db, pid, policy, deadline=deadline, message_id=mid)))
                 if not checked[mid]:
@@ -1453,10 +1470,11 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
             "SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
             "LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?" + selected_sql,
             params).fetchall()
+        intake_check = _intake_check(db)
         for row in rows:
             if not _message_ready(ledger, row, cfg, policy, deadline=deadline,
                                   attachment_mode=snapshot['attachment_coverage']['mode'],
-                                  material=material):
+                                  material=material, intake_check=intake_check):
                 return False
         if material:
             ocr_mids = sorted({source.get('parent_message_id') for source in snapshot['sources']
@@ -1467,7 +1485,8 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
                     "JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=? "
                     "AND m.message_id IN (SELECT value FROM json_each(?))",
                     (pid, json.dumps(ocr_mids)))}
-                if any(not _ocr_parent_ready(db, parents.get(mid), deadline=deadline) for mid in ocr_mids):
+                if any(not _ocr_parent_ready(db, parents.get(mid), deadline=deadline, intake_check=intake_check)
+                       for mid in ocr_mids):
                     return False
         if (policy["mode"] != "off" and policy["extract_qc"] == "annotate"
                 and not _extraction_qc_ready(db, pid, policy, deadline=deadline,

@@ -6,7 +6,7 @@ import time
 
 from homecare_records import InvalidFields, require_actor, text_field
 from homecare_store import Conflict, audit, transaction
-from mcs_util import search_fold
+from mcs_util import positive, search_fold
 
 # Corporate forms and care-of words stripped only when pairing merge candidates; never merged automatically.
 STRIP_WORDS = ("医療法人", "一般社団法人", "社団法人", "公益財団法人", "財団法人", "株式会社", "有限会社", "法人")
@@ -103,7 +103,7 @@ def merge_tx(db, from_id, into_id, note, *, expected_version, actor):
     if bad:
         raise InvalidFields(bad)
     require_actor(db, actor)
-    if type(from_id) is not int or type(into_id) is not int or from_id == into_id:
+    if not positive(from_id) or not positive(into_id) or from_id == into_id:
         raise InvalidFields(["into"])
     before, target = get(db, from_id), get(db, into_id)
     if before["version"] != expected_version:

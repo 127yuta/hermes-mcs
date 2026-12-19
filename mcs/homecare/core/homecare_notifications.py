@@ -10,7 +10,8 @@ import time
 import homecare_duties
 import homecare_links
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
+from mcs_util import positive
 from homecare_visits import SITE_TIME, site_today
 
 CATEGORIES = (
@@ -107,22 +108,41 @@ def project_scope_sql(column, allowed_projects):
     """SQL clause and parameters restricting nullable ``column`` to ``allowed_projects`` when scoped."""
     if allowed_projects is None:
         return "1=1", ()
-    allowed = sorted(pid for pid in allowed_projects if type(pid) is int and pid > 0)
+    allowed = sorted(pid for pid in allowed_projects if positive(pid))
     if not allowed:
         return f"{column} IS NULL", ()
-    marks = ",".join("?" for _ in allowed)
-    return f"({column} IS NULL OR {column} IN ({marks}))", tuple(allowed)
+    marks, params = in_values(allowed)
+    return f"({column} IS NULL OR {column} IN ({marks}))", params
 
 
-def visible_threads_sql(actor, allowed_projects):
-    """Root messages visible in the feed, patient sheet and handover, with the same direct recipients."""
-    scope, args = project_scope_sql("m.project_id", allowed_projects)
+def visible_threads_sql(actor, allowed_projects, *, alias="m"):
+    """Only active thread roots in scope, restricted to sender and current recipients for direct messages."""
+    scope, args = project_scope_sql(f"{alias}.project_id", allowed_projects)
     clause = (
-        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {scope} "
-        "AND (m.channel != 'direct' OR m.author_staff_id=? OR EXISTS("
-        "SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))"
+        f"{alias}.archived_at IS NULL AND {alias}.parent_id IS NULL AND {scope} "
+        f"AND ({alias}.channel != 'direct' OR {alias}.author_staff_id=? OR EXISTS("
+        f"SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id={alias}.message_id AND dm.staff_id=?))"
     )
     return clause, (*args, actor, actor)
+
+
+def same_thread_scope_sql(message, root):
+    """Require the project and channel inherited at creation, including an unscoped project."""
+    return f"{message}.project_id IS {root}.project_id AND {message}.channel={root}.channel"
+
+
+def message_reference_sql(actor, allowed_projects, message_ids):
+    """Resolve just the requested messages to their visible roots, rejecting broken reply links."""
+    visible, args = visible_threads_sql(actor, allowed_projects, alias="root")
+    marks, id_args = in_values(message_ids)
+    # SQLite can prefer a scan of every active feed entry for a set of IDs.
+    # NOT INDEXED still allows direct INTEGER PRIMARY KEY lookups.
+    query = (
+        "FROM tenant_messages m NOT INDEXED JOIN tenant_messages root ON root.message_id=COALESCE(m.parent_id, m.message_id) "
+        f"WHERE m.message_id IN ({marks}) AND m.archived_at IS NULL AND {same_thread_scope_sql('m', 'root')} "
+        f"AND {visible}"
+    )
+    return query, (*id_args, *args)
 
 
 UNACKED_MESSAGE_SQL = (
@@ -237,7 +257,7 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             if alias:
                 names.setdefault(alias, set()).add(row["staff_id"])
     candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
-    tokens = []
+    tokens = {}
     pos = 0
     while (marker := normalized.find("@", pos)) >= 0:
         pos = marker + 1
@@ -249,58 +269,38 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             if previous:
                 continue
             raise
-        if token and token not in tokens:
-            tokens.append(token)
+        if token:
+            tokens[token] = None
         pos += length
-    return tokens
+    return list(tokens)
 
 
 def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
     tokens = parse_text_mention_tokens(db, text, previous=previous)
-    if not tokens:
-        return {
-            "ordered": [],
-            "via_name": set(),
-            "via_duty": set(),
-            "via_all": set(),
-            "has_duty": False,
-            "has_all": False,
-        }
-    found = []
+    ordered = {}
     via_name = set()
     via_duty = set()
     via_all = set()
-    has_duty = False
-    has_all = False
     for kind, val in tokens:
         if kind == "all":
-            if not has_all:
-                has_all = True
-                all_ids = active_staff_ids(db)
-                via_all.update(all_ids)
-                for sid in all_ids:
-                    if sid not in found:
-                        found.append(sid)
+            targets = active_staff_ids(db)
+            via_all.update(targets)
         elif kind == "duty":
-            if not has_duty:
-                has_duty = True
-                duty_ids = current_duty_staff_ids(db, now=now)
-                via_duty.update(duty_ids)
-                for sid in duty_ids:
-                    if sid not in found:
-                        found.append(sid)
+            targets = current_duty_staff_ids(db, now=now)
+            via_duty.update(targets)
         else:
+            targets = (val,)
             via_name.add(val)
-            if val not in found:
-                found.append(val)
+        for sid in targets:
+            ordered[sid] = None
     return {
-        "ordered": found,
+        "ordered": list(ordered),
         "via_name": via_name,
         "via_duty": via_duty,
         "via_all": via_all,
-        "has_duty": has_duty,
-        "has_all": has_all,
+        "has_duty": ("duty", None) in tokens,
+        "has_all": ("all", None) in tokens,
     }
 
 
@@ -332,9 +332,9 @@ def prefs(db, staff_id, *, now=None):
 def _prefs_map(db, staff_ids):
     if not staff_ids:
         return {}
-    marks = ",".join("?" for _ in staff_ids)
+    marks, params = in_values(staff_ids)
     rows = {row["staff_id"]: row for row in db.execute(
-        f"SELECT * FROM staff_notification_prefs WHERE staff_id IN ({marks})", tuple(staff_ids))}
+        f"SELECT * FROM staff_notification_prefs WHERE staff_id IN ({marks})", params)}
     out = {}
     for sid in staff_ids:
         row = rows.get(sid)
@@ -452,15 +452,14 @@ def emit_tx(
     if not clean_key:
         raise ValueError("bad_request")
     unique_recipients = list(dict.fromkeys(
-        sid for sid in recipients if type(sid) is int and sid > 0))
+        sid for sid in recipients if positive(sid)))
     if not unique_recipients:
         return []
     pref_key = CATEGORY_PREF_MAP[category]
     prefs_by_staff = _prefs_map(db, unique_recipients) if (respect_prefs and pref_key) else {}
+    marks, params = in_values(unique_recipients)
     active = {row["staff_id"] for row in db.execute(
-        "SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ("
-        + ",".join("?" for _ in unique_recipients) + ")",
-        tuple(unique_recipients),
+        f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
     )}
     now = time.time() if created_at is None else float(created_at)
     inserted = []
@@ -488,12 +487,12 @@ def delivered_recipients(db, notification_ids):
     """Return recipient staff IDs for actually inserted ``notification_ids``."""
     if not notification_ids:
         return set()
-    marks = ",".join("?" for _ in notification_ids)
+    marks, params = in_values(notification_ids)
     return {
         row[0]
         for row in db.execute(
             f"SELECT recipient_staff_id FROM staff_notifications WHERE notification_id IN ({marks})",
-            tuple(notification_ids),
+            params,
         )
     }
 
@@ -502,10 +501,10 @@ def bookmarked_ids(db, staff_id, item_type, ids):
     """Return the subset of ``ids`` bookmarked by ``staff_id`` under ``item_type``."""
     if not ids:
         return set()
-    marks = ",".join("?" for _ in ids)
+    marks, params = in_values(ids)
     return {row[0] for row in db.execute(
         f"SELECT item_id FROM staff_bookmarks WHERE staff_id=? AND item_type=? AND item_id IN ({marks})",
-        (staff_id, item_type, *ids),
+        (staff_id, item_type, *params),
     )}
 
 
@@ -516,7 +515,7 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
     records.require_actor(db, actor)
     if item_type not in BOOKMARK_TYPES:
         raise records.InvalidFields(["item_type"])
-    if type(item_id) is not int or item_id <= 0:
+    if not positive(item_id):
         raise records.InvalidFields(["item_id"])
     bad = []
     clean_note = records.text_field({"note": note}, bad, "note", 200)
@@ -531,20 +530,8 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projec
             (item_id, actor, *scope_args),
         ).fetchone()
     elif item_type == "message":
-        m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
-        exists = db.execute(
-            f"SELECT 1 FROM tenant_messages m "
-            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
-            f"WHERE m.message_id=? AND m.archived_at IS NULL "
-            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
-            f"AND {m_scope_sql} "
-            f"AND (m.channel != 'direct' "
-            f"     OR (m.parent_id IS NULL AND m.author_staff_id=?) "
-            f"     OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
-            f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
-            f"               WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) AND mm.staff_id=?))",
-            (item_id, *m_scope_args, actor, actor, actor),
-        ).fetchone()
+        source, args = message_reference_sql(actor, allowed_projects, (item_id,))
+        exists = db.execute(f"SELECT 1 {source}", args).fetchone()
     else:
         t_scope_sql, t_scope_args = project_scope_sql("project_id", allowed_projects)
         exists = db.execute(
@@ -586,7 +573,7 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, allowe
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if type(notification_id) is not int or notification_id <= 0:
+    if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     current_ts = time.time() if now is None else float(now)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
@@ -642,14 +629,14 @@ def _hydrate_notifications(db, rows, *, actor=None, now=None):
     patient_ids = {r["patient_id"] for r in rows if r["patient_id"] is not None}
     staff_names = {}
     if staff_ids:
-        marks = ",".join("?" for _ in staff_ids)
+        marks, params = in_values(staff_ids)
         staff_names = dict(db.execute(
-            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks})", tuple(staff_ids)))
+            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks})", params))
     patient_names = {}
     if patient_ids:
-        marks = ",".join("?" for _ in patient_ids)
+        marks, params = in_values(patient_ids)
         patient_names = dict(db.execute(
-            f"SELECT patient_id, name FROM patients WHERE patient_id IN ({marks})", tuple(patient_ids)))
+            f"SELECT patient_id, name FROM patients WHERE patient_id IN ({marks})", params))
     saved = bookmarked_ids(db, actor, "notification", nids) if actor is not None else set()
     out = []
     for r in rows:
@@ -1052,7 +1039,7 @@ def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notif
     where = "recipient_staff_id=? AND entity_type=? AND entity_id=?"
     args = [now, actor, entity_type, entity_id]
     if notification_id is not None:
-        if type(notification_id) is not int or notification_id <= 0:
+        if not positive(notification_id):
             raise records.InvalidFields(["notification_id"])
         where += (" AND notification_id=? AND dismissed_at IS NULL AND project_id IS ?"
                   " AND patient_id IS ? AND created_at>=?")
@@ -1076,20 +1063,16 @@ def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if not isinstance(notification_ids, list) or not notification_ids or len(notification_ids) > 200:
+    if (not isinstance(notification_ids, list) or not 1 <= len(notification_ids) <= 200
+            or not all(positive(nid) for nid in notification_ids)):
         raise records.InvalidFields(["notification_ids"])
-    ids = []
-    for nid in notification_ids:
-        if type(nid) is not int or nid <= 0:
-            raise records.InvalidFields(["notification_ids"])
-        ids.append(nid)
     now = time.time()
-    marks = ",".join("?" for _ in ids)
+    marks, params = in_values(notification_ids)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks}) AND {scope_sql}",
-        (now, actor, *ids, *scope_args),
+        (now, actor, *params, *scope_args),
     )
     return {"updated": cursor.rowcount, "read_at": now}
 
@@ -1150,7 +1133,7 @@ def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_project
         clauses.append("category=?")
         args.append(category)
     if up_to_id is not None:
-        if type(up_to_id) is not int or up_to_id <= 0:
+        if not positive(up_to_id):
             raise records.InvalidFields(["up_to_id"])
         clauses.append("notification_id<=?")
         args.append(up_to_id)
@@ -1175,7 +1158,7 @@ def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
-    if type(notification_id) is not int or notification_id <= 0:
+    if not positive(notification_id):
         raise records.InvalidFields(["notification_id"])
     now = time.time()
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
@@ -1698,11 +1681,12 @@ def _early_alerts(db, staff_ids, fresh):
     if not keys or not staff_ids:
         return set()
     # Look up the existing recipient/key index once per page. Read/dismissed alerts still count.
+    staff_marks, staff_args = in_values(staff_ids)
+    key_marks, key_args = in_values(keys)
     return {(sid, key) for sid, key in db.execute(
         "SELECT recipient_staff_id, dedupe_key FROM staff_notifications "
-        f"WHERE recipient_staff_id IN ({','.join('?' for _ in staff_ids)}) "
-        f"AND dedupe_key IN ({','.join('?' for _ in keys)})",
-        (*staff_ids, *keys),
+        f"WHERE recipient_staff_id IN ({staff_marks}) AND dedupe_key IN ({key_marks})",
+        (*staff_args, *key_args),
     )}
 
 
@@ -2030,7 +2014,8 @@ def _brief_messages(db, where, args, *, actor, limit, handover=False):
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
         f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
         f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
-        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
+        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL "
+        f"AND {same_thread_scope_sql('r', 'm')}) AS reply_count "
         f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id {join}"
         f"WHERE {where} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
@@ -2128,9 +2113,9 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     duty_ids = current_duty_staff_ids(db, now=now)
     duty_staff = []
     if duty_ids:
-        marks = ",".join("?" for _ in duty_ids)
+        marks, params = in_values(duty_ids)
         duty_staff = [dict(r) for r in db.execute(
-            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks}) ORDER BY staff_id", tuple(duty_ids))]
+            f"SELECT staff_id, name FROM staff WHERE staff_id IN ({marks}) ORDER BY staff_id", params)]
 
     return {
         "today": today,

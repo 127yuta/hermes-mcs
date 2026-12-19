@@ -40,6 +40,16 @@ class CollectionValidation(TypedDict):
     evidence: Record | None
 
 
+def record_type_counts(records: list[Record]) -> dict[str, int]:
+    """Records per type, in first-occurrence order (the receipt's ``accepted`` counts)."""
+    counts: dict[str, int] = {}
+    for record in records:
+        kind = record["type"]
+        assert isinstance(kind, str)
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
 def _wire(value: JSONValue) -> bytes:
     return canonical_json(value).encode("utf-8")
 

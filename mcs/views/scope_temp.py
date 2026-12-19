@@ -29,3 +29,8 @@ def channel_table(db: sqlite3.Connection, pairs) -> str:
         db.execute("CREATE TEMP TABLE " + name + "(medical INTEGER PRIMARY KEY,patient INTEGER NOT NULL UNIQUE)")
         db.executemany("INSERT INTO temp." + name + "(medical,patient) VALUES(?,?)", rows)
     return "temp." + name
+
+
+def project_filter(db: sqlite3.Connection, projects, column: str = "project_id") -> str:
+    """An ``AND <column> IN (...)`` clause limiting a query to ``projects`` via :func:`project_table`."""
+    return " AND " + column + " IN (SELECT project_id FROM " + project_table(db, projects) + ")"

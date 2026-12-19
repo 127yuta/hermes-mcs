@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import suppress
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 import stat
@@ -385,9 +384,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     import config_backup
     import config_edit
     import safe_io
-    body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + '\n'
-    if len(body.encode('utf-8')) > mcs_util.CONFIG_MAX_BYTES:
-        raise ValueError('config_too_large')
+    body = config_edit.config_text(cfg, too_large='config_too_large')
     parent = os.path.dirname(CONF_PATH) or '.'
     os.makedirs(parent, exist_ok=True)
     with config_edit._edit_lock(CONF_PATH) as lock_fd:

@@ -7,7 +7,6 @@ and display claims as JSON, and this module scores the three stages apart.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -30,23 +29,6 @@ DOMAINS = (
     'unclassified_provenance',
 )
 
-DOMAIN_LABELS = {
-    'request_instruction_progress': '依頼・指示・進捗',
-    'vitals_measurement_labs': 'バイタル・測定・検査',
-    'symptom_condition_pain': '症状・全身状態・疼痛',
-    'diagnosis_history_allergy': '診断・既往・アレルギー',
-    'adl_iadl_rehabilitation': 'ADL・IADL・リハビリ',
-    'nutrition_hydration_swallowing_oral': '食事・水分・嚥下・口腔',
-    'excretion': '排泄',
-    'sleep_cognition_psychological_communication': '睡眠・認知・心理・意思疎通',
-    'skin_wound_accident': '皮膚・創傷・事故',
-    'medical_device_procedure': '医療機器・処置',
-    'medication_adherence_adverse_effect': '薬剤・服薬・副作用',
-    'care_service_plan': '医療・介護サービス・ケアプラン',
-    'appointment_schedule_transition': '受診・予定・移行',
-    'life_family_intention_contact_document': '生活・家族・意向・連絡・書類',
-    'unclassified_provenance': '未分類・出典',
-}
 
 DISPLAY_GROUPS = (
     ('requests', '依頼・指示', ('request_instruction_progress',)),
@@ -139,10 +121,6 @@ _EVIDENCE_KEYS = {'surface', 'quote', 'start', 'end', 'artifact', 'page', 'versi
 def display_group(domain):
     """Ordered display group for a domain, or None for provenance-only rows."""
     return DOMAIN_TO_GROUP.get(domain)
-
-
-def corpus_digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def load_cases(path):

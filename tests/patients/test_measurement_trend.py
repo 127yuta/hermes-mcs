@@ -115,6 +115,22 @@ def test_a_new_analysis_result_of_the_post_itself_is_read_again(tmp_path, monkey
                                  (measurement_trend.KIND,)).fetchone()[0] == 1
 
 
+
+def test_a_post_named_by_another_id_form_reads_as_a_lookup_of_that_id(tmp_path, monkeypatch):
+    with closing(_setup(tmp_path, monkeypatch)) as ledger:
+        _course(ledger)
+        with ledger.db:
+            measurement_trend.freeze(ledger.db, 1, [3], cfg={}, now=NOW)
+        stored, analysis = measurement_trend._stored(ledger.db, 3), measurement_trend._analysis(ledger.db, 3)
+        assert stored[0] == 1 and stored[1] == analysis
+        # SQLite compares "3" with the integer id as a lookup of that one id does
+        assert measurement_trend._stored(ledger.db, "3") == stored
+        assert measurement_trend._analysis(ledger.db, "3") == analysis
+        analyses = measurement_trend._analyses(ledger.db, [3, "3", 99])
+        records = measurement_trend._stored_records(ledger.db, [3, "3", 99])
+        assert analyses[3] == analyses["3"] == analysis and analyses[99] != analysis
+        assert records[3] == records["3"] == stored and records[99] == (None, None, [])
+
 def test_trend_line_draws_dated_values_and_joins_blood_pressure():
     def series(key, values, **extra):
         return {"kind": "vital", "key": key, "name": None, "unit": "mmHg", "condition": "起床時",

@@ -1,9 +1,10 @@
-"""実行ロックを取った後の限定モード（復元同意待ちの同意取込みだけ・操作コマンドの取込みだけ）を実行する。"""
+"""実行ロックを取った後の限定モード（復元同意・操作コマンドの取込み・閲覧用データの公開）を実行する。"""
 import json
 import os
 import sqlite3
 import time
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -89,17 +90,61 @@ def _consent_store():
     return SimpleNamespace(db=con, close=con.close)
 
 
+@dataclass
+class _ModeLock:
+    """Own the current run lock, including the gap when a queued tick can run."""
+
+    fd: int | None
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            os.close(fd)
+
+    def yield_to_collector(self, budget, code_stamp):
+        self.close()
+        with writer_lock.capture_writer_refusal() as diagnostic:
+            self.fd = writer_lock.wait_run_lock(
+                LOCKFILE, wait_s=min(30.0, budget), expected_code_stamp=code_stamp,
+                marker_path=os.path.join(HOME, "data", UPDATE_MARKER_NAME))
+        if self.fd is None:
+            return diagnostic.get("writer_reason", "run_lock_busy")
+        return None
+
+
+def _run_locked_mode(lock_fd, open_store, action, *args):
+    """Close the store before the lock on every exit, including interrupted output."""
+    with closing(_ModeLock(lock_fd)) as lock:
+        try:
+            ledger = open_store()
+        except Exception:
+            lock.close()
+            print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
+            return 1
+        with closing(ledger):
+            try:
+                result = action(ledger, lock, *args)
+                output = json.dumps(result, ensure_ascii=False)
+            except Exception as error:
+                # Never expose exception text, which can contain paths or user data.
+                result = {"ok": False, "error": f"crash:{type(error).__name__}",
+                          "crash_site": collection_diagnostics.crash_site(error)}
+                output = json.dumps(result)
+            print(output)
+            return 0 if result["ok"] else 1
+
+
 def _consent_only(lock_fd, commands_only=False) -> int:
     """Tick while a schema-bump DB replace awaits human consent: drain
     ONLY the ops.restore_approve channel (drain_commands defers every
     other file while the marker stands). No adapter, no ingest, no
     reconcile — nothing may write a table the loss report counts."""
-    try:
-        ledger = _consent_store()
-    except Exception:
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
-        return 1
+    # Call _consent_store here (not by reference): ci/gates.py writer_lock traces
+    # the Ledger site to this caller, whose callers hold the run lock.
+    return _run_locked_mode(lock_fd, lambda: _consent_store(), _drain_consent, commands_only)
+
+
+def _drain_consent(ledger, _lock, commands_only):
     result = {"ok": True, "restore_consent_hold": True,
               "commands": 0, "errors": []}
     try:
@@ -129,12 +174,7 @@ def _consent_only(lock_fd, commands_only=False) -> int:
     except Exception as e:
         result["ok"] = False
         result["errors"].append(f"cmd:{type(e).__name__}")
-    print(json.dumps(result, ensure_ascii=False))
-    try:
-        ledger.close()
-    finally:
-        os.close(lock_fd)
-    return 0 if result["ok"] else 1
+    return result
 
 
 def _spawn_snapshot_publish() -> bool:
@@ -178,13 +218,11 @@ def _snapshot_result(ledger, result, state, dirty):
 
 def _snapshot_only(lock_fd, deadline) -> int:
     """Publish a commands snapshot in a process independent of interactive command intake."""
+    return _run_locked_mode(lock_fd, lambda: Ledger(DB), _publish_snapshot, deadline)
+
+
+def _publish_snapshot(ledger, lock, deadline):
     import notify_cards
-    try:
-        ledger = Ledger(DB)
-    except Exception:
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
-        return 1
     result = {"ok": True, "errors": []}
     gate_state = {"allowed": False, "attempted": False}
     try:
@@ -193,10 +231,8 @@ def _snapshot_only(lock_fd, deadline) -> int:
         state = maintenance.refresh_snapshot(
             DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
             verification_context=run_snapshot_gate._verification_context_factory(
-                ledger, lock_fd, gate_state, db_baseline))
+                ledger, lock.fd, gate_state, db_baseline))
         _snapshot_result(ledger, result, state, dirty)
-        print(json.dumps(result, ensure_ascii=False))
-        return 0 if result["ok"] else 1
     except run_snapshot_gate._SnapshotGateUnverified as error:
         run_snapshot_gate._record_gate_failure(result, gate_state)
         import snapshots
@@ -206,25 +242,12 @@ def _snapshot_only(lock_fd, deadline) -> int:
                 and failure.get("reason") is None):
             result["snapshot_state"] = "deferred"
             result["snapshot_deferred"] = "run_lock_contention"
-            print(json.dumps(result, ensure_ascii=False))
-            return 0
+            return result
         if failure:
             result["snapshot_failure"] = failure
         result["ok"] = False
         result["errors"].append("snapshot_gate_unverified")
-        print(json.dumps(result, ensure_ascii=False))
-        return 1
-    except Exception as e:
-        print(json.dumps({"ok": False,
-                          "error": f"crash:{type(e).__name__}",
-                          "crash_site": collection_diagnostics.crash_site(e)}))
-        return 1
-    finally:
-        try:
-            ledger.close()
-        finally:
-            if lock_fd is not None:
-                os.close(lock_fd)
+    return result
 
 
 def _commands_only(lock_fd, deadline, code_stamp) -> int:
@@ -238,109 +261,96 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
 
     ``code_stamp`` is the source identity the entry point stamped before
     its imports; the housekeeping reacquire refuses any other generation."""
-    import notify_cards
-    import notify_card_maintenance
+    return _run_locked_mode(lock_fd, lambda: Ledger(DB), _run_commands, deadline, code_stamp)
+
+
+def _run_commands(ledger, lock, deadline, code_stamp):
     import notify_spool
-    import notify_cmds
-    try:
-        ledger = Ledger(DB)
-    except Exception:
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
-        return 1
     result = {"ok": True, "commands": 0, "errors": []}
     root = os.path.join(HOME, "data")
-    try:
-        cfg = load_config(CONF_PATH)
-        db_baseline = run_snapshot_gate._db_identity(ledger)
-        notify_spool.ensure_dirs(root)
-        if notify_spool.restore_awaiting_consent(root) is not None:
-            # schema-bump DB replace held for human consent — freeze
-            # every writer except the consent drain so the approved
-            # loss report cannot drift (drain_commands itself is
-            # consent-only even if the marker changes during the drain)
-            command_drain.drain_commands(ledger, result, consent_only=True)
-            result["restore_consent_hold"] = True
-            print(json.dumps(result, ensure_ascii=False))
-            return 0 if result["ok"] else 1
-        # startup/periodic recovery: missing spec files, flags,
-        # stale-claim visibility — before any command is applied
-        _run_stage(result, "cmd_recover", deadline, notify_spool.recover, ledger, cfg, result, required=True)
-        # a DB restore holds all send grants until the journal-vs-DB
-        # reconcile finishes — run it before draining new commands
-        if notify_spool.restore_pending(root) is not None:
-            try:
-                import notify_reconcile
-                rep = notify_reconcile.reconcile_after_restore(
-                    ledger, cfg)
-                result["restore_reconcile"] = rep["counts"]
-            except Exception as e:
-                result["errors"].append(
-                    f"restore_reconcile:{type(e).__name__}")
-        # dependency order: existing data/cmd traffic first (a resolve
-        # may settle an attempt a receipt then reports), then cmd_int
-        cmds_before = result.get("command_commands", 0)
-        _run_stage(result, "cmd_drain", deadline, command_drain.drain_commands, ledger, result, required=True)
-        if result.get("command_commands", 0) > cmds_before:
-            # drain_int sweeps after its own applies; data/cmd applies
-            # (card_resolve, request.create) drift cards the same way —
-            # re-render here or the change waits for the next tick
-            notify_card_maintenance.sweep_after_commands(ledger, cfg, result, stage="cmd_sweep")
-        _run_stage(result, "cmd_int_drain", deadline, lambda: notify_cmds.drain_int_commands(
-            ledger, result, cfg, root,
-            deadline=min(deadline, time.monotonic() + min(120, max(
-                5, deadline - time.monotonic() - 10)))), required=True)
-        # a second drain: commands queued by the first pass's receipts
-        _run_stage(result, "cmd_int_drain_again", deadline, lambda: notify_cmds.drain_int_commands(
-            ledger, result, cfg, root, deadline=min(deadline, time.monotonic() + 30)), required=True)
-        # Command priority ends here: the rest is housekeeping (flag
-        # republish, GC, snapshot) that a queued tick may safely precede.
-        # Yield the run lock once so such a tick is not starved by the
-        # frequent commands passes; the reacquire wait is bounded and a
-        # busy lock only defers idempotent cleanup to the next pass.
-        yield_budget = deadline - time.monotonic()
-        if yield_budget > 0:
-            os.close(lock_fd)
-            lock_fd = None
-            with writer_lock.capture_writer_refusal() as yield_diag:
-                lock_fd = writer_lock.wait_run_lock(
-                    LOCKFILE,
-                    wait_s=min(30.0, yield_budget),
-                    expected_code_stamp=code_stamp,
-                    marker_path=os.path.join(HOME, "data", UPDATE_MARKER_NAME))
-            if lock_fd is None:
-                result["housekeeping_deferred"] = yield_diag.get("writer_reason", "run_lock_busy")
-                print(json.dumps(result, ensure_ascii=False))
-                return 0 if result["ok"] else 1
-            if run_snapshot_gate._db_identity(ledger) != db_baseline or notify_spool.restore_writer_hold(root) is not None:
-                result["housekeeping_deferred"] = "writer_state_changed"
-                print(json.dumps(result, ensure_ascii=False))
-                return 0 if result["ok"] else 1
-        notify_spool.publish_flags(cfg, root)
-        notify_spool.publish_restore_holds(ledger, root)
-        _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
-        # Only when the publisher would copy now: a dirty mark or change it
-        # would defer (or one a running publisher already holds) spawns nothing.
-        if maintenance.commands_publish_due(DB, dirty=bool(notify_cards.snapshot_dirty(ledger)),
-                                            deadline=deadline):
-            if _spawn_snapshot_publish():
-                result["snapshot_state"] = "spawned"
-            else:
-                result["snapshot_state"] = "spawn_failed"
-                result["ok"] = False
-                result["errors"].append("snapshot_publish_spawn_failed")
-        print(json.dumps(result, ensure_ascii=False))
-        return 0 if result["ok"] else 1
-    except Exception as e:
-        # exception text can embed paths/user data — type name only,
-        # matching the tick's outermost boundary
-        print(json.dumps({"ok": False,
-                          "error": f"crash:{type(e).__name__}",
-                          "crash_site": collection_diagnostics.crash_site(e)}))
-        return 1
-    finally:
+    cfg = load_config(CONF_PATH)
+    db_baseline = run_snapshot_gate._db_identity(ledger)
+    notify_spool.ensure_dirs(root)
+    if notify_spool.restore_awaiting_consent(root) is not None:
+        # schema-bump DB replace held for human consent — freeze
+        # every writer except the consent drain so the approved
+        # loss report cannot drift (drain_commands itself is
+        # consent-only even if the marker changes during the drain)
+        command_drain.drain_commands(ledger, result, consent_only=True)
+        result["restore_consent_hold"] = True
+        return result
+    _drain_command_queues(ledger, result, cfg, root, deadline)
+
+    # Command priority ends here: the rest is housekeeping (flag
+    # republish, GC, snapshot) that a queued tick may safely precede.
+    # Yield the run lock once so such a tick is not starved by the
+    # frequent commands passes; the reacquire wait is bounded and a
+    # busy lock only defers idempotent cleanup to the next pass.
+    yield_budget = deadline - time.monotonic()
+    if yield_budget > 0:
+        reason = lock.yield_to_collector(yield_budget, code_stamp)
+        if lock.fd is None:
+            result["housekeeping_deferred"] = reason
+            return result
+        if run_snapshot_gate._db_identity(ledger) != db_baseline or notify_spool.restore_writer_hold(root) is not None:
+            result["housekeeping_deferred"] = "writer_state_changed"
+            return result
+    _command_housekeeping(ledger, result, cfg, root, deadline)
+    return result
+
+
+def _drain_command_queues(ledger, result, cfg, root, deadline):
+    """Apply regular commands before interactive receipts and their follow-ups."""
+    import notify_card_maintenance
+    import notify_cmds
+    import notify_spool
+    # startup/periodic recovery: missing spec files, flags,
+    # stale-claim visibility — before any command is applied
+    _run_stage(result, "cmd_recover", deadline, notify_spool.recover, ledger, cfg, result, required=True)
+    # a DB restore holds all send grants until the journal-vs-DB
+    # reconcile finishes — run it before draining new commands
+    if notify_spool.restore_pending(root) is not None:
         try:
-            ledger.close()
-        finally:
-            if lock_fd is not None:
-                os.close(lock_fd)
+            import notify_reconcile
+            rep = notify_reconcile.reconcile_after_restore(
+                ledger, cfg)
+            result["restore_reconcile"] = rep["counts"]
+        except Exception as e:
+            result["errors"].append(
+                f"restore_reconcile:{type(e).__name__}")
+    # dependency order: existing data/cmd traffic first (a resolve
+    # may settle an attempt a receipt then reports), then cmd_int
+    cmds_before = result.get("command_commands", 0)
+    _run_stage(result, "cmd_drain", deadline, command_drain.drain_commands, ledger, result, required=True)
+    if result.get("command_commands", 0) > cmds_before:
+        # drain_int sweeps after its own applies; data/cmd applies
+        # (card_resolve, request.create) drift cards the same way —
+        # re-render here or the change waits for the next tick
+        notify_card_maintenance.sweep_after_commands(ledger, cfg, result, stage="cmd_sweep")
+    _run_stage(result, "cmd_int_drain", deadline, lambda: notify_cmds.drain_int_commands(
+        ledger, result, cfg, root,
+        deadline=min(deadline, time.monotonic() + min(120, max(
+            5, deadline - time.monotonic() - 10)))), required=True)
+    # a second drain: commands queued by the first pass's receipts
+    _run_stage(result, "cmd_int_drain_again", deadline, lambda: notify_cmds.drain_int_commands(
+        ledger, result, cfg, root, deadline=min(deadline, time.monotonic() + 30)), required=True)
+
+
+def _command_housekeeping(ledger, result, cfg, root, deadline):
+    """Refresh flags, collect old cards and launch an independent publisher if due."""
+    import notify_card_maintenance
+    import notify_cards
+    import notify_spool
+    notify_spool.publish_flags(cfg, root)
+    notify_spool.publish_restore_holds(ledger, root)
+    _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
+    # Only when the publisher would copy now: a dirty mark or change it
+    # would defer (or one a running publisher already holds) spawns nothing.
+    if maintenance.commands_publish_due(DB, dirty=bool(notify_cards.snapshot_dirty(ledger)),
+                                        deadline=deadline):
+        if _spawn_snapshot_publish():
+            result["snapshot_state"] = "spawned"
+        else:
+            result["snapshot_state"] = "spawn_failed"
+            result["ok"] = False
+            result["errors"].append("snapshot_publish_spawn_failed")

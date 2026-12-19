@@ -258,6 +258,25 @@ def test_attachment_set_reconciles_on_complete_listing(tmp_path):
     db.close()
 
 
+def test_attachment_listing_larger_than_sqlite_variable_limit(tmp_path):
+    with closing(_ledger(tmp_path)) as store:
+        store.db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+        message = _message()
+        message.files_present = True
+        ids = [str(i) for i in range(100)] + ["012", "添付", 'a"b', ""]
+        message.attachments = [_att(key) for key in ids]
+        store.save_messages([message])
+        message.attachments = message.attachments[15:]
+        store.save_messages([message])
+        states = dict(store.db.execute("SELECT file_id,state FROM attachments WHERE message_id=1"))
+        assert states == {key: "withdrawn" if i < 15 else "pending" for i, key in enumerate(ids)}
+
+        message.attachments = []
+        store.save_messages([message])
+        assert store.db.execute("SELECT count(*) FROM attachments WHERE message_id=1 "
+                                "AND state='withdrawn'").fetchone()[0] == len(ids)
+
+
 def test_attachment_absent_files_key_never_withdraws(tmp_path):
     """A response that omitted `files` must not retract stored rows —
     absence of the key is not an empty set."""
@@ -649,18 +668,26 @@ def test_bad_notify_evidence_does_not_stop_attachment_priorities(tmp_path, inval
     db.close()
 
 
-@pytest.mark.parametrize("raw", [
-    "{",
-    '{"synthetic":' + '1' * 5000 + '}',
-    '{"synthetic":' + '[' * 10000 + '0' + ']' * 10000 + '}',
-], ids=["legacy_syntax_error", "integer_limit", "deep_json"])
-def test_unreadable_semantic_seed_does_not_rollback_new_reply(tmp_path, raw):
+@pytest.mark.parametrize(("raw", "bad_time"), [
+    ("{", False),
+    ("{", True),
+    ('{"synthetic":' + '1' * 5000 + '}', False),
+    ('{"synthetic":' + '[' * 10000 + '0' + ']' * 10000 + '}', False),
+    ('{"origin":{"event_id":1,"event_id":2}}', False),
+    ('{"synthetic":[1e999]}', False),
+    ('{"synthetic":{"attempts":9223372036854775808}}', False),
+], ids=["legacy_syntax_error", "unreadable_wait", "integer_limit", "deep_json", "nested_duplicate",
+        "overflowing_float", "sqlite_integer_range"])
+def test_unreadable_semantic_seed_does_not_rollback_new_reply(tmp_path, raw, bad_time):
     db = _ledger(tmp_path)
     db.ensure_patient(1)
     db.save_messages([_message(mid=1, body="合成の親投稿")], project_id=1, semantic=True)
     job = db.db.execute("SELECT job_id FROM fetch_jobs WHERE kind='semantic'").fetchone()[0]
     with db.db:
         db.db.execute("UPDATE fetch_jobs SET payload=?,attempts=4 WHERE job_id=?", (raw, job))
+        if bad_time:
+            # A malformed job is held before decoding its wait fields.
+            db.db.execute("UPDATE fetch_jobs SET next_try=CAST(x'FF' AS TEXT) WHERE job_id=?", (job,))
     before = tuple(db.db.execute("SELECT job_id,state,payload,attempts FROM fetch_jobs WHERE job_id=?", (job,)).fetchone())
     db.save_messages([_message(mid=2, parent_id=1, body="合成の新しい返信")],
                      project_id=1, semantic=True)
@@ -675,6 +702,21 @@ def test_unreadable_semantic_seed_does_not_rollback_new_reply(tmp_path, raw):
     assert held["event_id"] is None and held["origin"]["source"] == "history_import"
     assert db.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 0
     db.close()
+
+
+def test_empty_legacy_semantic_job_remains_eligible_for_reseed(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        db.ensure_patient(1)
+        db.save_messages([_message(mid=1)], project_id=1, semantic=True)
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET payload='{}' WHERE kind='semantic'")
+        db.save_messages([_message(mid=2, parent_id=1)], project_id=1, semantic=True)
+        payload, = db.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic'").fetchall()
+        assert json.loads(payload[0])["targets"] == [2]
+        assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_intake_hold_v1'").fetchone()[0] == 0
+    finally:
+        db.close()
 
 
 def _pending_due(db, *, kind, limit=20):

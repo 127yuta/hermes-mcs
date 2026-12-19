@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+import cloud_send_admission
 import semantic_policy
 import patient_context_artifacts as context_artifacts
 from mcs_util import safe_error_code
@@ -38,6 +39,10 @@ def _work_unit(u):
             stopped = _work_sources(u)
             if stopped is not None:
                 return stopped
+    except cloud_send_admission.CloudObservationIncomplete:
+        # The unit may still own a paid answer. Even creating its provider
+        # can encounter unverified history, before there is a send to guard.
+        u.deferred_reason = "patient_context_readiness_unverified"
     except patient_context_refresh_state.Deferred as exc:
         u.deferred_reason = str(exc) or "patient_context_waiting"
         if (u.generation_claim is not None and not u.generation_decision['resume'] and not u.generation_quality

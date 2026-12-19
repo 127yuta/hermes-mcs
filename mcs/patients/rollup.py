@@ -44,7 +44,7 @@ import rollup_source_pages
 from rollup_builder import build_rollup as build_rollup
 from rollup_source_signature import (_REF_SIG_SQL, _has_projection, _message_source_signature, _newest_source_ts,
                                      _publication_source_signature)
-from rollup_coverage import _completion_valid_until, _content_identity, config_generation
+from rollup_coverage import _completion_valid_until, _content_identity, config_generation, content_fingerprint
 
 DB = os.path.join(HOME, "data", "ledger.db")
 
@@ -189,12 +189,12 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
                             or om.get("message_sig") != message_sig \
                             or om.get('config_generation') != config \
                             or om.get('valid_until') != valid_until \
-                            or om.get('content_fingerprint') != hashlib.sha256(_content_identity(d).encode()).hexdigest():
+                            or om.get('content_fingerprint') != content_fingerprint(d):
                         om["generated_at"] = d["generated_at"]
                         om["message_sig"] = message_sig
                         om['config_generation'] = config
                         om['valid_until'] = valid_until
-                        om['content_fingerprint'] = hashlib.sha256(_content_identity(d).encode()).hexdigest()
+                        om['content_fingerprint'] = content_fingerprint(d)
                         ledger.db.execute(
                             "UPDATE artifacts SET meta=? WHERE artifact_id=?",
                             (json.dumps(om), old[0]["artifact_id"]))
@@ -219,7 +219,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
                          "message_sig": message_sig,
                          "config_generation": config,
                          "valid_until": valid_until,
-                         "content_fingerprint": hashlib.sha256(_content_identity(d).encode()).hexdigest(),
+                         "content_fingerprint": content_fingerprint(d),
                          "period_check_version": rollup_builder.PERIOD_CHECK_VERSION,
                          "projection_version": PROJECTION_VERSION,
                          "next_med_period_check":

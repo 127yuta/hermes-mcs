@@ -1166,6 +1166,16 @@ def test_a_malformed_provider_is_an_invalid_contract_never_an_error(qc_window, m
     assert cloud_profile_contract.resolve_contract(configured, pin, route="reextract", purpose="backlog").state != "usable"
 
 
+def test_repairs_and_the_original_request_must_share_one_provider(qc_window, monkeypatch):
+    cfg, pin = _valid_pin(qc_window, monkeypatch)
+    other = "openai" if pin["backlog"]["provider"] == "anthropic" else "anthropic"
+    mixed = {**pin, "quality_repair": {**pin["quality_repair"], "provider": other}}
+    for purpose in mixed:
+        state = cloud_profile_contract.resolve_contract(cfg, mixed, route="reextract", purpose=purpose)
+        assert (state.state, state.reason, state.selection, state.key) == (
+            "gone", "contract_invalid", None, None)
+
+
 @pytest.mark.parametrize("fallback", [{}, {"provider_unavailable": True, "cloud_llm": {"mode": "off"}}, None])
 def test_an_unreadable_configuration_keeps_a_contract_waiting(qc_window, monkeypatch, fallback):
     _cfg, pin = _valid_pin(qc_window, monkeypatch)

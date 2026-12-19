@@ -762,6 +762,24 @@ def _encrypted_report(source_sha256: str, ledger_member: dict, manifest: Manifes
     return report
 
 
+def _decoded_report(bundle: str, expected_sha256: str, key: bytes,
+                    policy: backup_evidence.BackupPolicy, work: str, decode_options: dict, *,
+                    allow_expired: bool, restore_pending: bool):
+    """Decode the bundle into ``work`` and build the shared verification report:
+    (members, manifest, ledger member, report)."""
+    decoded, manifest = _decode(
+        Path(bundle), expected_sha256, key, policy, Path(work), **decode_options)
+    members, manifest = _normalized_decode(decoded, manifest)
+    ledger_member = _ledger_member(manifest)
+    report = _encrypted_report(expected_sha256, ledger_member, manifest,
+                               restore_pending=restore_pending)
+    if manifest["v"] == 3:
+        report["attachment_payloads_included"] = True
+    if allow_expired:
+        report["expired_generation_override"] = _expired_generation_evidence(manifest, policy)
+    return members, manifest, ledger_member, report
+
+
 def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPolicy,
            passphrase_provider: Callable[[], bytes], *,
            drill_destination: str | None = None, max_steps: int | None = None,
@@ -792,16 +810,9 @@ def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPoli
                           if max_steps is not None else {})
         if allow_expired:
             decode_options["allow_expired"] = True
-        decoded, manifest = _decode(
-            Path(bundle), expected_sha256, key, policy, Path(work), **decode_options)
-        members, manifest = _normalized_decode(decoded, manifest)
-        ledger_member = _ledger_member(manifest)
-        report = _encrypted_report(expected_sha256, ledger_member, manifest,
-                           restore_pending=target is not None)
-        if manifest["v"] == 3:
-            report["attachment_payloads_included"] = True
-        if allow_expired:
-            report["expired_generation_override"] = _expired_generation_evidence(manifest, policy)
+        members, manifest, ledger_member, report = _decoded_report(
+            bundle, expected_sha256, key, policy, work, decode_options,
+            allow_expired=allow_expired, restore_pending=target is not None)
         if deadline is not None and time.monotonic() >= deadline:
             raise backup_evidence.BackupError("backup_inspection_budget_exhausted")
         if target is not None:
@@ -864,17 +875,10 @@ def restore(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPol
     target, pinned = held_restore.new_destination(destination, outside=Path(policy.destination))
     key = _key(passphrase_provider)
     with tempfile.TemporaryDirectory(prefix="mcs-restore-", dir=policy.scratch_dir) as work:
-        decoded, manifest = _decode(
-            Path(bundle), expected_sha256, key, policy, Path(work),
-            **({"allow_expired": True} if allow_expired else {}))
-        members, manifest = _normalized_decode(decoded, manifest)
-        ledger_member = _ledger_member(manifest)
-        report = _encrypted_report(expected_sha256, ledger_member, manifest,
-                           restore_pending=True)
-        if manifest["v"] == 3:
-            report["attachment_payloads_included"] = True
-        if allow_expired:
-            report["expired_generation_override"] = _expired_generation_evidence(manifest, policy)
+        members, manifest, _, report = _decoded_report(
+            bundle, expected_sha256, key, policy, work,
+            {"allow_expired": True} if allow_expired else {},
+            allow_expired=allow_expired, restore_pending=True)
         if manifest["v"] == 1:
             placed = held_restore.place(target, pinned, members["ledger"], report,
                                         policy.max_snapshot_bytes)

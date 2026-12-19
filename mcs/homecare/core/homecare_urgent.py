@@ -2,6 +2,7 @@
 import datetime
 
 import homecare_schedule as schedule
+from homecare_store import in_values
 import homecare_visits as visits
 
 
@@ -11,18 +12,23 @@ def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
     The proposal is a read only — it does not order anyone and records nothing. Load is the count
     of that member's visits on the day; the pharmacy module's weekly tally stays the check of #646."""
     windows = schedule.free_slots(db, registry, day, minutes, not_before=not_before, kind=kind)["staff"]
+    free = [staff_id for staff_id, days in windows.items() if days]
+    counts, names = {}, {}
+    if free:
+        # One read each for the day's load and the names of every free member.
+        marks, args = in_values(free)
+        counts = {row["staff_id"]: row["c"] for row in db.execute(
+            "SELECT staff_id,COUNT(*) AS c FROM visits WHERE visit_date=? AND status!='cancelled' "
+            f"AND staff_id IN ({marks}) GROUP BY staff_id", (day, *args))}
+        names = {row["staff_id"]: row["name"] for row in db.execute(
+            f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", args)}
     proposals = []
-    for staff_id, days in windows.items():
-        if not days:
-            continue
-        first_window = days[0]
-        count = db.execute(
-            "SELECT COUNT(*) AS c FROM visits WHERE staff_id=? AND visit_date=? AND status NOT IN ('cancelled','voided')",
-            (staff_id, day)).fetchone()["c"]
-        name_row = db.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+    for staff_id in free:
+        first_window = windows[staff_id][0]
+        count = counts.get(staff_id, 0)
         proposals.append({
             "staff_id": staff_id,
-            "name": name_row["name"] if name_row else "",
+            "name": names.get(staff_id, ""),
             "free_from": first_window["start"],
             "free_until": first_window["end"],
             "date": first_window.get("date", day),

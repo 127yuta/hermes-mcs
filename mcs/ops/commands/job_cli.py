@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 
 from cli_args import JapaneseArgumentParser, operator_hint, print_guidance
 import cloud_cli
@@ -12,6 +13,7 @@ import job_diagnostics
 import locked_command
 import mcs_requests
 import mcs_util
+from stats_math import finite_number
 
 
 def _config():
@@ -134,6 +136,48 @@ def _parser():
     return parser
 
 
+def _retirable_jobs(db, min_age_days, limit):
+    """List old, unstarted jobs with usable targets, stopping at the first extra match."""
+    from operation_contract import RETRY_PAYLOAD_MAX_BYTES, retire_progress_sql, valid_semantic_targets
+    cutoff = time.time() - min_age_days * 86400
+    progress, kinds = retire_progress_sql()
+    query = f"""
+        SELECT job_id,payload,created_at FROM main.fetch_jobs job
+        WHERE kind='semantic' AND state='pending' AND attempts=0
+          AND created_at=updated_at AND created_at<=?
+          AND typeof(payload)='text' AND octet_length(payload)<=? AND json_valid(payload)
+          AND NOT EXISTS ({progress})
+        ORDER BY created_at,job_id LIMIT ? OFFSET ?
+    """
+    # Keep each sort bounded. Consuming a whole page before checking the
+    # display limit can exhaust the reader's byte budget on unused rows.
+    page_size = max(100, limit + 1)
+    params = (cutoff, RETRY_PAYLOAD_MAX_BYTES, *kinds, page_size)
+    jobs = []
+    offset = 0
+    while True:
+        seen = 0
+        with closing(db.execute(query, (*params, offset))) as rows:
+            for row in rows:
+                seen += 1
+                if not finite_number(row["created_at"]):
+                    continue
+                try:
+                    payload = mcs_util.strict_json(row["payload"])
+                    if not isinstance(payload, dict) or not valid_semantic_targets(payload.get("targets")):
+                        continue
+                    digest = mcs_util.payload_hash(payload)
+                except (TypeError, ValueError, RecursionError, OverflowError):
+                    continue
+                if len(jobs) == limit:
+                    return jobs, True
+                jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
+                             "age_days": int((time.time() - row["created_at"]) // 86400)})
+        if seen < page_size:
+            return jobs, False
+        offset += seen
+
+
 def main(argv=None):
     """失敗理由の確認と、診断状態を照合する再試行を行います。"""
     args = _parser().parse_args(argv)
@@ -168,42 +212,8 @@ def main(argv=None):
                 _show_failed(db, cfg, args)
                 return 0
             if args.action == "retirable":
-                cutoff = time.time() - args.min_age_days * 86400
-                from semantic_policy import RETIRE_PROGRESS_KINDS as kinds
-                marks = ",".join("?" for _ in kinds)
-                query = (
-                    "SELECT job_id,project_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
-                    "AND state='pending' AND attempts=0 AND created_at=updated_at AND created_at<=? "
-                    "AND json_valid(main.fetch_jobs.payload) "
-                    f"AND NOT EXISTS (SELECT 1 FROM json_each(main.fetch_jobs.payload,'$.targets') target "
-                    f"JOIN main.artifacts artifact ON artifact.project_id=main.fetch_jobs.project_id "
-                    f"AND artifact.message_id=target.value WHERE artifact.kind IN ({marks})) "
-                    "ORDER BY created_at,job_id LIMIT ? OFFSET ?")
-                jobs = []
-                offset = 0
-                chunk = max(100, args.limit + 1)
-                while len(jobs) <= args.limit:
-                    rows = db.execute(query, (cutoff, *kinds, chunk, offset)).fetchall()
-                    if not rows:
-                        break
-                    offset += len(rows)
-                    for row in rows:
-                        try:
-                            payload = mcs_util.strict_json(row["payload"])
-                            if not isinstance(payload, dict):
-                                raise ValueError
-                            digest = mcs_util.payload_hash(payload)
-                        except (TypeError, ValueError, RecursionError, OverflowError):
-                            continue
-                        targets = payload.get("targets")
-                        if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
-                            continue
-                        jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
-                                     "age_days": int((time.time() - row["created_at"]) // 86400)})
-                    if len(rows) < chunk:
-                        break
-                truncated = len(jobs) > args.limit
-                print(json.dumps({"jobs": jobs[:args.limit], "truncated": truncated,
+                jobs, truncated = _retirable_jobs(db, args.min_age_days, args.limit)
+                print(json.dumps({"jobs": jobs, "truncated": truncated,
                                   "min_age_days": args.min_age_days}, ensure_ascii=False, indent=2))
                 return 0
             row = db.execute("SELECT project_id FROM main.fetch_jobs WHERE job_id=?", (args.job_id,)).fetchone()

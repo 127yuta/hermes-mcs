@@ -168,6 +168,128 @@ async def retry_startup(step, stopping, log) -> bool:
     return False
 
 
+class DeliverySupervisor:
+    """Own the delivery scope from start-up through the last settled pass.
+
+    Each adapter spawns its own task and chooses how to supersede an old
+    connection. Once running, the lock and pass ownership rules are the same.
+    """
+
+    def __init__(self, *, ctx, settings, log, ensure_dirs):
+        self._ctx = ctx
+        self._settings = settings
+        self._log = log
+        self._root = paths.data_root(settings)
+        self._dirs = ensure_dirs(self._root)
+        self._reg = registry.Registry(self._dirs["state"], scope=settings)
+        self._worker_id = registry.new_worker_id()
+        self._delivery = getattr(ctx, "delivery_admission", None)
+        self._delivery_identity = getattr(ctx, "delivery_identity", None)
+        self._task = None
+        self._stopping = False
+        self._ready = False
+        self._previous = None
+        # Read by card_workers when no successor is serving this scope.
+        self.abandoned = False
+
+    def _send_allowed(self) -> bool:
+        return self._delivery is None or self._delivery.send_allowed(self._delivery_identity)
+
+    def _closing(self) -> None:
+        if self._delivery is not None:
+            self._delivery.connector_closing(self._delivery_identity)
+
+    def unload(self) -> None:
+        """Stop intake synchronously. The task still owns any pending I/O."""
+        self._stopping = True
+        self._closing()
+        self._worker.stop()
+        self._stop_listener()
+
+    def _disconnect_reason(self) -> str | None:
+        return None
+
+    def _give_up(self) -> bool:
+        return self._stopping or self._disconnect_reason() is not None
+
+    def _predecessor_leaving(self) -> bool:
+        raise NotImplementedError
+
+    def _start_listener(self) -> None:
+        raise NotImplementedError
+
+    def _stop_listener(self) -> None:
+        raise NotImplementedError
+
+    async def _bind(self) -> bool:
+        return True
+
+    async def _prepare(self) -> bool:
+        reconciled = False
+
+        async def ready():
+            nonlocal reconciled
+            # A workspace bind may need retries after successful recovery.
+            if not reconciled:
+                await self._worker.reload_reconcile()
+                reconciled = True
+            return await self._bind()
+
+        async def attempt():
+            return await await_settled(ready(), on_cancel=self.unload)
+
+        return await retry_startup(attempt, self._give_up, self._log) and not self._give_up()
+
+    async def _pass(self) -> None:
+        await self._worker.tick()
+        if not self._stopping and self._send_allowed():
+            await self._actions.sweep_followups()
+
+    async def _poll(self) -> None:
+        if self._delivery is not None and not self._delivery.begin_pass(self._delivery_identity):
+            return
+        try:
+            await await_settled(self._pass(), on_cancel=self.unload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log("tick_error", error=type(exc).__name__)
+        finally:
+            if self._delivery is not None:
+                self._delivery.end_pass(self._delivery_identity)
+
+    async def _serve(self, live: dict, lock_wait_s: float, poll_s: float) -> None:
+        try:
+            if not await self._worker.wait_scope_lock(
+                    lock_wait_s, self._give_up, self._predecessor_leaving):
+                return
+            self._previous = None
+            if not await self._prepare():
+                return
+            self._start_listener()
+            self._ready = True
+            while not self._stopping:
+                if reason := self._disconnect_reason():
+                    self._log(reason)
+                    return
+                await self._poll()
+                await asyncio.sleep(poll_s)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log("worker_exit", error=type(exc).__name__)
+            raise
+        finally:
+            self._ready = False
+            self._closing()
+            self._stop_listener()
+            self._worker.release_scope_lock()
+            key = registry.scope_key(self._settings)
+            if live.get(key) is self:
+                self.abandoned = True
+                del live[key]
+
+
 class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
     """The durable claim/grant/send/receipt loop; a transport subclass
     supplies ``_perform`` and any companion-message bookkeeping."""

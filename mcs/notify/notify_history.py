@@ -120,6 +120,24 @@ def refresh_needed(db, card, now):
     return now - ui.get("history_checked_at", 0) >= UPDATE_SECONDS
 
 
+def _adoptable_snapshot(latest, phase):
+    """The snapshot a card adopts; a start-phase card shows capturing."""
+    return {**latest, **({"phase": "capturing"} if phase == "start" else {})}
+
+
+def _clear_dirty(ui):
+    """Forget pending history refresh markers after they were consumed."""
+    ui.pop("history_dirty_since", None)
+    ui.pop("history_source_dirty", None)
+
+
+def _save_ui(db, card, ui):
+    """Persist ui_state on borrowed db and return the card as saved."""
+    state = json.dumps(ui)
+    db.execute("UPDATE notification_cards SET ui_state=? WHERE card_id=?", (state, card["card_id"]))
+    return {**dict(card), "ui_state": state}
+
+
 def refresh(db, card, cfg, now, *, force=False):
     """Refresh small latest counts; only an idle delivery may adopt them."""
     if not force and not refresh_needed(db, card, now):
@@ -157,20 +175,17 @@ def refresh(db, card, cfg, now, *, force=False):
     due = (source_changed or ui.get("history_source_dirty") or not adopted or latest.get("phase") != adopted.get("phase")
            or now - ui.get("history_rendered_at", 0) >= UPDATE_SECONDS)
     if can_adopt and due and ui.get("history_dirty_since") is not None:
-        ui["history_snapshot"] = {**latest, **({"phase": "capturing"} if phase == "start" else {})}
+        ui["history_snapshot"] = _adoptable_snapshot(latest, phase)
         ui["history_rendered_at"] = now
-        ui.pop("history_dirty_since", None)
-        ui.pop("history_source_dirty", None)
+        _clear_dirty(ui)
     if refreshed and card["transport"] == "lineworks" and card["message_id"] is not None and not live:
         # This phase's delivered post is immutable; its latest counts were consumed locally.
-        ui.pop("history_dirty_since", None)
-        ui.pop("history_source_dirty", None)
+        _clear_dirty(ui)
     if not adopted and "history_snapshot" not in ui:
-        ui["history_snapshot"] = {**latest, **({"phase": "capturing"} if phase == "start" else {})}
+        ui["history_snapshot"] = _adoptable_snapshot(latest, phase)
     if ui.get("history_snapshot") != adopted or "history_source_fp" not in ui:
         ui["history_source_fp"] = fingerprint(db, {**dict(card), "ui_state": json.dumps(ui)})
-    db.execute("UPDATE notification_cards SET ui_state=? WHERE card_id=?", (json.dumps(ui), card["card_id"]))
-    return {**dict(card), "ui_state": json.dumps(ui)}
+    return _save_ui(db, card, ui)
 
 
 def content(db, card, cfg=None):
@@ -227,5 +242,4 @@ def analysis_changed(db, card, cfg, now):
     ui.setdefault("history_dirty_since", now)
     if (ui.get("history_latest") or {}).get("phase") == "complete":
         ui["history_source_dirty"] = True
-    db.execute("UPDATE notification_cards SET ui_state=? WHERE card_id=?", (json.dumps(ui), card["card_id"]))
-    return {**dict(card), "ui_state": json.dumps(ui)}
+    return _save_ui(db, card, ui)

@@ -42,8 +42,10 @@ from extract_llm_prompts import (
 )
 from extract_llm_proofs import (
     _CheckpointChanged,
+    _artifact_witness,
     _saved_chunk_size,
     _saved_chunk_state,
+    _verify_atomic_witness,
 )
 from extract_llm_provider import (
     _cloud_mode,
@@ -56,7 +58,6 @@ from extract_llm_qc import (
     _prior_extract,
     _prior_identity,
     _protected_prior_reference,
-    _verify_created_artifact_tx,
     pending_pred,
 )
 from extract_llm_selection import (
@@ -256,11 +257,8 @@ def _ensure_v1(ledger, r, hints) -> None:
             (content_json, meta_json, created_at,
              r["message_id"], r["content_hash"], r["project_id"], extract.RULE_VERSION))
         extract.verify_v1_insert_tx(ledger.db, r, cur.lastrowid, cur.rowcount, content_json, meta_json)
-        if not _source_writable(ledger.db, r):
-            raise RuntimeError("extract_source_changed_during_write")
-        _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind='extract_v1',
-                                    project_id=r['project_id'], message_id=r['message_id'],
-                                    content=content_json, model='rules-v1', meta=meta_json, created_at=created_at)
+        inserted = _artifact_witness(cur.lastrowid, 'extract_v1', r, content_json, 'rules-v1', meta_json, created_at)
+        _verify_atomic_witness(ledger.db, r, [inserted])
         if cur.rowcount:
             old_ids = [row[0] for row in ledger.db.execute(
                 "SELECT artifact_id FROM artifacts WHERE kind='extract_v1' AND message_id=? "
@@ -284,11 +282,7 @@ def _ensure_v1(ledger, r, hints) -> None:
                 delete_params.append(json.dumps(sorted(preserved)))
             ledger.db.execute(delete_sql, delete_params)
             ledger.bump_inference_analysis_epoch_tx(r["project_id"])
-            if not _source_writable(ledger.db, r):
-                raise RuntimeError("extract_source_changed_during_write")
-            _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind='extract_v1',
-                                        project_id=r['project_id'], message_id=r['message_id'],
-                                        content=content_json, model='rules-v1', meta=meta_json, created_at=created_at)
+            _verify_atomic_witness(ledger.db, r, [inserted])
 
 
 _PREPARE_CONTEXT_REASONS = {

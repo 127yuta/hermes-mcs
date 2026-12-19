@@ -56,3 +56,26 @@ def test_entry_points_and_decorators_are_recognised():
     tree = ast.parse(SOURCE)
     assert scanner._is_entry_point(tree)
     assert scanner._decorated(tree) == {"registered"}
+
+
+def _scan_tree(monkeypatch, tmp_path, files):
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(scanner, "ROOT", tmp_path)
+    monkeypatch.setattr(scanner, "_tracked", lambda: [tmp_path / rel for rel in files])
+    return {(item["name"], item["kind"]) for item in scanner.scan()}
+
+
+def test_inventory_paths_are_not_references_and_harness_path_loads_are(monkeypatch, tmp_path):
+    found = _scan_tree(monkeypatch, tmp_path, {
+        "mcs/lonely_module.py": "VALUE = 1\n",
+        "deployment/sdc-release-owner.json": '{"files":[{"path":"mcs/lonely_module.py","sha256":"0"}]}\n',
+        "ci/harness_helper.py": "def parse_spec(text):\n    return text\n",
+        "conftest.py": ('import os\nPATH = os.path.join("ci", "harness_helper.py")\n'
+                        'def pytest_configure(config):\n    return MODULE.parse_spec(PATH)\n'),
+    })
+    assert ("lonely_module", "module") in found
+    assert ("harness_helper", "module") not in found
+    assert ("parse_spec", "function") not in found

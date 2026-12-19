@@ -198,25 +198,34 @@ def _prune_analysis_artifacts(con, cutoff):
         last_id = rows[-1][0]
 
 
+# Usage receipts that a cloud-result owner may still cite; the three pin passes
+# below and _prune_cloud_usage keep exactly these kinds while pinned.
+_CLOUD_RECEIPT_KINDS = ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
+
+
+def _json_object(raw, limit=None):
+    """``raw`` parsed as a JSON object, or None when it is not one.
+
+    ``limit`` (characters) also rejects a non-string or longer value unparsed."""
+    from mcs_util import strict_json
+    if limit is not None and (not isinstance(raw, str) or len(raw) > limit):
+        return None
+    try:
+        value = strict_json(raw)
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _source_repair_cloud_pins(con, rows):
     """Pin only this deletion batch's source-repair receipts and ambiguous patient scopes.
 
     A local repair's rows (``repair_backend``) cite no receipt, so they neither pin nor hold one."""
-    from mcs_util import strict_json, valid_hash
+    from mcs_util import valid_hash
     import patient_context_artifacts
 
     header_kind = 'patient_context_source_quality_repair_v1'
     slot_kind = 'patient_context_source_quality_repair_candidate_v1'
-    receipt_kinds = {'cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition'}
-
-    def parsed(raw):
-        if not isinstance(raw, str) or len(raw) > 32768:
-            return None
-        try:
-            value = strict_json(raw)
-        except (TypeError, ValueError, RecursionError, OverflowError):
-            return None
-        return value if isinstance(value, dict) else None
 
     def uuid_ok(value):
         return isinstance(value, str) and re.fullmatch('[0-9a-f]{32}', value) is not None
@@ -224,7 +233,7 @@ def _source_repair_cloud_pins(con, rows):
     if con.execute('SELECT 1 FROM artifacts WHERE kind IN (?,?) AND '
                    "(typeof(project_id)!='integer' OR project_id<=0) LIMIT 1", (header_kind, slot_kind)).fetchone():
         raise MaintenanceError('source_repair_retention_scope_invalid')
-    old = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
+    old = [(row, _json_object(row[3], limit=32768)) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     has_repair = con.execute("SELECT 1 FROM artifacts WHERE kind IN (?,?) AND (CASE WHEN json_valid(meta) "
                              "THEN json_extract(meta,'$.repair_backend') END IS NOT ?) LIMIT 1",
                              (header_kind, slot_kind, patient_context_artifacts.LOCAL_REPAIR)).fetchone() is not None
@@ -270,7 +279,7 @@ def _source_repair_cloud_pins(con, rows):
     query = ("SELECT a.kind,a.project_id,CASE WHEN typeof(a.meta)='text' AND length(a.meta)<=32768 THEN a.meta END "
              'FROM json_each(?) p CROSS JOIN artifacts a WHERE a.project_id=p.value AND a.kind IN (?,?)')
     for kind, pid, raw in con.execute(query, (json.dumps(sorted(projects)), header_kind, slot_kind)):
-        meta = parsed(raw)
+        meta = _json_object(raw, limit=32768)
         try:
             if patient_context_artifacts.repair_backend(meta) == patient_context_artifacts.LOCAL_REPAIR:
                 continue
@@ -308,7 +317,7 @@ def _source_repair_cloud_pins(con, rows):
         original = con.execute("SELECT kind,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
                                'THEN meta END FROM artifacts WHERE artifact_id=?', (artifact_id,)).fetchone()
         if original is not None:
-            saved = parsed(original[2])
+            saved = _json_object(original[2], limit=32768)
             if (original[0] != 'cloud_usage_reserve' or original[1] != pid or saved is None
                     or any(saved.get(field) != meta[field] for field in ('reservation_id', 'request_fp', 'unit_key'))
                     or type(saved.get('project_id')) is not int or saved['project_id'] != pid):
@@ -335,17 +344,7 @@ def _source_repair_cloud_pins(con, rows):
 
 def _attachment_cloud_pins(con, rows):
     """Keep adopted OCR receipts and unfinished OCR owners without granting adoption."""
-    from mcs_util import strict_json
-
-    def parsed(raw):
-        try:
-            value = strict_json(raw)
-        except (TypeError, ValueError, RecursionError, OverflowError):
-            return None
-        return value if isinstance(value, dict) else None
-
-    receipt_kinds = ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
-    batch = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
+    batch = [(row, _json_object(row[3])) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     uuids = {meta['reservation_id'] for _, meta in batch if meta is not None
              and isinstance(meta.get('reservation_id'), str)}
     held, references, protected = set(), set(), set()
@@ -356,7 +355,7 @@ def _attachment_cloud_pins(con, rows):
             "THEN content END FROM artifacts WHERE kind='attachment_extract_v1'"):
         if type(pid) is not int or pid <= 0:
             raise MaintenanceError('attachment_inference_retention_scope_invalid')
-        doc = parsed(raw)
+        doc = _json_object(raw)
         if doc is None:
             held.add(pid)
             continue
@@ -374,7 +373,7 @@ def _attachment_cloud_pins(con, rows):
             "artifact_id IN (SELECT value FROM json_each(?)) OR CASE WHEN json_valid(meta) THEN "
             "json_extract(meta,'$.reservation_id') IN (SELECT value FROM json_each(?)) END)",
             (json.dumps(sorted(references)), json.dumps(sorted(uuids)))):
-        meta = parsed(raw)
+        meta = _json_object(raw)
         owner = meta.get('owner') if meta else None
         if artifact_id in references or isinstance(owner, dict) and owner.get('source_type') == 'attachment_ocr':
             references.add(artifact_id)
@@ -393,14 +392,6 @@ def _attachment_cloud_pins(con, rows):
 def _context_scan_cloud_pins(con, rows):
     """Keep receipts that current patient-context scans, summaries and summary repairs still cite."""
     from inference_version import is_current, read_version
-    from mcs_util import strict_json
-
-    def parsed(raw):
-        try:
-            value = strict_json(raw)
-        except (TypeError, ValueError, RecursionError, OverflowError):
-            return None
-        return value if isinstance(value, dict) else None
 
     def scope(value):
         return type(value) is int and value > 0
@@ -408,14 +399,13 @@ def _context_scan_cloud_pins(con, rows):
     def row_id(value):
         return type(value) is int and 0 < value < 2**63
 
-    receipt_kinds = ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
     summary_kind = 'patient_context_v1'
     repair_kind = 'patient_context_summary_quality_repair_v1'
     candidate_kind = 'patient_context_summary_quality_repair_candidate_v1'
     citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1',
                     'patient_context_scan_rescan_chunk_v1', 'patient_context_scan_rescan_v1',
                     summary_kind, repair_kind, candidate_kind)
-    batch = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
+    batch = [(row, _json_object(row[3])) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     if not batch:
         return set(), set()
     uuids = {meta['reservation_id'] for _, meta in batch if meta is not None
@@ -441,7 +431,7 @@ def _context_scan_cloud_pins(con, rows):
              'THEN a.meta END FROM json_each(?) p CROSS JOIN artifacts a WHERE a.project_id=p.value AND a.kind IN ('
              + ','.join('?' for _ in citing_kinds) + ')')
     for artifact_id, kind, pid, raw in con.execute(query, (json.dumps(sorted(projects)), *citing_kinds)):
-        meta = parsed(raw)
+        meta = _json_object(raw)
         if meta is None or read_version(meta) is None:
             held.add(pid)
             continue
@@ -556,7 +546,7 @@ def _prune_cloud_usage(con, cutoff):
             pinned_ids.update(attachment_ids, context_ids)
             _mark_cloud_usage_pruned(con, cutoff)
             for artifact_id, kind, pid, raw in rows:
-                if kind in ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition') and (pid in held or artifact_id in pinned_ids):
+                if kind in _CLOUD_RECEIPT_KINDS and (pid in held or artifact_id in pinned_ids):
                     continue
                 deleted = con.execute('DELETE FROM artifacts WHERE artifact_id=? AND kind=?', (artifact_id, kind)).rowcount
                 total += deleted

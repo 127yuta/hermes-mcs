@@ -9,7 +9,77 @@ import sqlite3
 import clinical_scope
 from clinical_values import patient_item_scope
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
-from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
+from medication_queries import (
+    CHANGE_ACTIONS, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
+    med_capability_evidence, med_is_patient_current,
+)
+
+
+# A poster's own plan needs no reply. A question addressed to the
+# pharmacy is still a consultation, so it stays eligible.
+REQ_ACTIONABLE_SQL = (f"COALESCE(json_extract({JSON_OBJECT_SQL},'$.kind'),'') "
+                      "<> 'self_plan'")
+
+
+def _request_rows(db, since, *, fields, where, params, until=None):
+    """Stream current, confirmed requests in message order from a single statement.
+
+    Fields and where are internal SQL fragments. Bind target and author values
+    through params. Only unanswered-request detectors have an upper time bound.
+    """
+    cutoff = "" if until is None else "AND m.posted_at_ts <= ?"
+    window = (since,) if until is None else (since, until)
+    return db.execute(
+        f"""SELECT m.project_id, m.message_id, m.posted_at_ts, {fields}
+            FROM artifacts a
+            JOIN messages m ON m.message_id=a.message_id
+            JOIN patients p ON p.project_id=m.project_id
+            JOIN json_each({json_or_null('a.content')},'$.requests') je
+            WHERE a.kind IN ({FACT_KINDS_SQL})
+              {current_fact_pred()}
+              AND m.posted_at_ts IS NOT NULL
+              AND m.posted_at_ts >= ?
+              {cutoff}
+              AND COALESCE(p.is_archived,0)=0
+              AND {ITEM_CONFIRMED_SQL}
+              AND {REQ_ACTIONABLE_SQL}
+              AND ({where})
+            ORDER BY m.project_id, m.message_id""",
+        (*window, *params))
+
+
+def _patient_fact_keys(db, key, horizon):
+    """Source-bound item identities for SQL detectors, before latest-episode grouping."""
+    valid = []
+    for aid, index, raw, body, name in db.execute(
+            f"SELECT a.artifact_id,je.key,je.value,m.body_text,p.patient_name "
+            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
+            "JOIN patients p ON p.project_id=m.project_id "
+            f"JOIN json_each({json_or_null('a.content')},?) je "
+            f"WHERE a.kind IN ({FACT_KINDS_SQL}) {current_fact_pred()} "
+            "AND m.posted_at_ts>=? AND je.type='object'", ("$." + key, horizon)):
+        item = json.loads(raw)
+        if patient_item_scope(item, body, patient_name=name, surface=item.get("name")) == "patient":
+            valid.append(f"{aid}:{index}")
+    return json.dumps(valid)
+
+
+def _patient_med_source(db, horizon):
+    """FROM/WHERE and bindings for named medication items tied to the patient's text."""
+    return (f"""FROM artifacts a
+            JOIN messages m ON m.message_id=a.message_id
+            JOIN patients p ON p.project_id=m.project_id
+            JOIN json_each({json_or_null('a.content')},'$.meds') je
+            WHERE a.kind IN ({FACT_KINDS_SQL})
+              {current_fact_pred()}
+              AND (a.artifact_id || ':' || je.key) IN (SELECT value FROM json_each(?))
+              AND m.posted_at_ts IS NOT NULL
+              AND m.posted_at_ts >= ?
+              AND COALESCE(p.is_archived,0)=0
+              AND json_type({JSON_OBJECT_SQL},'$.name')='text'
+              AND TRIM(json_extract({JSON_OBJECT_SQL},'$.name'))!=''""",
+            (_patient_fact_keys(db, "meds", horizon), horizon))
+
 
 def _member_sql(col):
     """instr() test for one ? value being an element of a ", "-joined

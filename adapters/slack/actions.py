@@ -20,7 +20,7 @@ from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query, valid_due)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING, UNCERTAIN_TEXT,
-                                 digest_messages, ja, preview_text, followup_waiting, split_body,
+                                 digest_messages, ja, preview_text, followup_ready, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
@@ -279,6 +279,37 @@ def _ephemeral_chunks(text):
             cur += escaped
         yield from out
         yield cur
+
+
+def _followup_navigation(result, pin, actor, thread_ts):
+    """The 📋 transition tokens and buttons a followup view may carry."""
+    token_ctx = result.get("token_ctx") or {}
+    navigation = []
+    if pin and pin.get("action") in ("meds", "drugsearch", "summary", "search", "body"):
+        token_ctx = {
+            token: {**context, "verified_thread_id": thread_ts,
+                    "verified_card_message_id": pin["message_id"]}
+            for token, context in token_ctx.items()
+            if isinstance(token, str) and _TOKEN.fullmatch(token)
+            and isinstance(context, dict)
+            and context.get("action") in ("meds", "summary", "search", "report", "body")
+            and context.get("ephemeral") is True
+            and context.get("actor") == actor
+            and all(context.get(key) == pin.get(key)
+                    for key in ("card_key", "kind", "project_id",
+                                "channel_id", "team_id", "message_id"))}
+        for button in result.get("navigation") or []:
+            if (isinstance(button, dict) and button.get("id") in ("meds", "summary", "search", "report", "body")
+                    and button.get("ui") == "button"
+                    and isinstance(button.get("token"), str)
+                    and button.get("token") in token_ctx
+                    and isinstance(button.get("label"), str)
+                    and 0 < len(button["label"]) <= 75):
+                navigation.append({"type": "button", "text": {
+                    "type": "plain_text", "text": button["label"]},
+                    "action_id": "mcs:a:" + button["token"],
+                    "value": button["token"]})
+    return token_ctx, navigation
 
 
 class Actions:
@@ -975,207 +1006,216 @@ class Actions:
         self._followup_cursor, window = confirm.followup_window(
             self._reg, self._followup_cursor)
         for cid, rec in window:
-            if cid in self._pending_acks or self._reg.followup(cid) is not rec:
-                continue
-            origin = rec["origin"]
-            if not self._current_recipient(rec):
-                self._reg.drop_followup(cid, expected=rec)
-                continue
-            channel = origin.get("channel_id")
-            interactive = await self._interactive(
-                channel_id=channel if isinstance(channel, str) else None)
-            receipt = rec["kind"] == "stamp_press" or (rec["kind"] == "human" and "project_id" in rec)
+            await self._sweep_followup(cid, rec)
+
+    async def _followup_allowed(self, rec, origin, channel):
+        """Whether the saved followup may still answer, and if it is a receipt."""
+        interactive = await self._interactive(
+            channel_id=channel if isinstance(channel, str) else None)
+        receipt = rec["kind"] == "stamp_press" or (rec["kind"] == "human" and "project_id" in rec)
+        if receipt:
+            # A write can retire its button before the private receipt.
+            # The original recipient, route and patient must still be allowed.
+            allowed = interactive and self._receipt_current(rec)
+        else:
+            # followups saved before route_epoch/project_id were
+            # recorded keep the token pin — but a route that went dead
+            # since the click delivers nothing, whatever it computed.
+            # measurement views are the one exception: they must reach
+            # their stricter delivery-time re-check below so a dead route
+            # still gets the fixed unconfirmed refusal
+            pinned = self._pinned(
+                rec["token"], {**origin, "actor": rec["actor"]},
+                rec["actor"])
+            allowed = bool(pinned)
+            if not (pinned and pinned.get("measurement_view") is True):
+                allowed = interactive and allowed
+        return allowed, receipt
+
+    async def _sweep_followup(self, cid, rec):
+        """Deliver one saved followup whose result is ready."""
+        if cid in self._pending_acks or self._reg.followup(cid) is not rec:
+            return
+        origin = rec["origin"]
+        if not self._current_recipient(rec):
+            self._reg.drop_followup(cid, expected=rec)
+            return
+        channel = origin.get("channel_id")
+        allowed, receipt = await self._followup_allowed(rec, origin, channel)
+        if not allowed:
+            self._reg.drop_followup(cid, expected=rec)
+            return
+        if rec["kind"] == "measurement_guard" and not self._measurement_guard_live(rec):
+            # checked after the origin/user pin: never answer an unverified origin
+            if self._reg.drop_followup(cid, expected=rec):
+                await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+            return
+        result = await self._offload(
+            paths.read_result, self._dirs["cmd_results"],
+            rec.get("request_id") or cid)
+        if not followup_ready(rec, result):
+            return
+        if not self._reg.drop_followup(cid, expected=rec):
+            return    # a concurrent sweep took it during the read
+
+        async def followup_authorized():
+            # read_result may wait while the route is closed. Re-check the
+            # same authority immediately before every ephemeral send.
+            if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
+                return False
+            if time.time() >= rec["expires"] or not self._current_recipient(rec):
+                return False
             if receipt:
-                # A write can retire its button before the private receipt.
-                # The original recipient, route and patient must still be allowed.
-                allowed = interactive and self._receipt_current(rec)
-            else:
-                # followups saved before route_epoch/project_id were
-                # recorded keep the token pin — but a route that went dead
-                # since the click delivers nothing, whatever it computed.
-                # measurement views are the one exception: they must reach
-                # their stricter delivery-time re-check below so a dead route
-                # still gets the fixed unconfirmed refusal
-                pinned = self._pinned(
-                    rec["token"], {**origin, "actor": rec["actor"]},
-                    rec["actor"])
-                allowed = bool(pinned)
-                if not (pinned and pinned.get("measurement_view") is True):
-                    allowed = interactive and allowed
-            if not allowed:
-                self._reg.drop_followup(cid, expected=rec)
-                continue
-            if rec["kind"] == "measurement_guard" and not self._measurement_guard_live(rec):
-                # checked after the origin/user pin: never answer an unverified origin
-                if self._reg.drop_followup(cid, expected=rec):
-                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
-                continue
-            result = await self._offload(
-                paths.read_result, self._dirs["cmd_results"],
-                rec.get("request_id") or cid)
-            if result is None or (rec.get("request_id") is not None
-                                  and result.get("request_id") != rec["request_id"]) \
-                    or followup_waiting(result):
-                continue
-            if not self._reg.drop_followup(cid, expected=rec):
-                continue    # a concurrent sweep took it during the read
+                return self._receipt_current(rec)
+            return bool(self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"]))
 
-            async def followup_authorized():
-                # read_result may wait while the route is closed. Re-check the
-                # same authority immediately before every ephemeral send.
-                if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
-                    return False
-                if time.time() >= rec["expires"] or not self._current_recipient(rec):
-                    return False
-                if receipt:
-                    return self._receipt_current(rec)
-                return bool(self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"]))
+        if rec["kind"] == "stamp_press":
+            await self._answer_stamp_press(rec, result, channel, followup_authorized)
+            return
+        if rec["kind"] == "modal":
+            await self._answer_modal(rec, result, origin, followup_authorized)
+            return
+        pin = self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"])
+        measurement = bool(pin and pin.get("measurement_view") is True)
+        processed_at = None
+        if measurement or result.get("measurement_view") is True or rec["kind"] == "measurement_guard":
+            proceed, processed_at = await self._check_measurement_followup(
+                rec, result, origin, channel, pin, measurement)
+            if not proceed:
+                return
+        answer = view_answer(result, self._allowed_pid, markdown=False, plain=True)
+        if answer is not None:
+            await self._deliver_view_answer(rec, result, answer, origin, channel,
+                                            measurement, processed_at, followup_authorized)
+        elif rec["kind"] == "human" or result.get("outcome") != "applied":
+            await self._say(origin["channel_id"], rec["user"], ja(result),
+                            authorized=followup_authorized)
 
-            if rec["kind"] == "stamp_press":
-                # Never use the receipt pin to display a private view or untrusted text.
-                if (result.get("actor", rec["actor"]) != rec["actor"]
-                        or result.get("project_id", rec["project_id"]) != rec["project_id"]):
-                    continue
-                if (result.get("stamp_state") in ("confirmed", "unknown", "rejected")
-                        or result.get("outcome") == "rejected" or result.get("action") == "stamp_press"):
-                    answer = {key: result[key] for key in (
-                        "stamp_state", "stamp_error", "stamp_account_check", "stamp_op", "outcome", "error")
-                        if isinstance(result.get(key), str)}
-                    answer.update(action="stamp_press", stamp_reselect=result.get("stamp_reselect") is True)
-                    # A press already said 確認中. Close it even for an obsolete
-                    # target, which is otherwise silent on a stale menu selection.
-                    text = ja(answer) or ERR_JA["stamp_target_changed"]
-                    await self._say(channel, rec["user"], text, authorized=followup_authorized)
-                continue
-            if rec["kind"] == "modal":
-                pending = self._reg.modal(rec["modal_id"])
-                if pending is None or pending["actor"] != rec["actor"]:
-                    continue
-                self._reg.drop_modal(rec["modal_id"])
-                if result.get("outcome") == "applied" and result.get("modal"):
-                    await self._preview(pending, result, authorized=followup_authorized)
-                else:
-                    await self._say(origin["channel_id"], rec["user"],
-                                    ja(result), authorized=followup_authorized)
-                continue
-            pin = self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"])
-            measurement = bool(pin and pin.get("measurement_view") is True)
-            if measurement or result.get("measurement_view") is True or rec["kind"] == "measurement_guard":
-                digest = _measurement_digest(result)
-                measurement_interactive = await self._interactive(require_epoch=True, channel_id=channel)
-                if not measurement_interactive:
-                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
-                    continue
-                if rec["kind"] != "measurement_guard" and result.get("outcome") != "applied":
-                    # a rejected click is answered like every other view while the route is live
-                    await self._say(origin["channel_id"], rec["user"], ja(result))
-                    continue
-                if not measurement or digest is None or not self._native_command_current():
-                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
-                    continue
-                if rec["kind"] != "measurement_guard":
-                    env = envelopes.notification(
-                        rec["token"], rec["actor"], origin,
-                        projects.view_inputs(self._settings, pin["action"], ""))
-                    # Keep only a digest in the followup, never the private page.
-                    self._reg.put_followup("measurement:" + env["request_id"], {
-                        **rec, "kind": "measurement_guard", "request_id": env["request_id"],
-                        "measurement_digest": digest, "measurement_instance": self._measurement_instance,
-                        "measurement_deadline": time.monotonic() + MEASUREMENT_GUARD_WAIT_S,
-                        "measurement_published_at": time.time()})
-                    try:
-                        await self._publish(env)
-                    except (OSError, ValueError):
-                        # A publish may have succeeded before an error; do not resend it.
-                        pass
-                    continue
-                processed_at = result.get("processed_at")
-                if not self._measurement_fresh(rec, processed_at):
-                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
-                    continue
-                if digest != rec.get("measurement_digest"):
-                    await self._say(origin["channel_id"], rec["user"],
-                                    "記録が変更されました。もう一度開いてください。")
-                    continue
-            answer = view_answer(result, self._allowed_pid, markdown=False, plain=True)
-            if answer is not None:
-                pin = self._pinned(rec["token"],
-                                   {**origin, "actor": rec["actor"]}, rec["actor"])
-                thread_ts = None
-                if pin and (pin.get("action") in ("meds", "drugsearch")
-                            or pin.get("action") in ("summary", "search")
-                            and ('verified_thread_id' in pin or 'verified_card_message_id' in pin)):
-                    # verified_thread_id None: a proven card face whose thread has
-                    # no reply (Slack shows a threaded ephemeral only inside an
-                    # active thread), so the answer goes to the channel instead
-                    thread_ts = pin.get("verified_thread_id")
-                    if (pin.get("verified_card_message_id", thread_ts) != pin.get("message_id")
-                            or (thread_ts is not None and (not isinstance(thread_ts, str)
-                                                           or not _TS.fullmatch(thread_ts)))):
-                        await self._say(origin["channel_id"], rec["user"],
-                                        "詳細を表示するスレッドの本文配信が確認できません。"
-                                        "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。",
-                                        authorized=followup_authorized)
-                        continue
-                # 📋 transition tokens must land before their buttons
-                token_ctx = result.get("token_ctx") or {}
-                navigation = []
-                if pin and pin.get("action") in ("meds", "drugsearch", "summary", "search", "body"):
-                    token_ctx = {
-                        token: {**context, "verified_thread_id": thread_ts,
-                                "verified_card_message_id": pin["message_id"]}
-                        for token, context in token_ctx.items()
-                        if isinstance(token, str) and _TOKEN.fullmatch(token)
-                        and isinstance(context, dict)
-                        and context.get("action") in ("meds", "summary", "search", "report", "body")
-                        and context.get("ephemeral") is True
-                        and context.get("actor") == rec["actor"]
-                        and all(context.get(key) == pin.get(key)
-                                for key in ("card_key", "kind", "project_id",
-                                            "channel_id", "team_id", "message_id"))}
-                    for button in result.get("navigation") or []:
-                        if (isinstance(button, dict) and button.get("id") in ("meds", "summary", "search", "report", "body")
-                                and button.get("ui") == "button"
-                                and isinstance(button.get("token"), str)
-                                and button.get("token") in token_ctx
-                                and isinstance(button.get("label"), str)
-                                and 0 < len(button["label"]) <= 75):
-                            navigation.append({"type": "button", "text": {
-                                "type": "plain_text", "text": button["label"]},
-                                "action_id": "mcs:a:" + button["token"],
-                                "value": button["token"]})
-                if token_ctx:
-                    # the followup is already consumed: its tokens must land even while closing
-                    await commands.run_native(self._reg.put_tokens, token_ctx,
-                                              durable=bool(pin) and pin.get("action") in ("meds", "drugsearch", "summary", "search", "body"),
-                                              admission=self._native_admission, admitted=True)
-                cards = ((_parts_blocks(result) or (
-                    context_list_blocks(result.get("list"), self._allowed_pid)
-                    if result.get("action") == "list" else None))
-                         if view_scope_ok(result, self._allowed_pid) else None)
-                if cards:
-                    # 📊 / patient context: one Block Kit message; the text is the fallback
-                    answer = answer[:1]
-                for index, (message, tasks) in enumerate(answer):
-                    async def measurement_authorized():
-                        return (self._native_command_current()
-                                and rec["user"] in self._settings["allowed_user_ids"]
-                                and bool(self._pinned(rec["token"],
-                                          {**origin, "actor": rec["actor"]}, rec["actor"]))
-                                and await self._interactive(require_epoch=True, channel_id=channel)
-                                and self._measurement_fresh(rec, processed_at))
+    async def _answer_stamp_press(self, rec, result, channel, followup_authorized):
+        """Close a pressed stamp's 確認中 with its outcome."""
+        # Never use the receipt pin to display a private view or untrusted text.
+        if (result.get("actor", rec["actor"]) != rec["actor"]
+                or result.get("project_id", rec["project_id"]) != rec["project_id"]):
+            return
+        if (result.get("stamp_state") in ("confirmed", "unknown", "rejected")
+                or result.get("outcome") == "rejected" or result.get("action") == "stamp_press"):
+            answer = {key: result[key] for key in (
+                "stamp_state", "stamp_error", "stamp_account_check", "stamp_op", "outcome", "error")
+                if isinstance(result.get(key), str)}
+            answer.update(action="stamp_press", stamp_reselect=result.get("stamp_reselect") is True)
+            # A press already said 確認中. Close it even for an obsolete
+            # target, which is otherwise silent on a stale menu selection.
+            text = ja(answer) or ERR_JA["stamp_target_changed"]
+            await self._say(channel, rec["user"], text, authorized=followup_authorized)
 
-                    await self._say(origin["channel_id"], rec["user"],
-                                    message, blocks=cards or (
-                                        _task_blocks(tasks, tasks_more(result)) if tasks else None),
-                                    thread_ts=thread_ts,
-                                    navigation=navigation if index == 0 else None,
-                                    authorized=measurement_authorized if measurement else followup_authorized)
-                if thread_ts:
-                    # a threaded ephemeral shows only inside the thread: a
-                    # click on the card face would otherwise look ignored
-                    await self._say(origin["channel_id"], rec["user"],
-                                    "💊 結果をこのカードのスレッドに表示しました。")
-            elif rec["kind"] == "human" or result.get("outcome") != "applied":
-                await self._say(origin["channel_id"], rec["user"], ja(result),
+    async def _answer_modal(self, rec, result, origin, followup_authorized):
+        """Open the 📝 preview, or say why the modal was not applied."""
+        pending = self._reg.modal(rec["modal_id"])
+        if pending is None or pending["actor"] != rec["actor"]:
+            return
+        self._reg.drop_modal(rec["modal_id"])
+        if result.get("outcome") == "applied" and result.get("modal"):
+            await self._preview(pending, result, authorized=followup_authorized)
+        else:
+            await self._say(origin["channel_id"], rec["user"],
+                            ja(result), authorized=followup_authorized)
+
+    async def _check_measurement_followup(self, rec, result, origin, channel, pin, measurement):
+        """Gate a measurement view: (proceed, processed_at); refusals are said here."""
+        digest = _measurement_digest(result)
+        measurement_interactive = await self._interactive(require_epoch=True, channel_id=channel)
+        if not measurement_interactive:
+            await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+            return False, None
+        if rec["kind"] != "measurement_guard" and result.get("outcome") != "applied":
+            # a rejected click is answered like every other view while the route is live
+            await self._say(origin["channel_id"], rec["user"], ja(result))
+            return False, None
+        if not measurement or digest is None or not self._native_command_current():
+            await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+            return False, None
+        if rec["kind"] != "measurement_guard":
+            await self._publish_measurement_guard(rec, origin, pin, digest)
+            return False, None
+        processed_at = result.get("processed_at")
+        if not self._measurement_fresh(rec, processed_at):
+            await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+            return False, processed_at
+        if digest != rec.get("measurement_digest"):
+            await self._say(origin["channel_id"], rec["user"],
+                            "記録が変更されました。もう一度開いてください。")
+            return False, processed_at
+        return True, processed_at
+
+    async def _publish_measurement_guard(self, rec, origin, pin, digest):
+        """Re-request the measurement view under a digest-only guard followup."""
+        env = envelopes.notification(
+            rec["token"], rec["actor"], origin,
+            projects.view_inputs(self._settings, pin["action"], ""))
+        # Keep only a digest in the followup, never the private page.
+        self._reg.put_followup("measurement:" + env["request_id"], {
+            **rec, "kind": "measurement_guard", "request_id": env["request_id"],
+            "measurement_digest": digest, "measurement_instance": self._measurement_instance,
+            "measurement_deadline": time.monotonic() + MEASUREMENT_GUARD_WAIT_S,
+            "measurement_published_at": time.time()})
+        try:
+            await self._publish(env)
+        except (OSError, ValueError):
+            # A publish may have succeeded before an error; do not resend it.
+            pass
+
+    async def _deliver_view_answer(self, rec, result, answer, origin, channel,
+                                   measurement, processed_at, followup_authorized):
+        """Send a ready view privately, with its 📋 navigation and thread note."""
+        pin = self._pinned(rec["token"],
+                           {**origin, "actor": rec["actor"]}, rec["actor"])
+        thread_ts = None
+        if pin and (pin.get("action") in ("meds", "drugsearch")
+                    or pin.get("action") in ("summary", "search")
+                    and ('verified_thread_id' in pin or 'verified_card_message_id' in pin)):
+            # verified_thread_id None: a proven card face whose thread has
+            # no reply (Slack shows a threaded ephemeral only inside an
+            # active thread), so the answer goes to the channel instead
+            thread_ts = pin.get("verified_thread_id")
+            if (pin.get("verified_card_message_id", thread_ts) != pin.get("message_id")
+                    or (thread_ts is not None and (not isinstance(thread_ts, str)
+                                                   or not _TS.fullmatch(thread_ts)))):
+                await self._say(origin["channel_id"], rec["user"],
+                                "詳細を表示するスレッドの本文配信が確認できません。"
+                                "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。",
                                 authorized=followup_authorized)
+                return
+        # 📋 transition tokens must land before their buttons
+        token_ctx, navigation = _followup_navigation(result, pin, rec["actor"], thread_ts)
+        if token_ctx:
+            # the followup is already consumed: its tokens must land even while closing
+            await commands.run_native(self._reg.put_tokens, token_ctx,
+                                      durable=bool(pin) and pin.get("action") in ("meds", "drugsearch", "summary", "search", "body"),
+                                      admission=self._native_admission, admitted=True)
+        cards = ((_parts_blocks(result) or (
+            context_list_blocks(result.get("list"), self._allowed_pid)
+            if result.get("action") == "list" else None))
+                 if view_scope_ok(result, self._allowed_pid) else None)
+        if cards:
+            # 📊 / patient context: one Block Kit message; the text is the fallback
+            answer = answer[:1]
+        for index, (message, tasks) in enumerate(answer):
+            async def measurement_authorized():
+                return (self._native_command_current()
+                        and rec["user"] in self._settings["allowed_user_ids"]
+                        and bool(self._pinned(rec["token"],
+                                  {**origin, "actor": rec["actor"]}, rec["actor"]))
+                        and await self._interactive(require_epoch=True, channel_id=channel)
+                        and self._measurement_fresh(rec, processed_at))
+
+            await self._say(origin["channel_id"], rec["user"],
+                            message, blocks=cards or (
+                                _task_blocks(tasks, tasks_more(result)) if tasks else None),
+                            thread_ts=thread_ts,
+                            navigation=navigation if index == 0 else None,
+                            authorized=measurement_authorized if measurement else followup_authorized)
+        if thread_ts:
+            # a threaded ephemeral shows only inside the thread: a
+            # click on the card face would otherwise look ignored
+            await self._say(origin["channel_id"], rec["user"],
+                            "💊 結果をこのカードのスレッドに表示しました。")

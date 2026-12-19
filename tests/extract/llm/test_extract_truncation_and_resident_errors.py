@@ -264,6 +264,57 @@ def test_lane1_daytime_carry_settle_lock_keeps_the_resident(monkeypatch, capsys)
     assert "synthetic-private-error-detail" not in output
 
 
+@pytest.mark.parametrize("failure,expected", [
+    ("pool_init", ["pool_init", "ledger"]),
+    ("pool_close", ["pool_init", "role", "pool_close", "ledger"]),
+    ("role", ["pool_init", "role", "pool_close", "ledger"]),
+])
+def test_resident_releases_remaining_resources_on_error(monkeypatch, failure, expected):
+    from types import SimpleNamespace
+
+    _stub_resident_loop(monkeypatch, ["--lane", "2", "--stop-after", "5"])
+    events = []
+
+    def step(name):
+        events.append(name)
+        if name == failure:
+            raise OSError(name)
+
+    def pool(*args, **kwargs):
+        step("pool_init")
+        return SimpleNamespace(close=lambda: step("pool_close"))
+
+    resident = extract_llm_resident
+    monkeypatch.setattr(resident, "_open_resident_ledger",
+                        lambda end: SimpleNamespace(close=lambda: step("ledger")))
+    monkeypatch.setattr(resident.cloud_backlog_pool, "CloudBacklogPool", pool)
+    monkeypatch.setattr(resident._ContextRole, "release", lambda self: step("role"))
+    monkeypatch.setattr(resident, "_writer_current", lambda **kw: False)
+    monkeypatch.setattr(resident, "_settle_carry", lambda *args, **kw: None)
+    with pytest.raises(OSError, match=failure):
+        resident.main()
+    assert events == expected
+
+
+def test_context_role_never_retries_close_of_a_reusable_descriptor(monkeypatch):
+    from types import SimpleNamespace
+
+    closed = []
+
+    def late_failure(fd):
+        closed.append(fd)
+        raise OSError("late close failure")
+
+    role = extract_llm_resident._ContextRole()
+    monkeypatch.setattr(extract_llm_resident.cloud_backlog, "hold_role", lambda *args: 9)
+    monkeypatch.setattr(extract_llm_resident, "os", SimpleNamespace(close=late_failure))
+    role.update(True)
+    with pytest.raises(OSError, match="late close failure"):
+        role.update(False)
+    role.release()
+    assert closed == [9]
+
+
 def test_cloud_pool_sync_failure_still_runs_the_lane_once_logged(monkeypatch, capsys):
     import cloud_backlog_pool
     import run_log_install

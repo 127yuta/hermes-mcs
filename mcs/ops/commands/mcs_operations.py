@@ -11,7 +11,6 @@ from __future__ import annotations
 from contextlib import contextmanager, suppress
 import hashlib
 import json
-import math
 import os
 import sqlite3
 import stat
@@ -21,10 +20,11 @@ import time
 from mcs_util import valid_text
 from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE
-from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, bounded_integer, parse_retry_object, read_retry_payload,
-                                retry_error, retry_job_row, retry_payload_codec)
+from operation_contract import (bounded_integer, bounded_retry_update, parse_retry_object, read_retry_payload,
+                                retire_progress_sql, retry_error, retry_job_row, valid_semantic_targets)
 from mcs_queries import SEMANTIC_CONTROL_KIND as _CONTROL_ARTIFACT
 from safe_io import fsync_dir, fdopen_owned
+from stats_math import finite_number
 
 
 _SEMANTIC_JOB = "semantic"
@@ -75,8 +75,7 @@ def _apply_scan_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
     floor = floor_row["history_floor"] if floor_row else 0
     if floor is None:
         floor = 0
-    if (type(floor) not in (int, float) or not math.isfinite(floor)
-            or floor < 0 and floor != -1):
+    if not finite_number(floor) or floor < 0 and floor != -1:
         return "invalid_history_floor", {}
     existing = db.execute(
         "SELECT job_id,state,attempts,payload,reason_code FROM fetch_jobs "
@@ -123,19 +122,27 @@ def _apply_scan_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
                   "page": payload["page"]}
 
 
-def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, dict]:
+def _confirmed_semantic_job(db, req):
+    """Match the exact job and the confirmed input before either kind of mutation."""
     row, error = retry_job_row(db, req["project_id"], req["job_id"])
     if error:
-        return error, {}
+        return None, None, error
     payload = parse_retry_object(read_retry_payload(db, row))
     if payload is None:
-        return "invalid_payload", {"job_id": row["job_id"]}
+        return row, None, "invalid_payload"
     try:
         current_hash = payload_hash(payload)
     except (TypeError, ValueError, RecursionError):
-        return "invalid_payload", {"job_id": row["job_id"]}
+        return row, None, "invalid_payload"
     if current_hash != req["expected_payload_hash"]:
-        return "payload_changed", {"job_id": row["job_id"]}
+        return row, None, "payload_changed"
+    return row, payload, None
+
+
+def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, dict]:
+    row, payload, error = _confirmed_semantic_job(db, req)
+    if error:
+        return error, {"job_id": row["job_id"]} if row is not None else {}
     if "diagnosis_hash" in req:
         from job_diagnostics import diagnose_job
         from mcs_config import validate_config
@@ -157,23 +164,20 @@ def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, di
     old_limit = attempt_limit(payload)
     # Keep the accumulated attempt/generation/source fields intact while
     # invalidating a worker that captured the pre-retry payload.
-    payload["retry_command_id"] = req["command_id"]
+    updated_payload = bounded_retry_update(db, payload, req["command_id"], additional, row["attempts"])
+    if updated_payload is None:
+        return "invalid_payload", {"job_id": row["job_id"]}
     extra = {"job_id": row["job_id"], "attempts": row["attempts"]}
     if "reason" in req:
         extra["reason"] = req["reason"]
     if "diagnosis_hash" in req:
         extra.update(diagnosis_hash=req["diagnosis_hash"], remediation=req["remediation"])
     if additional is not None:
-        new_limit = row["attempts"] + additional
-        payload["manual_attempt_limit"] = new_limit
         extra.update({
             "old_attempt_limit": old_limit,
-            "new_attempt_limit": new_limit,
+            "new_attempt_limit": row["attempts"] + additional,
             "additional_attempts": additional,
         })
-    updated_payload = canonical(payload).decode("utf-8")
-    if len(updated_payload.encode(retry_payload_codec(db))) > RETRY_PAYLOAD_MAX_BYTES:
-        return "invalid_payload", {"job_id": row["job_id"]}
     rowid_alias = row['retry_rowid_alias']
     changes_before = db.total_changes
     cur = db.execute(
@@ -194,36 +198,29 @@ def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, di
 
 
 def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    row, error = retry_job_row(db, req["project_id"], req["job_id"])
+    row, payload, error = _confirmed_semantic_job(db, req)
     if error:
-        return error, {}
-    payload = parse_retry_object(read_retry_payload(db, row))
-    if payload is None:
-        return "invalid_payload", {"job_id": row["job_id"]}
-    try:
-        current_hash = payload_hash(payload)
-    except (TypeError, ValueError, RecursionError):
-        return "invalid_payload", {"job_id": row["job_id"]}
-    if current_hash != req["expected_payload_hash"]:
-        return "payload_changed", {"job_id": row["job_id"]}
+        return error, {"job_id": row["job_id"]} if row is not None else {}
     if row["state"] != "pending":
         return "retire_not_pending", {"job_id": row["job_id"]}
     if row["attempts"] != 0:
         return "retire_attempted", {"job_id": row["job_id"]}
-    if (type(row["created_at"]) not in (int, float) or type(row["updated_at"]) not in (int, float)
+    if (not finite_number(row["created_at"]) or not finite_number(row["updated_at"])
             or row["updated_at"] != row["created_at"]
             or now - row["updated_at"] < req["min_age_days"] * 86400):
         return "retire_age_unverified", {"job_id": row["job_id"]}
     targets = payload.get("targets")
-    if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
+    if not valid_semantic_targets(targets):
         return "invalid_payload", {"job_id": row["job_id"]}
-    from semantic_policy import RETIRE_PROGRESS_KINDS as semantic_kinds
-    marks = ",".join("?" for _ in semantic_kinds)
-    for message_id in targets:
-        if db.execute(
-                f"SELECT 1 FROM main.artifacts WHERE project_id=? AND message_id=? AND kind IN ({marks}) LIMIT 1",
-                (req["project_id"], message_id, *semantic_kinds)).fetchone() is not None:
-            return "retire_progress_unverified", {"job_id": row["job_id"]}
+    progress, kinds = retire_progress_sql()
+    # Use the already verified targets. A legacy JSON object may contain
+    # repeated keys, and SQLite and Python need not pick the same occurrence.
+    checked = canonical({"targets": targets}).decode("utf-8")
+    if db.execute(
+            "WITH job(project_id,payload) AS (VALUES(?,?)) "
+            f"SELECT 1 FROM job WHERE EXISTS ({progress})",
+            (req["project_id"], checked, *kinds)).fetchone() is not None:
+        return "retire_progress_unverified", {"job_id": row["job_id"]}
     rowid_alias = row['retry_rowid_alias']
     changes_before = db.total_changes
     cur = db.execute(
@@ -498,11 +495,12 @@ def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[st
                   "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
 
 
-def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    """Human dismissal of an open review-candidate signal. Appends a
-    'dismissed' signal_v1 transition row carrying actor+reason — the
-    evaluator keeps the key dismissed while its evidence is unchanged
-    and reopens only if the underlying evidence moves on."""
+def _open_signal(db, req: dict, details: dict, *, require_pin: bool) -> tuple:
+    """``(error, error_details, row, content)`` of the newest signal_v1 transition of ``req['signal_key']``.
+
+    The row and its decoded content come back only while that transition is still the open
+    signal of ``req['project_id']`` the card showed; ``require_pin`` makes the displayed
+    ``expected_signal_artifact_id`` mandatory instead of optional."""
     row = db.execute(
         """SELECT artifact_id, project_id, content FROM artifacts
            WHERE kind='signal_v1' AND json_valid(meta)
@@ -510,30 +508,38 @@ def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dic
            ORDER BY artifact_id DESC LIMIT 1""",
         (req["signal_key"],)).fetchone()
     if row is None:
-        return "signal_not_found", {"signal_key": req["signal_key"]}
+        return "signal_not_found", details, None, None
     if row["project_id"] != req["project_id"]:
         # scope first — another project's row id must never leak
-        return "project_mismatch", {"signal_key": req["signal_key"]}
-    if req.get("expected_signal_artifact_id") is not None \
-            and row["artifact_id"] != req["expected_signal_artifact_id"]:
+        return "project_mismatch", details, None, None
+    pinned = req["expected_signal_artifact_id"] if require_pin else req.get("expected_signal_artifact_id")
+    if (require_pin or pinned is not None) and row["artifact_id"] != pinned:
         # the card pinned the signal row it displayed — a newer signal
         # transition since then means the human acted on stale content
-        return "signal_changed", {"signal_key": req["signal_key"],
-                                  "current_artifact_id":
-                                      row["artifact_id"]}
+        return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}, None, None
     try:
         content = json.loads(row["content"])
     except (ValueError, TypeError, RecursionError):
         # Select the latest transition before validating it. An unreadable
         # latest row must never revive an older open signal.
-        return "signal_corrupt", {"signal_key": req["signal_key"]}
+        return "signal_corrupt", details, None, None
     if not isinstance(content, dict):
         # The payload is a scalar/array — a corrupt
         # row must reject cleanly, not crash the whole command drain
-        return "signal_corrupt", {"signal_key": req["signal_key"]}
+        return "signal_corrupt", details, None, None
     if content.get("state") != "open":
-        return "signal_not_open", {"signal_key": req["signal_key"],
-                                   "state": content.get("state")}
+        return "signal_not_open", {**details, "state": content.get("state")}, None, None
+    return None, None, row, content
+
+
+def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Human dismissal of an open review-candidate signal. Appends a
+    'dismissed' signal_v1 transition row carrying actor+reason — the
+    evaluator keeps the key dismissed while its evidence is unchanged
+    and reopens only if the underlying evidence moves on."""
+    error, details, row, content = _open_signal(db, req, {"signal_key": req["signal_key"]}, require_pin=False)
+    if error:
+        return error, details
     evidence = content.get("evidence", {})
     if not isinstance(evidence, dict):
         return "signal_corrupt", {"signal_key": req["signal_key"]}
@@ -564,40 +570,21 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
     details = {"target_kind": target, "channel": req["channel"]}
     message_id = None
     if target == "signal":
-        row = db.execute(
-            """SELECT artifact_id, project_id, content FROM artifacts
-               WHERE kind='signal_v1' AND json_valid(meta)
-                 AND json_extract(meta,'$.key')=?
-               ORDER BY artifact_id DESC LIMIT 1""",
-            (req["signal_key"],)).fetchone()
-        if row is None:
-            return "signal_not_found", details
-        if row["project_id"] != req["project_id"]:
-            return "project_mismatch", details
-        if row["artifact_id"] != req["expected_signal_artifact_id"]:
-            return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}
-        try:
-            content = json.loads(row["content"])
-        except (ValueError, TypeError, RecursionError):
-            return "signal_corrupt", details
-        if not isinstance(content, dict):
-            return "signal_corrupt", details
-        if content.get("state") != "open":
-            return "signal_not_open", {**details, "state": content.get("state")}
+        error, error_details, row, content = _open_signal(db, req, details, require_pin=True)
+        if error:
+            return error, error_details
         evidence = content.get("evidence") if isinstance(content.get("evidence"), dict) else {}
         message_id = evidence.get("message_id") or evidence.get("discharge_message_id")
         details["signal_key"] = req["signal_key"]
         details["signal_type"] = content.get("type")
         target_ref = {"signal_key": req["signal_key"], "signal_artifact_id": row["artifact_id"]}
     elif target == "loop":
-        row = db.execute("SELECT artifact_id,project_id,message_id,content FROM artifacts "
-                         "WHERE artifact_id=? AND kind='loop_candidate'",
-                         (req["loop_artifact_id"],)).fetchone()
+        from request_loops import current_eligible_loop, loop_candidate_row
+        row = loop_candidate_row(db, req["loop_artifact_id"])
         if row is None:
             return "loop_not_found", details
         if row["project_id"] != req["project_id"]:
             return "project_mismatch", details
-        from request_loops import current_eligible_loop
         if current_eligible_loop(db, req["project_id"], req["loop_artifact_id"]) is None:
             return "loop_not_current", details
         message_id = row["message_id"]

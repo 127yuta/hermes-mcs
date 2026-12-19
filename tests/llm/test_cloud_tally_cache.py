@@ -588,7 +588,7 @@ def test_invalid_total_is_revalidated_instead_of_cached(tmp_path, now):
 
 
 @pytest.mark.parametrize('identified', [True, False])
-def test_matching_semantic_history_does_not_walk_json_twice(identified):
+def test_matching_semantic_history_does_not_walk_json_twice(identified, monkeypatch):
     with closing(sqlite3.connect(':memory:')) as db:
         db.row_factory = sqlite3.Row
         db.execute('CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY,kind TEXT,project_id INTEGER,'
@@ -605,6 +605,14 @@ def test_matching_semantic_history_does_not_walk_json_twice(identified):
         db.executemany('INSERT INTO artifacts(kind,project_id,message_id,model,meta,created_at) VALUES(?,?,?,?,?,?)',
                        [(c.KINDS[0], 1, 2, MODEL, json.dumps({**unrelated, 'reservation_id': f'{i:032x}'}), 0)
                         for i in range(2000)])
+        validated = []
+        validate = cloud_request_guard._reserve_valid
+
+        def tracked(meta, row):
+            validated.append(meta['reservation_id'])
+            return validate(meta, row)
+
+        monkeypatch.setattr(cloud_request_guard, '_reserve_valid', tracked)
         steps = [0]
         db.set_progress_handler(lambda: steps.__setitem__(0, steps[0] + 1) or 0, 1000)
         try:
@@ -617,6 +625,7 @@ def test_matching_semantic_history_does_not_walk_json_twice(identified):
         finally:
             db.set_progress_handler(None, 0)
         assert steps[0] < 300
+        assert len(validated) == len(set(validated)) == 2000
 
 
 @pytest.mark.parametrize('meta', [

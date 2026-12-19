@@ -32,7 +32,7 @@ import _mcs_path  # noqa: F401
 from mcs_adapter import MCSAdapter
 from mcs_contract import MCSError, SessionExpired
 from ledger import Ledger
-from job_ops import merge_full_replies
+from job_ops import merge_full_replies, walk_verified
 from mcs_config import positive_number_problem
 from mcs_util import CACHE, CHROME_BIN, CHROME_PROFILE, CONF_PATH, DB, config_read_state
 import notify_spool
@@ -127,9 +127,7 @@ def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, resu
         # checkpoint_safe=False inside merge (Oracle R3/F9) —
         # 'unknown' parents are body-less post types the API never
         # resolves, so they do not block
-        replies_pending = ledger.pending_reply_jobs(p.project_id) > 0
-        if batch.reached and not batch.error and merged.checkpoint_safe \
-                and not replies_pending and not merged.deadline:
+        if walk_verified(ledger, p.project_id, batch, merged) and not merged.deadline:
             # contiguous-with-coverage walks extend the verified
             # upper boundary — later head syncs anchor there
             if since <= ledger.coverage_ts(p.project_id):

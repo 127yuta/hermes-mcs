@@ -78,6 +78,12 @@ def agent_absent(label: str, *, paths: ServicePaths) -> bool:
     return False
 
 
+def bootout_confirmed(label: str, *, paths: ServicePaths) -> bool:
+    """Boot out `label` and report whether launchd then confirms it gone."""
+    lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{paths.uid}/{label}'])
+    return agent_absent(label, paths=paths)
+
+
 # Deferred reload: launchd can still be tearing the job down (the standalone host
 # drains for minutes) after bootout returns, so wait for "not found" (113) before a
 # bootstrap that would otherwise fail against the dying job. 750 x 5 s outlasts the
@@ -113,7 +119,6 @@ def agent_reconcile(label: str, dst: str, note, dry: bool, *, paths: ServicePath
     new settings definitely do not run — the pre-check could not answer
     (a loaded job would still run the old settings) or launchd refused
     the plist — and the caller restores the previous file."""
-    uid = paths.uid
     if os.environ.get('XPC_SERVICE_NAME') == label:
         note(f'常駐処理{label}: この設定処理の終了後に読み込み直します')
         if not dry:
@@ -129,8 +134,7 @@ def agent_reconcile(label: str, dst: str, note, dry: bool, *, paths: ServicePath
     if loaded:
         note(f'常駐処理{label}: 設定が変わったため読み込み直します')
         if not dry:
-            lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{uid}/{label}'])
-            if not agent_absent(label, paths=paths):
+            if not bootout_confirmed(label, paths=paths):
                 # A print answering 0 for the dying job is not a new load, and a later
                 # run sees the written plist as current: the reload must not wait for one.
                 note(f'  常駐処理{label}: 以前の処理が終了処理中のため、終了後に自動で読み込み直します')

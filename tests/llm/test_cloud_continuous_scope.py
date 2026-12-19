@@ -227,3 +227,17 @@ def test_an_unreadable_recorded_scope_admits_nothing(history, content):
     assert _target_ids(history) == []
     with cloud_policy.history_selection_check(history.db) as check:
         assert check(1, 1) == 0
+
+
+def test_selection_check_reads_each_thread_root_once(history):
+    history.save_messages([_message(2, parent=1, body='synthetic reply')])
+    statements = []
+    history.db.set_trace_callback(statements.append)
+    try:
+        with cloud_policy.history_selection_check(history.db) as check:
+            assert check(1, 2) == 1
+            assert check(1, 1) == 1
+    finally:
+        history.db.set_trace_callback(None)
+    # One root read per checked message; the thread check reuses it rather than reading it again.
+    assert sum('SELECT COALESCE(parent_id,message_id) FROM messages' in s for s in statements) == 2

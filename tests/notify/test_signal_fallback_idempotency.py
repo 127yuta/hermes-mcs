@@ -1,6 +1,7 @@
 """Synthetic signal fallback routes retain their proven card and companion thread."""
 import itertools
 import json
+import sqlite3
 
 import pytest
 
@@ -347,6 +348,31 @@ def test_part_receipt_successor_suppressed_by_caller(led, monkeypatch):
     result = _settle(led, created, CFG, issue_successor=False)
     assert result["applied"], result
     assert calls == []
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, sqlite3.DataError, sqlite3.IntegrityError])
+def test_part_receipt_keeps_delivery_but_discards_failed_successor(led, monkeypatch, failure):
+    import notify_card_renders
+
+    created = _unfinished_landed(led, CFG)
+    led.db.execute("CREATE TEMP TABLE successor_probe(value INTEGER)")
+
+    def fail(db, card_id, cfg, now, specs):
+        db.execute("INSERT INTO successor_probe VALUES(1)")
+        specs.append({"delivery_id": "uncommitted"})
+        raise failure("synthetic")
+
+    monkeypatch.setattr(notify_card_renders, "issue_render", fail)
+    monkeypatch.setattr(notify_transport, "publish_transport_effects",
+                        lambda *a: pytest.fail("published a rolled-back successor"))
+    result = _settle(led, created, CFG)
+    assert result["successor_error"] == f"crash:{failure.__name__}"
+    assert not led.db.in_transaction
+    assert led.db.execute("SELECT COUNT(*) FROM successor_probe").fetchone()[0] == 0
+    assert led.db.execute(
+        "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+        (created["delivery_id"], _body_part_id(created))).fetchone()[0] == "delivered"
+    assert "successor_error" not in _settle(led, created, CFG)
 
 
 def test_part_receipt_never_renders_over_a_held_part(led, monkeypatch):

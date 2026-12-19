@@ -22,6 +22,13 @@ def finite_time(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def age_seconds(at, now) -> float | None:
+    """Seconds from at to now rounded to 0.1, or None unless at is a finite
+    int/float timestamp within 0 <= at <= now."""
+    return (round(max(0, now - at), 1)
+            if type(at) in (int, float) and math.isfinite(at) and 0 <= at <= now else None)
+
+
 def jst_label(value) -> str:
     """``MM-DD HH:MM`` in JST for a valid epoch, else the shared missing-time word."""
     if not valid_epoch(value):

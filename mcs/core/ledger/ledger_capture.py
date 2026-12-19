@@ -7,6 +7,7 @@ import os
 import sqlite3
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from time import monotonic
 
 import initial_import_state
@@ -14,6 +15,22 @@ from message_observations import only_field_errors
 from mcs_util import RETRY_LATER_4XX, html_to_text, loads_dict, valid_hash
 from mcs_queries import posted_epoch
 from notify_outbox_contract import new_messages_key
+
+
+# Listing and unread capture have different write sets. Both replace the
+# same identity fields and clear stale group metadata on a type change.
+_PATIENT_IDENTITY_UPDATES = """
+    group_id=CASE WHEN patients.project_type IS NOT excluded.project_type
+                  THEN NULL ELSE patients.group_id END,
+    group_name=CASE WHEN patients.project_type IS NOT excluded.project_type
+                    THEN NULL ELSE patients.group_name END,
+    project_type=excluded.project_type,
+    patient_name=excluded.patient_name,
+    disease=excluded.disease,
+    station_name=excluded.station_name,
+    url=excluded.url,
+    karte_id=COALESCE(excluded.karte_id, patients.karte_id)
+"""
 
 
 def _patient_name_for_write(patient, previous):
@@ -57,6 +74,29 @@ _ATTACH_PERMANENT = frozenset({
     "download_too_large", "url_not_allowed", "download_empty"})
 
 
+# A relisted file or a rotated download URL starts a fresh attempt.
+# Rows withheld by policy or pruned by retention keep their state.
+_ATTACHMENT_RESTART = """
+    attachments.state='withdrawn'
+    OR (attachments.state IN ('pending','failed')
+        AND NULLIF(excluded.url,'') IS NOT NULL
+        AND excluded.url <> attachments.url)
+"""
+_UPSERT_ATTACHMENT = f"""
+    INSERT INTO attachments (message_id,file_id,name,url,created_at)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(message_id,file_id) DO UPDATE SET
+      name=COALESCE(NULLIF(excluded.name,''),attachments.name),
+      url=COALESCE(NULLIF(excluded.url,''),attachments.url),
+      state=CASE WHEN attachments.state='withdrawn' AND ? THEN 'downloaded'
+                 WHEN {_ATTACHMENT_RESTART} THEN 'pending'
+                 ELSE attachments.state END,
+      attempts=CASE WHEN {_ATTACHMENT_RESTART} THEN 0 ELSE attachments.attempts END,
+      next_try=CASE WHEN {_ATTACHMENT_RESTART} THEN NULL ELSE attachments.next_try END,
+      error=CASE WHEN {_ATTACHMENT_RESTART} THEN NULL ELSE attachments.error END
+"""
+
+
 def attachment_failure_permanent(kind: str) -> bool:
     """Whether a recorded download failure kind can never succeed on the same url:
     _ATTACH_PERMANENT, or a 4xx other than RETRY_LATER_4XX."""
@@ -96,6 +136,52 @@ def message_write_failure_diagnostic(value):
     }
 
 
+def _observed_ids(messages, *, include_read=False):
+    """Use the current observation, since the stored unread flag is sticky."""
+    return ([m.message_id for m in messages if include_read or m.is_unread]
+            + [r.message_id for m in messages for r in m.replies if include_read or r.is_unread])
+
+
+@dataclass(frozen=True)
+class _MessageChanges:
+    """Select the evidence to capture before applying one message update."""
+
+    source_may_change: bool = False
+    support_may_change: bool = False
+    sender_replaced: bool = False
+    body_edited: bool = False
+
+    @classmethod
+    def compare(cls, old, message, content_hash, body_text, posted_ts):
+        if old is None:
+            return cls()
+        terminal = message.body_state in TERMINAL_BODY_STATES
+        was_terminal = old["body_state"] in TERMINAL_BODY_STATES
+        deleted = message.body_state == "deleted"
+        hash_changed = old["content_hash"] != content_hash
+        state_changed = old["body_state"] != message.body_state
+        # A partial response cannot replace a terminal body. Display fields
+        # and equivalent timestamp spellings can change its source binding
+        # without displacing the underlying clinical evidence.
+        body_changed = (terminal or not was_terminal) and (
+            hash_changed or state_changed or not deleted and old["body_text"] != body_text)
+        support_changed = terminal and (
+            old["body_text"] != ("" if deleted else body_text) or deleted and state_changed)
+        moved = message.parent_id is not None and message.parent_id != old["parent_id"]
+        time_changed = posted_ts is not None and posted_ts != old["posted_at_ts"]
+        sender_changed = message.sender_id is not None and message.sender_id != old["sender_id"]
+        replaced = bool(sender_changed and old["sender_id"] is not None
+                        or old["sender_type"] and message.sender_type and message.sender_type != old["sender_type"])
+        attributes_changed = any(getattr(message, field) and getattr(message, field) != old[field]
+                                 for field in ("sender_name", "sender_type", "profession", "organization"))
+        return cls(
+            source_may_change=(body_changed or moved or sender_changed or attributes_changed
+                               or time_changed or posted_ts is not None and message.posted_at != old["posted_at"]),
+            support_may_change=support_changed or moved or replaced or time_changed,
+            sender_replaced=replaced,
+            body_edited=terminal and was_terminal and old["content_hash"] is not None and hash_changed)
+
+
 class LedgerCaptureMixin:
     """Store original capture data while Ledger owns connection and intake transaction lifetime."""
 
@@ -110,68 +196,33 @@ class LedgerCaptureMixin:
             deleted = self.db.execute("SELECT 1 FROM messages WHERE message_id=? AND body_state='deleted'",
                                       (m.message_id,)).fetchone() is not None
         dependencies = attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
-        for a in m.attachments:
-            saved = self.db.execute(
-                "SELECT local_path FROM attachments WHERE message_id=? AND file_id=? "
-                "AND state='withdrawn'", (m.message_id, a.file_id)).fetchone()
-            has_payload = bool(saved and isinstance(saved[0], str)
-                               and os.path.isfile(saved[0]))
-            self.db.execute("""
-              INSERT INTO attachments
-                (message_id,file_id,name,url,created_at)
-              VALUES(?,?,?,?,?)
-              ON CONFLICT(message_id,file_id) DO UPDATE SET
-                name=COALESCE(NULLIF(excluded.name,''),attachments.name),
-                url=COALESCE(NULLIF(excluded.url,''),attachments.url),
-                -- a file listed again after being withdrawn is current
-                -- server-side: reuse only a payload that still exists.
-                -- A FRESH url (signed links rotate) revives a row that
-                -- failed on the stale one — back to pending, attempts
-                -- cleared (F11)
-                state=CASE WHEN attachments.state='withdrawn'
-                           THEN CASE WHEN ?
-                                     THEN 'downloaded' ELSE 'pending' END
-                           WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                           THEN 'pending'
-                           ELSE attachments.state END,
-                attempts=CASE WHEN attachments.state='withdrawn' THEN 0
-                              WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                              THEN 0 ELSE attachments.attempts END,
-                next_try=CASE WHEN attachments.state='withdrawn' THEN NULL
-                              WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                              THEN NULL ELSE attachments.next_try END,
-                error=CASE WHEN attachments.state='withdrawn' THEN NULL
-                           WHEN attachments.state IN ('pending','failed')
-                                AND NULLIF(excluded.url,'') IS NOT NULL
-                                AND excluded.url <> attachments.url
-                           THEN NULL ELSE attachments.error END
-            """, (m.message_id, a.file_id, a.name, a.url, now, has_payload))
-        # reconcile the set only when the response enumerated `files`
-        # (complete list, possibly empty) or the post is deleted —
-        # a response that simply omitted the key must not withdraw rows
-        if not getattr(m, "files_present", False) \
-                and not deleted:
-            attachment_ocr.record_dependencies_tx(self.db, dependencies)
-            return
-        keep = [a.file_id for a in m.attachments if not deleted]
-        if keep:
-            self.db.execute(f"""
-              UPDATE attachments SET state='withdrawn'
-              WHERE message_id=? AND state NOT IN ('withdrawn')
-                AND file_id NOT IN ({','.join('?' * len(keep))})
-            """, (m.message_id, *keep))
-        else:
+        listed = json.dumps([a.file_id for a in m.attachments])
+        if m.attachments:
+            self.db.executemany(_UPSERT_ATTACHMENT, self._attachment_rows_tx(m, listed, now))
+        # An omitted list cannot withdraw files. A deletion overrides even a
+        # partial list. Bind one array so a large post fits SQLite's variable
+        # limit, retaining the TEXT comparison used by the file_id column.
+        if deleted or getattr(m, "files_present", False):
             self.db.execute("""
               UPDATE attachments SET state='withdrawn'
               WHERE message_id=? AND state != 'withdrawn'
-            """, (m.message_id,))
+                AND file_id NOT IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+            """, (m.message_id, "[]" if deleted else listed))
         attachment_ocr.record_dependencies_tx(self.db, dependencies)
+
+    def _attachment_rows_tx(self, m, listed, now):
+        """Look up only relisted paths, then check the actual file as each row is written."""
+        withdrawn = dict(self.db.execute("""
+            SELECT ids.value,a.local_path FROM json_each(?) ids
+            CROSS JOIN attachments a
+            WHERE a.message_id=? AND a.file_id=CAST(ids.value AS TEXT)
+              AND a.state='withdrawn'
+        """, (listed, m.message_id)))
+        for attachment in m.attachments:
+            # A duplicate in the same response has already been restored.
+            path = withdrawn.pop(attachment.file_id, None)
+            has_payload = isinstance(path, str) and os.path.isfile(path)
+            yield (m.message_id, attachment.file_id, attachment.name, attachment.url, now, has_payload)
 
     def _save_tree(self, m, new_ids: list, now: float,
                    project_id: int | None = None):
@@ -191,6 +242,77 @@ class LedgerCaptureMixin:
                 new_ids.append(message.message_id)
             self._save_attachments(message, now)
             self._retire_reply_job(message, now)
+
+    def _patient_before_write_tx(self, project_id):
+        return self.db.execute(
+            "SELECT fetch_reason,project_type,karte_id,is_archived,fetch_state,patient_name "
+            "FROM patients WHERE project_id=?", (project_id,)).fetchone()
+
+    def _capture_fetch_state_tx(self, p, previous):
+        """A failed intake holds the fetch incomplete and preserves access restrictions."""
+        import semantic_intake_unstored
+        if not semantic_intake_unstored.has_unstored(self.db, p.project_id):
+            return p.fetch_state, p.fetch_reason
+        forbidden = p.fetch_state == "forbidden" or previous is not None and previous["fetch_state"] == "forbidden"
+        restricted = ("forbidden", "permission_denied", "access_revoked")
+        if p.fetch_reason in restricted:
+            reason = p.fetch_reason
+        elif previous is not None and previous["fetch_reason"] in restricted:
+            reason = previous["fetch_reason"]
+        else:
+            reason = "semantic_intake_unstored"
+        return ("forbidden" if forbidden else "incomplete"), reason
+
+    def _write_patient_tx(self, p, previous, now, *, archive_flag=None, fetch=None):
+        """Apply the identity and its source changes in the caller's transaction."""
+        import inference_dependency_loss as dependency_loss
+
+        karte_id = getattr(p, "karte_id", None)
+        karte_changed = previous is not None and karte_id is not None and previous["karte_id"] != karte_id
+        old_karte = dependency_loss.capture_current_karte_tx(self.db, p.project_id) if karte_changed else None
+        identity = (p.project_id, p.project_type, _patient_name_for_write(p, previous),
+                    p.disease, p.station_name, p.url, karte_id)
+        if fetch is None:
+            # A listing leaves all fetch columns untouched. A missing flag defaults
+            # to live only for a new row, so bind the original flag again on update.
+            self.db.execute(f"""
+              INSERT INTO patients(project_id,project_type,patient_name,disease,
+                station_name,url,karte_id,is_archived,last_seen,created_at)
+              VALUES(?,?,?,?,?,?,?,COALESCE(?,0),?,?)
+              ON CONFLICT(project_id) DO UPDATE SET
+                {_PATIENT_IDENTITY_UPDATES},
+                is_archived=COALESCE(?, patients.is_archived),
+                last_seen=excluded.last_seen
+            """, (*identity, archive_flag, now, now, archive_flag))
+            restriction_changed = False
+        else:
+            # The unread endpoint only sees live projects, proving reactivation.
+            archive_flag = 0
+            state, reason = fetch
+            self.db.execute(f"""
+              INSERT INTO patients(project_id,project_type,patient_name,disease,
+                station_name,url,karte_id,fetch_state,fetch_reason,
+                last_complete_fetch,last_seen,created_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(project_id) DO UPDATE SET
+                {_PATIENT_IDENTITY_UPDATES},
+                fetch_state=excluded.fetch_state,
+                fetch_reason=excluded.fetch_reason,
+                last_complete_fetch=COALESCE(excluded.last_complete_fetch,
+                                             patients.last_complete_fetch),
+                last_seen=excluded.last_seen,
+                is_archived=0
+            """, (*identity, state, reason, now if state == "complete" else None, now, now))
+            restriction_changed = (previous is not None and
+                                   (previous["fetch_reason"] == "forbidden") != (reason == "forbidden"))
+        if p.project_type == "group":
+            self._update_group_metadata_tx(p)
+        if old_karte is not None:
+            dependency_loss.record_tx(self.db, old_karte)
+        if (previous is None or karte_changed or restriction_changed
+                or previous["project_type"] != p.project_type
+                or archive_flag is not None and bool(archive_flag) != bool(previous["is_archived"])):
+            self.bump_inference_source_epoch_tx()
 
     def save_patient(self, p, notify: dict | None = None,
                      semantic: bool = False,
@@ -214,67 +336,15 @@ class LedgerCaptureMixin:
         invalidated_roots = set()
         with self._intake_transaction(stage="save_patient"):  # commit on success, rollback on exception
             t = monotonic()
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 p.messages, semantic=semantic)
             t = self._tx_stage_mark("sem_snap", t)
             self.db.execute('UPDATE patients SET project_id=project_id WHERE 0')
-            previous = self.db.execute("SELECT fetch_reason,project_type,karte_id,is_archived,fetch_state,patient_name FROM patients WHERE project_id=?", (p.project_id,)).fetchone()
-            first = previous is None
-            import semantic_intake_unstored
-            unstored = semantic_intake_unstored.has_unstored(self.db, p.project_id)
-            fetch_state = ('forbidden' if unstored and (p.fetch_state == 'forbidden'
-                           or previous is not None and previous[4] == 'forbidden')
-                           else 'incomplete' if unstored else p.fetch_state)
-            restricted = ('forbidden', 'permission_denied', 'access_revoked')
-            if unstored and p.fetch_reason in restricted:
-                fetch_reason = p.fetch_reason
-            elif unstored and previous is not None and previous[0] in restricted:
-                fetch_reason = previous[0]
-            else:
-                fetch_reason = 'semantic_intake_unstored' if unstored else p.fetch_reason
+            previous = self._patient_before_write_tx(p.project_id)
+            fetch = self._capture_fetch_state_tx(p, previous)
             t = self._tx_stage_mark("patient_probe", t)
-            import inference_dependency_loss as dependency_loss
-            old_karte = (dependency_loss.capture_current_karte_tx(self.db, p.project_id)
-                if previous is not None and getattr(p, 'karte_id', None) is not None
-                and previous['karte_id'] != p.karte_id else None)
-            self.db.execute("""
-              INSERT INTO patients(project_id,project_type,patient_name,disease,
-                station_name,url,karte_id,fetch_state,fetch_reason,
-                last_complete_fetch,last_seen,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-              ON CONFLICT(project_id) DO UPDATE SET
-                group_id=CASE WHEN patients.project_type IS NOT excluded.project_type
-                              THEN NULL ELSE patients.group_id END,
-                group_name=CASE WHEN patients.project_type IS NOT excluded.project_type
-                                THEN NULL ELSE patients.group_name END,
-                project_type=excluded.project_type,
-                patient_name=excluded.patient_name,
-                disease=excluded.disease,
-                station_name=excluded.station_name,
-                url=excluded.url,
-                karte_id=COALESCE(excluded.karte_id, patients.karte_id),
-                fetch_state=excluded.fetch_state,
-                fetch_reason=excluded.fetch_reason,
-                last_complete_fetch=COALESCE(excluded.last_complete_fetch,
-                                             patients.last_complete_fetch),
-                last_seen=excluded.last_seen,
-                -- the unread path only sees live projects: presence here
-                -- is positive proof of reactivation (Oracle F4)
-                is_archived=0
-            """, (p.project_id, p.project_type, _patient_name_for_write(p, previous), p.disease,
-                  p.station_name, p.url, getattr(p, "karte_id", None),
-                  fetch_state, fetch_reason,
-                  now if fetch_state == "complete" else None,
-                  now, now))
-            if getattr(p, "project_type", None) == "group":
-                self._update_group_metadata_tx(p)
-            if old_karte is not None:
-                dependency_loss.record_tx(self.db, old_karte)
-            if (previous is None or (previous[0] == 'forbidden') != (fetch_reason == 'forbidden')
-                    or previous[1] != p.project_type or previous[3]
-                    or getattr(p, 'karte_id', None) is not None and previous[2] != p.karte_id):
-                self.bump_inference_source_epoch_tx()
-            if first and notify and observation_ts is not None:
+            self._write_patient_tx(p, previous, now, fetch=fetch)
+            if previous is None and notify and observation_ts is not None:
                 self._start_initial_import_tx(p.project_id, observation_ts, now)
             t = self._tx_stage_mark("patient_write", t)
             for m in p.messages:
@@ -286,12 +356,11 @@ class LedgerCaptureMixin:
             # The unread endpoint makes all newly stored posts eligible;
             # previously stored posts are eligible only when THIS fetch
             # still reports them unread (the stored flag is sticky).
-            fresh_unread = [m.message_id for m in p.messages
-                            if m.is_unread] + [
-                t.message_id for m in p.messages for t in m.replies
-                if t.is_unread]
-            notify_ids = (list(dict.fromkeys(
-                new_ids + self._unnotified(fresh_unread))) if notify else [])
+            notify_ids = []
+            if notify:
+                new = set(new_ids)
+                previous_unread = [mid for mid in _observed_ids(p.messages) if mid not in new]
+                notify_ids = new_ids + self._unnotified(previous_unread)
             t = self._tx_stage_mark("changed_ids", t)
             self._queue_saved_messages_tx(
                 p.project_id, new_ids, changed_semantic.get(p.project_id, []),
@@ -300,6 +369,22 @@ class LedgerCaptureMixin:
                 invalidated_roots=invalidated_roots)
             self._tx_stage_mark("queue", t)
         return new_ids
+
+    def _arrival_candidates(self, notify_ids, new_ids, history, *, recent_since, include_replies):
+        """Append unannounced recent posts, then other opted-in replies, in ID order."""
+        selected = dict.fromkeys(notify_ids)
+        if recent_since is not None or include_replies:
+            remaining = [mid for mid in new_ids if mid not in selected and mid not in history]
+            if remaining:
+                rows = self.db.execute("""
+                    SELECT message_id FROM messages
+                    WHERE message_id IN (SELECT value FROM json_each(:ids)) AND notified_at IS NULL
+                      AND (posted_at_ts >= :since OR (:replies AND parent_id IS NOT NULL AND parent_id != 0))
+                    ORDER BY CASE WHEN posted_at_ts >= :since THEN 0 ELSE 1 END, message_id
+                """, {"ids": json.dumps(remaining), "since": recent_since, "replies": include_replies})
+                for row in rows:
+                    selected[row[0]] = None
+        return list(selected)
 
     def _queue_saved_messages_tx(self, project_id, new_ids, changed_ids,
                                   notify_ids, *, notify, semantic, now,
@@ -317,12 +402,13 @@ class LedgerCaptureMixin:
                 (json.dumps(new_ids), now - notify_max_age_s))
         history = initial_import_state.classify_tx(
             self, project_id, [*new_ids, *changed_ids, *notify_ids], now)
-        history_updates = sorted(history & (set(new_ids) | set(changed_ids)
-                                            | set(self._unnotified(notify_ids))))
-        if history_updates:
-            self._mark_notified(history_updates, now)
+        if history:
+            history_updates = history.intersection(new_ids) | history.intersection(changed_ids)
+            previous = [mid for mid in notify_ids if mid in history and mid not in history_updates]
+            history_updates.update(self._unnotified(previous))
+            self._mark_notified(sorted(history_updates), now)
+            notify_ids = [mid for mid in notify_ids if mid not in history]
         initial_import_state.refresh_capture_tx(self, project_id, now)
-        notify_ids = [mid for mid in notify_ids if mid not in history]
         if not (notify or semantic):
             return
         if self.is_archived(project_id):
@@ -337,29 +423,12 @@ class LedgerCaptureMixin:
             origin = {"source": notify.get("source")}
             if self.suppress_arrival_notifications:
                 origin["notification_free"] = True
-            # Recent arrivals also notify when the server already marks
-            # them read. A bounded age and known timestamp keep historical
-            # imports from announcing old or undated read context.
-            if new_ids and notify_max_age_s is not None and not late_only:
-                recent = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN ("
-                    + ",".join("?" * len(new_ids))
-                    + ") AND posted_at_ts >= ?",
-                    [*new_ids, now - notify_max_age_s]).fetchall()
-                notify_ids = list(dict.fromkeys(
-                    notify_ids + self._unnotified([r[0] for r in recent if r[0] not in history])))
-            # Opted-in realtime paths also consider read replies within the age bound.
-            reply_ids = []
-            if (not late_only and self.notify_all_replies and new_ids
-                    and notify.get("source") != "discovery"):
-                replies = self.db.execute(
-                    "SELECT message_id FROM messages WHERE message_id IN ("
-                    + ",".join("?" * len(new_ids))
-                    + ") AND parent_id IS NOT NULL AND parent_id != 0",
-                    new_ids).fetchall()
-                reply_ids = self._unnotified([r[0] for r in replies if r[0] not in history])
-            notify_ids = self._filter_notify_age(
-                list(dict.fromkeys(notify_ids + reply_ids)), now, notify_max_age_s)
+            if not late_only:
+                notify_ids = self._arrival_candidates(
+                    notify_ids, new_ids, history,
+                    recent_since=now - notify_max_age_s if notify_max_age_s is not None else None,
+                    include_replies=self.notify_all_replies and notify.get("source") != "discovery")
+            notify_ids = self._filter_notify_age(notify_ids, now, notify_max_age_s)
             if notify_ids:
                 payload = dict(notify, message_ids=notify_ids)
                 event_id = self._outbox_insert_once(
@@ -402,12 +471,10 @@ class LedgerCaptureMixin:
         Caller holds `with self.db`."""
         if not ids or max_age_s is None:
             return ids
-        q = ("SELECT message_id FROM messages WHERE message_id IN ("
-             + ",".join("?" * len(ids)) + ") AND "
-             "(posted_at_ts IS NULL OR posted_at_ts=0 "
-             "OR posted_at_ts >= ?)")
         keep = {r["message_id"] for r in self.db.execute(
-            q, (*ids, now - max_age_s))}
+            "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+            "AND (posted_at_ts IS NULL OR posted_at_ts=0 OR posted_at_ts >= ?)",
+            (json.dumps(ids), now - max_age_s))}
         stale = [i for i in ids if i not in keep]
         self._mark_notified(stale, now, age_excluded=True)
         return [i for i in ids if i in keep]
@@ -415,17 +482,17 @@ class LedgerCaptureMixin:
     def _posted_after(self, ids: list, ts: float) -> list:
         """Of ids, the rows with a known posted_at_ts strictly after ts."""
         return [r[0] for r in self.db.execute(
-            "SELECT message_id FROM messages WHERE message_id IN ("
-            + ",".join("?" * len(ids)) + ") AND posted_at_ts > ?", [*ids, ts])]
+            "SELECT message_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?)) "
+            "AND posted_at_ts > ?", (json.dumps(ids), ts))]
 
     def _unnotified(self, ids: list) -> list:
         """Of caller-selected candidates, return rows never notified.
         Caller holds `with self.db`."""
         if not ids:
             return []
-        q = ("SELECT message_id FROM messages WHERE notified_at IS NULL "
-             "AND message_id IN (" + ",".join("?" * len(ids)) + ")")
-        return [r["message_id"] for r in self.db.execute(q, ids)]
+        return [r["message_id"] for r in self.db.execute(
+            "SELECT message_id FROM messages WHERE notified_at IS NULL "
+            "AND message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id", (json.dumps(ids),))]
 
     def _mark_notified(self, ids: list, now: float, *, age_excluded=False):
         """Caller holds `with self.db` — same commit as the outbox intent,
@@ -434,8 +501,8 @@ class LedgerCaptureMixin:
             return
         age_flag = ",notify_age_excluded=1" if age_excluded else ""
         self.db.execute(
-            f"UPDATE messages SET notified_at=?{age_flag} WHERE message_id IN ("
-            + ",".join("?" * len(ids)) + ")", [now, *ids])
+            f"UPDATE messages SET notified_at=?{age_flag} WHERE message_id IN (SELECT value FROM json_each(?))",
+            (now, json.dumps(ids)))
 
     def save_messages(self, msgs, project_id: int | None = None,
                       notify: dict | None = None,
@@ -477,7 +544,7 @@ class LedgerCaptureMixin:
         invalidated_roots = set()
         with self._intake_transaction(stage="save_messages"):
             t = monotonic()
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 msgs, semantic=semantic)
             t = self._tx_stage_mark("sem_snap", t)
             for m in msgs:
@@ -488,27 +555,21 @@ class LedgerCaptureMixin:
                                 if before_semantic else {})
             t = self._tx_stage_mark("changed_ids", t)
             if project_id:
-                # Previously stored rows qualify when freshly unread;
-                # the shared gate also admits new recent read arrivals.
-                fresh_unread = [m.message_id for m in msgs
-                                if m.is_unread] + [
-                    t.message_id for m in msgs for t in m.replies
-                    if t.is_unread]
-                if notify and notify.get("source") == "discovery":
-                    # A quiet import may have stored these before the first notify walk.
-                    fresh_unread = [m.message_id for m in msgs] + [
-                        t.message_id for m in msgs for t in m.replies]
-                if notify_all_new:
-                    fresh_unread = list(dict.fromkeys(
-                        fresh_unread + new_ids))
-                elif notify_new_after_ts is not None and new_ids:
-                    fresh_unread = list(dict.fromkeys(
-                        fresh_unread + self._posted_after(new_ids, notify_new_after_ts)))
                 late = (self._posted_after(new_ids, late_after)
                         if late_after is not None and new_ids else [])
                 if late:
-                    notify, fresh_unread = {"source": "history"}, late
-                notify_ids = self._unnotified(fresh_unread) if notify else []
+                    notify = {"source": "history"}
+                    notify_ids = self._unnotified(late)
+                elif notify:
+                    # Discovery also covers posts stored by a prior quiet import.
+                    observed = _observed_ids(msgs, include_read=notify.get("source") == "discovery")
+                    if notify_all_new:
+                        observed.extend(new_ids)
+                    elif notify_new_after_ts is not None and new_ids:
+                        observed.extend(self._posted_after(new_ids, notify_new_after_ts))
+                    notify_ids = self._unnotified(observed)
+                else:
+                    notify_ids = []
                 self._queue_saved_messages_tx(
                     project_id, new_ids, changed_semantic.get(project_id, []),
                     notify_ids, notify=notify, semantic=semantic, now=now,
@@ -519,13 +580,17 @@ class LedgerCaptureMixin:
             else:
                 # init_data saves mixed projects without requesting individual notifications.
                 grouped = {}
+                remaining = set(new_ids)
                 for message in msgs:
                     for row in [message, *message.replies]:
-                        grouped.setdefault(row.project_id, []).append(row.message_id)
-                for pid, ids in grouped.items():
-                    touched = set(ids)
+                        ids, added = grouped.setdefault(row.project_id, ([], []))
+                        ids.append(row.message_id)
+                        if row.message_id in remaining:
+                            remaining.remove(row.message_id)
+                            added.append(row.message_id)
+                for pid, (ids, added) in grouped.items():
                     self._queue_saved_messages_tx(
-                        pid, [mid for mid in new_ids if mid in touched], changed_semantic.get(pid, []),
+                        pid, added, changed_semantic.get(pid, []),
                         ids, notify=None, semantic=semantic, now=now,
                         notify_max_age_s=notify_max_age_s,
                         invalidated_roots=invalidated_roots)
@@ -552,16 +617,13 @@ class LedgerCaptureMixin:
         now = time.time()
         invalidated_roots = set()
         with self._intake_transaction(stage="save_thread_replies"):
-            before_semantic = self._begin_semantic_generation_snapshot(
+            before_semantic = self._semantic_generation_snapshot(
                 replies, semantic=semantic)
             for m in replies:
                 self._save_tree(m, new_ids, now, project_id)
-                # reconcile against the STORED body, not the fetched one:
-                # upsert never downgrades 'full', so a refetch returning
-                # a snippet for an already-full reply must not spawn an
-                # endless retry job — and any stale job for it must be
-                # retired here (_save_tree's retire only fires on a
-                # terminal FETCH state)
+                if m.body_state in TERMINAL_BODY_STATES:
+                    continue  # _save_tree already retired its reply job.
+                # An incomplete fetch can still leave a terminal stored body.
                 st = self.db.execute(
                     "SELECT body_state s FROM messages WHERE message_id=?",
                     (m.message_id,)).fetchone()
@@ -621,44 +683,51 @@ class LedgerCaptureMixin:
             raise ValueError("message_project_mismatch")
         import inference_dependency_loss as dependency_loss
         body_text = html_to_text(m.body_html)
-        possible_change = existing is not None and (
-            m.body_state in TERMINAL_BODY_STATES and (existing['content_hash'] != chash or existing['body_state'] != m.body_state
-                or m.body_state == 'full' and existing['body_text'] != body_text)
-            or m.body_state not in TERMINAL_BODY_STATES and existing['body_state'] not in TERMINAL_BODY_STATES
-                and (existing['content_hash'] != chash or existing['body_state'] != m.body_state or existing['body_text'] != body_text)
-            or m.parent_id is not None and m.parent_id != existing['parent_id']
-            or m.sender_id is not None and m.sender_id != existing['sender_id']
-            or any(getattr(m, field) and getattr(m, field) != existing[field]
-                   for field in ('sender_name', 'sender_type', 'profession', 'organization'))
-            or posted_epoch(m.posted_at) is not None and (m.posted_at != existing['posted_at']
-                or posted_epoch(m.posted_at) != existing['posted_at_ts']))
-        old_binding = dependency_loss.source_binding(self.db, m.project_id, m.message_id) if possible_change else None
-        identity_changed = existing is not None and (
-            existing['sender_id'] is not None and m.sender_id is not None and m.sender_id != existing['sender_id']
-            or existing['sender_type'] and m.sender_type and m.sender_type != existing['sender_type'])
-        support_possible = existing is not None and (
-            m.body_state in TERMINAL_BODY_STATES and (existing['body_text'] != ('' if m.body_state == 'deleted' else body_text)
-                or m.body_state == 'deleted' and existing['body_state'] != 'deleted')
-            or m.parent_id is not None and m.parent_id != existing['parent_id']
-            or identity_changed
-            or posted_epoch(m.posted_at) is not None and posted_epoch(m.posted_at) != existing['posted_at_ts'])
-        old_support = dependency_loss.support_binding(self.db, m.project_id, m.message_id) if support_possible else None
-        old_origin = ({'message_id': m.message_id, 'source_key': m.message_id,
-            'content_hash': existing['content_hash'], 'binding': old_binding,
-            'revision': self.db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?',
-                                       (m.message_id,)).fetchone()[0]} if possible_change and valid_hash(existing['content_hash']) else None)
-        old_dependencies = (dependency_loss.capture_tx(self.db, m.project_id, m.message_id)
-                            if support_possible and old_origin is not None else None)
+        # An unparseable date cannot replace an authoritative stored epoch.
+        posted_ts = posted_epoch(m.posted_at)
+        changes = _MessageChanges.compare(existing, m, chash, body_text, posted_ts)
+        old_binding = (dependency_loss.source_binding(self.db, m.project_id, m.message_id)
+                       if changes.source_may_change else None)
+        old_support = (dependency_loss.support_binding(self.db, m.project_id, m.message_id)
+                       if changes.support_may_change else None)
+        old_origin = None
+        old_dependencies = None
+        if changes.source_may_change and valid_hash(existing["content_hash"]):
+            revision = self.db.execute(
+                "SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?",
+                (m.message_id,)).fetchone()[0]
+            old_origin = {"message_id": m.message_id, "source_key": m.message_id,
+                          "content_hash": existing["content_hash"], "binding": old_binding,
+                          "revision": revision}
+            if changes.support_may_change:
+                old_dependencies = dependency_loss.capture_tx(self.db, m.project_id, m.message_id)
         import attachment_ocr
         ocr_dependencies = (attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
-                            if possible_change else [])
-        edited = (existing is not None and existing["content_hash"] is not None
-                  and existing["body_state"] in TERMINAL_BODY_STATES
-                  and m.body_state in TERMINAL_BODY_STATES
-                  and existing["content_hash"] != chash)
-        # unparseable posted_at -> NULL so COALESCE keeps the stored epoch
-        # instead of overwriting a valid value with 0 (Oracle T31)
-        posted_ts = posted_epoch(m.posted_at)
+                            if changes.source_may_change else [])
+
+        self._write_message_tx(m, now, posted_ts, body_text, chash)
+        self._save_message_metadata(m, source="capture", now=now, body_changed=changes.body_edited)
+        if changes.source_may_change and old_binding != dependency_loss.source_binding(
+                self.db, m.project_id, m.message_id):
+            self._append_message_revision_tx(existing, now)
+            if old_dependencies is not None and (
+                    changes.sender_replaced
+                    or old_support != dependency_loss.support_binding(self.db, m.project_id, m.message_id)):
+                if not any(old_dependencies.get(field) for field in ("records", "gaps", "observed")):
+                    # No earlier clinical body exists to lose (empty/deleted source).
+                    old_dependencies["observed"] = [{**old_origin, "kind": "empty_source", "artifact_id": None}]
+                dependency_loss.record_tx(self.db, old_dependencies)
+            elif old_origin is not None:
+                dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
+            self._invalidate_message_derivatives_tx(m.message_id, m.project_id)
+        if existing is not None and (changes.body_edited or (
+                m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state)):
+            initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
+        attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
+        return int(existing is None)
+
+    def _write_message_tx(self, m, now, posted_ts, body_text, chash):
+        """Adopt observed fields, retaining a hydrated body on a partial fetch."""
         self.db.execute("""
           INSERT INTO messages(message_id,project_id,parent_id,sender_id,
             sender_name,sender_type,profession,organization,posted_at,
@@ -716,52 +785,47 @@ class LedgerCaptureMixin:
               m.posted_at, posted_ts, int(bool(m.is_unread)),
               m.body_html, body_text, m.body_state, chash, m.reply_count,
               now, now))
-        self._save_message_metadata(m, source="capture", now=now,
-                                    body_changed=edited)
-        source_changed = possible_change and old_binding != dependency_loss.source_binding(self.db, m.project_id, m.message_id)
-        if source_changed:
-            # Only adopted source inputs advance the occurrence; a retained snippet,
-            # unread flag or unchanged capture is not a new source generation.
-            # Seed real prior content only: legacy NULL hashes never identify a body.
-            current = self.db.execute("SELECT content_hash,body_state,body_text FROM messages WHERE message_id=?",
-                                      (m.message_id,)).fetchone()
-            # A retained legacy full body may still lack its hash after a snippet.
-            # It cannot support a valid reference; wait for real full hydration.
-            if valid_hash(current['content_hash']):
-                if valid_hash(existing['content_hash']):
-                    self.db.execute("INSERT OR IGNORE INTO message_revisions "
-                        "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,1,?,NULL,?,?)",
-                        (m.message_id, existing['content_hash'], existing['body_state'] or ('full' if existing['body_text'] else 'unknown'),
-                         existing['first_seen'] or now))
-                previous = self.db.execute("SELECT seq,content_hash FROM message_revisions WHERE message_id=? "
-                                           "ORDER BY seq DESC LIMIT 1", (m.message_id,)).fetchone()
-                self.db.execute("INSERT INTO message_revisions "
-                    "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,?,?,?,?,?)",
-                    (m.message_id, previous['seq'] + 1 if previous else 1, current['content_hash'],
-                     previous['content_hash'] if previous else None, current['body_state'] or ('full' if current['body_text'] else 'unknown'), now))
-            if old_dependencies is not None and (identity_changed or old_support != dependency_loss.support_binding(self.db, m.project_id, m.message_id)):
-                if not any(old_dependencies.get(field) for field in ('records', 'gaps', 'observed')):
-                    # No earlier clinical body exists to lose (empty/deleted source).
-                    old_dependencies['observed'] = [{**old_origin, 'kind': 'empty_source', 'artifact_id': None}]
-                dependency_loss.record_tx(self.db, old_dependencies)
-            elif old_origin is not None:
-                dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
-            invalidation_scope = ("WHERE message_id=? AND (project_id=? OR project_id IS NULL) AND kind IN "
-                "('extract_v1','extract_llm','extract_llm_chunk','semantic_source_manifest',"
-                "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1',"
-                "'patient_context_scan_rescan_v1','patient_context_scan_rescan_chunk_v1') "
-                "AND CASE WHEN json_valid(meta) THEN json_type(meta)='object' "
-                "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
-            # Intake often has only thread projections. Avoid a no-op UPDATE
-            # of the artifact store for every member of those same threads.
-            if self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
-                               (m.message_id, m.project_id)).fetchone():
-                self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-                                + invalidation_scope, (m.message_id, m.project_id))
-        if existing is not None and (edited or m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state):
-            initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
-        attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
-        return 0 if existing is not None else 1
+
+    def _append_message_revision_tx(self, previous, now):
+        """Record adopted occurrences only. A legacy body without a hash cannot be attested."""
+        mid = previous["message_id"]
+        current = self.db.execute(
+            "SELECT content_hash,body_state,body_text FROM messages WHERE message_id=?", (mid,)).fetchone()
+        if not valid_hash(current["content_hash"]):
+            return
+
+        def state(row):
+            return row["body_state"] or ("full" if row["body_text"] else "unknown")
+
+        if valid_hash(previous["content_hash"]):
+            self.db.execute(
+                "INSERT OR IGNORE INTO message_revisions "
+                "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,1,?,NULL,?,?)",
+                (mid, previous["content_hash"], state(previous), previous["first_seen"] or now))
+        last = self.db.execute(
+            "SELECT seq,content_hash FROM message_revisions WHERE message_id=? ORDER BY seq DESC LIMIT 1",
+            (mid,)).fetchone()
+        self.db.execute(
+            "INSERT INTO message_revisions "
+            "(message_id,seq,content_hash,prev_content_hash,body_state,observed_at) VALUES(?,?,?,?,?,?)",
+            (mid, last["seq"] + 1 if last else 1, current["content_hash"],
+             last["content_hash"] if last else None, state(current), now))
+
+    def _invalidate_message_derivatives_tx(self, message_id, project_id):
+        """Retire stale per-message extractions separately from thread projections."""
+        invalidation_scope = (
+            "WHERE message_id=? AND (project_id=? OR project_id IS NULL) AND kind IN "
+            "('extract_v1','extract_llm','extract_llm_chunk','semantic_source_manifest',"
+            "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1',"
+            "'patient_context_scan_rescan_v1','patient_context_scan_rescan_chunk_v1') "
+            "AND CASE WHEN json_valid(meta) THEN json_type(meta)='object' "
+            "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
+        # Intake often has only thread projections. Avoid a no-op UPDATE
+        # of the artifact store for every member of those same threads.
+        if self.db.execute("SELECT 1 FROM artifacts " + invalidation_scope + " LIMIT 1",
+                           (message_id, project_id)).fetchone():
+            self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+                            + invalidation_scope, (message_id, project_id))
 
     def _save_message_metadata(self, m, *, source, now, body_changed=False) -> bool:
         metadata = {k: v for k, v in getattr(m, "metadata", {}).items()

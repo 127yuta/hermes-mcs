@@ -16,6 +16,7 @@ import semantic_notice
 import semantic_transport
 
 from semantic_scheduler_state import (
+    _reload_job,
     _reservation_sched,
     _sched_state,
     _sched_update,
@@ -981,8 +982,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                 version=version, changes=changes):
             return {'status': 'source_changed', 'complete': False,
                     'processed': 0, 'generation': generation}
-        current = ledger.db.execute(
-            'SELECT * FROM fetch_jobs WHERE job_id=?', (job_id,)).fetchone()
+        current = _reload_job(ledger, job_id)
         if (current is None
                 or not _job_identity_same(want, runtime.JobToken.from_row(current))):
             return {'status': 'source_changed', 'complete': False,

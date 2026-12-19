@@ -208,15 +208,23 @@ def batch_pairs(card, message_ids):
     return [(card["project_id"], mid) for mid in message_ids]
 
 
+def pair_values(pairs):
+    """(marks, args) for ``(project_id,message_id) IN (VALUES marks)`` over pairs in order."""
+    return ",".join("(?,?)" for _ in pairs), [v for pair in pairs for v in pair]
+
+
+def batch_values(card, message_ids):
+    """pair_values of batch_pairs: VALUES marks and flat args for exact batch membership."""
+    return pair_values(batch_pairs(card, message_ids))
+
+
 def batch_where(card, message_ids):
     """(sql, args) matching exactly this batch's rows: project pairs when the batch
     spans projects, else the card's own project with exact membership."""
     import json as _json
     groups = batch_groups(card)
     if groups:
-        pairs = [(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids]
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        marks, args = pair_values([(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids])
         return f"(project_id,message_id) IN (VALUES {marks})", args
     return "project_id=? AND message_id IN (SELECT value FROM json_each(?))",             [card["project_id"], _json.dumps(message_ids)]
 

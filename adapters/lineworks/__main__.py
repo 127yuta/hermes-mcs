@@ -60,6 +60,9 @@ def initialize(root):
             raise ClientError('lineworks_credentials_parent_untrusted')
         return info.st_dev, info.st_ino, info.st_uid, info.st_mode
     parent = parent_identity()
+
+    def unchanged_since_start():
+        return parent_identity() == parent and settings(root, require_interactive=False) == scope
     print("LINE WORKSの開発者画面で発行した認証情報を入力します。入力は表示されません。")
     values = {"bot_id": scope["application_id"]}
     try:
@@ -88,11 +91,11 @@ def initialize(root):
     body = json.dumps(values, ensure_ascii=False).encode()
     if len(body) > 16384:
         raise ClientError("credentials_invalid")
-    if parent_identity() != parent or settings(root, require_interactive=False) != scope:
+    if not unchanged_since_start():
         raise ClientError('lineworks_configuration_changed')
     @contextmanager
     def unchanged():
-        if parent_identity() != parent or settings(root, require_interactive=False) != scope:
+        if not unchanged_since_start():
             raise ClientError('lineworks_configuration_changed')
         yield
     # Exclusive publication: another init's existing file is never overwritten,
@@ -101,7 +104,7 @@ def initialize(root):
     try:
         saved, info = read_regular_nofollow(path, 16384, lambda: ValueError('credentials_unverified'), with_stat=True)
         current = os.stat(path, follow_symlinks=False)
-        if (parent_identity() != parent or settings(root, require_interactive=False) != scope
+        if (not unchanged_since_start()
                 or saved != body or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
                 or (current.st_dev, current.st_ino, current.st_mode, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
@@ -154,6 +157,27 @@ def check(root):
     _sign(b"mcs-local-key-check", client.credentials.private_key_path, 10)
     print("LINE WORKS: 設定と秘密鍵による署名の確認が完了しました（外部通信はしていません）")
     return 0
+
+
+async def _handle_callbacks(inbox, actions, stopping):
+    """Handle each queued callback once, recording whether its outcome is known."""
+    try:
+        inbox.expire()
+        for pending in inbox.pending():
+            if stopping.is_set():
+                break  # untaken callbacks stay queued for the next start
+            working, event = inbox.take(pending)
+            try:
+                await actions.handle(event)
+            except Exception as exc:
+                inbox.finish(working, "unknown")
+                _log("callback_processing_unknown", error=type(exc).__name__)
+            else:
+                inbox.finish(working, "processed")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log("callback_processing_failed", error=type(exc).__name__)
 
 
 async def serve(root, port):
@@ -214,23 +238,7 @@ async def serve(root, port):
                     _log("configuration_changed_restart_required")
                     break
                 # One event loop owns the registry; no concurrent reload or second delivery tick.
-                try:
-                    inbox.expire()
-                    for pending in inbox.pending():
-                        if stopping.is_set():
-                            break  # untaken callbacks stay queued for the next start
-                        working, event = inbox.take(pending)
-                        try:
-                            await actions.handle(event)
-                        except Exception as exc:
-                            inbox.finish(working, "unknown")
-                            _log("callback_processing_unknown", error=type(exc).__name__)
-                        else:
-                            inbox.finish(working, "processed")
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    _log("callback_processing_failed", error=type(exc).__name__)
+                await _handle_callbacks(inbox, actions, stopping)
                 if delivery_task is not None and delivery_task.done():
                     finished, delivery_task = delivery_task, None
                     finished.result()
@@ -353,6 +361,17 @@ def send(root, target):
         raise
 
 
+def status(root):
+    """Queued callbacks and callbacks whose handling outcome is unknown."""
+    scope = settings(root)
+    callbacks = Path(notify_dirs(scope["data_root"])["state"]) / "callbacks"
+    unknown = sum(1 for _ in callbacks.glob("*.working"))
+    unknown += sum(callback_result(p) == "unknown"
+                   for p in callbacks.glob("*.done"))
+    return {"pending_callbacks": sum(1 for _ in callbacks.glob("*.json")),
+            "unknown_callbacks": unknown}
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
     parser = JapaneseArgumentParser(
@@ -393,13 +412,7 @@ def main(argv=None):
             print(generate(args.root))
             return 0
         if args.command == "status":
-            scope = settings(args.root)
-            callbacks = Path(notify_dirs(scope["data_root"])["state"]) / "callbacks"
-            unknown = sum(1 for _ in callbacks.glob("*.working"))
-            unknown += sum(callback_result(p) == "unknown"
-                           for p in callbacks.glob("*.done"))
-            print(json.dumps({"pending_callbacks": sum(1 for _ in callbacks.glob("*.json")),
-                              "unknown_callbacks": unknown}))
+            print(json.dumps(status(args.root)))
             return 0
         if not 1 <= args.port <= 65535:
             raise ClientError("callback_port_invalid")

@@ -19,12 +19,11 @@ HTTP yet be journaled as unknown.
 """
 from __future__ import annotations
 
-import asyncio
 import weakref
 from typing import Any
 
 from adapters.common import paths, registry
-from adapters.common.worker import POLL_S, await_settled, hook_unload, retry_startup
+from adapters.common.worker import POLL_S, DeliverySupervisor, hook_unload
 from . import actions, delivery
 from contextlib import suppress
 
@@ -60,39 +59,20 @@ def _bot_closed(bot: Any) -> bool:
         return False
 
 
-class Supervisor:
+class Supervisor(DeliverySupervisor):
     def __init__(self, *, ctx: Any, bot: Any,
                  settings: dict, log) -> None:
-        self._ctx = ctx
+        super().__init__(ctx=ctx, settings=settings, log=log, ensure_dirs=paths.ensure_dirs)
         self._bot = bot
-        self._settings = settings
-        self._log = log
-        self._root = paths.data_root(settings)
-        self._dirs = paths.ensure_dirs(self._root)
-        self._reg = registry.Registry(self._dirs["state"], scope=settings)
-        self._worker_id = registry.new_worker_id()
         self._worker = delivery.DeliveryWorker(
             bot=bot, settings=settings,
             root=self._root, reg=self._reg,
             worker_id=self._worker_id, log=log)
-        self._delivery = getattr(ctx, "delivery_admission", None)
-        self._delivery_identity = getattr(ctx, "delivery_identity", None)
-        self._worker.send_admitted = lambda: not _bot_closed(bot) and (
-            self._delivery is None
-            or self._delivery.send_allowed(self._delivery_identity))
+        self._worker.send_admitted = lambda: not _bot_closed(bot) and self._send_allowed()
         self._actions = actions.Actions(
             bot=bot, settings=settings, root=self._root,
             reg=self._reg, log=log,
             native_admission=getattr(ctx, "native_admission", None))
-        self._task = None
-        self._stopping = False
-        self._ready = False
-        self._previous = None
-        # True once _run ended while this was still the scope's newest
-        # supervisor: no successor serves the scope (read by card_workers)
-        self.abandoned = False
-
-    # -- lifecycle -------------------------------------------------------
 
     def start(self) -> bool:
         """Register the interaction listener on THIS Bot and spawn the
@@ -119,13 +99,12 @@ class Supervisor:
         with suppress(Exception):
             self._bot.remove_listener(
                 self._actions.on_interaction, "on_interaction")
-    def unload(self) -> None:
-        """Stop intake synchronously; the supervised task retains its I/O until settled."""
-        self._stopping = True
-        if self._delivery is not None:
-            self._delivery.connector_closing(self._delivery_identity)
-        self._worker.stop()
-        self._stop_listener()
+
+    def _start_listener(self) -> None:
+        self._bot.add_listener(self._actions.on_interaction, "on_interaction")
+
+    def _disconnect_reason(self) -> str | None:
+        return "bot_closed" if _bot_closed(self._bot) else None
 
     def _predecessor_leaving(self) -> bool:
         """An in-process predecessor whose bot closed (or that was unloaded)
@@ -135,69 +114,5 @@ class Supervisor:
         return (previous is not None and task is not None and not task.done()
                 and (previous._stopping or _bot_closed(previous._bot)))
 
-    # -- the poll loop ---------------------------------------------------
-
     async def _run(self) -> None:
-        try:
-            # another worker owns this delivery scope — wait out a
-            # dying predecessor (fatal adapter rebuild closes its bot,
-            # which releases the lock within one poll)
-            if not await self._worker.wait_scope_lock(
-                    LOCK_WAIT_S,
-                    lambda: self._stopping or _bot_closed(self._bot),
-                    self._predecessor_leaving):
-                return
-            self._previous = None
-            async def reconcile():
-                await await_settled(self._worker.reload_reconcile(), on_cancel=self.unload)
-                return True
-
-            if not await retry_startup(
-                    reconcile,
-                    lambda: self._stopping or _bot_closed(self._bot),
-                    self._log) \
-                    or self._stopping or _bot_closed(self._bot):
-                return
-            self._bot.add_listener(
-                self._actions.on_interaction, "on_interaction")
-            self._ready = True
-            while not self._stopping:
-                if _bot_closed(self._bot):
-                    # adapter rebuild: the successor wires its own
-                    # listener; yield the lock so it can take over
-                    self._log("bot_closed")
-                    return
-                if self._delivery is not None and not self._delivery.begin_pass(self._delivery_identity):
-                    await asyncio.sleep(POLL_S)
-                    continue
-                try:
-                    await await_settled(self._pass(), on_cancel=self.unload)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    self._log("tick_error", error=type(e).__name__)
-                finally:
-                    if self._delivery is not None:
-                        self._delivery.end_pass(self._delivery_identity)
-                await asyncio.sleep(POLL_S)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            self._log("worker_exit", error=type(e).__name__)
-            raise
-        finally:
-            self._ready = False
-            if self._delivery is not None:
-                self._delivery.connector_closing(self._delivery_identity)
-            self._stop_listener()
-            self._worker.release_scope_lock()
-            key = registry.scope_key(self._settings)
-            if _LIVE.get(key) is self:
-                self.abandoned = True
-                del _LIVE[key]
-
-    async def _pass(self):
-        await self._worker.tick()
-        if not self._stopping and (self._delivery is None
-                or self._delivery.send_allowed(self._delivery_identity)):
-            await self._actions.sweep_followups()
+        await self._serve(_LIVE, LOCK_WAIT_S, POLL_S)

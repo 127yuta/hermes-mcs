@@ -411,13 +411,12 @@ def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
     with ledger.db:
         ledger.db.execute("BEGIN IMMEDIATE")
         import addressee
-        from signal_detectors import REQ_ACTIONABLE_SQL
         target = addressee.target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
                                       addressee.own_target_words(cfg.get("signals"), ledger.db))
         # 依頼の候補は、鮮度窓内に配送が受理された部屋だけに絞る（_baseの必要条件）
         request_sql = f"""(EXISTS(
             SELECT 1 FROM json_each({json_or_null('a.content')},'$.requests') je
-            WHERE {REQ_ACTIONABLE_SQL}
+            WHERE {signal_evidence_queries.REQ_ACTIONABLE_SQL}
               AND trim(COALESCE(json_extract({JSON_OBJECT_SQL},'$.action'),'')) <> ''
               AND {target.sql})
             AND EXISTS(SELECT 1 FROM notify_outbox o

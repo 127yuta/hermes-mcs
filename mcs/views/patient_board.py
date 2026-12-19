@@ -1,13 +1,13 @@
 """患者×直近7日の変化ボードを、派生済みの印だけから読む。"""
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import patient_channels
 from local_chat_vocabulary import ITEM_KINDS
+from site_time import JST
 from snapshot_access import table_exists
 
-JST = timezone(timedelta(hours=9))
 KIND_LABELS = {"mention": "宛", "signal": "シ", "urgent": "緊", "task": "依", "rx_period": "薬",
                "rx_change": "薬", "admission": "入", "discharge": "退", "transfer": "移", "fall": "倒",
                "own_unreacted": "返", "notify_review": "通", "visit": "訪"}
@@ -38,7 +38,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
              FROM patients WHERE 1=1"""
     if allowed is not None:
         import scope_temp
-        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+        sql += scope_temp.project_filter(view.db, sorted(allowed))
     patients = [dict(row) for row in view.db.execute(sql + " ORDER BY patient_name,project_id", params)]
     if homecare_db is not None:
         import homecare_links

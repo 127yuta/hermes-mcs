@@ -96,16 +96,19 @@ REVIEWED = {
     'clinical_dates': 'f9ebb2830894df6de6dc00f914464417c78c880f9239380a531cee357b4946ed',
     'clinical_events': 'bf64390131c787281f364a742dc7687168baa3dc1a71cca6dce7036bde31e1ca',
     # Same-length escaped literals have a stable order. They still match the same names and values.
-    'clinical_labs': '1d6b239a08b1ff1a7ee20b476b64b70ce3b10101182507ce11b3c9331bcbfcbf',
+    # A comment no longer names a removed document; the code and stored results are unchanged.
+    'clinical_labs': 'f31e3d018472fec56337a859d5531e60aafd06b7a3cced4af8125084fd1d673a',
     'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
     'clinical_scope': '24678e32cb57b117a88977a88a00d0d8e37b365f2b30c42bdbe17f08f14f2b68',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
-    'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
+    # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
+    'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
-    'extract_llm_engine': '875aca98f1fd1ae28b8e3c283f2650fa8a42e9ea7f0dc35316c67e2dec04818c',
+    # The same unpaid calls are reserved once per sibling. Prompts, evidence and stored leaves agree.
+    'extract_llm_engine': '661351086a6ec9087cb999c4f3400a1c998134a91dcad6934cf8ff0bd922b85e',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': 'd060727665dfc4b04ce274116847da57b5ca0bda78166c58ee95471dba6d88d1',

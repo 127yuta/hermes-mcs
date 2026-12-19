@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "解析ジョブの再試行前と保存時の確認を統一",
+  "summary": "再試行の確認時と実行時に、操作IDや追加試行回数を含めた保存内容を同じ手順で検査します。承認条件、試行上限、解析対象は変わりません。",
+  "upgrade": "設定変更やデータの移行は不要です。",
+  "details": [
+    "保存先の文字コードに合わせて容量を確認します。解析のバージョンが重複している場合は、従来どおり操作を受け付けません。"
+  ],
+  "refs": ["mcs/ops/commands/operation_contract.py", "mcs/ops/commands/mcs_operations.py", "adapters/common/human_commands.py"]
+}

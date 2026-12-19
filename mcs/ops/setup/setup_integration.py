@@ -718,11 +718,12 @@ def _init_store_secrets(args, login_id) -> int | None:
 
 def _init_api_key_updates() -> dict[str, str] | None:
     """Return the API keys passed in the environment; None after reporting a malformed one."""
+    import api_key_setup
     updates = {}
-    for name in ("TYPESAFE_API_KEY", "MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"):
+    for name, _label in api_key_setup.KEYS:
         key = os.environ.get(name)
         if key:
-            if any(char.isspace() or ord(char) < 33 or ord(char) == 127 for char in key):
+            if api_key_setup.malformed_key(key):
                 print(".env: APIキーの形式が正しくありません。既存のファイルを保持しました")
                 return None
             updates[name] = key

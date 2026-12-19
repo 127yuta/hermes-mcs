@@ -1050,6 +1050,26 @@ def test_pharmacist_request_recent_not_flagged(led):
 
 
 
+def test_request_windows_include_their_boundaries_and_keep_new_fyi_posts(led):
+    th = signal_policy.resolved_thresholds(led.db)
+    wait = th["request_response_days"] * DAY
+    horizon = th["fyi_max_age_d"] * DAY
+    cfg = {"self_organizations": ["synthetic-office"]}
+    for mid, age in enumerate((wait - 1, wait, horizon, horizon + 1), 1):
+        _msg(led.db, mid, pid=mid, ts=NOW - age)
+        _extract_doc(led.db, mid, "h1", requests=[
+            _req_item("薬剤師", "残薬確認"), _req_item("医師", "処方確認")])
+        _msg(led.db, mid + 10, pid=mid + 10, ts=NOW - age, org="synthetic-office")
+        _extract_doc(led.db, mid + 10, "h1", requests=[_req_item("医師", "処方確認")])
+
+    def mids(detector):
+        return [s["evidence"]["message_ids"][0] for _, s in detector(led.db, NOW, th, cfg)]
+
+    assert mids(mcs_signals._pharmacist_request) == [2, 3]
+    assert mids(mcs_signals._pharmacist_inquiry) == [12, 13]
+    assert mids(mcs_signals._rx_request_visibility) == [1, 2, 3]
+
+
 def test_rx_request_visibility(led):
     """Med-related requests aimed at OTHER professions are FYI-visible
     to the pharmacy; pharmacist-addressed ones belong to the

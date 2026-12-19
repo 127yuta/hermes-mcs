@@ -271,9 +271,6 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
     def stamp(at):   # the day is enough to find the post; the year only when it is not this year
         return at.strftime("%m/%d" if at.year == year else "%Y/%m/%d")
 
-    def stamp_time(at):
-        return stamp(at) + at.strftime(" %H:%M")
-
     def posted_at(item):   # the post time from posted_at_ts, else from an ISO 'at'; None when neither
         ts = item.get("posted_at_ts")
         if isinstance(ts, (int, float)):
@@ -350,7 +347,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                     except (TypeError, ValueError, OverflowError, OSError):
                         event_time = None
                     label = REPLY_LABELS.get(event.get("reply_state"), "内容未確認")
-                    labels.append(f"{stamp_time(event_time) if event_time else '日時未確認'} {label}"
+                    labels.append(f"{_stamp_time(event_time, now) if event_time else '日時未確認'} {label}"
                                   + ("（同時刻）" if event.get("same_time_unordered") else ""))
                 if len(events) > 20:
                     labels.append(f"他{len(events) - 20}件")
@@ -372,8 +369,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                              **({"url": link} if link else {})})
 
     def add_deleted(items):
-        add([{"message_id": d["message_id"], "at": "削除を確認 " + stamp_time(datetime.fromtimestamp(
-            d["observed_at"], JST))} for d in items], "削除された記録")
+        add([{"message_id": d["message_id"], "at": "削除を確認 " + _stamp_time(datetime.fromtimestamp(
+            d["observed_at"], JST), now)} for d in items], "削除された記録")
 
     if section == "background":
         view = views.role_order(views.background(ev), role)
@@ -403,7 +400,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         head.append(order)
     elif section == "changes":
         view = views.changes(db, ev, since)
-        stamped = stamp_time(datetime.fromtimestamp(since, JST)) if since else None
+        stamped = _stamp_time(datetime.fromtimestamp(since, JST), now) if since else None
         head.append("初回（直近7日）: " + stamped + "から" if first_view and stamped
                     else f"{since_label}: " + (stamped or "初回"))
         for key, label in DISCOVERY_LABELS:

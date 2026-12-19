@@ -484,12 +484,17 @@ def _pid_alive(pid) -> bool:
         return False
 
 
-def _read_standalone_status(home: str):
+def _read_json_dict(path: str):
+    """The JSON object at ``path`` read without following a symlink, or None when unreadable or not an object."""
     try:
-        value = safe_io.read_json_nofollow(os.path.join(home, STANDALONE_STATUS_REL), STATUS_MAX_BYTES)
+        value = safe_io.read_json_nofollow(path, STATUS_MAX_BYTES)
     except (OSError, ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _read_standalone_status(home: str):
+    return _read_json_dict(os.path.join(home, STANDALONE_STATUS_REL))
 
 
 def standalone_host_reasons(home: str, now: float, cfg: dict, *, status=None):
@@ -877,13 +882,18 @@ def _state_unreadable(path: str) -> bool:
         return True
 
 
-def _errors_transient(obs: dict) -> bool:
-    """stage_errors may wait only when every recorded error category is transient."""
-    from collection_diagnostics import CATEGORIES
+def _known_errors_all(obs: dict, accept) -> bool:
+    """Known stage_errors with at least one counted category, every counted one passing ``accept``."""
     errors = (obs.get("collection_diagnostics") or {}).get("errors") or {}
     counts = errors.get("categories")
     return (errors.get("state") == "known" and isinstance(counts, dict) and any(counts.values())
-            and all(CATEGORIES[k][2] for k, n in counts.items() if n))
+            and all(accept(k) for k, n in counts.items() if n))
+
+
+def _errors_transient(obs: dict) -> bool:
+    """stage_errors may wait only when every recorded error category is transient."""
+    from collection_diagnostics import CATEGORIES
+    return _known_errors_all(obs, lambda category: CATEGORIES[category][2])
 
 
 def _alert_reasons(obs: dict) -> list:
@@ -892,10 +902,7 @@ def _alert_reasons(obs: dict) -> list:
 
 def _errors_login_only(obs: dict) -> bool:
     """True when recorded stage_errors carry only login/authentication categories."""
-    errors = (obs.get("collection_diagnostics") or {}).get("errors") or {}
-    counts = errors.get("categories")
-    return (errors.get("state") == "known" and isinstance(counts, dict) and any(counts.values())
-            and all(k in ("login", "authentication") for k, n in counts.items() if n))
+    return _known_errors_all(obs, lambda category: category in ("login", "authentication"))
 
 
 _OCR_STATUS_MISSING = "attachment_ocr_status_missing"
@@ -922,11 +929,8 @@ def _initial_login_unproven(home: str, obs: dict) -> bool:
         return False
     if "stage_errors" in reasons and not _errors_login_only(obs):
         return False
-    try:
-        raw = safe_io.read_json_nofollow(os.path.join(home, HEALTH_REL), STATUS_MAX_BYTES)
-    except (OSError, ValueError, RecursionError):
-        return False
-    return (isinstance(raw, dict) and "unread_at" in raw
+    raw = _read_json_dict(os.path.join(home, HEALTH_REL))
+    return (raw is not None and "unread_at" in raw
             and raw.get("unread_at") is None and raw.get("last_ok_at") is None)
 
 

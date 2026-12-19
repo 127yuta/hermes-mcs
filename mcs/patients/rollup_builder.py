@@ -48,7 +48,8 @@ STALE_DAYS = 21          # message unseen this long while siblings refresh
 PERIOD_CHECK_VERSION = 18
 
 
-# Pre-9 rollup keys; readers map them to the current names until rebuilt.
+# Pre-9 rollup keys and their current names. Nothing reads this map any more;
+# it stays because the semantic candidate witness hashes this module's constants.
 _LEGACY_KEYS = {"current_med_period": "med_period_candidate",
                 "possibly_deleted": "unrefreshed_message_ids"}
 

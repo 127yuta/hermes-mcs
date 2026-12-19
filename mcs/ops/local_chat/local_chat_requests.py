@@ -43,8 +43,24 @@ def _gate(handler, write=False):
     return None
 
 
-def _actor(handler):
+def staff_actor(handler):
+    """The command actor of the authenticated staff member; never taken from the request body."""
     return f"homecare:{handler.user['staff_id']}"
+
+
+def signed_command_error(handler, body, commands):
+    """The fixed error of a confirmation body that is not an unchanged preview of one of ``commands``
+    by this staff member, else None.  Each operation adds its own payload checks after this one."""
+    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
+        return "bad_confirmation"
+    payload, supplied = body["payload"], body["payload_hash"]
+    if not valid_hash(supplied) or payload_hash(payload) != supplied:
+        return "payload_hash_mismatch"
+    if not isinstance(payload.get("cmd"), str) or payload["cmd"] not in commands:
+        return "invalid_command"
+    if payload.get("actor") != staff_actor(handler):
+        return "actor_mismatch"
+    return None
 
 
 def _input_error(handler, body):
@@ -72,7 +88,7 @@ def _build(handler, view, body):
         ref, candidate, error = request_build.loop_ref(body, view, project_id, body["source_message_id"])
         if error:
             return None, None, error
-        return request_build.new_command(_actor(handler), body, project_id, "request.create",
+        return request_build.new_command(staff_actor(handler), body, project_id, "request.create",
                                          source_hash=source["content_hash"], loop_ref_value=ref), candidate, None
     current = request_build.current_request(view, project_id, body["request_id"])
     if "expected_revision" in body and body["expected_revision"] != current["revision"]:
@@ -82,7 +98,7 @@ def _build(handler, view, body):
     ref, candidate, error = request_build.loop_ref(body, view, project_id, current["source_message_id"])
     if error:
         return None, None, error
-    return request_build.new_command(_actor(handler), body, project_id, "request.update",
+    return request_build.new_command(staff_actor(handler), body, project_id, "request.update",
                                      source_hash=current["current_source_hash"],
                                      revision=current["revision"], loop_ref_value=ref), candidate, None
 
@@ -164,7 +180,7 @@ def _external_payload(handler, view, body):
         fields.update(target_kind="message", message_id=row["message_id"])
     else:
         raise ValueError("unsupported_target")
-    payload = request_build.command_base(_actor(handler), fields, row["project_id"], "ops.handled_outside")
+    payload = request_build.command_base(staff_actor(handler), fields, row["project_id"], "ops.handled_outside")
     payload.update({key: value for key, value in fields.items() if key != "command_id"})
     import mcs_requests
     error = mcs_requests.validate(payload)
@@ -278,7 +294,7 @@ def _notify_level_payload(handler, view, body):
                           (body["project_id"],)).fetchone()
     if row is None:
         raise ValueError("project_not_found")
-    payload = request_build.command_base(_actor(handler), body, body["project_id"], "ops.patient_notify_level_set")
+    payload = request_build.command_base(staff_actor(handler), body, body["project_id"], "ops.patient_notify_level_set")
     payload["level"] = body.get("level")
     payload["reason"] = body["reason"]
     if "review_after_days" in body and body["review_after_days"] is not None:
@@ -323,15 +339,10 @@ def _state_error(payload, view):
 
 def confirmation_error(handler, body, commands=CONFIRM_CMDS):
     """The fixed error of a confirm body, or None: its hash, one of ``commands``, the signed-in actor, the scope."""
-    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
-        return "bad_confirmation"
-    payload, supplied = body["payload"], body["payload_hash"]
-    if not valid_hash(supplied) or payload_hash(payload) != supplied:
-        return "payload_hash_mismatch"
-    if not isinstance(payload.get("cmd"), str) or payload["cmd"] not in commands:
-        return "invalid_command"
-    if payload.get("actor") != _actor(handler):
-        return "actor_mismatch"
+    error = signed_command_error(handler, body, commands)
+    if error is not None:
+        return error
+    payload = body["payload"]
     if mcs_requests.validate(payload):
         return "invalid_command"
     return project_error(handler.server, payload.get("project_id"))

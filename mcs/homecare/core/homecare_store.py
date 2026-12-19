@@ -28,6 +28,13 @@ class Conflict(ValueError):
     """The record changed since the client read it; the client keeps its input and reloads."""
 
 
+def in_values(values):
+    """SQL and bindings inside IN (...) for checked IDs or keys, keeping even a large set to one parameter."""
+    if len(values) == 1:
+        return "?", tuple(values)
+    return "SELECT value FROM json_each(?)", (json.dumps(tuple(values)),)
+
+
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
     """``(number, name, sql, sha256)`` tuples cached by directory listing ``(name, st_mtime_ns, st_size)``."""
     if folder is None or not folder.is_dir():
@@ -202,15 +209,10 @@ def _migrate(db, modules):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone() \
             and not _apply(db, modules, write=False):
         return
-    db.execute("BEGIN IMMEDIATE")
-    try:
+    with transaction(db):
         db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (module TEXT NOT NULL, number INTEGER NOT NULL, "
                    "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at REAL NOT NULL, PRIMARY KEY(module, number))")
         _apply(db, modules, write=True)
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
 
 
 def _apply(db, modules, *, write) -> int:
@@ -279,7 +281,8 @@ def read_snapshot(db):
     try:
         yield db
     finally:
-        db.execute("ROLLBACK")
+        if db.in_transaction:
+            db.execute("ROLLBACK")
 
 
 @contextmanager
@@ -292,7 +295,10 @@ def transaction(db):
     db.execute("BEGIN IMMEDIATE")
     try:
         yield db
+        # Deferred constraints and storage errors may surface only at commit.
+        db.execute("COMMIT")
     except BaseException:
-        db.execute("ROLLBACK")
+        # A statement with ON CONFLICT ROLLBACK can already have ended it.
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise
-    db.execute("COMMIT")

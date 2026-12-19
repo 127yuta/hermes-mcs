@@ -732,9 +732,11 @@ def test_hold_in_other_root_same_project_does_not_block_valid_notification(tmp_p
 
 
 @pytest.mark.parametrize('count', [64, 65])
-def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch, count):
+@pytest.mark.parametrize('marker', ['hold', 'unstored'])
+def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch, count, marker):
     import notify_flush
     import notify_sender
+    import semantic_intake_unstored
     import semantic_send_gate
     from semantic_testkit import _cfg, _delivery_db
 
@@ -750,9 +752,12 @@ def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch,
         event = db.db.execute('SELECT * FROM notify_outbox WHERE event_id=?', (event_id,)).fetchone()
         original = notify_flush._send_marked
         def unrelated_then_marker(*args, **kwargs):
-            with db.db:
-                db.db.execute('INSERT INTO artifacts(kind,project_id,model,meta,content,created_at) '
-                              'VALUES(?,?,?,?,?,0)', (hold.HOLD_KIND, 1, '999', '{}', '{}'))
+            if marker == 'unstored':
+                semantic_intake_unstored.record_unstored(db, 1, roots=[999])
+            else:
+                with db.db:
+                    db.db.execute('INSERT INTO artifacts(kind,project_id,model,meta,content,created_at) '
+                                  'VALUES(?,?,?,?,?,0)', (hold.HOLD_KIND, 1, '999', '{}', '{}'))
             return original(*args, **kwargs)
         monkeypatch.setattr(notify_flush, '_send_marked', unrelated_then_marker)
         sent = []
@@ -765,6 +770,26 @@ def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch,
             assert not sent and result['rerender'] == 1
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('roots,held', [([64], True), ([65], False), (None, True)])
+def test_bounded_root_check_includes_last_root_and_unknown_scope(tmp_path, roots, held):
+    import semantic_intake_unstored as unstored
+    from semantic_testkit import _delivery_db
+
+    led = _delivery_db(tmp_path, [_message()])
+    try:
+        unstored.record_unstored(led, 1, roots=roots)
+        with led.db:
+            led.db.execute('BEGIN IMMEDIATE')
+            batch = range(1, 65)
+            assert unstored.has_unstored_roots(led.db, 1, iter(batch)) is held
+            assert not unstored.has_unstored_roots(led.db, 2, batch)
+            assert not unstored.has_unstored_roots(led.db, 1, [])
+            led.db.execute('DELETE FROM fetch_jobs WHERE kind=?', (unstored.UNSTORED_ROOT_KIND,))
+            assert unstored.has_unstored_roots(led.db, 1, batch)
+    finally:
+        led.close()
 
 
 @pytest.mark.parametrize('change', ['suppress', 'target_removed', 'oversized', 'duplicate_targets'])

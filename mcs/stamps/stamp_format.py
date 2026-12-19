@@ -45,6 +45,18 @@ def _actor_text(value, cap) -> str:
     return text if len(text) <= cap else text[:cap - 1] + "…"
 
 
+def _capped_names(names, shown):
+    """Join the names that fit the line-wide cap, counting the rest.
+
+    Returns (text, shown): text is None when no name fits, and ``shown`` adds the
+    names joined here."""
+    take = names[:max(0, ACTOR_NAMES_MAX - shown)]
+    if not take:
+        return None, shown
+    rest = len(names) - len(take)
+    return "・".join(take) + (f" 他{rest}名" if rest > 0 else ""), shown + len(take)
+
+
 def actor_line(summary) -> str:
     """投稿ごとのスタンプ氏名・取得状態・観測日時を上限付きの1行で示す。"""
     summary = summary or {}
@@ -64,11 +76,9 @@ def actor_line(summary) -> str:
     shown, parts = 0, []
     for e in [*STAMP_EMOJI.values(), "❔"]:
         names = groups.get(e, [])
-        take = names[:max(0, ACTOR_NAMES_MAX - shown)]
-        shown += len(take)
-        if take:
-            parts.append(f"{e} " + "・".join(take)
-                         + (f" 他{len(names) - len(take)}名" if len(names) > len(take) else ""))
+        text, shown = _capped_names(names, shown)
+        if text is not None:
+            parts.append(f"{e} " + text)
         elif names:
             parts.append(f"{e} {len(names)}名")
     status = "" if state == "complete" else "（" + {
@@ -94,13 +104,10 @@ def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
                 _actor_text(a["name"], 40) or "氏名不明")
     parts, shown = [], 0
     for e, n in counts.items():
-        who = names.get(e, [])
-        take = who[:max(0, ACTOR_NAMES_MAX - shown)]
-        shown += len(take)
+        text, shown = _capped_names(names.get(e, []), shown)
         part = f"{e}{n}"
-        if take:
-            part += " " + "・".join(take) + (
-                f" 他{len(who) - len(take)}名" if len(who) > len(take) else "")
+        if text is not None:
+            part += " " + text
         parts.append(part)
     # one's own stamp is not listed (owner 2026-10-26): the stamp menu shows it
     text = "スタンプ " + ((" / " if shown else " ").join(parts) or "なし")

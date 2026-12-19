@@ -8,14 +8,8 @@ CODE_SYSTEM = "mhlw_medicine"
 
 def _dictionary(cfg):
     """The configured, approved dictionary (drug_map.load keeps the last one loaded); else (None, state)."""
-    dictionary, error = drug_map.configured(cfg)
-    if error:
-        return None, "invalid"
-    if dictionary is None:
-        return None, "unconfigured"
-    if not dictionary.approved:
-        return None, "unapproved"
-    return dictionary, "active"
+    dictionary, state = drug_map.approved_configured(cfg)
+    return (dictionary, "active") if dictionary is not None else (None, state)
 
 
 def status(cfg) -> str:

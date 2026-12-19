@@ -1,7 +1,9 @@
 """Synthetic text-delivery budget, crash, and restore boundary regression tests."""
 import semantic_send_gate
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -144,6 +146,118 @@ def test_each_chunk_and_file_fallback_rechecks_budget(text_world, monkeypatch, f
     assert row["attempts"] == 0 and row["state"] == "pending"
     assert progress["sending"] is None
     assert progress["next"] == (0 if fallback else 1)
+
+
+@pytest.mark.parametrize("kind", ["run_failed", "new_messages"])
+@pytest.mark.parametrize("point,field,value", [
+    ("initial", "state", "accepted"), ("marker", "attempts", 3),
+    ("during", "payload", '{"other":true}'), ("second", "project_id", 7),
+    ("refused", "progress", None), ("usage", "route", "interactive"),
+    ("uncertain", "kind", "update_notice"), ("ack", "next_try", None),
+])
+def test_text_delivery_respects_concurrent_replacement(text_world, monkeypatch, kind, point, field, value):
+    w = text_world
+    eid = w.led.outbox_add(kind, None, {}, route="text")
+    body = "x" * (notify_flush.TEXT_CHUNK_WIDTH + 1 if point == "second" else 1)
+    monkeypatch.setattr(notify_flush, "_format_event", lambda *args: (body, []))
+    original_marker = notify_flush._send_marked
+    original_progress = w.led.outbox_progress
+    saved = []
+
+    def replace():
+        assert not w.led.db.in_transaction
+        change = value
+        if field == "progress":
+            # JSON booleans compare equal to 0 and 1 as Python values, but
+            # cannot identify a valid reservation for this chunk.
+            data = json.loads(_row(w.led, eid)["progress"])
+            change = json.dumps({**data, "next": False, "sending": True})
+        with closing(sqlite3.connect(w.path, timeout=0)) as other, other:
+            other.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (change, eid))
+        saved.append(dict(_row(w.led, eid)))
+
+    def mark(*args, **kwargs):
+        if (point == "marker" and args[2] == 0) or (point == "second" and args[2] == 1):
+            replace()
+        return original_marker(*args, **kwargs)
+
+    def progress(*args, **kwargs):
+        original_progress(*args, **kwargs)
+        if point == "ack" and len(args) == 4 and args[1] == 1:
+            replace()
+
+    def send(*args, **kwargs):
+        assert not w.led.db.in_transaction
+        w.calls.append(True)
+        if point in ("during", "refused", "usage", "uncertain"):
+            replace()
+        if point == "refused":
+            raise notify_sender.SendFailed("synthetic")
+        if point == "usage":
+            raise notify_sender.SendUsage("synthetic")
+        if point == "uncertain":
+            raise notify_sender.SendUncertain("synthetic")
+
+    if point == "initial":
+        fingerprint = notify_sender.delivery_fingerprint
+
+        def fingerprint_then_replace(*args):
+            result = fingerprint(*args)
+            replace()
+            return result
+
+        monkeypatch.setattr(notify_sender, "delivery_fingerprint", fingerprint_then_replace)
+    monkeypatch.setattr(notify_flush, "_send_marked", mark)
+    monkeypatch.setattr(w.led, "outbox_progress", progress)
+    monkeypatch.setattr(notify_sender, "send", send)
+    result = notify_flush.flush(w.led)
+    assert saved == [dict(_row(w.led, eid))]
+    assert len(w.calls) == (0 if point in ("initial", "marker") else 1)
+    assert result["skipped"] == 1 and result["sent"] == result["failed"] == 0
+    assert not w.led.db.in_transaction
+
+
+@pytest.mark.parametrize("kind", ["run_failed", "periodic_summary", "new_messages"])
+@pytest.mark.parametrize("field,value", [
+    ("project_id", 2), ("kind", "task_reminder"), ("progress", '{"sending":1}'),
+])
+def test_turning_off_delivery_never_suppresses_a_changed_row(text_world, kind, field, value):
+    led = text_world.led
+    eid = led.outbox_add(kind, None, {}, route="text")
+    event = _row(led, eid)
+    with led.db:
+        led.db.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (value, eid))
+    before = _row(led, eid)
+    assert not notify_flush._drop_turned_off_notice(led, event, {"notify_target": "off"}, {"suppressed": 0})
+    assert _row(led, eid) == before
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_attachment_card_fallback_keeps_the_latest_route_and_receipt(text_world, monkeypatch, changed):
+    import notify_cards
+    import notify_parts
+    import notify_scope
+
+    led = text_world.led
+    eid = led.outbox_add("attachment_followup", 1, {"message_ids": [1]}, route="text")
+    monkeypatch.setattr(notify_scope, "interactive_enabled", lambda cfg: True)
+    monkeypatch.setattr(notify_parts, "late_attachment_thread", lambda cfg: True)
+
+    def fallback(ledger, event, cfg):
+        assert event["route"] == _row(ledger, eid)["route"] == "interactive"
+        if changed:
+            ledger.outbox_mark(eid, "accepted", "other")
+        return {"error": "attachment_thread_unavailable", "text_fallback": True}
+
+    monkeypatch.setattr(notify_cards, "dispatch_intent", fallback)
+    result = notify_flush.flush(led)
+    row = _row(led, eid)
+    assert row["state"] == "accepted" and row["attempts"] == 1 and result["failed"] == 0
+    if changed:
+        assert row["route"] == "interactive" and row["accepted_ref"] == "other"
+        assert result["skipped"] == 1 and not text_world.calls
+    else:
+        assert row["route"] == "text" and result["sent"] == 1 and len(text_world.calls) == 1
 
 
 @pytest.mark.parametrize("point", ["reserved", "transport", "ack", "accepted"])

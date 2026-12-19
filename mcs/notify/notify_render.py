@@ -9,6 +9,7 @@ here is deterministic over the ledger so content fingerprints (source_fp
 """
 from __future__ import annotations
 
+from adapters.common import card_budget
 from notify_render_layout import (
     MENTION_TOKEN_PATTERN as MENTION_TOKEN_PATTERN,
     PAGE_TEXT_BUDGET as PAGE_TEXT_BUDGET,
@@ -41,6 +42,7 @@ from mcs_util import payload_hash, positive
 from mcs_config import positive_number_problem
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender, mentions_self
+from processing_route import PROCESSING_STATUS_LABELS as PROCESSING_STATUS_LABELS
 from stamp_format import stamp_counts, thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
@@ -63,7 +65,7 @@ PAGE_THREAD = 8           # messages per page on a thread card (count cap)
 # items including heading/footer/wrappers (cards.py MAX_TOTAL_TEXT).
 # Pages pack items until this budget — a signal item alone over budget
 # gets its own page and a hard cap marker.
-CARD_TEXT_BUDGET = 4000
+CARD_TEXT_BUDGET = PARTS_TEXT_BUDGET
 BODY_MAX_CHARS = 6000
 
 
@@ -188,12 +190,6 @@ def progress_state(db, mid, cfg):
     import extraction_progress
     row = db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone()
     return extraction_progress.message_progress(db, row, cfg=cfg) if row is not None else None
-
-
-PROCESSING_STATUS_LABELS = {
-    "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
-    "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
-}
 
 
 def _extraction_completion(progresses):
@@ -835,7 +831,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     reserve_rules = (layout >= 3 and not legacy_scope and "transport" in card.keys()
                      and card["transport"] == "discord")
     def divider_cost(blocks):
-        return 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in blocks) if reserve_rules else 0
+        return card_budget.divider_cost(blocks) if reserve_rules else 0
     containers = _fit_item(containers, CARD_TEXT_BUDGET - PAGE_TEXT_BUDGET - divider_cost(containers))
     budget = PAGE_TEXT_BUDGET
     pages_idx = _pack_pages([_blocks_len(b) + divider_cost(b) for b in rendered], max_count)

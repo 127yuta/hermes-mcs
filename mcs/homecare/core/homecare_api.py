@@ -389,17 +389,17 @@ def _read_series(db, params, ctx):
 
 
 def _read_history_visit(db, params, ctx):
-    return homecare_history.of_visit(db, _id(params.get("id")), offset=int(params.get("offset") or 0))
+    return homecare_history.of_visit(db, _id(params.get("id")), offset=records.page_offset(params))
 
 
 def _read_history_patient(db, params, ctx):
     through = _id(params.get("through")) if "through" in params else None
-    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0),
+    return homecare_history.of_patient(db, _id(params.get("patient")), offset=records.page_offset(params),
                                        through=through)
 
 
 def _read_history_day(db, params, ctx):
-    return homecare_history.of_day(db, params.get("date") or "", offset=int(params.get("offset") or 0))
+    return homecare_history.of_day(db, params.get("date") or "", offset=records.page_offset(params))
 
 
 def _read_history_batch(db, params, ctx):
@@ -1510,19 +1510,15 @@ def _write_series_generate(db, body, op, ctx):
 
 def _write_settings_update(db, body, op, ctx):
     actor = body.get("actor")
-    if not isinstance(actor, int):
-        raise ValueError("actor_required")
-    row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
-    if row is None:
-        raise ValueError("actor_required")
     # resident/auth_method are derived on the server; the body can never spoof them (#455 design 8)
     context = ctx.actor_context or {}
     session_member = context.get("staff_id")
     if context.get("resident") and session_member is not None and session_member != actor:
         raise ValueError("actor_required")  # the claimed actor must be the session's member, never someone else
     with transaction(db):
+        admin = records.actor_is_admin(db, actor)
         return homecare_settings.update_tx(db, ctx.registry, actor, body.get("changes"),
-                                           reason=body.get("reason"), admin=bool(row["admin"]),
+                                           reason=body.get("reason"), admin=admin,
                                            resident=context.get("resident") is True)
 
 

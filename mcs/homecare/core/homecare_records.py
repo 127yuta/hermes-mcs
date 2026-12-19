@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import math
 import re
 import time
 
 from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
+from mcs_util import positive
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -78,6 +80,17 @@ def unknown_fields(values, fields):
     return ["values"] if any(key not in fields for key in values) else []
 
 
+def optional_positive_id(values, bad, field):
+    """Accept a positive SQLite ID from JSON. Missing, null and empty mean unset."""
+    value = values.get(field)
+    if value in (None, ""):
+        return None
+    if not positive(value):
+        bad.append(field)
+        return None
+    return value
+
+
 def text_field(values, bad, field, limit, *, required=False):
     """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
     value = values.get(field, "")
@@ -144,35 +157,99 @@ def _clean_patient(values, *, awaiting_phone=False):
     return row
 
 
-def page(fetch, params, *, size):
-    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
-    screen already shows, so every stored entry stays in reach however long the history grows."""
+def page_offset(params):
+    """``params["offset"]`` as a checked number of entries to skip: a non-negative integer or digit string, 0 when
+    absent; anything else is a bad request."""
     offset = params.get("offset", 0)
     if isinstance(offset, str) and offset.isdigit():
         offset = int(offset)
     if type(offset) is not int or not 0 <= offset <= 10**9:
         raise ValueError("bad_request")
+    return offset
+
+
+def page(fetch, params, *, size):
+    """One page of a newest-first history as ``{"items", "more"}``; ``params["offset"]`` skips the entries the
+    screen already shows, so every stored entry stays in reach however long the history grows."""
+    offset = page_offset(params)
     rows = fetch(size + 1, offset)
     return {"items": rows[:size], "more": len(rows) > size}
 
 
 def record_id(value):
     """A positive integer id from JSON or a query string; anything else is a bad request."""
-    if isinstance(value, str) and value.isdigit():
-        value = int(value)
-    if type(value) is not int or value <= 0:
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            raise ValueError("bad_request") from None
+    if not positive(value):
         raise ValueError("bad_request")
     return value
 
 
-def require_actor(db, actor, *, admin=False):
-    """The actor must be active staff; ``admin`` also needs the core administration right."""
+def parse_page_cursor(value, *, secondary):
+    """Return a legacy anchor ID or the two list-specific keys, timestamp and ID of the last row."""
+    try:
+        if isinstance(value, str) and ":" in value:
+            rank, key, stamp, row_id = value.split(":")
+            updated_at = float(stamp)
+            if not math.isfinite(updated_at):
+                raise ValueError
+            return int(rank), secondary(key), updated_at, record_id(int(row_id))
+        if type(value) is bool:
+            raise ValueError
+        return record_id(int(value))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("bad_request") from None
+
+
+def encode_page_cursor(rank, secondary, updated_at, row_id):
+    """Preserve the exact timestamp and use the row ID to break ties."""
+    return f"{int(rank)}:{secondary}:{float(updated_at)!r}:{int(row_id)}"
+
+
+def actor_is_admin(db, actor) -> bool:
+    """Require an active staff identity and return its current administration right."""
     row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1",
-                     (actor,)).fetchone() if type(actor) is int else None
+                     (actor,)).fetchone() if positive(actor) else None
     if row is None:
         raise ValueError("actor_required")
-    if admin and not row["admin"]:
+    return bool(row["admin"])
+
+
+def require_actor(db, actor, *, admin=False):
+    """The actor must be active staff; ``admin`` also needs the core administration right."""
+    is_admin = actor_is_admin(db, actor)
+    if admin and not is_admin:
         raise ValueError("admin_required")
+
+
+def require_write_target(db, actor, kind, target_id) -> bool:
+    """Require a transaction, an active actor and a valid target ID. Return the actor's admin right."""
+    if not db.in_transaction:
+        raise RuntimeError(f"{kind} write outside transaction")
+    admin = actor_is_admin(db, actor)
+    if not positive(target_id):
+        raise InvalidFields([f"{kind}_id"])
+    return admin
+
+
+def require_version(row, version):
+    """Check the submitted version after the caller has authorized access to the row."""
+    if type(version) is not int:
+        raise InvalidFields(["version"])
+    if row["version"] != version:
+        raise Conflict("version_conflict")
+
+
+def require_same_version(row, expected, *, optional=False):
+    """Compare the version the screen showed. Unlike ``require_version`` a missing or non-integer version is a
+    conflict, not a field error; ``optional`` lets callers that showed no version through."""
+    if optional and expected is None:
+        return
+    if type(expected) is not int or row["version"] != expected:
+        raise Conflict("version_conflict")
 
 
 def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
@@ -182,8 +259,7 @@ def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     row = db.execute("SELECT version,active FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     if row is None or active and not row["active"]:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    require_same_version(row, expected_version, optional=True)
 
 
 def staff_for_login(db, login):

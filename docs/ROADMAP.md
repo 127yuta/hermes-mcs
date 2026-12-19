@@ -233,7 +233,7 @@ F-3の受領status検査は反映済み。ルール世代は8、拒否receiptは
 |---|---|---|
 | F-1 検査値の未確認表示 | `structured_view._lab_lines`は未確認候補を分離している | 表示境界を維持し、検査抽出全体の完成とはしない |
 | F-2 否定でも緊急度high | ルール抽出の`_URGENT`部分一致・`RULE_VERSION=6`が残る | 1.0.13で是正（#12）。スタンプで警告を消す回避策は採らない |
-| F-3 receiptのstatus未検査 | `ext_contract._valid_ack`はID・hash・件数・時刻を検査し、statusを見ない | 1.0.13で修正。C1/C3の実運用前 |
+| F-3 receiptのstatus未検査 | `ext_contract._valid_ack`（現行は`mcs/export/export_delivery.py`の`GovernedExporter._valid_ack`）はID・hash・件数・時刻を検査し、statusを見ない | 1.0.13で修正。C1/C3の実運用前 |
 | F-4 export整合ガード | 現DETECTORSとsignal_type enumは12型一致 | 1.0.13/C0でPRESETS/stat/privacyを含む整合回帰を固定 |
 | F-5 未読画面の上限 | `unread_capped`、履歴anchor・事後確認の経路は実装済み | 「取得件数だけで完全・既読化可」と扱わない条件を維持 |
 | F-6 Pythonプロセス検出 | v1.0.11で大文字/小文字とargv検出を修正済み | 全対応版更新・停止の合成回帰を維持 |

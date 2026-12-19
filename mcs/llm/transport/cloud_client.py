@@ -202,6 +202,74 @@ class CloudClient:
         itself, so a provider may reshape only what goes on the wire."""
         return body
 
+    def _validated_answer(self, raw, meta, limit):
+        """Read a bounded success body and bind the validated answer to its receipt."""
+        if not isinstance(raw, bytes):
+            raise CloudError("protocol_error", "response_invalid")
+        if len(raw) > limit:
+            raise CloudError(RESPONSE_TOO_LARGE, "response_too_large")
+        try:
+            obj = strict_json(raw.decode("utf-8"))
+        except (ValueError, UnicodeError, RecursionError):
+            raise CloudError("protocol_error", "not_json") from None
+        answer = self.answer(obj, meta)
+        if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
+            raise CloudError("contract_error", "answer_text_invalid")
+        try:
+            encoded_text = answer["text"].encode("utf-8")
+        except UnicodeError:
+            raise CloudError("contract_error", "answer_text_invalid") from None
+        if answer.get("finish_reason") not in ("stop", "length"):
+            raise CloudError("contract_error", "finish_reason_invalid")
+        meta["answer_text_sha256_v1"] = hashlib.sha256(encoded_text).hexdigest()
+        meta["answer_finish_reason_v1"] = answer["finish_reason"]
+        return answer
+
+    def _send_attempt(self, posted, timeout, *, deadline, limit, meta, first):
+        """One reserved attempt -> (answer, failure, Retry-After in seconds).
+
+        Never retry or settle here. The caller must record even the failures
+        that leave it uncertain whether a provider billed this attempt.
+        """
+        try:
+            if self._post_fn:
+                status, headers, raw = self._post_fn(posted, timeout)
+            else:
+                status, headers, raw = self.request("POST", posted, timeout, deadline=deadline,
+                                                    max_bytes=limit)
+            if type(status) is not int or not 100 <= status <= 599:
+                raise CloudError("protocol_error", "status_invalid")
+            meta["http_class"] = f"http_{status}"
+            rid = next((v for k, v in headers.items() if str(k).lower() in ("request-id", "x-request-id")), None)
+            if isinstance(rid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rid):
+                meta["request_id"] = rid
+            if status != 200:
+                kind, retryable, provider_metadata = self.response_error(status, raw, headers)
+                meta.update(provider_metadata)
+                return None, CloudError(kind, f"http_{status}", retryable, status), retry_after(headers)
+            return self._validated_answer(raw, meta, limit), None, None
+        except bounded_http.NotSentTimeout:
+            meta["http_class"] = "not_sent"
+            failure = CloudNotSent if first else CloudError
+            return None, failure("budget_exceeded", "deadline", retryable=False), None
+        except OSError as error:
+            # A lost response can still be billed. Cap every retry separately.
+            kind = "timeout" if isinstance(error, TimeoutError) else "transport"
+            return None, CloudError(kind, type(error).__name__, retryable=True), None
+        except CloudError as error:
+            return None, error, None
+        except Exception as error:
+            return None, CloudError("transport", type(error).__name__), None
+
+    def _wait_for_retry(self, attempt, deadline, wait, last):
+        left = max(0.0, deadline - time.monotonic())
+        # Retry-After alone when given (as Jev), else bounded exponential backoff
+        delay = wait if wait is not None else 2**attempt + random.uniform(0, 0.5)
+        if delay >= left:
+            raise last   # no retry fits before the deadline: do not hold the slot asleep
+        if delay:
+            (self._wait_fn if self._wait_fn is not None else time.sleep)(delay)
+
     def complete(self, prompt, *, deadline, max_tokens=8192, before_attempt=None,
                  reserve_fn, after_result=None, cache_prefix=None, response_format=None):
         """Return the shared chat envelope; settle metadata and the answer together.
@@ -242,73 +310,22 @@ class CloudClient:
                 raise CloudNotSent(error.kind, error.detail, status=error.status) from error
             meta = {"usage": None, "http_class": "transport", "request_id": None,
                     "model": self.model, "request_fp": payload_hash(body), "error_kind": None}
-            unsent = {**meta, "http_class": "not_sent", "error_kind": "budget_exceeded"}
+            # The DB wait may have changed the scope or exhausted the deadline.
+            # In both cases settle this reservation before any request can leave.
             try:
                 if before_attempt:
                     before_attempt()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise last
             except BaseException:
-                if after_result:   # the scope changed during the DB wait: settle as unsent
-                    after_result(reservation, unsent)
+                if after_result:
+                    meta.update(http_class="not_sent", error_kind="budget_exceeded")
+                    after_result(reservation, meta)
                 raise
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                if after_result:   # nothing was sent: settle the reservation as unsent
-                    after_result(reservation, unsent)
-                raise last
             timeout = min(timeout, remaining)
-            result = None
-            wait = None
-            try:
-                if self._post_fn:
-                    status, headers, raw = self._post_fn(posted, timeout)
-                else:
-                    status, headers, raw = self.request("POST", posted, timeout, deadline=deadline,
-                                                            max_bytes=limit)
-                if type(status) is not int or not 100 <= status <= 599:
-                    raise CloudError("protocol_error", "status_invalid")
-                meta["http_class"] = f"http_{status}"
-                rid = next((v for k, v in headers.items() if str(k).lower() in ("request-id", "x-request-id")), None)
-                if isinstance(rid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rid):
-                    meta["request_id"] = rid
-                if status != 200:
-                    kind, retryable, provider_metadata = self.response_error(status, raw, headers)
-                    meta.update(provider_metadata)
-                    wait = retry_after(headers)
-                    raise CloudError(kind, f"http_{status}", retryable, status)
-                if not isinstance(raw, bytes):
-                    raise CloudError("protocol_error", "response_invalid")
-                if len(raw) > limit:
-                    raise CloudError(RESPONSE_TOO_LARGE, "response_too_large")
-                try:
-                    obj = strict_json(raw.decode("utf-8"))
-                except (ValueError, UnicodeError, RecursionError):
-                    raise CloudError("protocol_error", "not_json") from None
-                answer = self.answer(obj, meta)
-                if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
-                    raise CloudError("contract_error", "answer_text_invalid")
-                try:
-                    encoded_text = answer["text"].encode("utf-8")
-                except UnicodeError:
-                    raise CloudError("contract_error", "answer_text_invalid") from None
-                if answer.get("finish_reason") not in ("stop", "length"):
-                    raise CloudError("contract_error", "finish_reason_invalid")
-                meta["answer_text_sha256_v1"] = hashlib.sha256(encoded_text).hexdigest()
-                meta["answer_finish_reason_v1"] = answer["finish_reason"]
-                result = answer
-            except bounded_http.NotSentTimeout:
-                meta["http_class"] = "not_sent"
-                failure = CloudError if attempt else CloudNotSent
-                last = failure("budget_exceeded", "deadline", retryable=False)
-            except OSError as error:
-                # A transport failure may reach the provider before the response is lost.
-                # The shared cloud policy still permits bounded retries; accounting treats
-                # every send as possibly billed and caps the same logical request separately.
-                last = CloudError("timeout" if isinstance(error, TimeoutError) else "transport",
-                                      type(error).__name__, retryable=True)
-            except CloudError as error:
-                last = error
-            except Exception as error:   # never leave a reserved attempt without its result row
-                last = CloudError("transport", type(error).__name__)
+            result, last, wait = self._send_attempt(
+                posted, timeout, deadline=deadline, limit=limit, meta=meta, first=attempt == 0)
             if result is None:
                 meta["error_kind"] = last.kind
                 if (last.kind == "contract_error" and isinstance(last.detail, str)
@@ -321,11 +338,5 @@ class CloudClient:
             if not last.retryable:
                 raise last
             if attempt + 1 < self.max_attempts:
-                left = max(0.0, deadline - time.monotonic())
-                # Retry-After alone when given (as Jev), else bounded exponential backoff
-                delay = wait if wait is not None else 2**attempt + random.uniform(0, 0.5)
-                if delay >= left:
-                    raise last   # no retry fits before the deadline: do not hold the slot asleep
-                if delay:
-                    (self._wait_fn if self._wait_fn is not None else time.sleep)(delay)
+                self._wait_for_retry(attempt, deadline, wait, last)
         raise last

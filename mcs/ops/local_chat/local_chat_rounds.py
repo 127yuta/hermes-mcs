@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 
 import mcs_requests
 import round_batch_guard
+from local_chat_requests import signed_command_error, staff_actor
 from mcs_util import canonical, payload_hash, positive, valid_hash
 
 # How far back the post-receipt overlay reads; snapshots are republished well within this.
@@ -18,16 +19,13 @@ WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_i
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
 MAX_BATCH_ITEMS = 100
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
+_COMMANDS = ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
     "assigned": "巡回画面で「担当する」を選択",
     "deferred_to_summary": "巡回画面で「まとめへ回す」を選択",
     "external_done": "巡回画面で「MCSの外で対応済み」を選択",
 }
-
-
-def _actor(handler):
-    return f"homecare:{handler.user['staff_id']}"
 
 
 def _input_error(server, body):
@@ -69,12 +67,12 @@ def _payload(handler, view, body):
     source = _source(view, body["project_id"], body["message_id"])
     if "confirmation_command_id" in body:
         return {"version": 1, "cmd": "ops.round_confirmation_withdraw", "command_id": str(uuid.uuid4()),
-                "actor": _actor(handler), "human_confirmed": True,
+                "actor": staff_actor(handler), "human_confirmed": True,
                 "project_id": body["project_id"], "message_id": body["message_id"],
                 "confirmation_command_id": body["confirmation_command_id"],
                 "reason": "巡回画面で「やり直す」を選択"}
     return {"version": 1, "cmd": "ops.round_confirmation", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True,
+            "actor": staff_actor(handler), "human_confirmed": True,
             "project_id": body["project_id"], "message_id": body["message_id"],
             "state": body["state"], "source_hash": source["content_hash"],
             "reason": REASONS[body["state"]]}
@@ -101,7 +99,7 @@ def _batch_entry(message_id, source_hash, command_id):
 
 def _batch_command(handler, project_id, entries, command_id):
     return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": command_id,
-            "actor": _actor(handler), "human_confirmed": True, "project_id": project_id,
+            "actor": staff_actor(handler), "human_confirmed": True, "project_id": project_id,
             "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
 
 
@@ -177,15 +175,10 @@ def preview(handler, body):
 
 
 def _confirmation_error(handler, body):
-    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} or not isinstance(body["payload"], dict):
-        return "bad_confirmation"
-    payload, supplied = body["payload"], body["payload_hash"]
-    if not valid_hash(supplied) or payload_hash(payload) != supplied:
-        return "payload_hash_mismatch"
-    if payload.get("cmd") not in ("ops.round_confirmation", "ops.round_confirmation_batch", "ops.round_confirmation_withdraw"):
-        return "invalid_command"
-    if payload.get("actor") != _actor(handler):
-        return "actor_mismatch"
+    error = signed_command_error(handler, body, _COMMANDS)
+    if error is not None:
+        return error
+    payload = body["payload"]
     if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
         return "command_too_large"
     error = mcs_requests.validate(payload)
@@ -240,13 +233,20 @@ def confirm(handler, body):
         handler._error(503, "access_log_unavailable")
         return
     try:
-        inbox = handler.server.cmd_int if handler.server.cmd_int is not None else handler.server.command_inbox
-        receipt = mcs_requests.enqueue(payload, str(inbox))
+        receipt = mcs_requests.enqueue(payload, str(command_inbox(handler.server)))
     except (OSError, ValueError):
         handler._audit("command", payload["cmd"], project_id=payload["project_id"], outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
         return
     handler._json(200, {"operation": "round", "phase": "confirm", "receipt": receipt})
+
+
+def command_inbox(server):
+    """The inbox the round commands are queued to: the resident intake (cmd_int) when wired, else command_inbox.
+
+    The closing command (ops.daily_close) is not a cmd_int command: local_chat_closing queues it to
+    command_inbox and checks that inbox with local_chat_requests._gate."""
+    return server.cmd_int if server.cmd_int is not None else server.command_inbox
 
 
 def open_readonly_sqlite(path):
@@ -259,11 +259,11 @@ def open_readonly_sqlite(path):
 
 
 def local_gate(handler, *, write=False):
-    """The resident authenticated-staff gate shared by the round operation endpoints."""
+    """The resident authenticated-staff gate of the round endpoints and the closing reads (history, carryover)."""
     server = handler.server
     if not server.tailnet_host:
         return 404
-    inbox = server.cmd_int if server.cmd_int is not None else server.command_inbox
+    inbox = command_inbox(server)
     if handler.user is None or inbox is None or not inbox.is_dir():
         return 403
     if write and not handler._csrf_ok():

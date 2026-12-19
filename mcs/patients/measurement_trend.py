@@ -75,21 +75,48 @@ def read(db, project_id, *, cfg, now) -> dict:
     return found
 
 
+def _analyses(db, message_ids):
+    """``{message_id: identity}`` of each post's source and of the analysis results a reading is taken from."""
+    message_ids = list(message_ids)
+    # Rows come back by the position of the requested id (json_each.key), so each id is compared
+    # by SQLite exactly as a lookup of that one id would compare it, whatever its Python type.
+    # CROSS JOIN keeps the id list as the outer loop, so each id is an index lookup.
+    ids = json.dumps(message_ids)
+    sources = {row[0]: list(row[1:]) for row in db.execute(
+        "SELECT j.key,m.content_hash,m.body_state FROM json_each(?) j "
+        "CROSS JOIN messages m ON m.message_id=j.value", (ids,))}
+    results = {}
+    for row in db.execute("SELECT j.key,a.artifact_id,a.kind,a.created_at,length(a.content) FROM json_each(?) j "
+                          "CROSS JOIN artifacts a ON a.message_id=j.value "
+                          "WHERE a.kind IN ('extract_v1','extract_llm') ORDER BY a.artifact_id", (ids,)):
+        results.setdefault(row[0], []).append(list(row[1:]))
+    return {message_id: hashlib.sha256(json.dumps([sources.get(index), results.get(index, [])],
+                                                  separators=(',', ':')).encode()).hexdigest()
+            for index, message_id in enumerate(message_ids)}
+
+
 def _analysis(db, message_id):
     """Identity of a post's source and of the analysis results a reading is taken from."""
-    source = db.execute("SELECT content_hash,body_state FROM messages WHERE message_id=?", (message_id,)).fetchone()
-    results = db.execute("SELECT artifact_id,kind,created_at,length(content) FROM artifacts "
-                         "WHERE kind IN ('extract_v1','extract_llm') AND message_id=? ORDER BY artifact_id",
-                         (message_id,)).fetchall()
-    identity = [list(source) if source else None, [list(row) for row in results]]
-    return hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+    return _analyses(db, [message_id])[message_id]
 
 
-def _stored(db, message_id):
-    """``(project_id, analysis, series)`` of the post's stored record, or ``(None, None, [])``."""
-    rows = db.execute("SELECT a.project_id,CASE WHEN length(a.content)<=16384 THEN a.content END,a.meta "
-                      "FROM artifacts a JOIN messages m ON m.message_id=a.message_id AND m.project_id=a.project_id "
-                      "WHERE a.kind=? AND a.message_id=? ORDER BY a.artifact_id LIMIT 2", (KIND, message_id)).fetchall()
+def _stored_records(db, message_ids):
+    """``{message_id: (project_id, analysis, series)}`` of each post's stored record, or ``(None, None, [])``."""
+    message_ids = list(message_ids)
+    rows = {}
+    # Matched by the position of the requested id, as in _analyses.
+    for row in db.execute("SELECT j.key,a.project_id,CASE WHEN length(a.content)<=16384 THEN a.content END,a.meta "
+                          "FROM json_each(?) j CROSS JOIN artifacts a ON a.message_id=j.value "
+                          "JOIN messages m ON m.message_id=a.message_id AND m.project_id=a.project_id "
+                          "WHERE a.kind=? ORDER BY a.artifact_id",
+                          (json.dumps(message_ids), KIND)):
+        found = rows.setdefault(row[0], [])
+        if len(found) < 2:          # two rows already make the record ambiguous
+            found.append(row[1:])
+    return {message_id: _stored_record(rows.get(index, [])) for index, message_id in enumerate(message_ids)}
+
+
+def _stored_record(rows):
     if len(rows) != 1:
         return None, None, []
     try:
@@ -101,16 +128,25 @@ def _stored(db, message_id):
     return rows[0][0], meta['analysis'], series
 
 
+def _stored(db, message_id):
+    """``(project_id, analysis, series)`` of the post's stored record, or ``(None, None, [])``."""
+    return _stored_records(db, [message_id])[message_id]
+
+
 def freeze(db, project_id, message_ids, *, cfg, now) -> None:
     """Store each post's series once per analysis result, inside the caller's transaction.
 
     A post is read again only when its own source or analysis result changed. Later posts and
     reprocessed earlier posts never refresh a stored series; ``frozen`` drops one whose sources changed.
     """
+    message_ids = list(message_ids)
     stale = {}
+    # The loop's writes touch only this kind's row of the post at hand, never another post's
+    # inputs, so both are read once up front.
+    analyses, stored = _analyses(db, message_ids), _stored_records(db, message_ids)
     for message_id in message_ids:
-        analysis = _analysis(db, message_id)
-        _, stored_for, series = _stored(db, message_id)
+        analysis = analyses[message_id]
+        _, stored_for, series = stored[message_id]
         if stored_for != analysis:
             stale[message_id] = analysis
         elif series and (standing := _standing(db, project_id, series)) != series:

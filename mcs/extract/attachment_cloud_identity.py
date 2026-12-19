@@ -48,15 +48,20 @@ def receipt_local(db, meta, source):
     return bound[1]
 
 
+def accepted_bindings(source, local_artifact_id, local, scope):
+    """Input bindings a receipt for this occurrence may carry under ``scope``: the stable one, and the
+    earlier one built from the local admission (``local_artifact_id`` with its document ``local``)."""
+    legacy = payload_hash(['attachment-inference/v1', source['_source_binding'],
+                          local_artifact_id, local['result_hash'], local['contract']])
+    return payload_hash([input_binding(source), scope]), payload_hash([legacy, scope])
+
+
 def compatible_receipt(db, meta, source, scope):
     """Accept only a new stable binding or a fully reconstructed old binding under this exact scope."""
     old = receipt_local(db, meta, source)
     if old is None:
         return False
-    legacy = payload_hash(['attachment-inference/v1', source['_source_binding'],
-                          meta['owner']['local_artifact_id'], old['result_hash'], old['contract']])
-    return meta.get('input_binding') in (payload_hash([input_binding(source), scope]),
-                                         payload_hash([legacy, scope]))
+    return meta.get('input_binding') in accepted_bindings(source, meta['owner']['local_artifact_id'], old, scope)
 
 
 def recovery_rows(db, *, project_id, unit_key, binding, request_fp, owner, scope,

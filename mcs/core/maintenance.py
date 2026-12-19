@@ -865,8 +865,7 @@ def db_maintenance(db_path: str, *, deadline: float | None = None,
         con.execute("PRAGMA busy_timeout=5000")
         con.execute("PRAGMA foreign_keys=ON")
         if deadline is not None:
-            con.set_progress_handler(
-                lambda: int(monotonic() >= deadline), 10000)
+            sql_deadline.stop_at(con, deadline, steps=10000, clock=monotonic)
         if daily:
             try:
                 out["pruned"] = history_retention.prune_history(con, now)

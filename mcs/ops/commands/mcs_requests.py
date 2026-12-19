@@ -222,6 +222,17 @@ def replay_receipt(db, command_id, digest) -> tuple:
     return True, json.loads(old["receipt_json"])
 
 
+def newest_applied_receipt(db, cmd) -> dict | None:
+    """The newest applied receipt of ``cmd``, in commit order (never the wall clock).
+
+    command_receipts is only appended to and its writers are serialized by
+    BEGIN IMMEDIATE, so a later commit always has the larger rowid."""
+    row = db.execute("SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
+                     "AND json_extract(receipt_json,'$.cmd')=? ORDER BY rowid DESC LIMIT 1",
+                     (cmd,)).fetchone()
+    return json.loads(row[0]) if row is not None else None
+
+
 def apply_local_operation(req):
     """Apply one human-confirmed projectless ops.* command from a local CLI.
 
@@ -249,12 +260,10 @@ def apply_command(ledger, req, *, cfg=None, data_dir=None):
     if db.execute("PRAGMA user_version").fetchone()[0] < 5:
         raise RuntimeError("request_schema_not_ready")
     if req.get("cmd") == "ops.update_apply" and validate(req) is None:
-        old = db.execute("SELECT payload_hash,receipt_json FROM command_receipts WHERE command_id=?",
-                         (req["command_id"],)).fetchone()
-        if old:
-            if old["payload_hash"] != digest:
-                return {"outcome": "rejected", "error": "command_id_conflict"}
-            return json.loads(old["receipt_json"])
+        # A read-only early replay; the transaction below checks again before inserting.
+        found, old = replay_receipt(db, req["command_id"], digest)
+        if found:
+            return old
         # Network-bound sha resolution happens OUTSIDE the write
         # transaction — an ls-remote inside BEGIN IMMEDIATE would hold
         # the DB writer lock for the network round-trip (F-tx). The

@@ -115,6 +115,7 @@ import time
 from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, valid_hash
+from notify_outbox_contract import DELIVERY_MATCH_SQL, delivery_params
 from notify_render import card_content as card_content, content_fingerprint as content_fingerprint, live_notification_rows
 from notify_card_identity import REPLY_LAYOUTS, anchor_keys, reply_layout, reply_source, own_post as own_post
 
@@ -866,21 +867,23 @@ def revert_to_text(ledger, event_id, now=None, *, expected=None) -> bool:
     to text can never double-deliver. A sealed intent is untouched."""
     now = time.time() if now is None else now
     db = connection(ledger)
-    predicate = ""
-    params = [now, event_id]
+    predicate = "event_id=:event_id"
+    params = {"event_id": event_id}
     if expected is not None:
         try:
-            params.extend(expected[key] for key in ("state", "next_try", "attempts", "payload", "progress"))
+            params = delivery_params(expected)
         except (KeyError, IndexError, TypeError):
             return False
-        predicate = " AND state IS ? AND next_try IS ? AND attempts IS ? AND payload IS ? AND progress IS ?"
+        if params["event_id"] != event_id:
+            return False
+        predicate = DELIVERY_MATCH_SQL
     with db:
         cur = db.execute(
-            """UPDATE notify_outbox SET route='text',updated_at=?
-               WHERE event_id=? AND route='interactive' AND kind!='patient_history'
+            """UPDATE notify_outbox SET route='text',updated_at=:now
+               WHERE route='interactive' AND kind!='patient_history'
                  AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
-                                WHERE b.event_id=notify_outbox.event_id)""" + predicate,
-            params)
+                                WHERE b.event_id=notify_outbox.event_id) AND """ + predicate,
+            {**params, "now": now})
         return cur.rowcount == 1
 
 

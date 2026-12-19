@@ -73,6 +73,15 @@ def render_row(db, delivery_id):
         (delivery_id,)).fetchone()
 
 
+def render_part_row(db, delivery_id, part_id):
+    """Read one sealed render part row on borrowed db; None means unknown part.
+
+    Never mutate db or own its transaction/connection lifetime."""
+    return db.execute(
+        "SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+        (delivery_id, part_id)).fetchone()
+
+
 def latest_signals(db, keys: list, project_id=None) -> dict:
     """Read key -> artifact/content from the newest signal row on borrowed db.
 

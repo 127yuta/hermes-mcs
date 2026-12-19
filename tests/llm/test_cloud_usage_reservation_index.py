@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+import cloud_request_guard
 import cloud_usage_record
 import cloud_usage_accounting as acc
 import ledger_cloud_usage_guard
@@ -87,6 +88,27 @@ def test_index_answers_every_lookup_like_the_scans(tmp_path, now):
         assert indexed == _scan_decisions(ledger, ids)
         assert len(indexed['bound', 'cloud_usage_result', ids[0]]) == 1
         assert indexed['evidence', 'all'][0] == 'ValueError'   # the discarded and unresolved units refuse
+
+
+@pytest.mark.parametrize('indexed', [True, False])
+def test_non_send_and_account_refusal_share_one_settlement_read(tmp_path, now, indexed):
+    with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
+        reservation = _reserve(ledger)
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
+        if not indexed:
+            ledger.db.execute("DROP TRIGGER cloud_usage_guard_delete")
+        row = ledger.db.execute("SELECT * FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()
+
+        def check():
+            assert not cloud_request_guard.proven_no_paid_work(ledger, row)
+
+        statements = _traced(ledger, check)
+        reads = [s for s in statements if 'FROM artifacts' in s and 'reservation_id' in s]
+        if indexed:
+            assert len(reads) == len(KINDS)
+            assert all(ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in s for s in reads)
+        else:
+            assert len(reads) == 1 and 'json_each(meta)' in reads[0]
 
 
 @pytest.mark.parametrize('raw', [

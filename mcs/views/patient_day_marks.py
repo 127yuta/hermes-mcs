@@ -1,11 +1,11 @@
 """患者×日の変化の印を、投稿本文を含まない派生表へ同期する。"""
 import json
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from extraction_predicates import FACT_KINDS_SQL
+from site_time import JST
 
-JST = timezone(timedelta(hours=9))
 KEEP_DAYS = 35
 EVENT_MARKS = {"admission", "discharge", "transfer", "fall"}
 MED_CHANGE_ACTIONS = {"start", "stop", "change", "decrease", "increase"}

@@ -166,9 +166,7 @@ def cmd_fact_source(args, *, conf_path) -> int:
                       + "; ".join(sem_errors)
                       + ("。承認記録が保存された可能性があります" if approval_attempted else ""))
                 return 1
-            body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + '\n'
-            if len(body.encode("utf-8")) > mcs_util.CONFIG_MAX_BYTES:
-                raise ValueError("config_too_large")
+            body = config_edit.config_text(cfg, too_large='config_too_large')
             current = current_state()
             if split_initial is not None:
                 prepared = _init_split_changes(split_initial[1], cfg)
