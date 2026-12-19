@@ -1387,7 +1387,11 @@ function observedChanges(row) {
   const chips = [];
   if (row.change_observed_at != null) chips.push(chip(`変更を検知（取得側の観測 ${postTime(row.change_observed_at)}）`, "info"));
   if (row.deleted_observed_at != null) chips.push(chip(`削除を観測（取得側の観測 ${postTime(row.deleted_observed_at)}）`, "muted"));
-  for (const item of chips) item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
+  // observed-change lets a folding view (the chat deck's compact density) keep these in sight.
+  for (const item of chips) {
+    item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
+    item.className += " observed-change";
+  }
   return chips;
 }
 const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});

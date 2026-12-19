@@ -50,6 +50,9 @@ function chatColumn(key) {
       pendingDiff: {posts: 0, replies: 0, edits: 0, backfill: 0, keys: new Set()},
       feedView: "time", expandedGroups: new Set(), filter: null,
       visitChanges: null, visitChangesOpen: false,
+      // This column's density over the deck-wide one (null follows the deck); the threads
+      // opened inside cards (keys, and the read sections kept for re-renders).
+      density: null, openReplies: new Set(), inlineThreads: new Map(),
       el: null, postsEl: null, headEls: null,
     };
     chatColumnState.set(key, cs);
@@ -208,7 +211,7 @@ function chatHoistRequests(card, content) {
 }
 // Compact density folds tier-2/3 (stamps, confirmations, fetch states, commands) into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
-// is a warning and never folds.
+// is a warning and never folds; neither does an observed edit or deletion of the post.
 function chatFoldTiers(card, content) {
   const footer = content.querySelector(".post-footer");
   const commands = content.querySelector(".post-commands");
@@ -219,8 +222,8 @@ function chatFoldTiers(card, content) {
   if (footer) {
     for (const node of [...footer.children]) {
       const classes = node.className || "";
-      const warning = /chip-warn|chip-urgent/.test(classes);
-      const primary = /reply-link|post-original/.test(classes);
+      const warning = /chip-warn|chip-urgent|observed-change/.test(classes);
+      const primary = /reply-link|post-original|chat-inline-replies-toggle/.test(classes);
       if (warning || primary) keep.append(node);
       else details.append(node);
     }
@@ -230,7 +233,77 @@ function chatFoldTiers(card, content) {
   if (details.children.length > 1) content.append(details);
   if (keep.children.length) content.append(keep);
 }
-const CHAT_SHORT_BODY = 120;
+// A short post reads faster as its own text than as a summary: at most 80 characters (the
+// count the card's 「原文（N字）」 shows) and at most two lines.
+const CHAT_SHORT_BODY = 80, CHAT_SHORT_LINES = 2;
+function chatShortBody(text) {
+  if (!text) return false;
+  return Array.from(text).length <= CHAT_SHORT_BODY && text.replace(/\s+$/, "").split("\n").length <= CHAT_SHORT_LINES;
+}
+// A short post shown in full needs no restatement. Summary lines that only repeat its text
+// (the headline and the plain change zones) leave; urgency, conditional requests and the
+// hearsay / family / unverified qualifiers stay, because the text alone does not flag them.
+function chatTrimShortSummary(content) {
+  const box = content.querySelector(".post-summary");
+  if (!box) return;
+  for (const line of [...box.children]) {
+    if (/post-summary-head/.test(line.className)) continue;
+    if (!/\bzone-(urgent|act|aside)\b/.test(line.className)) line.remove();
+  }
+  if (box.children.length <= 1) box.remove();
+  else box.querySelector(".zone-legend")?.remove();  // its counts described the removed lines too
+}
+// Three densities, deck-wide with a per-column override.
+const CHAT_DENSITIES = [["standard", "標準"], ["compact", "コンパクト"], ["original", "原文重視"]];
+function chatDensity(cs) {return cs?.density || chatWorkspace.density;}
+function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value === key)?.[1] || "標準";}
+// Replies open inside the card through the shared thread reader (replySection), with the
+// column as its scroll panel. An opened thread is column state: a re-render re-attaches the
+// same section instead of reading it again, and a new snapshot generation reads it afresh.
+function chatInlineReply(reply) {
+  const card = post(reply, false);
+  card.className += " chat-inline-reply";
+  const stray = card.querySelector(".chip-info");
+  if (stray?.textContent === "返信の検索結果") stray.textContent = "返信";
+  return card;
+}
+function chatInlineThread(row, cs, key) {
+  const kept = cs.inlineThreads.get(key);
+  if (kept && kept.generation === state.generation) return kept;
+  const project = row.project_id;
+  const entry = {generation: state.generation, thread: null};
+  const current = () => chatColumnState.get(cs.key) === cs && cs.inlineThreads.get(key) === entry &&
+    project != null && scopeAllowsProject(project);
+  const {thread, readReplies} = replySection({source: row, project, current,
+    read: (kind, values) => api(kind, values), render: chatInlineReply,
+    scrollPanel: () => cs.postsEl || $("timeline")});
+  thread.className += " chat-inline-thread";
+  entry.thread = thread;
+  kept?.thread.remove();
+  cs.inlineThreads.set(key, entry);
+  void readReplies(null);
+  return entry;
+}
+function chatInlineToggle(row, cs, key, content) {
+  const button = el("button", null, "text-button chat-inline-replies-toggle", {type: "button"});
+  const sync = () => {
+    const open = cs.openReplies.has(key);
+    button.textContent = open ? "返信を閉じる" : `返信${row.stored_replies}件をここで開く`;
+    button.setAttribute("aria-expanded", String(open));
+  };
+  sync();
+  button.onclick = () => {
+    if (cs.openReplies.has(key)) {
+      cs.openReplies.delete(key);
+      cs.inlineThreads.get(key)?.thread.remove();
+    } else {
+      cs.openReplies.add(key);
+      content.append(chatInlineThread(row, cs, key).thread);
+    }
+    sync();
+  };
+  return button;
+}
 // ---------- review position: 「ここまで確認」 ----------
 // Review work breaks constantly — a phone call, a visitor — and the interruption costs the
 // mental position: which posts in this column are already absorbed. One tap on a card marks
@@ -251,10 +324,11 @@ function chatReviewedButton(cs, key) {
   return button;
 }
 function chatPost(row, cs, {feed = false, cont = false} = {}) {
+  const density = chatDensity(cs);
   const card = post(row, false);
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   if (cont) card.classList.add("chat-post-cont");
-  if (chatWorkspace.density !== "standard") card.dataset.density = chatWorkspace.density;
+  if (density !== "standard") card.dataset.density = density;
   const content = card.querySelector(".post-content");
   if (!content) return card;
   // A feed reply card leads with its root's opening lines, so a late answer to an old
@@ -280,12 +354,12 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   const footer = content.querySelector(".post-footer");
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
+  const shortBody = chatShortBody(row.body_text);
   if (original) {
     if (original.parentNode === footer) content.insertBefore(original, footer);
-    // Short posts lead with their text: a two-line original is faster to read than its
-    // summary, and the folded copy adds nothing. 原文重視 opens every original.
-    const shortBody = row.body_text && Array.from(row.body_text).length <= CHAT_SHORT_BODY;
-    if ((shortBody || chatWorkspace.density === "original") && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
+    // Short posts lead with their text (80 characters, two lines at most): it is faster to
+    // read than its summary. 原文重視 opens every original.
+    if ((shortBody || density === "original") && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
     // The open/closed original is part of the column state: it survives navigation.
     if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
     original.addEventListener("toggle", () => {
@@ -298,8 +372,19 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     const patient = chatPatientChip(row);
     if (patient) content.prepend(patient);
   }
-  // Hoisting and folding run after the original has found its final place.
+  // Hoisting and folding run after the original has found its final place. A short post
+  // shown in full drops the summary lines that only restate it — after the request line
+  // has moved out, so the request stays tier-1.
   chatHoistRequests(card, content);
+  if (shortBody && original?.open) chatTrimShortSummary(content);
+  // A root with stored replies opens them in place; the toggle sits beside the detail link.
+  const key = card.dataset.message;
+  const replyToggle = !row.parent_id && row.stored_replies > 0 ? chatInlineToggle(row, cs, key, content) : null;
+  if (replyToggle) {
+    const link = content.querySelector(".reply-link");
+    if (link) link.after(replyToggle);
+    else content.append(replyToggle);
+  }
   // The save toggle is a card-level command, so it folds with the other operations in compact.
   const save = chatSaveButton(row);
   const reviewed = chatReviewedButton(cs, card.dataset.message);
@@ -310,7 +395,8 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     card.className += " chat-reviewed";
     card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
   }
-  if (chatWorkspace.density === "compact") chatFoldTiers(card, content);
+  if (density === "compact") chatFoldTiers(card, content);
+  if (replyToggle && cs.openReplies.has(key)) content.append(chatInlineThread(row, cs, key).thread);
   return card;
 }
 
@@ -484,6 +570,12 @@ function renderChatChangeView(cs, fragment, items) {
   }
 }
 
+// The sender is matched by the server's opaque sender key. An older server without the key
+// falls back to the display name; a missing key or name never matches anything.
+function chatSameSender(a, b) {
+  if ("sender_key" in a || "sender_key" in b) return a.sender_key != null && a.sender_key === b.sender_key;
+  return Boolean(a.sender_name) && a.sender_name === b.sender_name;
+}
 // Rebuild a column's posts from its cached items. Cheaper than it looks: pages arrive in
 // chunks of 50 and renders only happen on data change, never on scroll. Every rebuild keeps
 // the reader on the same post: rows can arrive above it (new posts, older replies merged by
@@ -501,10 +593,11 @@ function renderChatPosts(cs) {
     for (const row of items) {
       const day = chatDayLabel(row.posted_at_ts);
       if (day !== lastDay) {fragment.append(el("h3", day, "date-divider")); lastDay = day; previous = null;}
-      // Consecutive posts by the same sender in the same room read as one train of thought:
-      // tighter spacing, never merged identity. Patients and days always break the run.
-      const cont = Boolean(previous && !row.parent_id && !previous.parent_id &&
-        row.sender_name === previous.sender_name && row.project_id === previous.project_id);
+      // Consecutive posts by the same sender in the same room and thread read as one train
+      // of thought: tighter spacing, never merged identity; each keeps its own time.
+      // Patients, threads and days always break the run.
+      const cont = Boolean(previous && chatSameSender(row, previous) && row.project_id === previous.project_id &&
+        (row.parent_id ?? null) === (previous.parent_id ?? null));
       fragment.append(chatPost(row, cs, {feed: cs.feed, cont}));
       previous = row;
     }
@@ -676,8 +769,9 @@ async function chatPerformRead(cs, kind) {
       }
       // A refresh re-reads the first page only. The reader may hold several pages of
       // history: union instead of replacing, so the loaded window and the paging position
-      // at its end survive. Cursors are positional, so the deep cursor stays correct
-      // however many posts arrived at the top.
+      // at its end survive. The deep cursor keeps pointing past the loaded window; when
+      // more posts arrived than one first page holds, the rows between the new first page
+      // and the old window are not read by this refresh (telling that case apart is #1067).
       const hadWindow = cs.items.length > 0;
       const priorCursor = cs.cursor, priorExhausted = cs.exhausted;
       cs.items = hadWindow ? mergeChatActivity(rows, cs.items) : rows;
@@ -747,6 +841,8 @@ function chatScopeMoved(cs) {
 function chatResetWindow(cs) {
   cs.items = []; cs.cursor = null; cs.exhausted = false; cs.loaded = false; cs.scopeSig = null;
   cs.repliesCursor = null; cs.repliesPaged = false; cs.repliesTruncated = false; cs.repliesContinuation = false;
+  for (const entry of cs.inlineThreads.values()) entry.thread?.remove();
+  cs.inlineThreads.clear();
   chatClearDiff(cs);
 }
 
@@ -1012,6 +1108,36 @@ function chatWidthGrip(cs) {
   });
   return grip;
 }
+// The density control: the feed's sets the deck-wide density, a patient column's overrides
+// it for that column only. Re-rendering keeps the reading position and sends nothing.
+function chatDensityControl(cs) {
+  const select = el("select", null, "chat-density");
+  select.setAttribute("aria-label", cs.feed ? "カードの表示密度（すべての列）" : "この列のカードの表示密度");
+  select.title = cs.feed ? "カードの表示密度（標準・コンパクト・原文重視）。患者の列では列ごとに変えられます。"
+    : "この列だけの表示密度。「全体と同じ」で「すべての患者」の列の設定に従います。";
+  select.syncDensity = () => {
+    const options = cs.feed ? [] : [new Option(`全体と同じ（${chatDensityLabel(chatWorkspace.density)}）`, "")];
+    for (const [value, label] of CHAT_DENSITIES) options.push(new Option(label, value));
+    select.replaceChildren(...options);
+    select.value = cs.feed ? chatWorkspace.density : cs.density || "";
+  };
+  select.syncDensity();
+  select.onchange = () => {
+    const value = CHAT_DENSITIES.some(([key]) => key === select.value) ? select.value : null;
+    if (!cs.feed) {
+      cs.density = value;
+      renderChatPosts(cs);
+      return;
+    }
+    chatWorkspace.density = value || "standard";
+    for (const key of chatWorkspace.columns) {
+      const other = chatColumn(key);
+      other.headEls?.density?.syncDensity();
+      if (other.feed || !other.density) renderChatPosts(other);
+    }
+  };
+  return select;
+}
 function mountChatColumn(deck, cs) {
   const section = el("section", null, cs.feed ? "chat-col chat-feed" : "chat-col");
   section.dataset.chatKey = cs.key;
@@ -1048,25 +1174,10 @@ function mountChatColumn(deck, cs) {
       views.append(button);
     }
     head.append(views);
-    // One reading density for the whole deck: the cards re-render from their cached items.
-    const densities = [["standard", "標準"], ["compact", "簡潔"], ["original", "原文"]];
-    const cycle = el("button", null, "chat-feed-view chat-density", {type: "button"});
-    const syncCycle = () => {
-      const label = densities.find(([key]) => key === chatWorkspace.density)?.[1] || "標準";
-      cycle.textContent = `表示:${label}`;
-      cycle.title = "カードの密度を切り替える（標準・簡潔・原文重視）";
-    };
-    syncCycle();
-    cycle.onclick = () => {
-      const at = densities.findIndex(([key]) => key === chatWorkspace.density);
-      chatWorkspace.density = densities[(at + 1) % densities.length][0];
-      syncCycle();
-      for (const key of chatWorkspace.columns) renderChatPosts(chatColumn(key));
-    };
     const savedOpen = el("button", null, "chat-feed-view chat-saved-open", {type: "button"});
     savedOpen.onclick = () => openChatSavedTray();
     chatSavedOpeners.add(savedOpen);
-    head.append(cycle, savedOpen);
+    head.append(chatDensityControl(cs), savedOpen);
     syncChatSavedBadge();
   }
   if (!cs.feed) {
@@ -1077,7 +1188,7 @@ function mountChatColumn(deck, cs) {
     close.append(icon("close"), el("span", "列を閉じる", "sr-only"));
     close.setAttribute("aria-label", `${chatColumnName(cs) || "この患者"} の列を閉じる`);
     close.onclick = () => closeChatColumn(cs.project);
-    head.append(full, close);
+    head.append(chatDensityControl(cs), full, close);
   }
   // Quick filters: one tap narrows the loaded window by structured kinds. The bar is part
   // of the column chrome, so it remounts with the column and reflects the column state.
@@ -1134,7 +1245,7 @@ function mountChatColumn(deck, cs) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title: titleButton};
+  cs.headEls = {title: titleButton, density: head.querySelector(".chat-density")};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (cs.items.length || cs.loaded) renderChatPosts(cs);
   chatObserveColumn(cs);

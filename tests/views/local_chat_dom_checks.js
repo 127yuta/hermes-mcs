@@ -2903,6 +2903,155 @@ async function checkChatCardTiers() {
   run('chatWorkspace.density = "standard"');
 }
 
+// Post cards in the chat deck: the 80-character / two-line short rule, no summary restating a
+// short post, three densities with a per-column override, observed edits never folded,
+// sender-key runs, replies opened in place, and density changes that send nothing.
+async function checkChatCardDensity() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, opsPost: sandbox.opsPost, hcPost: sandbox.hcPost};
+  const flush = async () => {for (let i = 0; i < 30; i++) await tick();};
+  const day = 1793491200;
+  const row = (id, text, extra = {}) => ({project_id: 101, message_id: id, patient_name: "合成 花子", sender_name: "合成 職員",
+    posted_at_ts: day + id, body_state: "full", body_complete: true, body_text: text, summary_state: "done",
+    summary_lines: ["合成の要約"], summary_zones: [{key: "condition", label: "🩺", total: 1, items: [{text: "合成の状態"}]}],
+    stamp_line: "", confirmations: [], attachments: [], metadata_flags: [], patient_context: [], ...extra});
+  const calls = [];
+  let writes = 0;
+  sandbox.opsPost = async () => {writes += 1; return {};};
+  sandbox.hcPost = async () => {writes += 1; return {};};
+  let feedItems = [];
+  sandbox.api = async (kind, values) => {
+    calls.push(kind);
+    if (kind === "chats") return {items: values?.project == null ? feedItems : feedItems.filter(item => item.project_id === values.project), next_cursor: null, replies: []};
+    if (kind === "thread") return {project_id: values.project, items: [
+      {...row(301, "合成の返信 一"), parent_id: values.message, posted_at_ts: day + 400},
+      {...row(302, "合成の返信 二"), parent_id: values.message, posted_at_ts: day + 500}], next_cursor: null};
+    return {items: [], next_cursor: null};
+  };
+  try {
+    run('hc.enabled = true; hc.routes = false; hc.mode = "chats"; hc.scope = "all"; hc.actor = null; state.project = null; chatWorkspace.density = "standard"; chatColumnState.clear()');
+    const card = (data, cs = 'chatColumn("feed")') => {sandbox.cardRow = data; return run(`chatPost(cardRow, ${cs}, {feed: false})`);};
+    const isOpen = node => Boolean(node.querySelector(".post-original")?.open);
+    // 79 / 80 / 81 characters on one line; two and three short lines.
+    const text = n => "合".repeat(n);
+    for (const [n, short] of [[79, true], [80, true], [81, false]]) {
+      const node = card(row(n, text(n)));
+      assert.equal(isOpen(node), short, `${n} characters ${short ? "are" : "are not"} short`);
+      assert.equal(Boolean(node.querySelector(".post-summary")), !short, `${n} characters: the summary ${short ? "leaves" : "stays"}`);
+      assert.match(content(node), new RegExp(text(n)), "the original text is always there");
+    }
+    for (const [body, short] of [["合成の一行目\n合成の二行目", true], ["合成の一行目\n合成の二行目\n合成の三行目", false], ["合成の一行目\n合成の二行目\n", true]]) {
+      const node = card(row(90, body));
+      assert.equal(isOpen(node), short, `${body.split("\n").length} lines: short=${short}`);
+    }
+    // A short post keeps the qualifiers its text alone does not flag; the restating lines go.
+    const qualified = card(row(91, "母が食べられないと本人が話した", {summary_zones: [
+      {key: "condition", label: "🩺", total: 1, items: [{text: "食べられない"}]},
+      {key: "others", label: "👪", total: 1, items: [{text: "ご家族の状態"}]},
+      {key: "conditional", label: "📎", total: 1, items: [{text: "本人が希望した場合のみ連絡"}]}]}));
+    const kept = content(qualified.querySelector(".post-summary"));
+    assert.match(kept, /ご家族の状態/, "the family qualifier stays");
+    assert.match(kept, /本人が希望した場合のみ連絡/, "a conditional request stays");
+    assert.ok(!kept.includes("食べられない"), "the line restating the text leaves");
+    // The request line stays tier-1 above a short post's text.
+    const request = card(row(92, "合成の依頼です", {summary_zones: [{key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]}]}));
+    assert.match(content(request), /合成の依頼/, "the hoisted request survives the trim");
+    assert.ok(!request.querySelector(".post-summary"), "and nothing else restates the short text");
+    // The shared card is unchanged outside the chat deck.
+    const plain = run("post")(row(93, text(20)), false);
+    assert.ok(plain.querySelector(".post-summary"), "post() keeps its summary for short posts");
+    assert.equal(plain.querySelector(".post-original").open, false, "post() keeps the original closed");
+
+    // Three densities on a long post with an observed edit and a missing reply.
+    const long = row(94, text(200), {change_observed_at: day, reply_count: 3, stored_replies: 1, stamp_line: "既読 2/5"});
+    run('chatWorkspace.density = "standard"');
+    const standard = card(long);
+    assert.equal(isOpen(standard), false, "standard keeps a long original closed");
+    assert.ok(standard.querySelector(".post-summary"), "standard leads with the summary");
+    assert.ok(!standard.querySelector(".chat-tiers"), "standard folds nothing");
+    run('chatWorkspace.density = "compact"');
+    const compact = card(long);
+    const fold = compact.querySelector(".chat-tiers");
+    assert.ok(fold, "compact folds tier-2/3");
+    assert.match(content(fold), /既読 2\/5/, "the stamp state folds");
+    assert.ok(!content(fold).includes("変更を検知"), "an observed edit never folds");
+    assert.match(content(compact), /変更を検知/);
+    assert.ok(!content(fold).includes("未取得の返信があります"), "warnings never fold");
+    assert.ok(!content(fold).includes("ここで開く"), "the in-place replies stay outside the fold");
+    run('chatWorkspace.density = "original"');
+    assert.equal(isOpen(card(long)), true, "原文重視 opens the original");
+    run('chatWorkspace.density = "standard"');
+
+    // The deck: same-sender runs by sender key within one room and thread.
+    feedItems = [
+      row(10, "合成 十", {sender_key: "k1"}), row(9, "合成 九", {sender_key: "k1"}),
+      row(8, "合成 八", {sender_key: "k2"}), row(7, "合成 七", {sender_key: null}), row(6, "合成 六", {sender_key: null}),
+      row(5, "合成 五", {sender_key: "k2", parent_id: 1}), row(4, "合成 四", {sender_key: "k2", parent_id: 1}),
+      row(3, "合成 三", {sender_key: "k2", stored_replies: 2, reply_count: 2})].map(item => ({...item, posted_at_ts: day + item.message_id}));
+    sandbox.location.hash = "";
+    run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
+    await run('setScreen("chats")');
+    await flush();
+    const feedEl = () => byId("timeline").querySelector(".chat-feed");
+    const cont = id => feedEl().querySelector(`[data-message="101:${id}"]`).classList.contains("chat-post-cont");
+    assert.equal(cont(9), true, "the same sender key continues the run");
+    assert.equal(cont(8), false, "another sender breaks it, even with the same display name");
+    assert.equal(cont(6), false, "missing sender keys never match");
+    assert.equal(cont(4), true, "replies to the same parent by the same sender continue");
+    assert.equal(cont(3), false, "a root after replies starts a new run");
+
+    // Replies open in place, survive re-renders without a second read, and close.
+    const root = () => feedEl().querySelector('[data-message="101:3"]');
+    const toggle = root().querySelector(".chat-inline-replies-toggle");
+    assert.ok(toggle, "a root with stored replies offers them in place");
+    assert.equal(toggle.textContent, "返信2件をここで開く");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    calls.length = 0;
+    toggle.onclick();
+    await flush();
+    assert.deepEqual(calls, ["thread"], "opening reads the thread once");
+    assert.match(content(root()), /合成の返信 一[\s\S]*合成の返信 二/, "the replies show inside the card, oldest first");
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+    // Open the patient column, then change densities: nothing is sent or re-read.
+    await run("openOrFocusChatColumn(101)");
+    await flush();
+    const patientEl = () => byId("timeline").querySelector('.chat-col[data-chat-key="p101"]');
+    calls.length = 0; writes = 0;
+    const patientSelect = patientEl().querySelector(".chat-density");
+    assert.equal(patientSelect.getAttribute("aria-label"), "この列のカードの表示密度");
+    assert.equal(patientSelect.children[0].textContent, "全体と同じ（標準）", "a column follows the deck by default");
+    patientSelect.value = "original";
+    patientSelect.onchange();
+    assert.equal(isOpen(patientEl().querySelector('[data-message="101:10"]')), true, "the column override opens its originals");
+    assert.equal(isOpen(feedEl().querySelector('[data-message="101:10"]')), true, "a short post is open everywhere");
+    const longIn = el => el.querySelector('[data-message="101:3"]');
+    const feedSelect = feedEl().querySelector(".chat-density");
+    assert.deepEqual(feedSelect.children.map(node => node.textContent), ["標準", "コンパクト", "原文重視"], "the deck-wide labels");
+    feedSelect.value = "compact";
+    feedSelect.onchange();
+    assert.equal(run("chatWorkspace.density"), "compact");
+    assert.equal(patientEl().querySelector(".chat-density").children[0].textContent, "全体と同じ（コンパクト）", "the follow option names the deck density");
+    assert.equal(longIn(feedEl()).dataset.density, "compact", "the feed follows the deck");
+    assert.equal(longIn(patientEl()).dataset.density, "original", "the overridden column keeps its own");
+    assert.match(content(root()), /合成の返信 一/, "an opened thread survives the re-render");
+    patientEl().querySelector(".chat-density").value = "";
+    patientEl().querySelector(".chat-density").onchange();
+    assert.equal(longIn(patientEl()).dataset.density, "compact", "「全体と同じ」 follows the deck again");
+    assert.deepEqual(calls, [], "density changes read nothing again");
+    assert.equal(writes, 0, "density changes send nothing");
+    feedSelect.value = "standard";
+    feedSelect.onchange();
+    root().querySelector(".chat-inline-replies-toggle").onclick();
+    assert.ok(!content(root()).includes("合成の返信 一"), "closing removes the replies");
+    assert.equal(root().querySelector(".chat-inline-replies-toggle").textContent, "返信2件をここで開く");
+  } finally {
+    Object.assign(sandbox, saved);
+    run('chatWorkspace.density = "standard"');
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkScreenRegistryAndHash() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
@@ -10068,7 +10217,7 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray();
   await checkChatReviewedMarker();
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();

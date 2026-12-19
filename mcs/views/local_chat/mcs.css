@@ -731,3 +731,17 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-post-cont .avatar { visibility: hidden; block-size: 0; }
 .chat-post-cont .post-heading { font-size: var(--fs-s, 0.92em); }
 .post[data-density="compact"] .post-summary { font-size: var(--fs-s, 0.95em); }
+/* Density: a small select in each column head, styled like the head's pill controls. */
+.chat-col-head .chat-density {
+  flex: 0 1 auto; min-width: 0; max-inline-size: 10.5em; height: auto; min-height: 0;
+  padding: 2px 8px; border: 1px solid var(--line, #c8cdd6); border-radius: 999px;
+  background: var(--panel, #fff); color: var(--muted); font-size: var(--fs-s, 0.85em); cursor: pointer;
+}
+.chat-col-head .chat-density:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 899px), (any-pointer: coarse) { .chat-col-head .chat-density { font-size: max(1rem, 16px); } }
+/* Replies opened inside a card: one quiet rule, then the replies at the card's own rhythm. */
+.chat-inline-replies-toggle { font-size: var(--fs-s, 0.9em); }
+.chat-inline-thread { margin-block-start: 6px; padding-block-start: 4px; border-block-start: 1px solid var(--line); }
+.chat-inline-thread > h3 { margin: 0 0 2px; font-size: var(--fs-xs); color: var(--muted); }
+.chat-inline-thread .thread-list { display: grid; gap: 2px; }
+.chat-inline-thread .post { margin: 0; padding-inline: 0; }
