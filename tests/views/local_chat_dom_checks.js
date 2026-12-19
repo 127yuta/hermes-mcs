@@ -9261,8 +9261,9 @@ async function checkPharmacyOfficeScreen() {
       throw new Error(`unexpected ${kind}`);
     };
     overdue = {overdue: {today: "2026-12-19", patients: [
-      {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "", days_past: 34},
-      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11}]}};
+      {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "遅く来ることが多い", days_past: 34},
+      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11}],
+      uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
     missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
       {patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
@@ -9278,7 +9279,11 @@ async function checkPharmacyOfficeScreen() {
     const screen = content(main);
     assert.match(screen, /次回処方の見込み日を過ぎた患者[\s\S]*休日準備[\s\S]*服用開始の未入力[\s\S]*用法の確認/);
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
-      /合成 古い[\s\S]*服用期間からの計算日[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
+      /合成 古い[\s\S]*服用期間からの計算日[\s\S]*これまでの傾向・遅く来ることが多い[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
+    // The days past count from the trend-adjusted day, and the patients without a computable day are listed apart.
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")),
+      /見込み日を計算できない患者が 1 人います。この表には含まれていません。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
     assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
     assert.match(content(section("休日準備")), /見込み日を計算できない患者（1人）/);
     assert.doesNotMatch(screen, /処方ID/);
@@ -9296,7 +9301,17 @@ async function checkPharmacyOfficeScreen() {
     assert.deepEqual(periods, ["2026-12-28~2027-01-04", "2026-12-28~2027-01-04"]);
     // A reply that does not say whether it was cut is a failed read, not an empty list.
     missing = {items: []}; prep = {patients: []};
+    const listed = overdue;
+    overdue = {overdue: {today: "2026-12-19", patients: []}};
     run("showPharmacyOfficeScreen")({}); await settle();
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /次回処方の見込み日を過ぎた患者を読み込めませんでした/);
+    // With no row past its day but some patients not computable, the card does not say there are none.
+    overdue = {overdue: {today: "2026-12-19", patients: [], uncomputable: [{patient_id: 3, name: null}]}};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")),
+      /見込み日を計算できた患者の中には、見込み日を過ぎた患者はいません。見込み日を計算できない患者が 1 人います/);
+    assert.doesNotMatch(content(section("次回処方の見込み日を過ぎた患者")), /(?<!中には、)見込み日を過ぎた患者はいません/);
+    overdue = listed;
     assert.match(content(section("服用開始の未入力")), /服用開始の未入力を読み込めませんでした/);
     assert.doesNotMatch(content(section("服用開始の未入力")), /未入力はありません/);
     assert.match(content(section("休日準備")), /休日準備を読み込めませんでした/);

@@ -16,6 +16,7 @@ import pharmacy_cooperation_templates as templates
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
+import homecare_links
 import homecare_schedule
 import homecare_visits as visits
 import pharmacy_care_plans as care_plans
@@ -56,16 +57,32 @@ def schedule_checks(db, registry, start, end):
 
 
 
-def read(db, route, params, *, registry=None, mcs_patients=None):
-    """GET api/hc/pharmacy/<route>; one registry entry per route (#933)."""
+def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
+    """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
+
+    ``allowed`` is the launch's set of visible MCS rooms (None for the whole office), as in the core's reads."""
     spec = READS.get(route)
     if spec is not None:
-        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients)
+        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed)
         return spec["handler"](db, params, ctx)
     raise ValueError("bad_request")
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
+
+def _hide_names_out_of_range(db, allowed, *row_lists):
+    """A scoped launch keeps every office-wide row (by patient id) but not the names of patients outside it.
+
+    A patient is inside when one of their linked MCS rooms is in ``allowed``, as the core's patient channel reads
+    it; an unlinked patient is outside. ``allowed`` None is the whole office and changes nothing."""
+    if allowed is None:
+        return
+    inside = {row["patient_id"] for row in homecare_links.reserved_rows(db) if row["project_id"] in allowed}
+    for rows in row_lists:
+        for row in rows:
+            if row["patient_id"] not in inside:
+                row["name"] = None
+
 
 def _read_requirements(db, params, ctx):
     office = None
@@ -111,11 +128,15 @@ def _read_holiday_prep(db, params, ctx):
     start, end = params.get("start") or "", params.get("end") or ""
     if len(start) != 10 or len(end) != 10:
         raise ValueError("bad_request")
-    return {"prep": pharmacy_holiday_prep.due_during(db, start, end)}
+    prep = pharmacy_holiday_prep.due_during(db, start, end)
+    _hide_names_out_of_range(db, ctx.allowed, prep["patients"], prep["uncomputable"])
+    return {"prep": prep}
 
 
 def _read_expected_overdue(db, params, ctx):
-    return {"overdue": pharmacy_holiday_prep.overdue(db, visits.site_today())}
+    overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
+    _hide_names_out_of_range(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
+    return {"overdue": overdue}
 
 
 def _read_previsit_sheet(db, params, ctx):
@@ -249,6 +270,7 @@ def _read_missing_starts(db, params, ctx):
         f"WHERE {prescriptions.EFFECTIVE} AND EXISTS (SELECT 1 FROM pharmacy_prescription_lines l "
         "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) "
         "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
+    _hide_names_out_of_range(db, ctx.allowed, items)
     return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
@@ -266,6 +288,7 @@ def _read_usage_review(db, params, ctx):
         rows.append({"prescription_id": line["prescription_id"], "position": line["position"], "patient_id": line["patient_id"],
                      "name": line["name"], "issued_on": line["issued_on"], "institution": line["institution"],
                      "usage": line["usage"], "read": read, "readable": bool(read["line_kind"] or read["per_day"] or read["timings"])})
+    _hide_names_out_of_range(db, ctx.allowed, rows)
     return {"items": rows, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 

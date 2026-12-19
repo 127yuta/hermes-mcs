@@ -57,8 +57,9 @@ def due_during(db, start, end):
 def overdue(db, today):
     """Patients whose expected next prescription date is already before today, oldest first.
 
-    The same expectation as due_during; a newer prescription would have moved it, so these have none registered."""
-    computed, _ = _expectations(db)
+    The same expectation as due_during; a newer prescription would have moved it, so these have none registered.
+    Patients whose prescriptions give no computable date are returned apart as `uncomputable`, as in due_during."""
+    computed, uncomputable = _expectations(db)
     rows = []
     for row in computed:
         basis = _basis(row)
@@ -66,4 +67,4 @@ def overdue(db, today):
             days = (datetime.date.fromisoformat(today) - datetime.date.fromisoformat(basis)).days
             rows.append({**row, "days_past": days})
     rows.sort(key=lambda row: (_basis(row), row["patient_id"]))
-    return {"today": today, "patients": rows}
+    return {"today": today, "patients": rows, "uncomputable": uncomputable}
