@@ -37,7 +37,8 @@ def _process_gone(pid, wait=10.0):
             try:
                 with open(f"/proc/{pid}/stat") as handle:
                     gone = handle.read().rsplit(")", 1)[1].split()[0] == "Z"
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # ESRCH means the process died between open and read: gone either way.
                 gone = True
         else:
             gone = not _signal0(pid)

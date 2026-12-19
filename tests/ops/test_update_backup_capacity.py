@@ -9,6 +9,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -236,10 +237,51 @@ def test_reinstall_budget_reuses_only_a_complete_model_list(monkeypatch, tmp_pat
             closed.append(True)
 
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: False)
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     assert update_preflight.reinstall_disk_requirement(
         {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3 + (0 if reuse else 16_564_259_744)
     assert closed == [True]
+
+
+@pytest.mark.parametrize("loaded,reuse", [(True, False), (False, True)], ids=["loaded", "not-loaded"])
+def test_reinstall_budget_reuses_a_foreign_server_only_when_the_agent_is_not_loaded(monkeypatch, tmp_path, loaded, reuse):
+    # install.sh keeps a serving port only when the plist is gone AND launchd no
+    # longer binds ai.mcs.llamaserver; a removed plist with the agent still loaded
+    # makes the installer fetch its own model, so the bytes must stay in the budget.
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "qwen3.8-27b")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setattr(update_preflight, "_model_server_ready", lambda: True)
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: loaded)
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    assert update_preflight.reinstall_disk_requirement(
+        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3 + (0 if reuse else 16_564_259_744)
+
+
+def test_reinstall_budget_decodes_plist_xml_entities_like_the_installer(monkeypatch, tmp_path):
+    # install.sh unescapes the active plist path before comparing it with the model
+    # directory; a home containing '&' must still select the running model's profile.
+    home = tmp_path / "home& synthetic"
+    model_dir = home / "models"
+    model_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setattr(update_preflight, "_agent_loaded", lambda label: True)
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    model = model_dir / "Qwen3.8-27B-UD-Q4_K_M.gguf"
+    escaped = str(model).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    (agents / "ai.mcs.llamaserver.plist").write_text(f"<string>-m</string><string>{escaped}</string>")
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    base = 6 * 1024 ** 3
+    assert update_preflight.reinstall_disk_requirement({"runtime_mode": "standalone"}, [], install_sh) == base + 16_564_259_744
+    model.write_text("present")
+    assert update_preflight.reinstall_disk_requirement({"runtime_mode": "standalone"}, [], install_sh) == base
 
 
 def test_reinstall_budget_follows_the_model_the_installer_is_told_to_use(monkeypatch, tmp_path):
@@ -296,22 +338,71 @@ def test_reinstall_plan_treats_an_empty_model_name_as_auto_like_install_sh(capac
     assert "reinstall_model_budget_unverified" not in result["blockers"]
 
 
-@pytest.mark.parametrize(("mem_gib", "expected"), [
-    (16, "qwen3.5-9b"),
-    (24, "qwen3.5-9b"),
-    (31, "qwen3.5-9b"),
-    (32, "qwen4-35b-a3b-iq4xs"),
+@pytest.mark.parametrize(("mem_gib", "chip", "expected"), [
+    (16, "Apple M4", "qwen3.5-9b"),
+    (24, "Apple M4", "qwen3.5-9b"),
+    (31, "Apple M4", "qwen3.5-9b"),
+    (32, "Apple M4", "qwen4-35b-a3b-iq4xs"),
+    (36, "Apple M4 Max", "qwen4-35b-a3b-q4kxl"),
+    (48, "Apple M4 Pro", "qwen4-35b-a3b-q6k"),
+    (64, "Apple M4 Max", "qwen4-35b-a3b-q8kxl"),
+    (96, "Apple M3 Ultra", "qwen4-35b-a3b-q8kxl"),
+    (128, "Apple M4 Max", "qwen3.5-122b-a10b"),
+    (128, "Apple M3 Ultra", "qwen3.5-122b-a10b"),
+    (128, "Apple M4", "qwen4-35b-a3b-q8kxl"),
+    (512, "Apple M3 Ultra", "qwen3.5-397b-a17b"),
+    (512, "Apple M4 Max", "qwen3.5-122b-a10b"),
+    (512, "Apple M4", "qwen4-35b-a3b-q8kxl"),
 ])
-def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkeypatch, mem_gib, expected):
-    # Mirrors install.sh select_model_profile: Qwen4 starts at 32 GB, 24 GB keeps Qwen3.5-9B.
+def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkeypatch, mem_gib, chip, expected):
+    # Parses install.sh's MODEL_LADDER table itself: these rows lock the shared
+    # format so a shell-side edit cannot drift from the budget estimate silently.
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     profiles = update_preflight._install_model_profiles(install_sh)
     monkeypatch.delenv("MCS_LOCAL_MODEL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(update_preflight, "HOME", str(tmp_path))
     (tmp_path / "models").mkdir()
-    answers = {"hw.memsize": str(mem_gib * 1024 ** 3), "machdep.cpu.brand_string": "Apple M4"}
+    answers = {"hw.memsize": str(mem_gib * 1024 ** 3), "machdep.cpu.brand_string": chip}
     monkeypatch.setattr(update_preflight.subprocess, "check_output",
                         lambda argv, **kwargs: answers[argv[-1]] + "\n")
     cfg = {"runtime_mode": "standalone"}
-    assert update_preflight._selected_model_profile(cfg, profiles) == expected
+    assert update_preflight._selected_model_profile(cfg, profiles, install_sh) == expected
+
+
+def test_install_sh_model_tables_parse_completely():
+    # The budget mirrors install.sh by parsing its MODEL_LADDER and
+    # MODEL_FALLBACK_FIRST_FILES blocks; a format edit that breaks parsing must
+    # fail here instead of silently falling back to guessed budgets.
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    profiles = update_preflight._install_model_profiles(install_sh)
+    ladder = update_preflight._install_model_ladder(install_sh)
+    order = update_preflight._fallback_profile_order(install_sh, profiles)
+    assert len(profiles) == 10
+    assert [row[2] for row in ladder] == [
+        "qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen3.5-122b-a10b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen4-35b-a3b-q8kxl", "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl",
+        "qwen4-35b-a3b-iq4xs", "qwen3.5-9b",
+    ]
+    assert order == [
+        "qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen4-35b-a3b-q8kxl",
+        "qwen4-35b-a3b-q6k", "qwen4-35b-a3b-q4kxl", "qwen4-35b-a3b-iq4xs",
+        "qwen4-35b-a3b-iq3xxs", "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.5-9b",
+    ]
+
+
+def test_shell_first_file_mapping_matches_fallback_order():
+    # install.sh's profile_key_for_first_file case table is shell-native while the
+    # budget derives the same mapping from MODEL_SPECS. If a first file is added to
+    # MODEL_FALLBACK_FIRST_FILES without extending the shell case table, the shell
+    # stops reusing that set while the budget still expects it: pin them together.
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    mapping = dict(re.findall(r"(Qwen[^\s)]+\.gguf)\) printf '%s\\n' (\S+) ;;", install_sh))
+    profiles = update_preflight._install_model_profiles(install_sh)
+    order = update_preflight._fallback_profile_order(install_sh, profiles)
+    block = re.search(r"(?m)^MODEL_FALLBACK_FIRST_FILES='([^']*)'", install_sh).group(1)
+    files = [line.strip() for line in block.splitlines() if line.strip()]
+    assert len(files) == len(order)
+    for first, key in zip(files, order):
+        assert mapping.get(first) == key

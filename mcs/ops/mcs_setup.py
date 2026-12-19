@@ -346,7 +346,7 @@ def cmd_init(args) -> int:
         api_key_result = 1
         print('初期設定: 設定は保存済みですが、APIキーの保存を確認できていません。'
               '上の表示を確認し、mcs setup api-keys で続けてください。')
-    elif not args.yes and not setup_wizard.workspace_only(cfg):
+    elif not args.yes:
         import api_key_setup
         if api_key_setup.is_terminal():
             api_key_result = api_key_setup.run(HOME)

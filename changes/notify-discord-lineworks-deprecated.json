@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "Discord・LINE WORKSのカード通知を非推奨と表示する",
+  "summary": "通知先の選択肢と認証情報メニューで、Discord・LINE WORKSのカード通知に「非推奨」の表示が付きます。通知の標準はケアボードで、外部チャットへ通知する場合の推奨はこれまでどおりSlackです。すでにDiscord・LINE WORKSを使っている環境はこれまでどおり通知でき、設定もそのまま保持・変更できます。",
+  "upgrade": "追加操作は不要です。既存のDiscord・LINE WORKSの接続と通知は変わりません。",
+  "details": [
+    "初期設定の選択肢では「Discord のカード通知（非推奨。既存の接続はそのまま使えます）」「LINE WORKS のカード通知（非推奨。既存の接続はそのまま使えます）」と表示します。",
+    "認証情報メニューと導入ガイド・READMEの案内にも同じ非推奨の表示を加えました。"
+  ],
+  "refs": ["mcs/ops/setup/setup_wizard.py", "mcs/ops/setup/credential_setup_menu.py"]
+}
