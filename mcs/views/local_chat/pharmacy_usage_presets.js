@@ -6,6 +6,7 @@ const RX_PRESET_EDITORS = "用法の候補を変えられるのは管理者・�
 const RX_PRESET_CSV_BYTES = 64 * 1024;
 const RX_PRESET_CSV_LINES = 500;
 const RX_PRESET_PROBLEMS_SHOWN = 20;
+const RX_PRESET_MAX_NUMBER = 999;
 const RX_PRESET_ROW_ERRORS = {columns: "列が足りないか多すぎます（1行に「番号,用法,かな」）", number: "番号が読めません",
   text: "用法が空か長すぎます", reading: "かなが読めません", duplicate: "ファイルの中で番号が重複しています"};
 const RX_PRESET_COLUMNS = ["番号", "用法", "かな", "区分", "内訳（時点・1日の回数・間隔）", "使った回数", "最終更新", ""];
@@ -15,9 +16,10 @@ function rxUsagePresetsEntry() {
     el("button", "用法の候補を開く", "text-button", {type: "button", onclick: () => setScreen("pharmacy.usage-presets")}));
 }
 
-// The office's order: sort_order, then the id, whatever order the server listed them in.
+// The server's order, whatever order the items came in: the rows in use first, then sort_order, then the number.
 function rxPresetOrder(items) {
-  return [...items].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.preset_id - b.preset_id);
+  return [...items].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) ||
+    (a.sort_order ?? 0) - (b.sort_order ?? 0) || (a.number ?? 0) - (b.number ?? 0));
 }
 function rxPresetBreakdown(row) {
   return [Object.keys(RX_TIMINGS).filter(key => row.timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・"),
@@ -31,7 +33,7 @@ function rxPresetLines(text) {
 }
 // The fields of one preset, shared by the add form and a row's correction. read() returns the body to send.
 function rxPresetFields(values = {}) {
-  const number = el("input", null, "", {type: "number", name: "number", min: 1, step: 1, inputMode: "numeric", required: true});
+  const number = el("input", null, "", {type: "number", name: "number", min: 1, max: RX_PRESET_MAX_NUMBER, step: 1, inputMode: "numeric", required: true});
   const text = el("input", null, "", {type: "text", name: "text", autocomplete: "off", required: true});
   const reading = el("input", null, "", {type: "text", name: "reading", autocomplete: "off"});
   const kind = el("select", null, "", {name: "line_kind"}, el("option", "指定なし", "", {value: ""}),
@@ -52,7 +54,8 @@ function rxPresetFields(values = {}) {
     line_kind: kind.value || "", timings: Object.keys(RX_TIMINGS).filter(key => checks[key].checked),
     per_day: optional(perDay), interval_days: optional(interval)});
   // What is wrong before sending, in plain words; "" when the form can go.
-  const problem = body => !Number.isInteger(body.number) || body.number < 1 ? "番号は1以上の整数で入れてください。" :
+  const problem = body => !Number.isInteger(body.number) || body.number < 1 || body.number > RX_PRESET_MAX_NUMBER ?
+    `番号は1〜${RX_PRESET_MAX_NUMBER} の番号で入れてください。` :
     !body.text ? "用法を入れてください。" :
       [body.per_day, body.interval_days].some(value => value != null && !(Number.isInteger(value) && value >= 1)) ?
         "1日の回数と間隔は1以上の整数で入れてください。" : "";
@@ -98,7 +101,7 @@ function usagePresetsPanel(current, readPart = api) {
   const failure = (error, body) => error.code === "not_qualified" ? RX_PRESET_EDITORS :
     error.code === "version_conflict" ? "ほかの人が先に用法の候補を変えました。読み直した一覧を確かめて、もう一度お試しください。" :
       error.code === "invalid_fields" && error.fields?.includes("number") && body?.number != null ? `番号 ${body.number} はほかの用法で使っています。` :
-        error.code === "invalid_fields" ? "内容を確認できませんでした。番号は1以上の整数、用法は必須です。" : error.message;
+        error.code === "invalid_fields" ? `内容を確認できませんでした。番号は1〜${RX_PRESET_MAX_NUMBER} の番号、用法は必須です。` : error.message;
   // Every change goes through here. A refusal is said in `note` (beside the form that sent it); a save is said at the top,
   // since the list (and an open correction) is drawn again from a fresh read.
   const write = async (op, body, done, note = message) => {
@@ -155,13 +158,18 @@ function usagePresetsPanel(current, readPart = api) {
     tr.focusForm = own.focus;
     return tr;
   };
-  const presetRow = (row, index, shown) => {
+  const presetRow = (row, shown) => {
     const name = el("div", null, "rx-preset-name", el("strong", row.text));
     if (!row.active) name.append(chip("外した", "muted"));
-    const up = el("button", "上へ", "text-button", {type: "button", "aria-label": `${row.text}を上へ`, onclick: () => move(row, -1)});
-    const down = el("button", "下へ", "text-button", {type: "button", "aria-label": `${row.text}を下へ`, onclick: () => move(row, 1)});
-    up.disabled = index === 0; down.disabled = index === shown.length - 1;
-    const actions = el("span", null, "rx-preset-row-actions", up, down);
+    // Only the rows in use move, among themselves; a removed row keeps its place at the end.
+    const actions = el("span", null, "rx-preset-row-actions");
+    if (row.active) {
+      const inUse = shown.filter(item => item.active), at = inUse.indexOf(row);
+      const up = el("button", "上へ", "text-button", {type: "button", "aria-label": `${row.text}を上へ`, onclick: () => move(row, -1)});
+      const down = el("button", "下へ", "text-button", {type: "button", "aria-label": `${row.text}を下へ`, onclick: () => move(row, 1)});
+      up.disabled = at === 0; down.disabled = at === inUse.length - 1;
+      actions.append(up, down);
+    }
     if (row.active) {
       actions.append(el("button", "直す", "text-button", {type: "button", "aria-label": `${row.text}を直す`,
         onclick: () => {editing = row.preset_id; render();}}),
@@ -180,7 +188,7 @@ function usagePresetsPanel(current, readPart = api) {
     tr.className = row.active ? "rx-preset-row" : "rx-preset-row rx-preset-removed";
     tr.tabIndex = 0;
     tr.dataset.presetId = String(row.preset_id);
-    tr.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+    if (row.active) tr.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
     tr.addEventListener("keydown", event => {
       if (!event.altKey || event.isComposing || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return undefined;
       event.preventDefault();
@@ -196,8 +204,8 @@ function usagePresetsPanel(current, readPart = api) {
         "用法の候補はまだありません。「＋ 用法を足す」か CSV から入れられます。", RX_PRESET_COLUMNS.length));
     }
     let target = null;
-    for (const [index, row] of shown.entries()) {
-      const tr = editing === row.preset_id ? editRow(row) : presetRow(row, index, shown);
+    for (const row of shown) {
+      const tr = editing === row.preset_id ? editRow(row) : presetRow(row, shown);
       if (row.preset_id === focusId) target = tr;
       table.body.append(tr);
     }
