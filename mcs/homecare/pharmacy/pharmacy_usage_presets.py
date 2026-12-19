@@ -1,6 +1,7 @@
 """用法の候補: 薬局が番号を付けて持つ用法の一覧と、処方の用法の欄に出す候補の並び。外しても行は消さず、変更を監査に残す。"""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import csv
 from datetime import date, timedelta
 import hashlib
@@ -10,7 +11,7 @@ import time
 import unicodedata
 
 from homecare_records import InvalidFields
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, read_snapshot, transaction
 from mcs_util import positive
 from patient_name_search import patient_name_key
 import pharmacy_prescriptions as prescriptions
@@ -354,14 +355,14 @@ def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, 
                       key=lambda preset: (-counts[_key(preset["text"])], preset["number"]))
     offered.extend(_candidate(preset["text"], preset, None, "frequent") for preset in frequent)
     offered.extend(_candidate(preset["text"], preset, None, "preset") for preset in presets)
+    # Matched first, then a repeated text is folded: a number asked for is never hidden by an earlier row of the same text.
     seen, items = set(), []
     for item in offered:
         item_key = _key(item["text"])
-        if item_key in seen:
+        if item_key in seen or not match(item):
             continue
         seen.add(item_key)
-        if match(item):
-            items.append({field: item[field] for field in CANDIDATE_FIELDS})
+        items.append({field: item[field] for field in CANDIDATE_FIELDS})
     return {"items": items[:LIMIT], "more": max(0, len(items) - LIMIT)}
 
 
@@ -399,6 +400,13 @@ def preview(db, lines):
     if not isinstance(lines, list) or len(lines) > MAX_LINES or any(
             not isinstance(line, str) or len(line) > MAX_LINE for line in lines):
         raise InvalidFields(["lines"])
+    # The numbers in use and the digest come from one read, so a row added meanwhile is never shown as new yet
+    # counted in the digest (the import would then overwrite a row nobody reviewed).
+    with nullcontext(db) if db.in_transaction else read_snapshot(db):
+        return _preview_rows(db, lines)
+
+
+def _preview_rows(db, lines):
     used = {row[0] for row in db.execute("SELECT number FROM pharmacy_usage_presets")}
     rows, numbers = [], set()
     for line_no, raw in enumerate(lines, start=1):
