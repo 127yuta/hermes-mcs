@@ -7714,7 +7714,8 @@ async function checkPharmacyVisitActualTimes() {
       actualField(fix, "actual_end_time").value = "08:50";
       await fix.onsubmit({preventDefault() {}}); await settle();
       assert.deepEqual(writes.map(write => write.op), ["visit.update"], "a confirmed record's times change without a correction");
-      assert.doesNotMatch(content(fix), /訂正の理由を入力してください/);
+      // The form's standing hint names the reason; what must not appear is the problem on the reason field.
+      assert.notEqual(fix.querySelector('[name="reason"]').getAttribute("aria-invalid"), "true", "no reason is asked for");
       if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
     }
     // Clearing a done visit's times: the review says they go.
