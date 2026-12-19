@@ -520,6 +520,39 @@ class PatientChannelsTest(unittest.TestCase):
         healed = read("project=11")
         self.assertEqual({row["project_id"] for row in healed["items"]}, {11, 22})
 
+    def test_chats_column_and_patient_detail_read_the_same_rooms_under_every_channel_condition(self):
+        """The column (api/chats?project=) and the patient detail resolve one room set, scoped or not."""
+        registry = homecare_catalog.registry(["pharmacy"])
+        rooms = patient_channels.rooms(self.view.db, None)
+
+        def ledger_with(condition):
+            path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "care.db"
+            with closing(homecare_store.connect(path, registry.modules)) as db:
+                homecare_mcs_import.sync(db, rooms, registry=registry, generation="synthetic")
+                if condition == "held":
+                    db.execute("UPDATE mcs_patient_channels SET hold_reason='ambiguous' WHERE project_id=22")
+                if condition == "unsaved_discrepancy":
+                    # The saved channel still pairs both rooms and holds nothing: only this read's
+                    # publication disagrees with the chart the ledger last imported.
+                    db.execute("UPDATE mcs_patient_channels SET karte_id=99 WHERE project_id IN (11,22)")
+                db.commit()
+            return path
+
+        def shown(result):
+            return {row["project_id"] for row in [*result["items"], *result.get("replies", ())]}
+
+        for condition, allowed, expected in (("merged", None, {11, 22}), ("merged", {11, 22}, {11, 22}),
+                                             ("held", None, {11}), ("held", {11, 22}, {11}),
+                                             ("unsaved_discrepancy", None, {11}),
+                                             ("unsaved_discrepancy", {11, 22}, {11}),
+                                             ("one_room_allowed", {11}, {11})):
+            with self.subTest(condition=condition, allowed=allowed):
+                path = ledger_with(condition)
+                column = server.response(self.snapshot, allowed, "chats", "project=11", homecare_path=path)
+                detail = server.response(self.snapshot, allowed, "timeline", "project=11", homecare_path=path)
+                self.assertEqual(shown(column), shown(detail))
+                self.assertEqual(shown(column), expected)
+
     def test_chats_never_reads_forbidden_rooms(self):
         """Forbidden rooms stay out of scoped feeds, columns and reply lanes (Major review)."""
         tmp = self.enterContext(tempfile.TemporaryDirectory())

@@ -82,6 +82,17 @@ class ChatPageReadsTest(unittest.TestCase):
                                        message_id=row["message_id"])["message"]
                     self.assertEqual(row, single)
 
+    def test_feed_rows_across_rooms_match_single_post_reads(self):
+        """One page read for every room must not lend a parent, reply or status to another room."""
+        result = chat.chats(self.view, None)
+        rows = [*result["items"], *result["replies"]]
+        self.assertEqual({row["project_id"] for row in rows}, {11, 22, 33})
+        self.assertTrue(result["replies"])
+        for row in rows:
+            single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
+            shown = {key: value for key, value in row.items() if key not in ("patient_name", "reply_card", "room_kind")}
+            self.assertEqual(shown, {key: value for key, value in single.items() if key != "room_kind"})
+
     def test_page_checks_status_only_for_visible_messages_without_summary(self):
         statements = []
         self.view.db.set_trace_callback(statements.append)
@@ -264,3 +275,54 @@ class ChatPageReadsTest(unittest.TestCase):
             self.assertEqual(set(page), {1, 3})
             self.assertIsNot(page[1], page[3])
             self.assertEqual(page[1], message_observations.get_message_metadata(db, 1))
+
+
+def _feed_layout(root, rooms, per_room, attachments):
+    """A published synthetic feed of ``rooms`` x ``per_room`` root posts, each with one attachment if asked."""
+    path = root / "feed.db"
+    with closing(ledger.Ledger(str(path))) as store:
+        with store.db as db:
+            db.executemany("INSERT INTO patients(project_id,patient_name) VALUES(?,'合成 試験')",
+                           [(pid,) for pid in range(1, rooms + 1)])
+            posts = [(pid * 1000 + n, pid) for pid in range(1, rooms + 1) for n in range(per_room)]
+            db.executemany("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,"
+                           "body_text,body_state,content_hash) VALUES(?,?,NULL,7,'合成 職員',?,'合成 記録','full',"
+                           "printf('%064x',?))", [(mid, pid, NOW + mid, mid) for mid, pid in posts])
+            if attachments:
+                db.executemany("INSERT INTO attachments(message_id,name,state) VALUES(?,'合成資料.pdf','failed')",
+                               [(mid,) for mid, _ in posts])
+    return ledger.publish_snapshot(str(path), str(root / "snapshots"))
+
+
+class ChatFeedReadsTest(unittest.TestCase):
+    """#1064 F7: the same 50 posts in one room or in 50 rooms cost the same reads and the same rows."""
+
+    def test_feed_reads_do_not_grow_with_the_number_of_rooms_and_match_single_post_reads(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        measured = {}
+        for rooms, per_room in ((1, 50), (50, 1)):
+            for attachments in (False, True):
+                root = Path(tmp) / f"{rooms}-{attachments}"
+                root.mkdir()
+                view = mcs_view.View(_feed_layout(root, rooms, per_room, attachments))
+                self.addCleanup(view.close)
+                statements = []
+                view.db.set_trace_callback(statements.append)
+                try:
+                    result = chat.chats(view, None)
+                finally:
+                    view.db.set_trace_callback(None)
+                self.assertEqual(len(result["items"]), 50)
+                self.assertEqual(len({row["project_id"] for row in result["items"]}), rooms)
+                measured[rooms, attachments] = (len(statements), len(json.dumps(result, ensure_ascii=False).encode()))
+                with self.subTest(rooms=rooms, attachments=attachments):
+                    # The feed's batched reads give exactly what one post read on its own gives.
+                    for row in result["items"]:
+                        single = chat.read(view, None, "evidence", row["project_id"],
+                                           message_id=row["message_id"])["message"]
+                        self.assertEqual({key: value for key, value in row.items() if key != "patient_name"}, single)
+        for attachments in (False, True):
+            one_room, many_rooms = measured[1, attachments], measured[50, attachments]
+            # Per-room reads would add tens of statements per room (2008 against 436 before batching).
+            self.assertLessEqual(many_rooms[0], one_room[0] + 10, measured)
+            self.assertLess(abs(many_rooms[1] - one_room[1]), one_room[1] * 0.05, measured)

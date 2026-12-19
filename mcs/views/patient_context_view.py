@@ -468,16 +468,17 @@ def observed_revisions(db, project_id, *, since=None, message_id=None, message_i
     """{message_id: (body_state, observed_at)} of each post's newest observed edit ('full') or deletion
     ('deleted'): a revision of a fully read body after a fully read (or deleted) one, observed by the
     collector at ``observed_at`` (not the author's edit time); optionally since ``since``, for one post
-    or for the posts in ``message_ids``."""
+    or for the posts in ``message_ids``. ``project_id`` is one room or a tuple of rooms (one page's)."""
+    projects = project_id if isinstance(project_id, tuple) else (project_id,)
     sql = ("SELECT r.message_id, r.body_state, MAX(r.observed_at) FROM message_revisions r "
            "JOIN messages m ON m.message_id=r.message_id "
            "JOIN message_revisions prior ON prior.message_id=r.message_id AND prior.seq=("
            "SELECT MAX(p.seq) FROM message_revisions p WHERE p.message_id=r.message_id AND p.seq<r.seq) "
-           "WHERE m.project_id=? "
+           f"WHERE m.project_id IN ({','.join('?' * len(projects))}) "
            "AND r.body_state IN ('full','deleted') AND prior.body_state IN ('full','deleted') "
            "AND r.prev_content_hash IS NOT NULL AND (r.content_hash IS NOT r.prev_content_hash OR "
            "r.body_state IS NOT prior.body_state)")
-    params = [project_id]
+    params = list(projects)
     if since is not None:
         sql += " AND r.observed_at>=?"
         params.append(since)
