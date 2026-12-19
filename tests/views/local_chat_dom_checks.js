@@ -7893,14 +7893,19 @@ async function checkModuleCheckRules() {
     const labels = run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))');
     assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
     const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
+    assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
+    assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
+    // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
+    if (!run("Boolean(hc.modules.pharmacy)")) {
+      assert.equal(explain("pharmacy_no_coverage"), "", "the pharmacy wording lives in the pharmacy script");
+      return;
+    }
     assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
     assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
     assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
     assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");
     assert.equal(explain("pharmacy_spacing_care_six_days"), "6日以上の間隔が目安です。");
     assert.equal(explain("pharmacy_spacing_six_days"), "6日以上の間隔が目安です。");
-    assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
-    assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
   } finally {
     run("hc").meta = saved;
   }
