@@ -354,6 +354,9 @@ function rxGrid(record, options = {}) {
       periodTurn++; derived = false; periodNote.textContent = ""; periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
+    // An rp made from another (split off, moved to a new rp) keeps an end the screen filled as filled.
+    rp.carry = () => ({endDerived: derived});
+    rp.adopt = state => {derived = Boolean(state.endDerived && ended.value);};
     // A start typed here is the rp's own: the band changes only a start it filled (the band sets the value without an event).
     started.addEventListener("input", () => {rp.startFromBand = false;});
 
@@ -585,6 +588,8 @@ function rxGrid(record, options = {}) {
     };
     // A read answers for the first drug and its dose: a change of either drops what it filled and any read on its way.
     const dropRead = () => {readTurn++; dropDaily(); lastRead = null;};
+    // A row leaving for another rp takes no daily amount read for this rp's usage.
+    rp.release = row => {if (autoDaily?.row === row) dropDaily();};
     let firstDrug = null;
     // The drugs of the rp changed (one taken out, moved, split off or restored): the kind and the read follow them.
     rp.drugsChanged = () => {
@@ -720,7 +725,7 @@ function rxGrid(record, options = {}) {
     const list = rps(), at = list.indexOf(rp);
     if (at < 1) return;
     const target = list[at - 1];
-    for (const row of rowsOf(rp)) target.insertBefore(row, target.usageRow);
+    for (const row of rowsOf(rp)) {rp.release(row); target.insertBefore(row, target.usageRow);}
     rp.remove();
     target.applyKind();
     target.drugsChanged();
@@ -733,19 +738,22 @@ function rxGrid(record, options = {}) {
     const shared = rp.values();
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
-    for (const moved of rows.slice(at)) next.insertBefore(moved, next.usageRow);
+    for (const moved of rows.slice(at)) {rp.release(moved); next.insertBefore(moved, next.usageRow);}
     next.startFromBand = rp.startFromBand;
+    next.adopt(rp.carry());
     rp.after(next);
     for (const body of [rp, next]) {body.applyKind(); body.drugsChanged(); body.refreshPeriod(true);}
     edited();
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
+    rp.release(row);
     if (!target) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());
       next.insertBefore(row, next.usageRow);
       next.startFromBand = rp.startFromBand;
+      next.adopt(rp.carry());
       fresh.before(next);
       target = next;
     } else target.insertBefore(row, target.usageRow);
