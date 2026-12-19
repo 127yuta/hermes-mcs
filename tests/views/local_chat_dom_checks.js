@@ -3791,31 +3791,61 @@ async function checkFacilityBoard() {
             {unit_id: 6, name: "南棟", residents: 1, waiting: 0, waiting_people: 0, uncounted: 1, absent: 1, patient_ids: [13]},
             {unit_id: null, name: "ユニット未設定", residents: 1, waiting: 0, waiting_people: 0, uncounted: 1, absent: 0, patient_ids: [14]}],
     items: [
-      {patient_id: 11, name: "合成 花子", display_name: "合成 花子（201）", room_label: "201", unit_id: 5, state: "ok", project_id: 1, waiting: 2, complete: true, open: {urgent: 2}, status: "緊急2", absence_kind: null, days: cells("complete")},
+      {patient_id: 11, name: "合成 花子", display_name: "合成 花子（201）", room_label: "201", unit_id: 5, state: "ok", project_id: 1, waiting: 2, complete: true, open: {task: 1, urgent: 1}, status: "緊急1・依頼1", next_visit: "2026-11-05", absence_kind: null, days: cells("complete")},
       {patient_id: 12, name: "合成 太郎", display_name: "合成 太郎（202）", room_label: "202", unit_id: 5, state: "ok", project_id: 2, waiting: 0, complete: true, open: {}, status: "", absence_kind: null, days: cells("complete")},
       {patient_id: 13, name: "見本 次郎", display_name: "見本 次郎", room_label: "301", unit_id: 6, state: "ok", project_id: 3, waiting: 0, complete: false, open: {}, status: "", absence_kind: "hospital", days: cells("incomplete")},
       {patient_id: 14, name: "見本 三郎", display_name: "見本 三郎", room_label: "", unit_id: null, state: "unlinked", project_id: null, waiting: null, complete: false, open: null, status: "", absence_kind: null, days: []}]};
+  run("hc.facilityView = null; hc.facilityReturn = null");
   const view = run("facilityBoardView(boardData)");
   const text = content(view);
-  assert.match(text, /北棟[\s\S]*入居 2人・対応待ちあり 1人（2件）/);
-  assert.match(text, /南棟[\s\S]*入居 1人・対応待ちあり 0人・不在 1人・未集計 1人/);
-  assert.match(text, /合成 花子（201）[\s\S]*対応待ち 2件[\s\S]*合成 太郎（202）[\s\S]*対応待ちなし/);
+  assert.match(text, /北棟[\s\S]*入居 2人・確認項目あり 1人（2件）/);
+  // A unit with an uncounted resident never claims "なし".
+  assert.match(text, /南棟[\s\S]*入居 1人・不在 1人・未集計 1人/);
+  assert.doesNotMatch(text, /確認項目あり 0人/);
+  assert.match(text, /合成 花子（201）[\s\S]*確認項目 2件[\s\S]*合成 太郎（202）[\s\S]*確認項目なし/);
+  // The row breaks its open items down by kind in the inbox's words, urgent first and emphasised.
+  const kinds = view.querySelector(".facility-kind-list");
+  assert.deepEqual(kinds.children.map(node => [node.textContent, node.className]), [["緊急 1", "chip chip-urgent"], ["依頼 1", "facility-kinds"]]);
+  assert.match(text, /合成 花子（201）[\s\S]*次回訪問 11\/5/);
+  assert.doesNotMatch(text, /緊急1・依頼1/, "the server's status string is not repeated beside the breakdown");
+  // One line for the whole facility; no next round without the directory's facility.
+  const summary = content(view.querySelector(".facility-board-summary"));
+  assert.match(summary, /確認項目あり 1人（2件）[\s\S]*うち緊急 1人[\s\S]*未集計 2人[\s\S]*不在 1人/);
+  assert.doesNotMatch(summary, /次の施設訪問/);
+  // The meaning of 取得不足 shows because a resident has it; 未確認 does not appear on this board.
+  assert.match(text, /「取得不足」は一部または全部が未取得です。未集計の方は確認項目の件数に含みません。/);
+  assert.doesNotMatch(text, /「未確認」/);
+  assert.doesNotMatch(text, /MCS集計/, "no snapshot time is invented when the answer has none");
   // An incomplete fetch or a missing room is never a zero.
-  assert.match(text, /見本 次郎[\s\S]*入院中[\s\S]*対応待ち 未確定（取得不足）/);
-  assert.match(text, /見本 三郎[\s\S]*居室未登録[\s\S]*対応待ち 未集計（MCSの部屋が未連携）/);
-  assert.doesNotMatch(text.split("見本 三郎")[1], /対応待ち 0件|対応待ちなし/);
+  assert.match(text, /見本 次郎[\s\S]*入院中[\s\S]*確認項目 未確定（取得不足）/);
+  assert.match(text, /見本 三郎[\s\S]*居室未登録[\s\S]*確認項目 未集計（MCSの部屋が未連携）/);
+  assert.doesNotMatch(text.split("見本 三郎")[1], /確認項目 0件|確認項目なし/);
   assert.match(text, /MCSの部屋が表示範囲の外の入居者　1人/);
   const residentRows = () => view.querySelectorAll("tbody").flatMap(body => body.querySelectorAll("tr"));
   const rowsOf = () => residentRows().filter(row => !row.hidden);
   const [unitPick, waitingPick] = view.querySelectorAll("select");
+  assert.deepEqual(waitingPick.options.map(option => option.textContent), ["全員", "確認項目あり　1人", "緊急あり　1人"]);
   waitingPick.value = "waiting"; waitingPick.onchange();
   const sections = view.querySelectorAll("section");
   assert.deepEqual(sections.map(node => node.hidden), [false, true, true]);
   assert.deepEqual(rowsOf().filter(row => !row.parentNode?.parentNode?.parentNode?.hidden).map(row => row.querySelector("b").textContent), ["合成 花子（201）"]);
   // A zero from an incomplete fetch is not known either, so it is counted among the excluded.
-  assert.match(content(view), /対応待ちが未集計の2人は含みません/);
+  assert.match(content(view), /確認項目が未集計の2人は含みません/);
+  // 緊急あり: an unread or incomplete row is not known to have no urgent item either.
+  waitingPick.value = "urgent"; waitingPick.onchange();
+  assert.deepEqual(sections.map(node => node.hidden), [false, true, true]);
+  assert.match(content(view), /緊急あり　1人を表示　確認項目が未集計の2人は含みません/);
+  // The filter counts follow the selected unit.
   waitingPick.value = "all"; unitPick.value = "6"; unitPick.onchange();
   assert.deepEqual(sections.map(node => node.hidden), [true, false, true]);
+  assert.deepEqual(waitingPick.options.map(option => option.textContent), ["全員", "確認項目あり　0人", "緊急あり　0人"]);
+  // The unit and filter are kept for the same facility's next board (another panel, or the return from a chart).
+  waitingPick.value = "waiting"; waitingPick.onchange();
+  const again = run("facilityBoardView(boardData)");
+  assert.deepEqual(again.querySelectorAll("select").map(select => select.value), ["6", "waiting"]);
+  const elsewhere = run("facilityBoardView({...boardData, facility: {facility_id: 3, name: \"別ホーム\"}})").querySelectorAll("select");
+  assert.ok(elsewhere[0].value !== "6" && elsewhere[1].value !== "waiting", "another facility's board starts unfiltered");
+  waitingPick.value = "all"; waitingPick.onchange();
   unitPick.value = ""; unitPick.onchange();
   assert.ok(rowsOf().length >= 4);
   // Every unit table names its columns: the resident, then the seven days.
@@ -3826,17 +3856,27 @@ async function checkFacilityBoard() {
   // Seven day cells per linked resident; the unlinked one gets one cell that names the reason.
   assert.equal(residentRows()[0].querySelectorAll("td").length, 7);
   assert.equal(residentRows()[3].querySelectorAll("td").length, 1);
-  // A snapshot without the item table says the counts are not yet tallied.
-  const uncounted = content(run("facilityBoardView({...boardData, open_computed: false, outside: 0})"));
+  // A snapshot without the item table says the counts are not yet tallied, once above the units.
+  run("hc.facilityView = null");
+  sandbox.bareItems = sandbox.boardData.items.map(row => ({...row, waiting: null, open: null, days: row.days.length ? cells("complete") : []}));
+  const bare = run("facilityBoardView({...boardData, open_computed: false, outside: 0, items: bareItems})");
+  const uncounted = content(bare);
   assert.match(uncounted, /まだ集計されていません。0件ではありません/);
-  assert.match(uncounted, /入居 2人・対応待ち 未集計/);
+  assert.match(uncounted, /入居 2人・確認項目 未集計/);
+  assert.match(content(bare.querySelector(".facility-board-summary")), /^確認項目 未集計/m);
+  assert.doesNotMatch(content(bare.querySelector(".facility-board-summary")), /人（|なし/);
+  assert.equal((uncounted.match(/集計されていません/g) || []).length, 1, "the reason is not repeated on every row");
+  assert.match(uncounted, /合成 花子（201）[\s\S]*確認項目 未集計\n/);
+  assert.deepEqual(bare.querySelectorAll("select")[1].options.map(option => option.textContent), ["全員", "確認項目あり　未集計", "緊急あり　未集計"]);
+  // No incomplete or unverified day and nothing uncounted to explain: no meaning note at all.
+  assert.ok(!bare.querySelector(".board-help"));
   assert.doesNotMatch(uncounted, /表示範囲の外/);
   // Directory chips: a failed MCS read is 未取得, and the next round names its day.
-  assert.equal(run("facilityWaitingChip(null)").textContent, "対応待ち 未取得");
-  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 0, incomplete: 1})").textContent, "対応待ち 1人（3件）・取得不足あり");
+  assert.equal(run("facilityWaitingChip(null)").textContent, "確認項目 未取得");
+  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 0, incomplete: 1})").textContent, "確認項目あり 1人（3件）・取得不足あり");
   // A linked room whose count was not tallied says so instead of calling it unfetched.
-  assert.equal(run("facilityRowWaiting({state: \"ok\", waiting: null})"), "対応待ち 未集計（集計していません）");
-  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 1})").textContent, "対応待ち 1人（3件）・未集計 1人");
+  assert.equal(run("facilityRowWaiting({state: \"ok\", waiting: null})"), "確認項目 未集計");
+  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 1})").textContent, "確認項目あり 1人（3件）・未集計 1人");
   assert.equal(run("facilityWaitingChip({residents: 2, waiting: 0, waiting_people: 0, uncounted: 2})").textContent, "未集計 2人");
   assert.equal(run("facilityWaitingChip({residents: 0})"), null);
   assert.equal(run('nextRoundLabel(null)'), "次の施設訪問　予定なし");
@@ -3849,13 +3889,46 @@ async function checkFacilityBoard() {
   await tick();
   assert.deepEqual(asked, [["facility-board", {facility: 2, scope: "unit:5", actor: 1}]]);
   const cardText = content(card);
-  assert.match(cardText, /対応待ち 1人（2件）・未集計 1人[\s\S]*次の施設訪問　予定なし/);
+  assert.match(cardText, /確認項目あり 1人（2件）・未集計 1人[\s\S]*次の施設訪問　予定なし/);
   assert.match(cardText, /合成 花子（201）/);
   assert.ok(card.querySelector(".board-panel"), "the board reuses the patient board's one-person-per-row phone layout");
+  // The heading reads out the facility and its waiting count only.
+  assert.equal(card.querySelector("summary").getAttribute("aria-label"), "見本ホーム　確認項目あり 1人（2件）・未集計 1人");
+  // The board's snapshot time, and the next round as plain text when none is planned.
+  assert.match(content(card.querySelector(".facility-board-summary")), /次の施設訪問　予定なし/);
+  assert.ok(!card.querySelector(".facility-next-round"));
+  // From the board: a resident's chart, with a way back that lasts only for that chart.
+  const moves = [], savedSetScreen = sandbox.setScreen;
+  sandbox.setScreen = (key, options = {}) => {run("++state.patientRequest"); moves.push([key, {...options}]);};
+  run("scroller().scrollTop = 640");
+  card.querySelector('.board-person[data-patient-id="11"]').onclick();
+  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  assert.deepEqual(run("JSON.stringify(hc.facilityView.back)"), JSON.stringify({facility_id: 2, patient_id: 11, scroll: 640}));
+  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームのボードへ戻る");
+  assert.equal(run("facilityReturnAction(12)").length, 0, "another patient's chart has no way back");
+  run("facilityReturnAction(11)")[0].onclick();
+  assert.deepEqual(moves.pop(), ["facilities", {}]);
+  assert.equal(run("facilityReturnAction(11)").length, 0, "the way back ends with the next screen change");
+  // An unlinked resident's row says what to do next and opens that chart's 登録内容.
+  const guide = card.querySelector(".facility-row-guide");
+  assert.match(content(guide), /MCSの部屋が未連携[\s\S]*「登録内容」でMCSの部屋を対応付けると、確認項目を数えられます。[\s\S]*登録内容を開く/);
+  guide.querySelector("button").onclick();
+  assert.deepEqual(moves.pop(), ["patients", {patient: 14, fromPatient: true, tab: "edit"}]);
+  // With a planned round, the summary opens that day's visits.
+  const planned = run('facilityCard({...facility, next_round: {round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
+  await tick();
+  const round = planned.querySelector(".facility-next-round");
+  assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
+  round.onclick();
+  assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  sandbox.setScreen = savedSetScreen;
+  sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
+  assert.match(content(run("facilityBoardView(boardData)").querySelector(".board-tools")), new RegExp(`MCS集計 ${run("postTime(1793664600)")}時点`));
+  delete sandbox.boardData.snapshot;
   sandbox.api = async () => {throw new Error("合成の失敗");};
   const failed = run('facilityCard(facility, [], "board", null)');
   await tick();
-  assert.match(content(failed), /対応待ち 未取得[\s\S]*施設ボードを読み込めませんでした/);
+  assert.match(content(failed), /確認項目 未取得[\s\S]*施設ボードを読み込めませんでした/);
   // The directory draws before the whole-scope waiting read answers, then fills each card in.
   run('hc.scope = "all"');
   let answer;
@@ -3869,12 +3942,50 @@ async function checkFacilityBoard() {
   await run("showFacilities()");
   await tick();
   const page = document.getElementById("panel-view");
-  assert.match(content(page), /対応待ち 確認中[\s\S]*次の施設訪問/);
+  assert.match(content(page), /確認項目 確認中[\s\S]*次の施設訪問/);
   assert.match(content(page), /合成 花子（201）/, "a single facility opens on its board");
   answer({items: [{facility_id: 2, residents: 3, waiting: 2, waiting_people: 1, uncounted: 0}]});
   await tick();
-  assert.match(content(page), /対応待ち 1人（2件）/);
-  assert.doesNotMatch(content(page), /対応待ち 確認中/);
+  assert.match(content(page), /確認項目あり 1人（2件）/);
+  assert.doesNotMatch(content(page), /確認項目 確認中/);
+  // Back from a resident's chart: the same facility, panel, unit and filter, the scroll, and focus on that resident.
+  const others = [{...sandbox.facility, facility_id: 7, name: "合成荘", next_round: null},
+                  {...sandbox.facility, facility_id: 8, name: "見本の里", next_round: {round_date: "2026-11-10", start_time: "09:00", unit_name: null}},
+                  {...sandbox.facility, facility_id: 2, name: "見本ホーム", next_round: {round_date: "2026-11-20", start_time: null, unit_name: "北棟"}},
+                  {...sandbox.facility, facility_id: 9, name: "終了ホーム", active: 0, next_round: null}];
+  let counts;
+  const counted = new Promise(resolve => {counts = resolve;});
+  sandbox.api = async (kind, values) => {
+    if (kind === "hc/facilities") return {items: others};
+    if (kind === "hc/patients") return {items: []};
+    if (kind === "facility-board") return values?.facility ? sandbox.boardData : counted;
+    throw new Error(`unexpected ${kind}`);
+  };
+  run('hc.facilityView = {id: 2, panel: "board", board: {facility_id: 2, unit: "5", filter: "waiting"}, back: {facility_id: 2, patient_id: 11, scroll: 480}}');
+  run("scroller().scrollTop = 0; hc.facilitySort = 'name'");
+  await run("showFacilities()");
+  await tick();
+  const names = () => page.querySelectorAll(".facility-card").map(node => node.querySelector("strong").textContent);
+  const opened = page.querySelectorAll(".facility-card").filter(node => node.open);
+  assert.deepEqual(opened.map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
+  assert.deepEqual(opened[0].querySelector(".facility-board").querySelectorAll("select").map(select => select.value), ["5", "waiting"]);
+  assert.equal(run("scroller().scrollTop"), 480);
+  assert.equal(document.activeElement, opened[0].querySelector('.board-person[data-patient-id="11"]'));
+  assert.equal(run("hc.facilityView.back"), null, "the scroll comes back once");
+  // The directory orders: by next round (none last), and by waiting once the counts arrive (unknown last).
+  const sortPick = page.querySelectorAll("select")[0];
+  assert.deepEqual(names(), ["合成荘", "見本の里", "見本ホーム", "終了ホーム"]);
+  sortPick.value = "next"; sortPick.onchange();
+  assert.deepEqual(names(), ["見本の里", "見本ホーム", "合成荘", "終了ホーム"]);
+  sortPick.value = "waiting"; sortPick.onchange();
+  assert.deepEqual(names(), ["合成荘", "見本の里", "見本ホーム", "終了ホーム"], "all still reading: the name order");
+  counts({items: [{facility_id: 7, residents: 2, waiting: 0, waiting_people: 0, uncounted: 2},
+                  {facility_id: 8, residents: 3, waiting: 1, waiting_people: 1, uncounted: 0},
+                  {facility_id: 2, residents: 3, waiting: 5, waiting_people: 2, uncounted: 0}]});
+  await tick();
+  assert.deepEqual(names(), ["見本ホーム", "見本の里", "合成荘", "終了ホーム"]);
+  assert.equal(run("hc.facilitySort"), "waiting");
+  run("hc.facilitySort = 'name'; hc.facilityView = null");
   sandbox.api = realApi;
 }
 
@@ -5426,7 +5537,7 @@ function checkVocabularyFallbacks() {
   const vocabulary = JSON.parse(process.env.MCS_LOCAL_CHAT_VOCABULARY || "null");
   if (vocabulary === null) return;
   vm.runInContext("hc.vocabulary = {}", sandbox);
-  for (const [fn, fallback, table] of [["followupKindLabel", "followupKindFallback", vocabulary.followup_kinds], ["acquisitionLabel", "acquisitionFallback", vocabulary.acquisition_states], ["requestStatusLabel", "requestStatusFallback", vocabulary.request_statuses]]) {
+  for (const [fn, fallback, table] of [["followupKindLabel", "followupKindFallback", vocabulary.followup_kinds], ["itemKindLabel", "ITEM_KIND_LABELS", vocabulary.item_kinds], ["acquisitionLabel", "acquisitionFallback", vocabulary.acquisition_states], ["requestStatusLabel", "requestStatusFallback", vocabulary.request_statuses]]) {
     const label = vm.runInContext(fn, sandbox);
     for (const [key, expected] of Object.entries(table)) assert.equal(label(key), expected, `${fn}(${key})`);
     // no fallback label the Python table lacks (objects from the vm realm compare as JSON)
@@ -5689,7 +5800,7 @@ async function checkTodayScreen() {
   await run("showToday()");
   const page = byId("panel-view");
   const todayText = content(page);
-  assert.ok(todayText.indexOf("期限のある作業") < todayText.indexOf("合成 花子")
+  assert.ok(todayText.indexOf("依頼") < todayText.indexOf("合成 花子")
     && todayText.indexOf("合成 花子") < todayText.indexOf("場所:")
     && todayText.indexOf("場所:") < todayText.indexOf("理由:")
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
@@ -6031,8 +6142,10 @@ async function checkOfficeSystem() {
                        "期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "17秒", "23件",
                        "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
   // An unavailable open-signal count reads as not fetched, never as zero; a fetched one is office-wide.
-  const signalRow = cards => [...cards.querySelectorAll("tr")].find(row => row.querySelector("th")?.textContent === "開いているシグナル");
+  const signalRow = cards => [...cards.querySelectorAll("tr")].find(row => row.querySelector("th")?.textContent === "開いている候補");
   const signalCards = vm.runInContext("mcsStatsCards", sandbox);
+  assert.match(content(signalCards({counts: {}})), /見直しの候補（シグナル）/);
+  assert.doesNotMatch(content(signalCards({counts: {}})), /開いているシグナル/);
   assert.equal(signalRow(signalCards({counts: {}})).querySelector("td").textContent, "未取得");
   // An unreadable latest signal row withholds the count as not tallied, distinct from not fetched.
   assert.equal(signalRow(signalCards({counts: {signals_open_unreadable: 1}})).querySelector("td").textContent, "集計不可（読めない記録あり）");

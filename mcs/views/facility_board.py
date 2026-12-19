@@ -76,7 +76,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                "room_label": resident["room_label"], "round_order": resident["round_order"],
                "patient_status": resident["patient_status"], "absence_kind": absences.get(resident["patient_id"]),
                "state": state, "project_id": None, "waiting": None, "open": None, "complete": False,
-               "status": "", "days": []}
+               "status": "", "next_visit": None, "days": []}
         if boards:
             sources = [pid for item in boards for pid in item.get("project_ids", [item["project_id"]])]
             opened = None
@@ -89,6 +89,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                        waiting=None if opened is None else sum(opened.values()),
                        complete=all(item["fetch_state"] == "complete" for item in boards),
                        status="・".join(item["status"] for item in boards if item["status"]),
+                       next_visit=min((item["next_visit"] for item in boards if item["next_visit"]), default=None),
                        days=boards[0]["days"] if len(boards) == 1 else _merge_days(boards))
             if len(sources) > 1:
                 row["project_ids"] = sources

@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import patient_channels
+from local_chat_vocabulary import ITEM_KINDS
 from snapshot_access import table_exists
 
 JST = timezone(timedelta(hours=9))
@@ -23,6 +24,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
     ``open`` holds the open follow-up items by kind, or None when the snapshot has no item table.
+    ``next_visit`` is the earliest planned ledger visit from today on (None without one or without a ledger).
 
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
     never be read as proof that nothing changed there.
@@ -113,9 +115,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     def status_for(project_id):
         parts = []
         counts = open_counts.get(project_id, {})
-        for kind, label in (("urgent", "緊急"), ("task", "作業"), ("mention", "宛先確認"),
-                            ("own_unreacted", "反応の確認"), ("rx_period", "処方期限"),
-                            ("signal", "シグナル"), ("notify_review", "通知確認")):
+        for kind, label in ITEM_KINDS.items():
             count = counts.get(kind, 0)
             if count:
                 parts.append(f"{label}{count}")
@@ -152,6 +152,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                       "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
                       "fetch_reason": state_row["fetch_reason"], "status": status_for(project_id),
                       "open": dict(open_counts.get(project_id, {})) if open_computed else None,
+                      "next_visit": next_visits.get(project_id),
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
     return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed,

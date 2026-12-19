@@ -890,6 +890,7 @@ function patientHeading(patient, tab, projectId = null) {
     return;
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
+  chips.push(...facilityReturnAction(patient.patient_id));
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
     for (const task of [false, true]) chips.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
   }
@@ -2290,9 +2291,8 @@ function showDirectory() {
 }
 // Only the mark the reader selected may open a post. Some marks represent a
 // signal or a visit and do not point to a message at all.
-const BOARD_LABELS = {mention: "宛先確認", signal: "シグナル", task: "依頼", rx_period: "処方期限",
-  rx_change: "薬の変更", admission: "入院", discharge: "退院", transfer: "転院・移動", fall: "転倒",
-  own_unreacted: "反応の確認", notify_review: "通知確認", visit: "訪問予定"};
+const BOARD_LABELS = {rx_change: "薬の変更", admission: "入院", discharge: "退院", transfer: "転院・移動", fall: "転倒",
+  visit: "訪問予定"};
 function boardMessages(person, marks) {
   const sources = channelIds(person), messages = new Map();
   for (const mark of marks) for (const ref of mark.refs || []) {
@@ -2303,7 +2303,7 @@ function boardMessages(person, marks) {
 }
 function boardMark(person, date, mark) {
   const ids = boardMessages(person, [mark]);
-  const label = BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
+  const label = (ITEM_KIND_LABELS[mark.kind] && itemKindLabel(mark.kind)) || BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
   const text = mark.count > 1 ? `${label} ${mark.count}` : label;
   const visit = mark.kind === "visit" && (mark.refs || []).some(ref => ref?.visit_id);
   const node = el(ids.length || visit ? "button" : "span", text, "board-mark");

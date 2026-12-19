@@ -263,3 +263,33 @@ def test_a_count_from_an_incomplete_fetch_is_flagged_as_a_lower_bound(tmp_path):
     finally:
         view.close()
         db.close()
+
+
+def test_board_rows_carry_the_next_visit_and_name_kinds_in_the_shared_words(tmp_path):
+    import local_chat_vocabulary
+    import patient_board
+
+    view, db, facility, people = _scenario(tmp_path)
+    try:
+        with db:
+            admin = db.execute("SELECT min(staff_id) FROM staff").fetchone()[0]
+            for visit_id, day, status in ((1, "2026-11-09", "planned"), (2, "2026-11-05", "planned"),
+                                          (3, "2026-11-04", "cancelled"), (4, "2026-11-01", "planned")):
+                db.execute("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,start_time,status,created_at,updated_at)"
+                           " VALUES(?,?,?,'pharmacy.home_visit',?,NULL,?,0,0)", (visit_id, people["合成 太郎"], admin, day, status))
+        found = facility_board.facility_board(view, db, facility, {1, 2, 3, 9}, now=NOW)
+        rows = {row["name"]: row for row in found["items"]}
+        # The earliest planned visit from today on: a cancelled or past one is not next.
+        assert rows["合成 太郎"]["next_visit"] == "2026-11-05"
+        assert rows["合成 次郎"]["next_visit"] is None and rows["未連携 さくら"]["next_visit"] is None
+        assert rows["合成 太郎"]["open"] == {"urgent": 1}
+        # The patient board, the inbox titles and the browser vocabulary use one set of words for the kinds.
+        words = local_chat_vocabulary.ITEM_KINDS
+        assert {kind: title for kind, (title, _) in followup_items.KIND_TITLES.items()} == words
+        assert local_chat_vocabulary.payload()["item_kinds"] == words
+        board = patient_board.board(view, {1}, homecare_db=db, now=NOW)
+        [item] = board["items"]
+        assert item["status"].startswith(f"{words['urgent']}1") and item["next_visit"] == "2026-11-05"
+    finally:
+        view.close()
+        db.close()

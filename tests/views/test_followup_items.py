@@ -269,7 +269,7 @@ def test_item_route_returns_common_evidence_and_missing_facts(inbox_snapshot):
     answer = chat.response(inbox_snapshot, {1, 2}, "item", "id=" + item_id)
     item = answer["item"]
     assert item["item_id"] == item_id and item["kind"] == "task" and item["project_id"] == 2
-    assert item["title"] == "期限のある作業" and item["state"] == "open"
+    assert item["title"] == "依頼" and item["state"] == "open"
     assert item["evidence"] == [{"kind": "post", "message_id": 55, "source": "根拠の投稿",
                                  "sender_name": "試験 花子", "posted_at": 1000, "text": "合成の依頼本文"}]
     assert item["missing"] == ["依頼の記録は見つかっていません"]
