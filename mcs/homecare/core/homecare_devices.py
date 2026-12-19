@@ -153,14 +153,15 @@ def revoke_session_by_id_tx(db, session_id, *, actor, reason, now=None):
     clean_reason = reason.strip()
     if len(clean_reason) > 200:
         raise records.InvalidFields(["reason"])
+    now = time.time() if now is None else now
     row = db.execute(
-        "SELECT rowid AS session_id, staff_id FROM staff_sessions WHERE rowid=? AND revoked_at IS NULL",
-        (session_id,),
+        "SELECT rowid AS session_id, staff_id FROM staff_sessions "
+        "WHERE rowid=? AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
+        (session_id, now, now),
     ).fetchone()
     if row is None:
         raise ValueError("not_found")
     records.require_actor(db, actor, admin=(row["staff_id"] != actor))
-    now = time.time() if now is None else now
     db.execute("UPDATE staff_sessions SET revoked_at=? WHERE rowid=? AND revoked_at IS NULL", (now, session_id))
     audit(db, actor, "session.revoke", row["staff_id"], None, {"session_id": session_id, "reason": clean_reason})
     return True

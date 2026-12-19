@@ -190,9 +190,15 @@ def for_dates(db, patient_id, days):
     return by_day
 
 
+def site_now():
+    """The current site datetime, whatever time zone this Mac is set to. One observation whose
+    date and time never straddle midnight, so deadlines measured from it stay consistent."""
+    return datetime.now(SITE_TIME)
+
+
 def site_today():
     """Today's date at the site, whatever time zone this Mac is set to."""
-    return datetime.now(SITE_TIME).date().isoformat()
+    return site_now().date().isoformat()
 
 
 def upcoming(db, patient_id, today, *, limit=3):

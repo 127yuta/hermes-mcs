@@ -79,11 +79,20 @@ def review(db, registry, year_month):
     for sid, name in staff_names.items():
         if sid is not None:
             name_freq[name] = name_freq.get(name, 0) + 1
+    unassigned_name = staff_names.get(None)
     by_staff = {}
     by_staff_detail = []
     for sid, count in sorted(staff_counts.items(), key=lambda item: (item[0] is None, staff_names[item[0]], item[0] or 0)):
         name = staff_names[sid]
-        label = f"{name}（職員ID {sid}）" if sid is not None and name_freq.get(name, 0) > 1 else name
+        duplicated = name_freq.get(name, 0) > 1 or (sid is not None and name == unassigned_name)
+        label = f"{name}（職員ID {sid}）" if sid is not None and duplicated else name
+        if label in by_staff:
+            label = f"{name}（職員ID {sid}）" if sid is not None else f"{name}（未割当）"
+            base = label
+            suffix = 2
+            while label in by_staff:
+                label = f"{base}（{suffix}）"
+                suffix += 1
         by_staff[label] = count
         by_staff_detail.append({"staff_id": sid, "name": name, "count": count})
 

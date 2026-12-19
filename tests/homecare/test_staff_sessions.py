@@ -134,6 +134,31 @@ def test_revoke_one_session_only(db):
     assert homecare_sessions.resolve(conn, other, "admin@example.invalid") is not None
 
 
+def test_individual_revocation_refuses_sessions_past_their_validity(db):
+    conn, registry = db
+    import homecare_devices as devices
+
+    _, (_session, staff) = _first_admin(conn, registry)
+    homecare_sessions.create_session(conn, staff["staff_id"], "admin@example.invalid")
+    homecare_sessions.create_session(conn, staff["staff_id"], "admin@example.invalid")
+    valid, idle_expired, expired = [row["rowid"] for row in conn.execute(
+        "SELECT rowid FROM staff_sessions ORDER BY rowid").fetchall()]
+    now = time.time()
+    conn.execute("UPDATE staff_sessions SET expires_at=?,idle_deadline=? WHERE rowid=?",
+                 (now + 3600, now + 300, valid))
+    conn.execute("UPDATE staff_sessions SET expires_at=?,idle_deadline=? WHERE rowid=?",
+                 (now + 3600, now - 1, idle_expired))
+    conn.execute("UPDATE staff_sessions SET expires_at=?,idle_deadline=NULL WHERE rowid=?",
+                 (now - 1, expired))
+    for session_id in (idle_expired, expired):
+        with pytest.raises(ValueError, match="not_found"):
+            with homecare_store.transaction(conn):
+                devices.revoke_session_by_id_tx(conn, session_id, actor=staff["staff_id"], reason="期限切れ", now=now)
+        assert conn.execute("SELECT revoked_at FROM staff_sessions WHERE rowid=?", (session_id,)).fetchone()[0] is None
+    with homecare_store.transaction(conn):
+        assert devices.revoke_session_by_id_tx(conn, valid, actor=staff["staff_id"], reason="確認済み", now=now) is True
+    assert conn.execute("SELECT count(*) FROM audit_events WHERE kind='session.revoke'").fetchone()[0] == 1
+
 
 def test_shared_activity_extends_deadline_and_reports_the_stored_value(db):
     conn, registry = db

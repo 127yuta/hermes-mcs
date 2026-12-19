@@ -72,6 +72,26 @@ def test_counts_follow_the_ledger(world):
     assert result["records"]["memo_missing"] == 1
 
 
+def test_task_overdue_counts_include_earlier_today_due_times(world):
+    import homecare_stats
+    import homecare_tasks
+
+    db, actor, _pid = world
+    day = "2026-01-12"
+    made = {}
+    for key, due_date, due_time in (
+            ("earlier", day, "09:00"), ("timeless", day, ""), ("later", day, "11:00"), ("yesterday", "2026-01-11", "")):
+        made[key] = homecare_tasks.create(db, {"title": f"合成タスク{key}", "assignee_staff_id": actor,
+                                               "due_date": due_date, "due_time": due_time}, actor=actor)["task_id"]
+    db.execute("UPDATE tenant_tasks SET status='in_progress' WHERE task_id IN (?,?)",
+               (made["later"], made["yesterday"]))
+    result = homecare_stats.overview(db, REGISTRY, today=day, now_hhmm="10:00")
+    tasks = result["collaboration"]["tasks"]
+    assert tasks["overdue"] == 2
+    assignee = next(row for row in tasks["by_assignee"] if row["staff_id"] == actor)
+    assert assignee["overdue"] == 2
+
+
 def test_patient_holes_follow_team_and_visits(world):
     import homecare_team
 

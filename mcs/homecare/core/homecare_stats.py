@@ -6,6 +6,7 @@
 import datetime
 
 import homecare_locations as locations
+import homecare_tasks
 import homecare_visits as visits
 
 
@@ -226,20 +227,20 @@ def _notice_stats(db, registry, today):
             "acked": listing["counts"]["acked"]}
 
 
-def _collab_stats(db, today):
+def _collab_stats(db, today, now_hhmm):
     """事業所内の連絡（未確認・未解決）とタスク（状態・期限超過・担当別）の集計。"""
     day = today.isoformat()
     tasks = None
     if _table_exists(db, "tenant_tasks"):
         row = db.execute(
             "SELECT "
-            "COALESCE(SUM(status='open'), 0) AS open_cnt, "
-            "COALESCE(SUM(status='in_progress'), 0) AS in_progress_cnt, "
-            "COALESCE(SUM(status='done'), 0) AS done_cnt, "
-            "COALESCE(SUM(status='cancelled'), 0) AS cancelled_cnt, "
-            "COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date<?), 0) AS overdue_cnt "
-            "FROM tenant_tasks",
-            (day,)).fetchone()
+            "COALESCE(SUM(t.status='open'), 0) AS open_cnt, "
+            "COALESCE(SUM(t.status='in_progress'), 0) AS in_progress_cnt, "
+            "COALESCE(SUM(t.status='done'), 0) AS done_cnt, "
+            "COALESCE(SUM(t.status='cancelled'), 0) AS cancelled_cnt, "
+            f"COALESCE(SUM(t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) AS overdue_cnt "
+            "FROM tenant_tasks t",
+            (day, day, now_hhmm)).fetchone()
         open_cnt = row["open_cnt"]
         in_progress_cnt = row["in_progress_cnt"]
         done_cnt = row["done_cnt"]
@@ -252,12 +253,12 @@ def _collab_stats(db, today):
                 "COALESCE(SUM(t.status='open'), 0) AS open_cnt, "
                 "COALESCE(SUM(t.status='in_progress'), 0) AS in_progress_cnt, "
                 "COALESCE(SUM(t.status='done'), 0) AS done_cnt, "
-                "COALESCE(SUM(t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<?), 0) AS overdue_cnt "
+                f"COALESCE(SUM(t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) AS overdue_cnt "
                 "FROM tenant_tasks t LEFT JOIN staff s ON s.staff_id=t.assignee_staff_id "
                 "WHERE t.status IN ('open','in_progress','done') "
                 "GROUP BY t.assignee_staff_id "
                 "ORDER BY (t.assignee_staff_id IS NULL), name",
-                (day,)):
+                (day, day, now_hhmm)):
             by_assignee.append({
                 "staff_id": arow["staff_id"],
                 "name": arow["name"],
@@ -290,9 +291,11 @@ def _collab_stats(db, today):
     return {"tasks": tasks, "messages": messages}
 
 
-def overview(db, registry, today=None):
+def overview(db, registry, today=None, *, now_hhmm=None):
     """台帳の数字を全部まとめた1枚。読取りだけで、画面から見えないものは計算しない。"""
-    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or datetime.date.fromisoformat(visits.site_today()))
+    observed = visits.site_now()
+    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or observed.date())
+    effective_hhmm = observed.strftime("%H:%M") if now_hhmm is None else now_hhmm
     return {"date": day.isoformat(),
             "visits": _visit_stats(db, day),
             "staff_load": _staff_load(db, registry, day),
@@ -300,4 +303,4 @@ def overview(db, registry, today=None):
             "records": _record_stats(db, day),
             "outputs": _output_stats(db, day),
             "notices": _notice_stats(db, registry, day),
-            "collaboration": _collab_stats(db, day)}
+            "collaboration": _collab_stats(db, day, effective_hhmm)}

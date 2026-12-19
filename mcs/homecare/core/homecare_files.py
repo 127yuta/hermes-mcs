@@ -208,10 +208,6 @@ def _prepare_add(db, values, content, *, actor):
         raise ValueError("too_many_files")
     digest = hashlib.sha256(cleaned).hexdigest()
     root = root_for(db)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
-        raise ValueError("disk_full")
-    _store(root, digest, cleaned)
     return patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root
 
 
@@ -220,7 +216,7 @@ def add_tx(db, values, content, *, actor, _prepared=None):
     if not db.in_transaction:
         raise RuntimeError("file write outside transaction")
     if _prepared is None:
-        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, _root = _prepare_add(
+        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepare_add(
             db, values, content, actor=actor)
     else:
         patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepared
@@ -232,8 +228,10 @@ def add_tx(db, values, content, *, actor, _prepared=None):
             (patient_id,)).fetchone()["n"]
         if live >= MAX_PER_PATIENT:
             raise ValueError("too_many_files")
-        if not (root / digest).is_file():
-            _store(root, digest, cleaned)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
+        raise ValueError("disk_full")
+    _store(root, digest, cleaned)
     now = time.time()
     file_id = db.execute(
         "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at)"
@@ -267,7 +265,7 @@ def _store(root, digest, data):
 
 
 def add(db, values, content, *, actor):
-    """Register one photo or document of a patient; embedded metadata is stripped and stored before taking the write lock."""
+    """Register a patient photo or document; metadata is stripped outside the write lock, bytes inside it."""
     prepared = _prepare_add(db, values, content, actor=actor)
     with transaction(db):
         return add_tx(db, values, content, actor=actor, _prepared=prepared)

@@ -44,14 +44,20 @@ def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
     cache_key = (str(folder.resolve()), tuple((p.name, mtime_ns, size) for _n, p, mtime_ns, size in entries))
     with _CACHE_LOCK:
         cached = _MIGRATIONS_CACHE.get(cache_key)
+    reusable_sql = {}
     if cached is not None:
-        return cached
+        reusable_sql = {(number, name, digest): sql for number, name, sql, digest in cached}
     compiled_list = []
     for number, path, _mtime_ns, _size in entries:
         raw = path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
-        compiled_list.append((number, path.name, raw.decode("utf-8"), digest))
+        sql = reusable_sql.get((number, path.name, digest))
+        if sql is None:
+            sql = raw.decode("utf-8")
+        compiled_list.append((number, path.name, sql, digest))
     compiled = tuple(compiled_list)
+    if cached == compiled:
+        return cached
     with _CACHE_LOCK:
         if len(_MIGRATIONS_CACHE) >= 64:
             _MIGRATIONS_CACHE.clear()

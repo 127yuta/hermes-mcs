@@ -16,9 +16,10 @@ def _exists(db, sql, key):
         raise ValueError("not_found")
 
 
-def _clean_org(values, *, updating=False):
+def _clean_org(values, *, updating=False, unchanged=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
+    unchanged = unchanged or {}
     allowed = ("name", "kana", "kind", "phone", "fax", "address", "note", "active") if updating else (
         "name", "kana", "kind", "phone", "fax", "address", "note", "facility_id")
     bad = records.unknown_fields(values, allowed)
@@ -27,10 +28,11 @@ def _clean_org(values, *, updating=False):
     if not row["name"]:
         bad.append("name")
     for field in ("phone", "fax"):
-        if row[field] and not records.reachable_phone(row[field]):
+        # 旧版が形式を見ずに保存した番号は、値を変えない更新では拒否しない。新しい値だけ現行形式で検査する。
+        if row[field] and row[field] != unchanged.get(field) and not records.reachable_phone(row[field]):
             bad.append(field)
     row["kind"] = values.get("kind")
-    if row["kind"] not in KINDS:
+    if not isinstance(row["kind"], str) or row["kind"] not in KINDS:
         bad.append("kind")
     if updating:
         active = values.get("active", True)
@@ -49,13 +51,14 @@ def _clean_org(values, *, updating=False):
     return row
 
 
-def _clean_contact(values, *, allowed_fields):
+def _clean_contact(values, *, allowed_fields, unchanged=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
+    unchanged = unchanged or {}
     bad = records.unknown_fields(values, allowed_fields)
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 60), ("role", 60), ("phone", 20), ("hours", 60), ("note", 200))}
-    if row["phone"] and not records.reachable_phone(row["phone"]):
+    if row["phone"] and row["phone"] != unchanged.get("phone") and not records.reachable_phone(row["phone"]):
         bad.append("phone")
     if not any(row[field] for field in ("name", "role", "phone", "hours")):
         bad.append("name")
@@ -102,7 +105,8 @@ def update_tx(db, organization_id, values, *, expected_version, actor):
         raise Conflict("version_conflict")
     current = {field: before[field] for field in ("name", "kana", "kind", "phone", "fax", "address", "note")}
     current["active"] = bool(before["active"])
-    row = _clean_org(current | values, updating=True)
+    row = _clean_org(current | values, updating=True,
+                     unchanged={field: current[field] for field in ("phone", "fax")})
     now = time.time()
     cur = db.execute(
         "UPDATE organizations SET name=?,kana=?,kind=?,phone=?,fax=?,address=?,note=?,active=?,"
@@ -173,7 +177,8 @@ def update_contact_tx(db, contact_id, values, *, expected_version, actor):
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     current = {field: before[field] for field in ("name", "role", "phone", "hours", "note")}
-    row, bad = _clean_contact(current | values, allowed_fields=("name", "role", "phone", "hours", "note"))
+    row, bad = _clean_contact(current | values, allowed_fields=("name", "role", "phone", "hours", "note"),
+                              unchanged={"phone": current["phone"]})
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     now = time.time()
