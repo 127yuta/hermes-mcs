@@ -326,6 +326,8 @@ function usePendingSnapshot() {
   state.snapshotWarnings = [];
   pendingSnapshot(null);
   snapshotNote();
+  // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.
+  if (typeof chatCheckEpoch === "function") chatCheckEpoch();
 }
 async function checkSnapshotGeneration() {
   if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
@@ -490,7 +492,8 @@ function patientList(added = null, follow = false) {
   for (const patient of rows) {
     const button = el("button");
     button.dataset.project = String(patient.project_id);
-    markPatientRow(button, hc.mode === "chats" ? (state.chatCols || []).includes(patient.project_id) : patient.project_id === state.project);
+    if (hc.mode !== "chats") markPatientRow(button, patient.project_id === state.project);
+    else button.className = "patient";  // syncChatRows marks open and selected columns below
     const label = el("span", null, "patient-label"), top = el("span", null, "patient-top");
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
@@ -504,8 +507,9 @@ function patientList(added = null, follow = false) {
     button.onclick = () => {
       // The chat row opens its column even while an update waits: navigating away to the
       // patient timeline is the patients-screen behaviour, not the deck's.
-      if (hc.mode === "chats") toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
-      else if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
+      // The deck moves focus to the column's heading itself.
+      if (hc.mode === "chats") return toggleChatColumn(patient.project_id, {name: patientTitle(patient), button});
+      if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
       else selectPatient(patient, {button});
       $("patient-name").focus({preventScroll: true});
     };
@@ -1387,7 +1391,11 @@ function observedChanges(row) {
   const chips = [];
   if (row.change_observed_at != null) chips.push(chip(`変更を検知（取得側の観測 ${postTime(row.change_observed_at)}）`, "info"));
   if (row.deleted_observed_at != null) chips.push(chip(`削除を観測（取得側の観測 ${postTime(row.deleted_observed_at)}）`, "muted"));
-  for (const item of chips) item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
+  // observed-change lets a folding view (the chat deck's compact density) keep these in sight.
+  for (const item of chips) {
+    item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
+    item.className += " observed-change";
+  }
   return chips;
 }
 const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});
