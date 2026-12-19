@@ -456,3 +456,13 @@ def test_an_error_code_declared_by_two_modules_is_refused(bundled):
 def test_a_malformed_error_code_declaration_is_refused(codes):
     with pytest.raises(ValueError, match="malformed error code"):
         homecare_modules.Module("nursing", "合成職種", errors=codes)
+
+
+def test_the_catalog_registry_knows_every_shipped_module_even_when_one_is_enabled():
+    registry = homecare_catalog.registry(["pharmacy"])
+    assert set(homecare_catalog.AVAILABLE.values()) <= set(registry.bundled)
+
+
+def test_a_setting_declared_without_label_type_and_default_is_refused():
+    with pytest.raises(ValueError):
+        homecare_modules.Module("probe", "試験", None, settings={"probe.flag": {"type": "bool", "default": False}})

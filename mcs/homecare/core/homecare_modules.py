@@ -98,6 +98,9 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
+               for spec in self.settings.values()):
+            raise ValueError(f"{self.name} declares a setting without label, type and default")
         if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
             raise ValueError(f"{self.name} declares a malformed error code")
 
