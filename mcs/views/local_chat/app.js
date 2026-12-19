@@ -247,7 +247,8 @@ function staleBand() {
   return el("p", null, "stale-band", {role: "status", hidden: true});
 }
 function syncStaleBands(ageSeconds) {
-  const list = $("patient-browser");
+  // The list's band leads its controls, which move with the list between the sidebar and the directory.
+  const list = $("directory-tools");
   if (list && !list.querySelector(".stale-band")) list.prepend(staleBand());
   const text = Number.isFinite(ageSeconds) && ageSeconds > STALE_BAND_S
     ? `表示は${ageText(ageSeconds)}のものです。新着なしとは限りません。` : "";

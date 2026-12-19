@@ -8472,14 +8472,15 @@ async function checkTodayScreen() {
 // a band that names the data's age without claiming nothing new arrived; the 30-minute refresh mark alone raises none.
 async function checkStaleSnapshotBand() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
-  const saved = {api: sandbox.api, snapshotAt: run("state.snapshotAt"), enabled: run("hc.enabled"), todayKind: run("hc.todayKind")};
+  const saved = {api: sandbox.api, snapshotAt: run("state.snapshotAt"), enabled: run("hc.enabled"), todayKind: run("hc.todayKind"),
+    resident: run("hc.resident"), user: run("hc.user")};
   const realNow = run("Date.now"), now = 1_800_000_000;
-  const listBands = () => byId("patient-browser").querySelectorAll(".stale-band");
+  const listBands = () => byId("directory-tools").querySelectorAll(".stale-band");
   const todayBands = () => byId("panel-view").querySelectorAll(".stale-band");
   const shown = bands => bands.filter(band => !band.hidden);
   try {
     run(`Date.now = () => ${now} * 1000`);
-    run('hc.enabled = false; hc.todayKind = ""');
+    run('hc.enabled = false; hc.todayKind = ""; hc.resident = false; hc.user = null');
     sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
     run(`state.snapshotAt = ${now} - 31 * 60`);
     await run("showToday()");
@@ -8487,7 +8488,7 @@ async function checkStaleSnapshotBand() {
     assert.equal(listBands().length, 1);
     assert.equal(todayBands().length, 1);
     assert.equal(byId("panel-view").querySelector(".hc-today").firstElementChild, todayBands()[0], "the band leads the today screen");
-    assert.equal(byId("patient-browser").firstElementChild, listBands()[0], "the band leads the patient list");
+    assert.equal(byId("directory-tools").firstElementChild, listBands()[0], "the band leads the patient list controls");
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "31 minutes is normal running: no band");
     run(`state.snapshotAt = ${now} - (3600 + 1200); snapshotNote()`);
     assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "no band at the threshold itself");
@@ -8509,7 +8510,7 @@ async function checkStaleSnapshotBand() {
     sandbox.api = saved.api;
     sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");
     sandbox.__savedSnapshotAt = saved.snapshotAt; run("state.snapshotAt = __savedSnapshotAt; delete globalThis.__savedSnapshotAt");
-    run(`hc.enabled = ${JSON.stringify(saved.enabled)}; hc.todayKind = ${JSON.stringify(saved.todayKind ?? "")}`);
+    sandbox.__savedHc = saved; run("Object.assign(hc, {enabled: __savedHc.enabled, todayKind: __savedHc.todayKind ?? \"\", resident: __savedHc.resident, user: __savedHc.user}); delete globalThis.__savedHc");
     for (const band of listBands()) band.remove();
   }
 }
