@@ -55,77 +55,132 @@ def line_text(rx, position):
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
 
-def _by_drug(lines):
-    """Lines keyed by drug name and its occurrence, so two lines of the same drug stay two lines."""
-    keyed, seen = {}, {}
-    for line in lines:
-        occurrence = seen.get(line["drug_name"], 0)
-        seen[line["drug_name"]] = occurrence + 1
-        keyed[(line["drug_name"], occurrence)] = line
-    return keyed
-
-
 def _shown(value):
     return value if value not in (None, "") else "（空）"
 
 
 def compare_lines(previous, current):
-    """Line-level difference by drug name: added / not written this time / changed (before → after)."""
-    before, after = _by_drug(previous), _by_drug(current)
+    """Line-level difference by drug name: added / not written this time / changed (before → after).
+
+    Lines identical in every compared field pair up regardless of order first, so rewriting the same
+    lines in a different order is no difference. What remains pairs by drug name in the order of the lines."""
+    before, after = list(previous), list(current)
+    used = [False] * len(before)
+    partner = [None] * len(after)
+    for pass_exact in (True, False):
+        for j, line in enumerate(after):
+            if partner[j] is not None:
+                continue
+            for i, old in enumerate(before):
+                if used[i]:
+                    continue
+                matched = all(_shown(old[field]) == _shown(line[field])
+                              for field in ("drug_name", "dose", "usage", "days")) if pass_exact \
+                    else old["drug_name"] == line["drug_name"]
+                if matched:
+                    used[i] = True
+                    partner[j] = i
+                    break
     out = []
-    for key, line in after.items():
-        if key not in before:
+    for j, line in enumerate(after):
+        if partner[j] is None:
             out.append(f"追加 {_line_text(line)}")
             continue
-        old = before[key]
+        old = before[partner[j]]
         changes = [f"{label} {_shown(old[field])} → {_shown(line[field])}"
                    for field, label in (("dose", "用量"), ("usage", "用法"), ("days", "日数"))
                    if _shown(old[field]) != _shown(line[field])]
         if changes:
-            out.append(f"変更 {key[0]}（{'、'.join(changes)}）")
-    for key, line in before.items():
-        if key not in after:
-            out.append(f"今回の処方に記載なし {_line_text(line)}")
+            out.append(f"変更 {line['drug_name']}（{'、'.join(changes)}）")
+    for i, old in enumerate(before):
+        if not used[i]:
+            out.append(f"今回の処方に記載なし {_line_text(old)}")
     return out
 
 
-def _previous(db, rx, *, same_source):
-    """The effective prescription issued just before this one, of the same source when asked."""
-    key = sources.key_of(db, rx) if same_source else None
+def _previous(db, rx, key):
+    """The patient's effective non-temporary prescription issued just before this one.
+
+    ``key`` limits the candidates to one surviving source id and the sources merged into it;
+    None looks at every source. A temporary prescription never replaces the regular course,
+    so it is never a comparison partner."""
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
     return db.execute(
         f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        "AND prescription_kind<>'temporary' "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
          *((key, key) if key is not None else ()))).fetchone()
 
 
-def _comparison(db, rx):
-    query = (_previous(db, rx, same_source=True) if rx["source_id"] else None) or _previous(db, rx, same_source=False)
-    return prescriptions.prescription(db, query["prescription_id"]) if query else None
+# Why a comparison has no partner; `ok` always carries one. Drift-checked in tests.
+COMPARISON_STATES = ("ok", "first", "no_same_source", "unlinked", "temporary")
+
+
+def select_comparison(db, rx):
+    """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
+
+    The partner is the newest effective non-temporary prescription of the same source — merges followed —
+    issued strictly before this one. Cross-source history is never used silently: when there is no partner
+    the state says why, and ``unchosen`` references the nearest declined prescription of another source
+    so the screen can show both grounds instead of comparing."""
+    if rx["prescription_kind"] == "temporary":
+        return {"previous": None, "state": "temporary", "unchosen": None}
+    key = sources.key_of(db, rx) if rx["source_id"] else None
+    found = _previous(db, rx, key) if key is not None else None
+    if found is not None:
+        return {"previous": prescriptions.prescription(db, found["prescription_id"]), "state": "ok", "unchosen": None}
+    other = _previous(db, rx, None)
+    if other is None:
+        return {"previous": None, "state": "first", "unchosen": None}
+    unchosen = _reference(prescriptions.prescription(db, other["prescription_id"]))
+    state = "unlinked" if key is None else "no_same_source"
+    return {"previous": None, "state": state, "unchosen": unchosen}
+
+
+def newest_comparable(db, patient_id):
+    """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
+    row = db.execute(
+        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        "AND prescription_kind<>'temporary' ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
+        (patient_id,)).fetchone()
+    return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
 
 def _reference(rx):
-    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department")} if rx else None
+    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")} if rx else None
 
 
 def comparison(db, rx):
     """Use the same two prescription identities for the displayed dates and the actual comparison."""
-    previous = _comparison(db, rx)
-    return {"prescription_diff": _diff_text(rx, previous), "prescription": _reference(rx), "previous": _reference(previous)}
+    selection = select_comparison(db, rx)
+    return {"prescription_diff": _diff_text(rx, selection), "prescription": _reference(rx),
+            "previous": _reference(selection["previous"]), "comparison_state": selection["state"]}
 
 
-def _diff_text(rx, previous):
+def _diff_text(rx, selection):
     head = []
     if rx["voided_at"] is not None:
         head.append(_voided_head(rx))
     head.append(f"処方日 {rx['issued_on']} の前回との違い")
+    state = selection["state"]
+    if state == "temporary":
+        return "\n".join(head + ["臨時の処方は定期の処方と内容が違うのが通常のため、前回の処方とは比べていません。"])
+    if state == "unlinked":
+        return "\n".join(head + ["処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
+                                 "処方元が違う可能性のある処方とは比べていません。"])
+    if state == "no_same_source":
+        return "\n".join(head + ["同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。"])
+    previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
     rows = compare_lines(previous["lines"], rx["lines"])
-    return "\n".join(head + (rows or ["前回から変わりはありません。"]))
+    caution = []
+    if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
+        caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]
+    return "\n".join(head + caution + (rows or ["前回から変わりはありません。"]))
 
 
 def _selection(db, prescription_id, fmt, position):
@@ -140,20 +195,21 @@ def _selection(db, prescription_id, fmt, position):
         position = None
     patient = dict(db.execute("SELECT patient_id,name,version FROM patients WHERE patient_id=?",
                               (rx["patient_id"],)).fetchone())
-    previous = _comparison(db, rx) if fmt == "diff" else None
+    selection = select_comparison(db, rx) if fmt == "diff" else {"previous": None, "state": None, "unchosen": None}
+    previous = selection["previous"]
     # Bind the review to the versions of all records it used. No names, drug text or notes in the digest.
     key = [prescription_id, rx["version"], fmt, position, patient["patient_id"], patient["version"],
            [previous["prescription_id"], previous["version"]] if previous else None]
     digest = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
-    return rx, patient, previous, digest
+    return rx, patient, selection, digest
 
 
 def review(db, prescription_id, fmt, position=None):
     """Only identity and comparison metadata. Generating the actual text requires a recorded output."""
-    rx, patient, previous, digest = _selection(db, prescription_id, fmt, position)
-    prior = _reference(previous)
+    rx, patient, selection, digest = _selection(db, prescription_id, fmt, position)
+    prior = _reference(selection["previous"])
     return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
-            "previous": prior, "digest": digest}
+            "previous": prior, "digest": digest, "comparison_state": selection["state"], "unchosen": selection["unchosen"]}
 
 
 def copy_text_tx(db, prescription_id, fmt, position=None, *, actor, expected_digest=None):
@@ -161,7 +217,7 @@ def copy_text_tx(db, prescription_id, fmt, position=None, *, actor, expected_dig
     if not db.in_transaction:
         raise RuntimeError("copy outside transaction")
     require_actor(db, actor)
-    rx, patient, previous, digest = _selection(db, prescription_id, fmt, position)
+    rx, patient, selection, digest = _selection(db, prescription_id, fmt, position)
     if expected_digest is not None and expected_digest != digest:
         raise Conflict("version_conflict")
     if fmt == "full":
@@ -169,7 +225,7 @@ def copy_text_tx(db, prescription_id, fmt, position=None, *, actor, expected_dig
     elif fmt == "line":
         text = line_text(rx, position if position is not None else 1)
     else:
-        text = _diff_text(rx, previous)
+        text = _diff_text(rx, selection)
     text = f"患者名 {patient['name']}\n" + text
     # The record writes the patient, prescription, copy format (as the fieldset), actor and time; the text itself
     # is not kept. The output format column only knows print and csv: a copy is a print-like output.

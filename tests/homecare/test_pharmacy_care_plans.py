@@ -152,3 +152,16 @@ def test_care_plan_review_reads_the_comparison_without_writing(world):
     assert answer["record_highlights"] == []
     row = care_plans.current(db, pid) or care_plans.of_patient(db, pid)[0]
     assert row["version"] == plan["version"]
+
+
+def test_care_plan_review_says_no_regular_prescription_when_only_temporary_exist(world):
+    import pharmacy_api
+    import pharmacy_prescriptions as prescriptions
+    db, pharmacist, clerical, pid = world
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-10", "institution": "合成病院",
+                              "prescription_kind": "temporary",
+                              "lines": [{"drug_name": "合成頓服薬", "days": 3}]}, actor=pharmacist)
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+    answer = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
+    assert answer["prescription_diff"] == "比較できる定期の処方がありません。"
