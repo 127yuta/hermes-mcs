@@ -33,9 +33,10 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     params = []
-    sql = """SELECT project_id,patient_name,project_type,karte_id,fetch_state,fetch_reason,is_archived,
-                    coverage_ts
-             FROM patients WHERE 1=1"""
+    # Older readable snapshots (v5) lack some of these columns; NULL keeps their days unverified.
+    _, fields = patient_channels.patient_fields(view.db, (
+        "project_type", "karte_id", "fetch_state", "fetch_reason", "is_archived", "coverage_ts"))
+    sql = f"SELECT project_id,patient_name,{fields} FROM patients WHERE 1=1"
     if allowed is not None:
         import scope_temp
         sql += scope_temp.project_filter(view.db, sorted(allowed))

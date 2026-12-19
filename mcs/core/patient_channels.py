@@ -8,10 +8,15 @@ from patient_name_search import patient_name_key
 ROOM_TYPES = ("medical", "patient")
 
 
+def patient_fields(db, names):
+    """Select list for ``patients`` that reads a column an older readable snapshot lacks as NULL."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
+    return columns, ",".join(name if name in columns else f"NULL AS {name}" for name in names)
+
+
 def rooms(db, allowed, *, project=None):
     """Only in-scope records. Older snapshots without chart IDs still show individual rooms."""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
-    fields = ",".join(name if name in columns else f"NULL AS {name}" for name in (
+    columns, fields = patient_fields(db, (
         "project_type", "karte_id", "is_archived", "fetch_state", "fetch_reason"))
     sql = f"SELECT project_id,patient_name,{fields} FROM patients"
     if project is not None:

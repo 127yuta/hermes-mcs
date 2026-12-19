@@ -177,8 +177,9 @@ def chat(r, db, stamp, links, choices):
         column = "m.profession" if r.kind == "profession" else "m.organization"
         clauses = []
         for target in targets:
-            clauses.append(f"({column}=? OR (',' || replace(replace(replace(coalesce({column},''), '、', ','), ' ', ''), '　', '') || ',') LIKE ?)")
-            params.extend([target, "%," + target.replace(" ", "").replace("　", "") + ",%"])
+            # instr, not LIKE: "_" and "%" in a name are literal characters, never wildcards.
+            clauses.append(f"({column}=? OR instr(',' || replace(replace(replace(coalesce({column},''), '、', ','), ' ', ''), '　', '') || ',', ?) > 0)")
+            params.extend([target, "," + target.replace(" ", "").replace("　", "") + ","])
         where = " AND (" + " OR ".join(clauses) + ")"
     has_metadata = table_exists(db, "message_metadata")
     meta_cols = "d.content,d.checked_at,d.last_error" if has_metadata else "NULL,NULL,NULL"

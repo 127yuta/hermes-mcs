@@ -552,3 +552,36 @@ def test_multi_organization_sender_matches_each_organization_token(tmp_path, mon
             assert posts["投稿"] == (expected,), token
     finally:
         view.close()
+
+
+def test_underscore_in_a_profession_is_a_literal_character(tmp_path, monkeypatch):
+    """"_" and "%" in a chosen name must not act as wildcards for other names."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, prof in [(100, "Care_Lead"), (101, "CareXLead"), (102, "Care%Lead"), (103, "CareYYLead")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), prof, "A病院", "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        for token in ("Care_Lead", "Care%25Lead"):
+            result = office_report.build(view, homecare, office_report.options(
+                "start=2026-12-01&end=2026-12-07&filter=profession&value=" + token))
+            posts = rows_of(result["selected"], "投稿・削除済みを除く")
+            assert posts["投稿"] == (1,), token
+    finally:
+        view.close()
