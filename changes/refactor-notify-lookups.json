@@ -7,7 +7,8 @@
     "送信済みの通知とその分割部分を1件読む照会を、復旧・本文照合・追跡確認・カード更新で共通の関数から行います。",
     "初回履歴カードの表示状態を保存する処理を一つにまとめ、保存する文字列を一度だけ作ります。",
     "複数の投稿をまとめたカードで対象の投稿を指定する条件の組み立てを、依頼・反応・服薬・確認の照会で共通にします。",
-    "患者情報の一覧で日時を表示する整形を一つの関数にまとめます。表示形式は変わりません。"
+    "患者情報の一覧で日時を表示する整形を一つの関数にまとめます。表示形式は変わりません。",
+    "送信状況が確認できない通知の経過時間の計算を、復旧の候補一覧と配送状況の確認で共通にします。"
   ],
   "refs": [
     "mcs/notify/notify_scope.py",
@@ -20,6 +21,8 @@
     "mcs/notify/notify_card_footer.py",
     "mcs/notify/notify_action_context.py",
     "mcs/notify/notify_actions.py",
-    "mcs/notify/notify_views.py"
+    "mcs/notify/notify_views.py",
+    "mcs/notify/notify_values.py",
+    "mcs/notify/notify_delivery_health.py"
   ]
 }
