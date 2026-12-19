@@ -7613,17 +7613,23 @@ async function checkPharmacyVisitActualTimes() {
   const visit = {visit_id: 41, patient_id: 4, kind: "pharmacy.home_visit", status: "done", staff_id: 2, staff_name: "合成 二",
     visit_date: "2026-12-17", start_time: "23:30", version: 5, actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
   const writes = [], reads = [];
-  let failRecord = false, question = null;
+  let recordError = null, question = null;
   sandbox.reviewAction = async options => {question = options; return true;};
-  sandbox.hcPost = async (op, body) => {
+  sandbox.hcPost = async (op, body, options = {}) => {
     writes.push({op, body: JSON.parse(JSON.stringify(body))});
     if (op === "visit.update") {
       if (body.expected_version !== visit.version) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
-      return {record: {...visit, ...body.values, version: visit.version + 1}, warnings: []};
+      const answer = {record: {...visit, ...body.values, version: visit.version + 1}, warnings: []};
+      // The screen checks the answer is this visit at a newer version before using it.
+      assert.equal(typeof options.verify, "function", "the visit update checks its answer");
+      assert.equal(options.verify(answer), true);
+      assert.equal(options.verify({record: {...answer.record, visit_id: 99}}), false, "another visit's answer is refused");
+      assert.equal(options.verify({record: {...answer.record, version: visit.version}}), false, "an answer without a newer version is refused");
+      return answer;
     }
     // The record is checked against the visit as it stands after the times were saved.
     if (body.expected_visit_version !== visit.version + 1) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
-    if (failRecord) throw Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
+    if (recordError) throw recordError;
     return {record: {record_id: 8, version: 1}, warnings: []};
   };
   const fill = form => {
@@ -7644,14 +7650,34 @@ async function checkPharmacyVisitActualTimes() {
     assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:25"));
     assert.doesNotMatch(content(form), /版違い|更新されています/);
     // The visit saved, the record did not: the screen says the times are kept.
-    writes.length = 0; failRecord = true;
+    writes.length = 0; recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
     const second = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
     fill(second);
     await second.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
     assert.match(content(second), /実際の時刻は保存しました/);
+    // Saving again after that sends the record alone, against the visit's new version.
+    recordError = null; writes.length = 0;
+    await second.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "a second save sends the record alone");
+    assert.equal(writes[0].body.expected_visit_version, 6);
+    // A lost answer or a changed record may mean the record is stored or stale: no resend, only a re-read.
+    for (const [code, text] of [["outcome_unknown", /実際の時刻は保存しました。記録は保存できたか確認できません/],
+      ["version_conflict", /実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません/]]) {
+      writes.length = 0; recordError = Object.assign(new Error("合成の失敗"), {code});
+      const lost = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+      fill(lost);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
+      assert.match(content(lost), text);
+      assert.doesNotMatch(content(lost), /もう一度保存すると/, `${code}: no resend is offered`);
+      assert.ok(button(lost, "画面を読み直す"), `${code}: the re-read is offered`);
+      assert.equal(lost.querySelector(".record-actions").disabled, true, `${code}: the controls stay off`);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(writes.length, 2, `${code}: nothing more is sent`);
+    }
     // A record lists its visit without the times: its form reads the visit and edits only what changed.
-    failRecord = false; writes.length = 0;
+    recordError = null; writes.length = 0;
     sandbox.api = async (path, params) => {
       reads.push([path, params]);
       return {items: [{...visit, actual_start_time: "08:00", actual_end_time: "08:30", actual_end_next_day: 0}], more: false};
@@ -7667,6 +7693,37 @@ async function checkPharmacyVisitActualTimes() {
     await edit.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["visit.update"], "only the times changed: the record is not rewritten");
     assert.deepEqual(actualSent(writes[0].body.values), ["08:00", "08:45", 0]);
+    // A confirmed record whose times alone change: no reason is asked for, and the record is not rewritten.
+    for (const typed of ["", "合成の理由"]) {
+      writes.length = 0; question = null;
+      const confirmed = {...record, status: "confirmed", version: 3};
+      const fix = run("visitRecordForm")(4, confirmed, confirmed, limits, async () => {});
+      await settle();
+      fix.querySelector('[name="reason"]').value = typed;
+      actualField(fix, "actual_end_time").value = "08:50";
+      await fix.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update"], "a confirmed record's times change without a correction");
+      assert.doesNotMatch(content(fix), /訂正の理由を入力してください/);
+      if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
+    }
+    // Clearing a done visit's times: the review says they go.
+    question = null;
+    const doneVisit = {...visit, kind: "core.other", note: "", round_id: null, series_id: null,
+      actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await run("reviewPatientVisit")({patient_id: 4, name: "合成 太郎"}, {...doneVisit, status: "cancelled"}, doneVisit, run('el("form")'));
+    assert.ok(question?.controls.some(node => /実際の時刻.*も消えます/.test(content(node))), "leaving 実施 says the actual times are cleared");
+    // Staff without the kind's qualification cannot change a done visit: the times are not offered and not sent.
+    run("hc").meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
+    run("hc").staff = [{staff_id: 2, name: "合成 二", active: true, qualifications: []}];
+    writes.length = 0;
+    const clerk = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
+    assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
+    assert.match(content(clerk), /資格/);
+    fill(clerk);
+    await clerk.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
+    assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
     // A visit that is not done offers no times.
     const plannedForm = run("visitRecordForm")(4, {...visit, status: "planned"}, null, limits, async () => {});
     assert.equal(actualField(plannedForm, "actual_start_time"), null);
