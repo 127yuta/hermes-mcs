@@ -478,3 +478,26 @@ def test_the_day_list_reads_every_round_at_once(db):
     for row in by_unit.values():
         children = homecare_rounds._children(db, homecare_rounds.round_row(db, row["round_id"]), None)
         assert homecare_rounds._review_digest(db, DAY, children) == row["visits_digest"]
+
+
+def test_the_day_list_reads_absences_without_one_variable_per_resident(db):
+    """その日の回診の入居者がどれだけ多くても、不在の照会は SQLite の変数上限に当たらない。"""
+    import sqlite3
+
+    import homecare_absences
+    import homecare_rounds
+    actor = _staff(db)
+    facility, units = _facility(db, actor, units=("北棟", "南棟", "東棟"))
+    residents = {unit: _residents(db, actor, facility, unit, 2, prefix=f"合成 入居{unit}-") for unit in units}
+    for unit in units:
+        _round(db, actor, facility, unit, start_time="10:00")
+    homecare_absences.create(db, {"patient_id": residents[units[1]][0], "kind": "hospital", "started_on": DAY},
+                             actor=actor)
+    # Six residents would need eight variables in one IN list; the day and the resident set need three.
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 4)
+    limited = {row["unit_id"]: row for row in homecare_rounds.for_day(db, DAY)}
+    db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 32766)
+    assert [visit["absence_kind"] for visit in limited[units[1]]["visits"]] == ["hospital", None]
+    assert all(visit["absence_kind"] is None for unit in (units[0], units[2]) for visit in limited[unit]["visits"])
+    assert {unit: row["visits_digest"] for unit, row in limited.items()} == {
+        row["unit_id"]: row["visits_digest"] for row in homecare_rounds.for_day(db, DAY)}
