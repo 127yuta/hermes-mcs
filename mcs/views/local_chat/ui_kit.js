@@ -577,7 +577,7 @@ async function workspaceFetch(route, options = {}) {
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false};
+const connection = {lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
 const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
 function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
@@ -587,9 +587,16 @@ async function reachServer(send, read) {
   let reply;
   try {reply = await send();}
   catch (error) {
-    if (error?.name !== "AbortError" && error?.name !== "TimeoutError") connectionFailed(read);
+    if (error?.name === "TimeoutError") {
+      connection.timeouts += 1;
+      if (connection.timeouts >= 2) connectionFailed(read);
+    } else if (error?.name !== "AbortError") {
+      connection.timeouts = 0;
+      connectionFailed(read);
+    }
     throw error;
   }
+  connection.timeouts = 0;
   // A proxy in front answers 502/504 while the board itself is stopped.
   if (reply.status === 502 || reply.status === 504) connectionFailed(read);
   else connectionRestored();

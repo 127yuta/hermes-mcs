@@ -6622,7 +6622,7 @@ async function checkConnectionBand() {
   const band = () => document.getElementById("connection-band");
   const session = build => async () => ({ok: true, status: 200, json: async () => ({authenticated: true, resident: false, build})});
   try {
-    run("hc.resident = false; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})");
+    run("hc.resident = false; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})");
     timers.splice(0);
     document.body.dataset.mode = "patients";
     band().hidden = true;
@@ -6635,8 +6635,13 @@ async function checkConnectionBand() {
     assert.equal(band().hidden, true, "a healthy connection shows no band");
     sandbox.fetch = async () => {throw Object.assign(new Error("synthetic timeout"), {name: "TimeoutError"});};
     await assert.rejects(run('api("timeline")'), error => error?.name === "TimeoutError");
+    assert.equal(band().hidden, true, "one bounded read timeout is not a stopped server");
     await assert.rejects(run("generationProbe()"), /generation_unavailable/);
-    assert.equal(band().hidden, true, "a bounded read timeout is not a stopped server");
+    assert.equal(band().hidden, false, "repeated timeouts mean the connection is waiting");
+    assert.match(content(band()), /接続を待っています/);
+    run("Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})");
+    timers.splice(0);
+    band().hidden = true;
     sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
     await assert.rejects(run('api("timeline")'));
     await assert.rejects(run('api("counts")'));
@@ -6701,7 +6706,7 @@ async function checkConnectionBand() {
     assert.match(content(band()), /新しい版/, "the reload offer stays while the server is away again");
   } finally {
     Object.assign(sandbox, saved);
-    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false})`);
+    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})`);
     timers.splice(0);
     document.body.dataset.mode = mode;
     band().hidden = true;

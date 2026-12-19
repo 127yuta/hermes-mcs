@@ -7,6 +7,7 @@ import pytest
 
 import attachment_ocr
 import local_chat_view
+import sql_deadline
 
 
 @pytest.fixture(autouse=True)
@@ -181,35 +182,42 @@ def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch)
     assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
 
 
-def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
+def _interrupting_progress(monkeypatch, interrupt_call):
     now = [1000.0]
     monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
-    real = local_chat_view._search_all
+    calls = []
 
-    def interrupted(*args, **kwargs):
-        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
-        raise sqlite3.OperationalError("interrupted")
+    def stop_at(db, deadline, *, steps, clock):
+        calls.append(deadline)
+        if len(calls) != interrupt_call:
+            db.set_progress_handler(lambda: 0, 1)
+            return
+        checks = []
 
-    monkeypatch.setattr(local_chat_view, "_search_all", interrupted)
+        def progress():
+            checks.append(1)
+            if len(checks) >= 3:
+                now[0] = max(now[0], deadline + 1)
+            return int(clock() >= deadline)
+
+        db.set_progress_handler(progress, 1)
+
+    monkeypatch.setattr(sql_deadline, "stop_at", stop_at)
+
+
+def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
+    _interrupting_progress(monkeypatch, 1)
     result = local_chat_view.search_all(view, None, "合成")
     assert result["items"] == []
     assert result["truncated"] is True and result["scan_interrupted"] is True
     assert result["coverage"]["scan_interrupted"] is True
     assert result["coverage"]["range_complete"] is False
-    monkeypatch.setattr(local_chat_view, "_search_all", real)
 
 
 def test_a_completed_scan_keeps_verified_hits_when_coverage_passes_the_deadline(view, monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
-    real = local_chat_view._search_all
-
-    def completed_after_deadline(*args, **kwargs):
-        result = real(*args, **kwargs)
-        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
-        return result
-
-    monkeypatch.setattr(local_chat_view, "_search_all", completed_after_deadline)
+    _interrupting_progress(monkeypatch, 2)
     result = local_chat_view.search_all(view, None, "合成の本文")
     assert [hit["source"] for hit in result["items"]] == ["chat"]
     assert result.get("scan_interrupted") is not True
+    assert result["coverage"]["scan_interrupted"] is True
+    assert result["coverage"]["range_complete"] is False
