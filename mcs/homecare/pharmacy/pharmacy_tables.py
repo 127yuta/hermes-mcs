@@ -11,7 +11,13 @@ _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines)
 TABLES = {
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as prescription.*"),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
+    "pharmacy_prescription_prep_groups": Table(CHILD),
+    "pharmacy_prescription_prep_members": Table(CHILD),
+    "pharmacy_prescription_mixes": Table(CHILD),
     "pharmacy_rx_sources": Table(MUTABLE_ROOT, audit=_NO_AUDIT_KIND),
+    # Removing keeps the row (#1084); adding again clears removed_at.
+    "pharmacy_adopted_drugs": Table(MUTABLE_ROOT, audit="audited as pharmacy.adopted-drug.*"),
     "pharmacy_patient_coverages": Table(MUTABLE_ROOT, audit="audited as coverage.*",
                                         allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                         note=_PREDATES_TIMESTAMPS),

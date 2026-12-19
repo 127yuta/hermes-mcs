@@ -238,11 +238,31 @@ function ageText(seconds) {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
   return minutes < 1 ? "1分以内" : minutes < 60 ? `${minutes}分前` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間前` : `${Math.floor(minutes / 1440)}日前`;
 }
+// The band says the shown data is older than normal running ever leaves it. An unchanged ledger is
+// still republished hourly (maintenance.SNAPSHOT_MAX_AGE_S, checked each 10-minute tick), so the
+// band waits that hour plus two ticks, the same age as health_report.SNAPSHOT_STALE_WARN_S.
+// The 30 minutes on the refresh control only marks the button and never raises the band.
+const STALE_BAND_S = 3600 + 2 * 600;
+function staleBand() {
+  return el("p", null, "stale-band", {role: "status", hidden: true});
+}
+function syncStaleBands(ageSeconds) {
+  // The list's band leads its controls, which move with the list between the sidebar and the directory.
+  const list = $("directory-tools");
+  if (list && !list.querySelector(".stale-band")) list.prepend(staleBand());
+  const text = Number.isFinite(ageSeconds) && ageSeconds > STALE_BAND_S
+    ? `表示は${ageText(ageSeconds)}のものです。新着なしとは限りません。` : "";
+  for (const band of [...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
+    if (band.textContent !== text) band.textContent = text;
+    band.hidden = !text;
+  }
+}
 // Keep freshness warnings on the refresh control. Format the full timestamp and
 // coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
   if (state.snapshotAt == null) return;
   const ageSeconds = Date.now() / 1000 - state.snapshotAt;
+  syncStaleBands(ageSeconds);
   const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
   if (!refresh) return;
   refresh.classList.toggle("stale", stale);

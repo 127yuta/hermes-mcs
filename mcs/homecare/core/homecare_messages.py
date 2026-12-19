@@ -6,7 +6,7 @@ import time
 
 import homecare_notifications as notifications
 import homecare_records as records
-from homecare_store import Conflict, audit, in_values, transaction
+from homecare_store import Conflict, audit, escape_like, in_values, transaction
 from mcs_util import positive
 
 CHANNELS = ("general", "patient", "direct")
@@ -784,8 +784,8 @@ def listing(
         args.append(actor)
     q = str(query or "").strip()
     if q:
-        like = f"%{q}%"
-        clauses.append("(m.title LIKE ? OR m.body LIKE ? OR COALESCE(p.name, '') LIKE ?)")
+        like = f"%{escape_like(q)}%"
+        clauses.append("(m.title LIKE ? ESCAPE '\\' OR m.body LIKE ? ESCAPE '\\' OR COALESCE(p.name, '') LIKE ? ESCAPE '\\')")
         args.extend([like, like, like])
     if before is not None:
         clause, cursor_args = _message_cursor(db, before, visible, visible_args)

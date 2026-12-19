@@ -1,6 +1,10 @@
 """在宅記録などから使う医薬品の共通入口（承認済み辞書の公式コードで検索・照会する）。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
+import re
+from typing import NamedTuple
+
 import drug_map
 
 CODE_SYSTEM = "mhlw_medicine"
@@ -48,26 +52,184 @@ def _products(dictionary):
         yield from _entry_products(entry)
 
 
-def search(cfg, query, *, limit=20) -> list[dict]:
-    """Products whose name, alias or code contains the query; nothing without an approved dictionary."""
-    if type(limit) is not int or not 1 <= limit <= 200:
-        raise ValueError("drug_catalog_limit")
+# A number in a name (a strength) and a digits-only word: never a substring of a name.
+_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_CODE_WORD = re.compile(r"[a-z0-9]+")
+_SEP = "\x1f"
+# A digits-only word shorter than this is a strength ("1" of 1mg), never the head of a code.
+_CODE_HEAD_DIGITS = 4
+# (dictionary sha256, search-file path, its signature) -> rows in the default order
+_INDEX: list = [None, ()]
+
+
+class _Row(NamedTuple):
+    product: drug_map.Product
+    generic_name: str | None
+    name: str            # folded product name: the default order and the head match
+    kana: str            # folded whole kana from the search file, else ""
+    text: str            # folded names, aliases, generic name and kana, joined by _SEP
+    numbers: frozenset   # the strength numbers in the product name
+    codes: tuple         # official, drug-price and general-name codes, folded
+    generic: bool | None
+
+
+def _rows(dictionary) -> tuple:
+    """Each product once with what a word may match, built once per dictionary and search file."""
+    import drug_search_file
+    where = drug_search_file.path()
+    key = (dictionary.sha256, str(where), drug_search_file.signature(where))
+    if _INDEX[0] == key:
+        return _INDEX[1]
+    hints = drug_search_file.load(where)
+    generic_names = _generic_names(dictionary)
+    products, texts, codes = {}, {}, {}
+    for entry in dictionary.entries.values():
+        aliases = {drug_map.fold(alias) for alias in entry.aliases}
+        own = entry.id.rsplit(":", 1)[-1].casefold() if entry.kind == "general_name" else None
+        for product in _entry_products(entry):
+            code = product.medicine
+            products.setdefault(code, product)
+            texts.setdefault(code, set()).update(aliases)
+            codes.setdefault(code, {code}).update({own} if own else ())
+    rows = []
+    for code, product in products.items():
+        hint = hints.rows.get(code) if hints is not None else None
+        kana = drug_map.fold(hint[1]) if hint else ""
+        name = drug_map.fold(product.name)
+        generic_name = generic_names.get(code)
+        words = texts[code] | {name, kana, drug_map.fold(generic_name or "")}
+        rows.append(_Row(product, generic_name, name, kana,
+                         _SEP.join(sorted(w for w in words if w)),
+                         frozenset(_NUMBER.findall(name)),
+                         tuple(sorted(codes[code] | ({hint[0].casefold()} if hint and hint[0] else set()))),
+                         hint[2] if hint else None))
+    rows.sort(key=lambda row: (row.name, row.product.medicine))
+    # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
+    _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), tuple(rows)]
+    return _INDEX[1]
+
+
+def _words(query) -> tuple:
+    """The query split on spaces before folding; (kind, folded word) for each distinct word."""
     if not drug_map.valid_text(query) or not drug_map.fold(query):
         raise ValueError("drug_catalog_query")
+    words = []
+    for part in query.split():
+        word = drug_map.fold(part)
+        if word and all(word != w for _, w in words):
+            kind = ("number" if _NUMBER.fullmatch(word)
+                    else "code" if _CODE_WORD.fullmatch(word) else "text")
+            words.append((kind, word))
+    if not words:
+        raise ValueError("drug_catalog_query")
+    return tuple(words)
+
+
+def _matches(row: _Row, words) -> bool:
+    """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
+    for kind, word in words:
+        coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
+                 and any(code.startswith(word) for code in row.codes))
+        if kind == "number":
+            if word not in row.numbers and not coded:
+                return False
+        elif word not in row.text and not coded:
+            return False
+    return True
+
+
+def _preferred(value) -> tuple[frozenset, dict] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) - {"adopted", "recent"}:
+        raise ValueError("drug_catalog_preferred")
+    adopted, recent = value.get("adopted", ()), value.get("recent", {})
+    if isinstance(adopted, (str, bytes)) or not isinstance(recent, Mapping):
+        raise ValueError("drug_catalog_preferred")
+    try:
+        adopted = frozenset(adopted)
+    except TypeError:
+        raise ValueError("drug_catalog_preferred") from None
+    if (not all(isinstance(code, str) for code in adopted)
+            or not all(isinstance(code, str) and type(count) is int and count >= 0
+                       for code, count in recent.items())):
+        raise ValueError("drug_catalog_preferred")
+    return adopted, dict(recent)
+
+
+def _search(cfg, query, limit, preferred):
+    """(dictionary, rows of this page, matches beyond it, ranks); ranked before the cut."""
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("drug_catalog_limit")
+    words = _words(query)
+    ranks = _preferred(preferred)
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
-        return []
-    needle = drug_map.fold(query)
-    ids = set(dictionary.matching(needle)[0])
-    products = {}
-    for entry in dictionary.entries.values():
-        hit = entry.id in ids
-        for product in _entry_products(entry):
-            if hit or needle in drug_map.fold(product.name) or needle in product.medicine:
-                products.setdefault(product.medicine, product)
-    generic = _generic_names(dictionary)
-    ordered = sorted(products.values(), key=lambda p: (drug_map.fold(p.name), p.medicine))
-    return [_item(dictionary, p, generic.get(p.medicine)) for p in ordered[:limit]]
+        return None, [], 0, ranks
+    hits = [row for row in _rows(dictionary) if _matches(row, words)]
+    if ranks is not None:
+        adopted, recent = ranks
+        heads = tuple(word for kind, word in words if kind != "number")
+
+        def rank(row):
+            code = row.product.medicine
+            tier = 0 if code in adopted else 1 if code in recent else 2
+            head = any(row.name.startswith(w) or row.kana.startswith(w) for w in heads)
+            # stable: the default (name, code) order stays within each rank
+            return tier, -recent.get(code, 0) if tier == 1 else 0, not head
+        hits.sort(key=rank)
+    return dictionary, hits[:limit], max(0, len(hits) - limit), ranks
+
+
+def search(cfg, query, *, limit=20) -> list[dict]:
+    """Products where every space-separated word hits; nothing without an approved dictionary.
+
+    A text word matches a name, alias, generic name or kana; a letter/digit word also
+    the head of an official, drug-price or general-name code; a digits-only word only
+    a strength number of the name or, from four digits, a code head. Ordered by product name."""
+    dictionary, rows, _, _ = _search(cfg, query, limit, None)
+    return [_item(dictionary, row.product, row.generic_name) for row in rows]
+
+
+def search_page(cfg, query, *, limit=20, preferred=None) -> dict:
+    """``search`` with marks and the count beyond ``limit``, optionally ranked.
+
+    ``preferred`` is None (the default order of ``search``) or a mapping with
+    ``adopted`` (official codes) and ``recent`` (official code -> use count). Given
+    one, even empty, adopted come first, then recent by count, then the rest; within
+    each, a word at the head of the name or kana first. Ranked before the cut."""
+    dictionary, rows, more, ranks = _search(cfg, query, limit, preferred)
+    adopted, recent = ranks or (frozenset(), {})
+    return {"items": [{**_item(dictionary, row.product, row.generic_name),
+                       "generic": row.generic, "adopted": row.product.medicine in adopted,
+                       "recent": row.product.medicine in recent} for row in rows],
+            "more": more}
+
+
+def lookup_many(cfg, codes) -> dict:
+    """Products by official code, with the generic mark, for the codes the approved dictionary has.
+
+    One pass over the cached index instead of a ``lookup`` per code; {} without an approved dictionary."""
+    if isinstance(codes, (str, bytes)):
+        raise ValueError("drug_catalog_code")
+    wanted = set(codes)
+    if not all(isinstance(code, str) and code and len(code) <= 64 for code in wanted):
+        raise ValueError("drug_catalog_code")
+    dictionary, _ = _dictionary(cfg)
+    if dictionary is None or not wanted:
+        return {}
+    return {row.product.medicine: {**_item(dictionary, row.product, row.generic_name), "generic": row.generic}
+            for row in _rows(dictionary) if row.product.medicine in wanted}
+
+
+def edition(cfg) -> dict:
+    """What a screen shows about the dictionary: its state, edition and digest, and the search file's state."""
+    import drug_search_file
+    dictionary, state = _dictionary(cfg)
+    if dictionary is None:
+        return {"status": state, "as_of": None, "sha256": None, "search_file": None}
+    return {"status": state, "as_of": dictionary.source.as_of, "sha256": dictionary.sha256,
+            "search_file": drug_search_file.state(dictionary.dict_id)["state"]}
 
 
 def lookup(cfg, code) -> dict | None:

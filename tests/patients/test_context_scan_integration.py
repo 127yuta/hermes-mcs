@@ -48,12 +48,12 @@ def test_interrupted_activity_sql_still_reaches_fair_turn(runtime, monkeypatch):
     original = schedule.plan
     turns = []
 
-    def plan(db, state):
+    def plan(db, state, priority=None):
         turn = state['turn'] if state else 0
         turns.append(turn)
         if turn != 3:
             raise sqlite3.OperationalError('interrupted')
-        return original(db, state)
+        return original(db, state, priority)
 
     monkeypatch.setattr(schedule, 'plan', plan)
     for expected in (1, 2, 3):
@@ -366,7 +366,7 @@ def _slow_plan(monkeypatch, clock):
         clock.mono += 0.01
         return clock.mono
 
-    def plan(db, state):
+    def plan(db, state, priority=None):
         monkeypatch.setattr(patient_context_refresh_state, 'time',
                             type(real_time)(time=real_time.time, monotonic=ticking))
         try:
@@ -374,7 +374,7 @@ def _slow_plan(monkeypatch, clock):
                        'SELECT count(*) FROM c').fetchone()
         finally:
             monkeypatch.setattr(patient_context_refresh_state, 'time', real_time)
-        return original(db, state)
+        return original(db, state, priority)
 
     monkeypatch.setattr(schedule, 'plan', plan)
 
@@ -396,9 +396,9 @@ def test_an_interrupt_before_the_time_limit_stays_a_read_failure(runtime, monkey
     seed(led, mid=1, pid=1)
     original = schedule.plan
 
-    def plan(db, state):
+    def plan(db, state, priority=None):
         db.set_progress_handler(lambda: 1, 1)
-        return original(db, state)
+        return original(db, state, priority)
 
     monkeypatch.setattr(schedule, 'plan', plan)
     result = step(runtime)

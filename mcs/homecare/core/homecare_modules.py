@@ -1,4 +1,4 @@
-"""What a home-care module declares to the core: its migrations, qualifications and care-team roles."""
+"""What a home-care module declares to the core: its migrations, qualifications, care-team roles and settings."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,9 +6,11 @@ from pathlib import Path
 import re
 
 from homecare_schema_contract import Table
+from homecare_settings import CORE_SCHEMA
 from homecare_tables import TABLES as CORE_TABLES
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+_ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,13 @@ class Module:
 
     ``api`` is the module's own routes under api/hc/<name>/: an object with ``read(db, route, params)``,
     ``write(db, op, body, *, actor)`` and, when it has a part of the visit sheet, ``sheet(db, patient_id)``.
+    A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
+
+    ``statistics`` is the module's part of the statistics screens (#1025): an object with any of ``LABELS``
+    (section labels for the office counts), ``office_counts(db)``, ``overview(db, day, month_start, month_end)``
+    (``{"patients": {...}, "records": {...}}`` merged into the ledger overview) and ``office_report`` (the dated
+    office report's hooks, see office_report_homecare). Each reads only its own tables and answers what it answered
+    before when they are absent; its keys keep their historical unprefixed names and may not repeat another's.
     """
     name: str
     label: str
@@ -69,14 +78,24 @@ class Module:
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
     # The module's tables and their schema-contract classification (#935); the lint is in homecare_schema_contract.
     tables: dict[str, Table] = field(default_factory=dict)
+    # The module's system settings (#1017): key -> declaration in the shape homecare_settings documents.
+    settings: dict[str, dict] = field(default_factory=dict)
+    # Fixed error codes the module's routes raise that the browser may see (#1025). These keep their historical
+    # unprefixed strings, so no namespace is required; the registry refuses one declared by two modules.
+    errors: frozenset[str] = frozenset()
+    # Labels of the module's schedule-check finding kinds (#1025). The kinds keep their historical spelling
+    # ``<name>_...`` (findings are stored by it), so this slot is checked for that prefix rather than ``<name>.``.
+    check_rules: dict[str, str] = field(default_factory=dict)
     api: object = None
+    statistics: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
         declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
-                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors)
+                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
+                    self.settings)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -90,6 +109,13 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
+               for spec in self.settings.values()):
+            raise ValueError(f"{self.name} declares a setting without label, type and default")
+        if any(not rule.startswith(self.name + "_") for rule in self.check_rules):
+            raise ValueError(f"{self.name} declares a schedule-check kind outside its namespace")
+        if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
+            raise ValueError(f"{self.name} declares a malformed error code")
 
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
@@ -101,25 +127,40 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
-              tables=CORE_TABLES)
+              tables=CORE_TABLES, settings=CORE_SCHEMA)
 
 
 class Registry:
-    """The core plus the modules enabled on this installation, core first."""
+    """The core plus the modules enabled on this installation, core first.
 
-    def __init__(self, modules):
+    ``bundled`` are the modules this code ships whether enabled or not; their setting declarations stay known so a
+    disabled module's key answers ``module_disabled`` and its past changes keep their labels. A registry built
+    without them knows only the declarations of the modules it was given."""
+
+    def __init__(self, modules, *, bundled=()):
         names = [module.name for module in modules]
         if len(set(names)) != len(names) or CORE.name in names:
             raise ValueError("duplicate or reserved module")
         self.modules = (CORE, *modules)
+        known = {module.name: module for module in (*bundled, *self.modules)}
+        self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
+        errors = [code for module in self.bundled for code in module.errors]
+        if len(set(errors)) != len(errors):
+            raise ValueError("an error code is declared by two modules")
+        self.errors = frozenset(code for module in self.modules for code in module.errors)
         self.qualifications = {code: label for module in self.modules for code, label in module.qualifications.items()}
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
-                     "event_kinds", "meeting_kinds", "system_actors"):
+                     "event_kinds", "meeting_kinds", "system_actors", "check_rules"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
+        # Stage 1 of #1019: an enabled module's importers run through its api, and only one may be enabled.
+        if any(module.importers and not callable(getattr(module.api, "run_importer", None)) for module in self.modules):
+            raise ValueError("a module declares importers without api.run_importer")
+        if len(self.importers) > 1:
+            raise ValueError("only one importer may be enabled")
         self.report_words = tuple(word for module in self.modules for word in module.report_words)
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
@@ -143,6 +184,7 @@ class Registry:
                 "outputs": self.outputs,
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
+                "check_rules": self.check_rules,
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def system_actor(self, code, kind):

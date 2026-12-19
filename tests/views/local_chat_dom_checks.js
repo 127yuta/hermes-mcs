@@ -2,12 +2,15 @@
 // Dependency-free DOM contract checks, run by the Python test when Node is available.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 // Insertion reconnects the subtree, matching what a browser reports for isConnected.
+// connectByParent (off by default, switched on only inside the checks that need it) follows the
+// browser more closely: a new element is disconnected, and an inserted one takes its parent's state.
+let connectByParent = false;
 function reconnect(node) {
-  node.isConnected = true;
+  node.isConnected = connectByParent ? Boolean(node.parentNode?.isConnected) : true;
   for (const child of node.children || []) reconnect(child);
 }
 class Element {
-  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
+  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.style = {}; this.isConnected = !connectByParent; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; reconnect(node); this.children.push(node);}}}
   prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) {item.parentNode = this; reconnect(item);} this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
@@ -123,9 +126,19 @@ for (const name of ["localStorage", "sessionStorage"]) {
   const deny = (use, key) => {storageUses.push(`${name} ${use} ${String(key)}`); throw new Error(`${name} is not allowed in the local chat UI`);};
   sandbox[name] = new Proxy({}, {get: (_, key) => deny("get", key), set: (_, key) => deny("set", key), has: (_, key) => deny("has", key)});
 }
+// chat.js asks one media query when it loads, the 899px phone breakpoint: the harness answers
+// that query alone (every other query stays unanswered, as before) so a check can cross it
+// through chat.js's own listener. Nothing asks after loading, so the answer is withdrawn.
+const chatBreakpoint = {media: "(max-width: 899px)", matches: false, listeners: new Set(),
+  addEventListener(type, handler) {if (type === "change") this.listeners.add(handler);},
+  removeEventListener(type, handler) {this.listeners.delete(handler);},
+  change(matches) {this.matches = matches; for (const handler of this.listeners) handler({matches, media: this.media});}};
+sandbox.matchMedia = query => query === chatBreakpoint.media ? chatBreakpoint : undefined;
 vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")).join("\n");
 vm.runInContext(source, sandbox);
+delete sandbox.matchMedia;
+const originalMobileColumns = sandbox.mobileColumns;
 const realApi = sandbox.api, realOpsPost = sandbox.opsPost;
 const formatTime = vm.runInContext("fmt", sandbox);
 for (const ts of [0, Date.UTC(2025, 11, 31, 14, 59, 59) / 1000, Date.UTC(2025, 11, 31, 15) / 1000, 1793582443.5]) {
@@ -2331,6 +2344,147 @@ async function checkChatChannelIdentity() {
   run('setScreen("patients", {view: "mcs"})');
 }
 
+// A4-1 (#1061): the separating side. A chart whose rooms split (the pair row loses a room,
+// or the pair's row leaves the list while its other room lists on its own) is checked again:
+// the column drops the posts of the room that left and reads its rooms afresh, and the room
+// that left opens as its own column. No post of the old room set stays drawn.
+async function checkChatChannelSeparation() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const day = 1793491200;
+  const post = (id, project) => ({project_id: project, message_id: id, patient_name: "合成 あお",
+    posted_at_ts: day + id, body_state: "full", body_text: `合成 ${project}-${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  const pairRow = {project_id: 11, project_ids: [11, 22], patient_name: "合成 あお", message_count: 2};
+  const single = project => ({project_id: project, patient_name: "合成 あお", message_count: 1});
+  // The server pairs rooms 11 and 22 until the check separates them.
+  let paired = true;
+  const asked = [];
+  sandbox.api = async (kind, values) => {
+    if (kind === "patients") return {items: [], next_cursor: null};
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    asked.push(values?.project ?? "feed");
+    if (values?.project == null) return {items: [post(4, 11), post(3, 22)], next_cursor: null, replies: []};
+    const rooms = paired && [11, 22].includes(values.project) ? [11, 22] : [values.project];
+    return {items: rooms.map(room => post(room + 10, room)), next_cursor: null, replies: []};
+  };
+  const reads = project => asked.filter(entry => entry === project).length;
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const shown = key => col(key).querySelectorAll(".post").map(node => node.dataset.message).sort();
+  const list = async rows => {
+    sandbox.separationRows = rows;
+    run("state.patients = separationRows.map(row => ({...row})); patientList()");
+    await flush();
+  };
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.notice = null; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    sandbox.location.hash = "#screen=chats&cols=11";
+    await run("restoreScreenFromHash()");
+    await list([pairRow]);
+    assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11");
+    assert.deepEqual(shown("p11"), ["11:21", "22:32"], "the paired column shows both rooms");
+
+    // The pair row loses a room: the column reads again and keeps only its own room.
+    paired = false;
+    let before = reads(11);
+    await list([single(11), single(22)]);
+    assert.equal(reads(11), before + 1, "a column whose chart was separated reads again");
+    assert.deepEqual(shown("p11"), ["11:21"], "the separated room's posts leave the column");
+    assert.equal(params().get("cols"), "11", "the column keeps its key");
+    await run("openOrFocusChatColumn(22)");
+    await flush();
+    assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p22", "the separated room opens as its own column");
+    assert.deepEqual(shown("p22"), ["22:32"]);
+    await run("closeChatColumn(22)");
+
+    // Paired again, then separated while the column's own row is no longer listed (a later
+    // page or another search): the other room listing on its own is enough to read again.
+    paired = true;
+    await list([pairRow]);
+    assert.deepEqual(shown("p11"), ["11:21", "22:32"], "a re-paired column reads both rooms again");
+    paired = false;
+    before = reads(11);
+    await list([single(22)]);
+    assert.equal(reads(11), before + 1, "a column whose other room now lists on its own reads again");
+    assert.deepEqual(shown("p11"), ["11:21"], "no post of the room that left stays drawn");
+    assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11", "the column stays open under its key");
+  } finally {
+    sandbox.api = saved.api;
+    run('state.patients = []; chatWorkspace.maximized = null; chatWorkspace.restore = null');
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+
+// A4-2 (#1061): ten alternations that mix the open patient list with the feed's patient
+// bands: the list's row of one patient and the band of the other room of a paired chart.
+// Each patient keeps exactly one column, the selection follows, and nothing reads again.
+async function checkChatAlternationWithListAndBand() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const day = 1793491200;
+  const post = (id, project, name) => ({project_id: project, message_id: id, patient_name: name,
+    posted_at_ts: day + id, body_state: "full", body_text: `合成 ${project}-${id}`, sender_name: "合成 職員",
+    summary_lines: [], confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  sandbox.alternationRows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 あお", message_count: 2},
+    {project_id: 33, patient_name: "合成 たか", message_count: 1}];
+  const asked = [];
+  sandbox.api = async (kind, values) => {
+    if (kind === "patients") return {items: sandbox.alternationRows, next_cursor: null};
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    asked.push(values?.project ?? "feed");
+    if (values?.project == null) return {items: [post(4, 11, "合成 あお"), post(3, 22, "合成 あお"), post(2, 33, "合成 たか")], next_cursor: null, replies: []};
+    return {items: [post(10 + values.project, values.project, values.project === 33 ? "合成 たか" : "合成 あお")], next_cursor: null, replies: []};
+  };
+  const feed = () => byId("timeline").querySelector(".chat-feed");
+  // The band of the feed card from room 22, the paired chart's second room.
+  const band = () => feed().querySelectorAll(".post").find(node => node.dataset.message === "22:3").querySelector(".chat-patient");
+  const rowOf = project => byId("patients").querySelector(`.patient[data-project="${project}"]`);
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.notice = null; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    sandbox.location.hash = "#screen=chats";
+    await run("restoreScreenFromHash()");
+    run("state.patients = alternationRows.map(row => ({...row})); patientList()");
+    await flush();
+    await band().onclick();
+    await rowOf(33).onclick();
+    await flush();
+    assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p33", "the band opens the chart's column, the row its own");
+    const reads = asked.length;
+    run("shell.openList(true)");
+    for (let i = 0; i < 10; i++) {
+      const viaBand = i % 2 === 0;
+      await (viaBand ? band() : rowOf(33)).onclick();
+      const key = viaBand ? "p11" : "p33";
+      assert.equal(run('chatWorkspace.columns.join(",")'), "feed,p11,p33", `alternation ${i + 1}: one column per patient`);
+      assert.equal(run("chatWorkspace.activeKey"), key, `alternation ${i + 1}: the ${viaBand ? "band" : "row"} selects its column`);
+      assert.equal(document.body.classList.contains("list-open"), true, `alternation ${i + 1}: the wide list stays open`);
+    }
+    await flush();
+    assert.equal(asked.length, reads, "ten mixed alternations read nothing again");
+    // The tenth alternation was the row of 33; the band of room 22 then moves the selection back.
+    assert.equal(rowOf(33).className, "patient selected");
+    assert.equal(rowOf(11).className, "patient open");
+    await band().onclick();
+    await flush();
+    assert.equal(asked.length, reads, "returning through the band reads nothing again");
+    assert.equal(rowOf(11).className, "patient selected", "the chart's row shows the selection reached through its other room");
+    assert.equal(rowOf(33).className, "patient open");
+  } finally {
+    sandbox.api = saved.api;
+    run("shell.openList(false)");
+    run('state.patients = []');
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatNewDiff() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -2757,7 +2911,8 @@ async function checkChatRepliesContinuation() {
     assert.ok(button().hidden, "a refresh does not reopen replies already read to the end");
     delete Element.prototype.getBoundingClientRect;
 
-    // A replies cursor from another generation restarts the column from its first page.
+    // A replies cursor from another generation keeps the loaded posts and asks for 「更新」, which
+    // restarts the column from its first page (A1-2).
     run('chatColumnState.clear()');
     await run('setScreen("patients", {view: "mcs"})');
     await run('setScreen("chats")');
@@ -2770,8 +2925,15 @@ async function checkChatRepliesContinuation() {
     };
     button().onclick();
     await flush();
-    assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}, {cursor: null, replies_cursor: null}], "a stale replies cursor restarts from the first page");
-    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r1", "the fresh first page sets the continuation again");
+    assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}], "a stale replies cursor reads nothing more on its own");
+    assert.equal(ids(), "10,50,9,51,8", "the loaded posts stay");
+    assert.ok(button().hidden, "the void replies cursor is not offered again");
+    assert.match(content(feedEl().querySelector(".chat-window-moved")), /「更新」で読み直してください/);
+    respond = () => firstPage;
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r1", "the refreshed first page sets the continuation again");
+    assert.equal(feedEl().querySelector(".chat-window-moved"), null, "the note leaves after the refresh");
 
     // An older server: truncation without the continuation key keeps the note, no button.
     run('chatColumnState.clear()');
@@ -3139,9 +3301,10 @@ async function checkChatColumnNavigation() {
     await open("#screen=chats&cols=101,102");
     await open("#screen=chats&cols=101");
     let posts = col("p101").querySelector(".chat-col-posts");
-    posts.scrollTop = 50;
+    // Below the top (more than 80px): a reader at the top is shown the newest posts instead (A1-7).
+    posts.scrollTop = 100;
     posts.listeners.scroll({});
-    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:4", "the anchor is the first post in view");
+    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:3", "the anchor is the first post in view");
     run('chatSavedPosts.set("101:5", chatSaveRef(chatColumnState.get("p101").items[0]))');
     const pagesOf = {"": [[9, 8, 7], "b1"], b1: [[6, 5], "b2"], b2: [[4, 3], null]};
     serve = values => {
@@ -3157,7 +3320,7 @@ async function checkChatColumnNavigation() {
       "the old cursor is dropped and the post is searched for page by page");
     assert.equal(run('chatColumnState.get("p101").items.map(row => row.message_id).join(",")'), "9,8,7,6,5,4,3");
     assert.equal(run('chatColumnState.get("p101").seek'), null, "the search ends where the post was found");
-    assert.equal(posts.scrollTop, 250, "the post is back at the same distance from the top");
+    assert.equal(posts.scrollTop, 300, "the post is back at the same distance from the top");
     assert.equal(posts.querySelector(".chat-restore-note"), null);
     assert.equal(run('chatColumnState.has("p102")'), false, "a new generation forgets closed columns");
     assert.equal(run("chatSavedPosts.size"), 1, "the saved references stay across a generation");
@@ -3186,8 +3349,9 @@ async function checkChatColumnNavigation() {
     assert.equal(posts.querySelector(".chat-restore-note"), null, "the reader's own move clears the note");
 
     // A manual scroll during the search stops it: the pending page is drawn, nothing more is read.
+    posts.scrollTop = 100;
     posts.listeners.scroll({});
-    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:20");
+    assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:18");
     serve = values => {
       if (values.project !== 101) return plain(values);
       return values.cursor ? null : {items: [post(30), post(29)], next_cursor: "d1", replies: []};
@@ -3251,6 +3415,141 @@ async function checkChatColumnNavigation() {
     for (const entry of visits.splice(0)) entry.resolve({});
     run('hc.actor = null; hc.scope = "all"; chatWorkspace.notice = null; chatWorkspace.deckLeft = 0; pendingSnapshot(null); chatSavedPosts.clear()');
     run("state.generation = " + JSON.stringify(saved.generation));
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+// A4-3 (#1062): crossing the 899/900px breakpoint goes through chat.js's own media-query
+// listener (the harness answers that one query), not a replaced mobileColumns(): at 899px
+// only the selected column shows and the others leave focus and reading; back at 900px every
+// column shows again in the same order with the same link, and nothing already read reads again.
+async function checkChatMobileBreakpoint() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api, mobileColumns: sandbox.mobileColumns};
+  const names = {101: "合成 花子", 102: "合成 次郎"};
+  sandbox.breakpointRows = Object.entries(names).map(([id, name]) => ({project_id: Number(id), patient_name: name, message_count: 1}));
+  const asked = [];
+  sandbox.api = (kind, values) => {
+    if (kind === "patients") return Promise.resolve({items: sandbox.breakpointRows, next_cursor: null});
+    if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
+    asked.push(values?.project ?? "feed");
+    const project = values?.project ?? 101;
+    return Promise.resolve({items: [{project_id: project, message_id: 1, patient_name: names[project], posted_at_ts: 1793491200,
+      body_state: "full", body_text: "合成", sender_name: "合成 職員", summary_lines: [], confirmations: [], attachments: [],
+      metadata_flags: [], patient_context: []}], next_cursor: null, replies: []});
+  };
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const hidden = key => col(key).classList.contains("chat-col-hidden");
+  const order = () => byId("timeline").querySelectorAll(".chat-col").map(node => node.dataset.chatKey).join(",");
+  sandbox.mobileColumns = originalMobileColumns;
+  chatBreakpoint.matches = false;
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.notice = null; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    assert.equal(chatBreakpoint.listeners.size > 0, true, "chat.js listens to the 899px media query");
+    sandbox.location.hash = "#screen=chats&cols=101,102";
+    await run("restoreScreenFromHash()");
+    run("state.patients = breakpointRows.map(row => ({...row})); patientList()");
+    await flush();
+    await run("focusChatColumn(101)");
+    await flush();
+    assert.equal(order(), "feed,p101,p102");
+    assert.deepEqual(["feed", "p101", "p102"].map(hidden), [false, false, false], "at 900px every column shows");
+    const reads = asked.length;
+
+    chatBreakpoint.change(true);
+    await flush();
+    assert.equal(document.body.classList.contains("chat-mobile"), true, "899px is the phone layout");
+    assert.deepEqual(["feed", "p101", "p102"].map(hidden), [true, false, true], "only the selected column shows");
+    assert.equal(col("p102").inert, true, "a hidden column leaves focus and reading");
+    assert.equal(col("p101").inert, false);
+    assert.equal(params().get("cols"), "101,102", "the link keeps every column");
+
+    chatBreakpoint.change(false);
+    await flush();
+    assert.equal(document.body.classList.contains("chat-mobile"), false, "900px is the PC layout again");
+    assert.deepEqual(["feed", "p101", "p102"].map(hidden), [false, false, false], "every column shows again");
+    assert.equal(col("p102").inert, false);
+    assert.equal(order(), "feed,p101,p102", "the column order survives the round trip");
+    assert.equal(params().get("cols"), "101,102");
+    assert.equal(run("chatWorkspace.activeKey"), "p101", "the selection survives the round trip");
+    assert.equal(asked.length, reads, "crossing the breakpoint and back reads nothing already read");
+  } finally {
+    chatBreakpoint.matches = false;
+    sandbox.api = saved.api;
+    sandbox.mobileColumns = saved.mobileColumns;
+    run('state.patients = []; document.body.classList.remove("chat-mobile")');
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+
+// A4-4 (#1063): an operator change made through the account menu's select (its own
+// onchange, wired when the staff session starts) forgets the previous operator's deck state
+// exactly like the scope bar: closed columns and the saved tray go, the open column reads
+// again; choosing the same operator again changes nothing.
+async function checkChatActorSelect() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  // The notification center restarts on the same change; it has its own checks and is held still here.
+  const saved = {api: sandbox.api, actor: run("hc.actor"), notifications: sandbox.startNotificationCenter};
+  sandbox.startNotificationCenter = () => {};
+  const names = {101: "合成 花子", 102: "合成 次郎"};
+  sandbox.actorRows = Object.entries(names).map(([id, name]) => ({project_id: Number(id), patient_name: name, message_count: 1}));
+  const asked = [];
+  sandbox.api = (kind, values) => {
+    if (kind === "patients") return Promise.resolve({items: sandbox.actorRows, next_cursor: null});
+    if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
+    asked.push(values?.project ?? "feed");
+    const project = values?.project ?? 101;
+    return Promise.resolve({items: [{project_id: project, message_id: 1, patient_name: names[project], posted_at_ts: 1793491200,
+      body_state: "full", body_text: "合成", sender_name: "合成 職員", summary_lines: [], confirmations: [], attachments: [],
+      metadata_flags: [], patient_context: []}], next_cursor: null, replies: []});
+  };
+  const reads = project => asked.filter(entry => entry === project).length;
+  const open = async hash => {
+    sandbox.location.hash = hash;
+    await run("restoreScreenFromHash()");
+    run("state.patients = actorRows.map(row => ({...row})); patientList()");
+    await flush();
+  };
+  const select = byId("hc-actor");
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.notice = null; state.chatCols = []; chatSavedPosts.clear()');
+  select.value = "";
+  try {
+    assert.equal(typeof select.onchange, "function", "the staff session start wires the operator select");
+    await open("#screen=chats&cols=101,102");
+    await open("#screen=chats&cols=101");
+    assert.equal(run('chatColumnState.has("p102")'), true, "a column left out of the link keeps its state until something forgets it");
+    run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
+    let opened = reads(101);
+    select.value = "7";
+    await select.onchange();
+    await flush();
+    assert.equal(run("hc.actor"), 7, "the select sets the operator");
+    assert.equal(run('chatColumnState.has("p102")'), false, "an operator change from the select forgets closed columns");
+    assert.equal(run("chatSavedPosts.size"), 0, "and empties the saved tray");
+    assert.equal(reads(101), opened + 1, "the open column reads again for the new operator");
+    opened = reads(101);
+    select.value = "7";
+    await select.onchange();
+    await flush();
+    assert.equal(reads(101), opened, "choosing the same operator again reads nothing");
+    select.value = "";
+    await select.onchange();
+    await flush();
+    assert.equal(run("hc.actor"), null, "clearing the select leaves no operator");
+    assert.equal(reads(101), opened + 1, "the open column reads again without an operator");
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.startNotificationCenter = saved.notifications;
+    select.value = "";
+    run(`hc.actor = ${JSON.stringify(saved.actor)}; state.patients = []; chatSavedPosts.clear()`);
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
   }
@@ -3453,7 +3752,7 @@ async function checkChatPatientBrief() {
     post(1, 101, "合成 職員A", [zone("action", "合成 依頼1"), zone("condition", "残薬あり")]),
     post(2, 101, "合成 職員B", [zone("action", "合成 依頼2")]),
     post(3, 102, "合成 職員C", [zone("action", "合成 依頼3"), zone("condition", "残薬あり")]),
-    post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {review: true, review_label: "要確認"}}),
+    post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {level: null, label: null, reasons: [], qc_note: "", review: "subject_unconfirmed", review_label: "要確認"}}),
     {...post(5, 101, "合成 職員B"), parent_id: 1}, {...post(6, 102, "合成 職員C"), parent_id: 1}, {...post(7, 101, "合成 職員A"), parent_id: 1},
     {...post(8, 103, "合成 職員D"), patient_name: "合成 不明"}, {...post(9, 104, "合成 職員E"), patient_name: "合成 施設"}];
   sandbox.briefRows = [{project_id: 101, project_ids: [101, 102], patient_name: "合成 花子", message_count: 7},
@@ -3535,7 +3834,7 @@ async function checkChatFilters() {
     patient_context: [], ...extra});
   const rows = [
     post(1, [zone("action", "合成 依頼")], {flags: {mention_self: {value: true}}, sender_own_station: true, sender_self: false}),
-    post(2, [zone("medication", "合成 薬剤")], {urgency: {review: true, review_label: "要確認"}, flags: {mention_self: {value: false}}}),
+    post(2, [zone("medication", "合成 薬剤")], {urgency: {level: null, label: null, reasons: [], qc_note: "", review: "urgent_request", review_label: "要確認"}, flags: {mention_self: {value: false}}}),
     post(3, [], {summary_state: "pending"}),
     post(4, [], {body_state: "missing", summary_state: null}),
     post(5, [], {body_state: "deleted", summary_state: null}),
@@ -3746,6 +4045,85 @@ async function checkChatArrangement() {
   } finally {
     sandbox.api = saved.api;
     run('$("detail").classList.remove("open"); chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.deckLeft = 0');
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+// A4-7 (#1072): the maximized view under a scope change and Esc from a field or a dialog.
+// A maximized column the new scope excludes does not stay maximized or selected (the deck
+// falls back to what the scope allows, and a later Esc does not bring it back). Esc in a text
+// field is left to the field, and Esc in a dialog closes the dialog first; only a free Esc
+// leaves the maximized column.
+async function checkChatMaximizeScopeAndEsc() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api};
+  const names = {101: "合成 花子", 102: "合成 次郎"};
+  sandbox.maximizeRows = Object.entries(names).map(([id, name]) => ({project_id: Number(id), patient_name: name, message_count: 1}));
+  const asked = [];
+  sandbox.api = (kind, values) => {
+    if (kind === "patients") return Promise.resolve({items: sandbox.maximizeRows, next_cursor: null});
+    if (kind === "hc/scope") return Promise.resolve({scope: values.scope, patients: [], projects: [101]});
+    if (kind !== "chats") return Promise.resolve({items: [], next_cursor: null});
+    asked.push(values?.project ?? "feed");
+    const project = values?.project ?? 101;
+    return Promise.resolve({items: [{project_id: project, message_id: 1, patient_name: names[project], posted_at_ts: 1793491200,
+      body_state: "full", body_text: "合成", sender_name: "合成 職員", summary_lines: [], confirmations: [], attachments: [],
+      metadata_flags: [], patient_context: []}], next_cursor: null, replies: []});
+  };
+  const reads = project => asked.filter(entry => entry === project).length;
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const tool = (key, cls) => col(key).querySelector(`.${cls}`);
+  const escape = event => {for (const handler of listeners.keydown) handler(event);};
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.notice = null; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    sandbox.location.hash = "#screen=chats&cols=101,102";
+    await run("restoreScreenFromHash()");
+    run("state.patients = maximizeRows.map(row => ({...row})); patientList()");
+    await flush();
+    tool("p102", "chat-col-maximize").onclick();
+    assert.equal(run("chatWorkspace.maximized"), "p102");
+    const outside = reads(102);
+    await run('applyScope("合成範囲")');
+    await flush();
+    assert.equal(run("hc.scope"), "合成範囲");
+    assert.notEqual(run("chatWorkspace.maximized"), "p102", "a column the new scope excludes does not stay maximized");
+    assert.notEqual(run("chatWorkspace.activeKey"), "p102", "nor selected: the deck falls back to what the scope allows");
+    assert.equal(col("p101").classList.contains("chat-col-hidden"), false, "the allowed column shows again");
+    assert.equal(reads(102), outside, "the excluded column is not read");
+    escape({key: "Escape", target: document.body});
+    assert.notEqual(run("chatWorkspace.maximized"), "p102", "a later Esc never returns to the excluded column");
+    assert.notEqual(run("chatWorkspace.activeKey"), "p102");
+    await run('applyScope("all")');
+    await flush();
+
+    // Esc in a text field belongs to the field.
+    run('$("detail").classList.remove("open"); shell.openList(false)');
+    tool("p101", "chat-col-maximize").onclick();
+    assert.equal(run("chatWorkspace.maximized"), "p101");
+    const field = new Element("input");
+    field.tagName = "INPUT";
+    col("p101").append(field);
+    escape({key: "Escape", target: field});
+    assert.equal(run("chatWorkspace.maximized"), "p101", "Esc in a text field leaves the maximized column alone");
+    field.remove();
+    // Esc in a dialog closes the dialog and nothing else.
+    run("openChatSavedTray()");
+    const tray = document.body.querySelector(".chat-tray");
+    assert.ok(tray, "the saved tray opens over the maximized column");
+    const inDialog = {key: "Escape", target: tray.querySelector(".chat-switcher-close"), defaultPrevented: false,
+      preventDefault() {this.defaultPrevented = true;}};
+    tray.listeners.keydown(inDialog);
+    escape(inDialog);
+    assert.equal(document.body.querySelector(".chat-tray"), null, "Esc closes the dialog");
+    assert.equal(run("chatWorkspace.maximized"), "p101", "and leaves the maximized column alone");
+    escape({key: "Escape", target: document.body});
+    assert.equal(run("chatWorkspace.maximized"), null, "a free Esc then restores the deck");
+  } finally {
+    sandbox.api = saved.api;
+    run('closeChatSavedTray(); chatWorkspace.maximized = null; chatWorkspace.restore = null; hc.scope = "all"; state.patients = []');
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
   }
@@ -4031,6 +4409,83 @@ async function checkChatVisitFlow() {
 // the list, no visit read off the chat screen, the pill across a remount, paging while another
 // read runs, the hash after the scope closes a column, focus in the saved tray, and the patient
 // grouping holding its order until the news is accepted.
+// A4-6 (#1070): a visit flow started from 施設の巡回. The round's visits are visits of the
+// day, so every step checks them against the day's schedule like any visit; the flow opens
+// each resident's column in the order chosen, keeps the facility and room on the step,
+// writes nothing, and a facility-group link opens the shared room.
+async function checkChatFlowFromFacilityRounds() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, opsPost: sandbox.opsPost, actor: run("hc.actor"),
+    readOnly: run("hc.readOnly"), resident: run("hc.resident")};
+  const date = run("siteToday()");
+  const visit = (id, patient, name, room) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: null,
+    staff_id: 7, staff_name: "合成 職員7", status: "planned", kind: null, visit_date: date, round_id: 1, room_label: room});
+  const round = [visit(31, 5, "合成 五郎", "201号"), visit(32, 6, "合成 六郎", "202号")];
+  const people = [{patient_id: 5, project_id: 205, mcs_state: "in_scope"},
+    {patient_id: 6, project_id: 206, mcs_state: "in_scope", link_kind: "facility_group"}];
+  const asked = [];
+  let writes = 0;
+  sandbox.hcPost = async () => {writes += 1; return {};};
+  sandbox.opsPost = async () => {writes += 1; return {};};
+  sandbox.api = async kind => {
+    asked.push(kind);
+    if (kind === "people") return {items: people};
+    if (kind === "hc/schedule") return {visits: round.map(row => ({...row})), events: []};
+    if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "2階", round_date: date,
+      visits: round.map(row => ({...row}))}]};
+    if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+    return {items: [], next_cursor: null};
+  };
+  const sheet = () => document.body.querySelector(".chat-flow");
+  const pick = id => sheet().querySelectorAll(".chat-flow-pick").find(node => node.dataset.visit === String(id));
+  const kindButton = key => sheet().querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === key);
+  const col = key => byId("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);
+  const bar = () => byId("timeline").querySelectorAll(".chat-flow-bar");
+  run('hc.enabled = true; hc.routes = false; hc.resident = true; hc.readOnly = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = 7; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.notice = null; chatWorkspace.feedCollapsed = false; state.chatCols = []; chatFlow = null; chatFlowEnded = null; chatPeopleCache = null');
+  sandbox.location.hash = "";
+  try {
+    await run('setScreen("chats")');
+    await flush();
+    byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").onclick();
+    await flush();
+    kindButton("facility").onclick();
+    assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 施設 \/ 2階[\s\S]*合成 五郎[\s\S]*201号[\s\S]*合成 六郎[\s\S]*202号/,
+      "the round lists its residents by facility and room");
+    pick(31).onclick();
+    pick(32).onclick();
+    const checks = asked.filter(kind => kind === "hc/schedule").length;
+    sheet().querySelector(".chat-flow-start").onclick();
+    await flush();
+    assert.equal(sheet(), null, "starting closes the picker");
+    assert.equal(run("chatWorkspace.activeKey"), "p205", "the first chosen resident opens");
+    assert.equal(asked.filter(kind => kind === "hc/schedule").length, checks + 1, "the step checks the day's schedule again");
+    assert.equal(run("chatFlow.steps[0].place"), "合成 施設 / 2階", "the step keeps its facility");
+    assert.equal(run("chatFlow.steps[0].room"), "201号", "and its room");
+    assert.equal(bar().length, 1);
+    assert.ok(col("p205").querySelector(".chat-flow-bar"), "the bar sits in the resident's column");
+    assert.match(content(bar()[0]), /訪問 1\/2/);
+    assert.match(content(bar()[0].querySelector(".chat-flow-next")), /合成 六郎（患者ID 6）/, "the next resident by name and ID");
+    bar()[0].querySelector(".chat-flow-next").onclick();
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p206", "a facility-group link opens the shared room");
+    assert.equal(asked.filter(kind => kind === "hc/schedule").length, checks + 2, "every step checks again");
+    assert.ok(col("p206").querySelector(".chat-flow-bar"), "the bar moves with the flow");
+    assert.match(content(bar()[0]), /選んだ患者はこれで最後です/);
+    bar()[0].querySelector(".chat-flow-end").onclick();
+    assert.equal(run("chatFlow"), null);
+    assert.equal(writes, 0, "a flow started from the rounds writes nothing");
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.hcPost = saved.hcPost;
+    sandbox.opsPost = saved.opsPost;
+    run(`closeChatFlow({restore: false}); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}`);
+    sandbox.location.hash = "";
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
 async function checkChatReviewFixes() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
@@ -4311,6 +4766,1155 @@ async function checkChatReviewedMarker() {
   await run('setScreen("patients", {view: "mcs"})');
 }
 
+// ---------- 波1 (A1-1〜A1-11, #1061〜#1071): one check per defect, each run through collectCheck ----------
+// Every check starts from a clean deck, stubs only what it reads, and puts the sandbox back in
+// its finally block, so a failure in one never leaves state behind for the next.
+const a1Day = 1793491200;
+function a1Post(id, extra = {}) {
+  return {project_id: 101, message_id: id, parent_id: null, patient_name: "合成 花子", posted_at_ts: a1Day + id * 10,
+    body_state: "full", body_text: `合成の本文 ${id}`, sender_name: "合成 職員", summary_lines: [], summary_zones: [],
+    confirmations: [], attachments: [], metadata_flags: [], patient_context: [], ...extra};
+}
+const a1Run = code => vm.runInContext(code, sandbox);
+const a1Flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+function a1Col(key) {return document.getElementById("timeline").querySelector(`.chat-col[data-chat-key="${key}"]`);}
+async function a1Open(api, {cols = [], actor = null} = {}) {
+  sandbox.api = api;
+  a1Run(`hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = ${JSON.stringify(actor)}; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}`);
+  a1Run('chatColumnState.clear(); chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; chatWorkspace.notice = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.density = "standard"; state.chatCols = []; chatSavedPosts.clear(); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null');
+  a1Run(`chatWorkspace.columns = ${JSON.stringify(["feed", ...cols.map(project => `p${project}`)])}`);
+  sandbox.location.hash = "";
+  await a1Run('setScreen("chats")');
+  await a1Flush();
+}
+async function a1Close(saved) {
+  sandbox.api = saved.api;
+  if (saved.openDetail) sandbox.openDetail = saved.openDetail;
+  connectByParent = false;
+  try {a1Run("closeChatSwitcher(); closeChatSavedTray({restore: false}); closeChatFlow({restore: false}); closeDetail()");} catch {}
+  a1Run(`chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; chatWorkspace.notice = null; chatWorkspace.maximized = null; chatWorkspace.restore = null; chatWorkspace.feedCollapsed = false; chatWorkspace.density = "standard"; hc.actor = ${JSON.stringify(saved.actor)}`);
+  sandbox.location.hash = "";
+  await a1Run('setScreen("patients", {view: "mcs"})');
+  a1Run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; state.chatCols = []; chatSavedPosts.clear()');
+}
+function a1Saved() {return {api: sandbox.api, openDetail: sandbox.openDetail, actor: a1Run("hc.actor")};}
+
+// A1-1 (#1069): 「要確認」 reads the server's urgency.review, a string ("subject_unconfirmed" or
+// "urgent_request") or null. Both strings count; a post without it is not counted.
+async function checkChatA1ReviewFilter() {
+  const saved = a1Saved();
+  const reviewed = (id, review, level = null) => a1Post(id, {summary_lines: ["合成の要約"], summary_state: "done",
+    urgency: {level, label: level ? "🚨" : null, reasons: [], qc_note: "", review, review_label: "合成の確認文"}});
+  const rows = [reviewed(3, "subject_unconfirmed"), reviewed(2, "urgent_request", "flag"), a1Post(1, {summary_lines: ["合成の要約"], summary_state: "done", urgency: null})];
+  try {
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    const feed = a1Col("feed");
+    const button = feed.querySelector('.chat-filter[data-filter="review"]');
+    assert.equal(button.querySelector(".chat-filter-count").textContent, "2", "要確認 counts both review kinds the server sends");
+    button.onclick();
+    assert.deepEqual(feed.querySelectorAll(".post").map(card => card.dataset.message), ["101:3", "101:2"], "the filter shows the two posts for review");
+    assert.match(button.title, /急ぎの確認依頼/, "the description names the urgent requests it includes");
+  } finally {await a1Close(saved);}
+}
+
+// A1-2 (#1063): a new generation published while the reader pages back. The page read fails
+// with cursor_scope_or_generation_changed (and every read fails until the screen adopts the new
+// generation): the loaded posts stay, the column says to read again with 「更新」, nothing is
+// read on its own, and 「更新」 restarts the column and searches for the reader's post.
+async function checkChatA1PageAfterNewGeneration() {
+  const saved = a1Saved();
+  const asked = [];
+  let moved = false, firstPage = {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: "c1", replies: []};
+  try {
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      asked.push(values?.cursor ?? null);
+      if (moved) throw Object.assign(new Error("合成 世代違い"), {code: "cursor_scope_or_generation_changed"});
+      if (values?.cursor === "c2") return {items: [a1Post(1)], next_cursor: null, replies: []};
+      return firstPage;
+    });
+    const feed = a1Col("feed");
+    moved = true;
+    asked.length = 0;
+    feed.querySelector(".chat-more").onclick();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.length'), 3, "the loaded posts stay when the next page cannot be read");
+    assert.deepEqual(asked, ["c1"], "nothing else is read on its own");
+    assert.match(content(feed.querySelector(".chat-col-posts")), /「更新」で読み直してください/, "the column says how to read again");
+    assert.ok(feed.querySelector(".chat-more").hidden, "the void cursor is not offered again");
+    // 「更新」: the column restarts from its first page and looks for the post the reader was on.
+    moved = false;
+    firstPage = {items: [a1Post(5), a1Post(4), a1Post(3)], next_cursor: "c2", replies: []};
+    a1Run('(function(){const cs = chatColumnState.get("feed"); cs.anchor = {message: "101:1", delta: 0}; cs.scrollTop = 300;})()');
+    asked.length = 0;
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.deepEqual(asked, [null, "c2"], "the refresh reads the first page, then searches for the reader's post");
+    assert.ok(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), "the reader's post is found again");
+    assert.doesNotMatch(content(feed.querySelector(".chat-col-posts")), /「更新」で読み直してください/, "the note leaves after the refresh");
+  } finally {await a1Close(saved);}
+}
+
+// A1-3 (#1063): closing a column closes the detail of its posts and the switcher sheet; a scope
+// or operator change closes them too. The detail of another column stays.
+async function checkChatA1CloseClosesDetail() {
+  const saved = a1Saved();
+  const rows = {101: [a1Post(1)], 103: [a1Post(7, {project_id: 103, patient_name: "合成 次郎"})]};
+  try {
+    await a1Open(async (kind, values) => {
+      if (kind === "chats") return {items: values?.project ? rows[values.project] || [] : [...rows[101], ...rows[103]], next_cursor: null, replies: []};
+      if (kind === "evidence") return {message: (rows[values.project] || [])[0]};
+      return {items: [], next_cursor: null};
+    }, {cols: [101, 103]});
+    const detailOpen = () => document.getElementById("detail").classList.contains("open");
+    const openFrom = key => {a1Col(key).querySelector(".reply-link").onclick();};
+    openFrom("p101");
+    await a1Flush();
+    assert.ok(detailOpen(), "the card opens its detail");
+    await a1Run("closeChatColumn(101)");
+    assert.equal(detailOpen(), false, "closing the column closes the detail of its post");
+    assert.equal(document.getElementById("detail-content").children.length, 0, "and empties it");
+    // The detail of another column stays open.
+    openFrom("p103");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(101)");
+    await a1Flush();
+    await a1Run("closeChatColumn(101)");
+    assert.ok(detailOpen(), "closing another column leaves this detail open");
+    // A scope or operator change closes it.
+    a1Run('chatForgetState("scope")');
+    assert.equal(detailOpen(), false, "a scope change closes the detail");
+    // The switcher sheet closes with the column it lists.
+    await a1Run("openOrFocusChatColumn(101)");
+    await a1Flush();
+    a1Run("openChatSwitcher()");
+    assert.ok(a1Run("chatSwitcherSheet"), "the switcher is open");
+    await a1Run("closeChatColumn(101)");
+    assert.equal(a1Run("chatSwitcherSheet"), null, "closing a column closes the switcher");
+  } finally {await a1Close(saved);}
+}
+
+// A1-4 (#1064): a failed read keeps its message and 「もう一度読み込む」 through every redraw
+// (density, filters, a round trip through another screen), and the button reads again.
+async function checkChatA1ReadErrorSurvivesRedraw() {
+  const saved = a1Saved();
+  let fail = true;
+  try {
+    await a1Open(async kind => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (fail) throw Object.assign(new Error("合成の失敗"), {code: "synthetic_failure"});
+      return {items: [a1Post(2), a1Post(1)], next_cursor: null, replies: []};
+    });
+    const shown = where => {
+      const posts = a1Col("feed").querySelector(".chat-col-posts");
+      assert.match(content(posts), /投稿を取得できませんでした/, `the failure stays after ${where}`);
+      const retry = posts.querySelectorAll("button").find(node => node.textContent === "もう一度読み込む");
+      assert.ok(retry, `the retry stays after ${where}`);
+      return retry;
+    };
+    shown("the read");
+    const density = a1Col("feed").querySelector(".chat-density");
+    density.value = "compact"; density.onchange();
+    shown("a density change");
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["reply"]))');
+    shown("a filter");
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set())');
+    await a1Run('setScreen("patients", {view: "mcs"})');
+    await a1Run('setScreen("chats")');
+    await a1Flush();
+    const retry = shown("a round trip");
+    fail = false;
+    await retry.onclick();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.length'), 2, "the retry reads again");
+  } finally {await a1Close(saved);}
+}
+
+// A1-5 (#1065): at the 500-post window limit 「以前の返信を表示」 is not offered and the limit
+// note covers replies too; a replies page cut by the limit does not advance the replies cursor.
+async function checkChatA1PostLimitWithReplies() {
+  const saved = a1Saved();
+  const roots = Array.from({length: 499}, (_, index) => a1Post(1000 - index));
+  const reply = id => a1Post(id, {parent_id: 1000, posted_at_ts: a1Day + id, reply_card: null});
+  try {
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.replies_cursor === "r1") return {items: [], next_cursor: null, replies: Array.from({length: 30}, (_, index) => reply(100 + index)), replies_next_cursor: "r2"};
+      return {items: roots, next_cursor: null, replies: [], replies_truncated: true, replies_next_cursor: "r1"};
+    });
+    const posts = a1Col("feed").querySelector(".chat-col-posts");
+    assert.ok(!posts.querySelector(".chat-replies-more").hidden, "below the limit earlier replies are offered");
+    posts.querySelector(".chat-replies-more").onclick();
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").items.length'), 500, "the window keeps five hundred posts");
+    assert.equal(a1Run('chatColumnState.get("feed").repliesCursor'), "r1", "replies cut by the limit leave the replies cursor where it was");
+    assert.ok(posts.querySelector(".chat-replies-more").hidden, "at the limit earlier replies are not offered");
+    assert.match(content(posts.querySelector(".chat-post-limit")), /読込みは500件までです[\s\S]*返信/, "the limit note covers replies");
+  } finally {await a1Close(saved);}
+}
+
+// A1-6 (#1066, inferred): 原文重視 opens every original by itself; going back to 標準 closes the
+// ones it opened. The browser fires "toggle" after a scripted open, which the fake DOM does not:
+// the check fires it, as the browser would, before switching back.
+async function checkChatA1OriginalDensityReturns() {
+  const saved = a1Saved();
+  const long = a1Post(1, {body_text: "合成の長い本文".repeat(20), summary_lines: ["合成の要約"], summary_state: "done"});
+  try {
+    await a1Open(async kind => kind === "chats" ? {items: [long], next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    const density = () => a1Col("feed").querySelector(".chat-density");
+    const original = () => a1Col("feed").querySelector(".post-original");
+    assert.ok(!original().open, "a long post starts with its original closed");
+    density().value = "original"; density().onchange();
+    assert.ok(original().open, "原文重視 opens the original");
+    original().listeners?.toggle?.({});
+    density().value = "standard"; density().onchange();
+    assert.ok(!original().open, "back in 標準 the original 原文重視 opened is closed again");
+    // An original the reader opened stays open.
+    original().open = true; original().listeners?.toggle?.({});
+    density().value = "compact"; density().onchange();
+    assert.ok(original().open, "an original the reader opened stays open");
+  } finally {await a1Close(saved);}
+}
+
+// A1-7 (#1067, inferred): a reader at the top (within 80px) sees what arrived: the refresh draws
+// the new posts and leaves the column at 0. A reader further down keeps the post and gets the pill.
+async function checkChatA1TopReaderSeesNews() {
+  const saved = a1Saved();
+  let page = [a1Post(3), a1Post(2), a1Post(1)];
+  const original = Element.prototype.getBoundingClientRect;
+  const savedGeneration = a1Run("state.generation");
+  try {
+    a1Run('state.generation = "g-a1-7a"; pendingSnapshot(null)');
+    await a1Open(async kind => kind === "chats" ? {items: page, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    // Layout stub: cards stack 100px apart inside the column's scroll port.
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.className.split(" ").includes("chat-col-posts")) return {top: 0, bottom: 600};
+      const posts = this.closest(".chat-col-posts");
+      if (!posts || !this.className.split(" ").includes("post")) return {top: 0, bottom: 0};
+      const at = posts.querySelectorAll(".post").indexOf(this);
+      return {top: at * 100 - posts.scrollTop, bottom: at * 100 + 100 - posts.scrollTop};
+    };
+    const posts = () => a1Col("feed").querySelector(".chat-col-posts");
+    posts().scrollTop = 0;
+    a1Run('chatColumnState.get("feed").scrollTop = 0');
+    page = [a1Post(5), a1Post(4), a1Post(3), a1Post(2), a1Post(1)];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(posts().scrollTop, 0, "a reader at the top stays at the top");
+    assert.equal(posts().querySelector(".post").dataset.message, "101:5", "and the newest post is the first card");
+    assert.ok(!a1Col("feed").querySelector(".chat-new-pill"), "no pill for news already in view");
+    // Further down: the reader stays on the same post and the pill names the news.
+    posts().scrollTop = 250;
+    a1Run('chatColumnState.get("feed").scrollTop = 250');
+    page = [a1Post(7), a1Post(6), a1Post(5), a1Post(4), a1Post(3), a1Post(2), a1Post(1)];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(posts().scrollTop, 450, "a reader further down stays on the same post");
+    assert.match(content(a1Col("feed").querySelector(".chat-new-pill")), /新しい投稿 2件/, "and the pill names the news");
+    // News comes with a new snapshot generation: the window restarts, and a reader at the top
+    // is shown the newest posts there too instead of a search for the old first card.
+    a1Run('chatClearDiff(chatColumnState.get("feed")); syncChatNewPill(chatColumnState.get("feed"))');
+    posts().scrollTop = 0;
+    a1Run('chatColumnState.get("feed").scrollTop = 0');
+    page = [a1Post(9), a1Post(8), a1Post(7), a1Post(6), a1Post(5), a1Post(4), a1Post(3), a1Post(2), a1Post(1)];
+    a1Run('pendingSnapshot({generation_id: "g-a1-7b", generated_at: "2026-12-20T01:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("feed").generation'), "g-a1-7b", "the column reads on the new generation");
+    assert.equal(posts().scrollTop, 0, "a reader at the top stays at the top across a new generation");
+    assert.equal(posts().querySelector(".post").dataset.message, "101:9", "and sees the newest post first");
+    assert.equal(a1Run('chatColumnState.get("feed").seek'), null, "no search for the old first card");
+  } finally {
+    a1Run(`state.generation = ${JSON.stringify(savedGeneration)}; pendingSnapshot(null)`);
+    if (original) Element.prototype.getBoundingClientRect = original;
+    else delete Element.prototype.getBoundingClientRect;
+    await a1Close(saved);
+  }
+}
+
+// A1-8 (#1069): 変化別 keeps a report of the same sentence in the same room: the line leads with
+// the newest and 「同じ内容の報告 ほかN件」 reaches each earlier one. The 21st line is one press away.
+async function checkChatA1ChangeRepeats() {
+  const saved = a1Saved();
+  const zone = text => [{key: "condition", label: "🩺", total: 1, items: [{text}]}];
+  const rows = [a1Post(40, {summary_zones: zone("合成 同じ状態"), posted_at_ts: a1Day + 86400}),
+    a1Post(39, {summary_zones: zone("合成 同じ状態")}),
+    ...Array.from({length: 20}, (_, index) => a1Post(30 - index, {summary_zones: zone(`合成 状態 ${index}`)}))];
+  const opened = [];
+  try {
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    sandbox.openDetail = row => {opened.push(`${row.project_id}:${row.message_id}`); return Promise.resolve();};
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "change").onclick();
+    const section = () => a1Col("feed").querySelector(".chat-change-zone");
+    const repeat = section().querySelector(".chat-group-refs");
+    assert.ok(repeat, "a repeated report stays reachable");
+    assert.match(content(repeat), /同じ内容の報告 ほか1件/, "and says how many");
+    repeat.querySelector("button").onclick();
+    assert.deepEqual(opened, ["101:39"], "the earlier report opens on its own");
+    assert.equal(section().querySelectorAll(".chat-group-line").length, 20, "twenty lines at first");
+    section().querySelector(".chat-change-more").onclick();
+    const lines = section().querySelectorAll(".chat-group-line");
+    assert.equal(lines.length, 21, "the 21st line is one press away");
+    lines[20].querySelector(".chat-group-jump").onclick();
+    assert.equal(opened[opened.length - 1], "101:11", "and opens its own post");
+  } finally {await a1Close(saved);}
+}
+
+// A1-9 (#1070): with twenty patient columns open, a step that would need a new column ends the
+// flow with the reason and 「選び直す」 in the column the reader is on, which stays selected.
+async function checkChatA1FlowAtColumnLimit() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [{visit_id: 11, patient_id: 1, patient_name: "合成 一郎", start_time: "09:00", staff_id: 7, staff_name: "合成 職員7",
+    status: "planned", kind: null, visit_date: date}];
+  try {
+    await a1Open(async kind => {
+      if (kind === "people") return {items: [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}]};
+      if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+      if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+      return {items: [], next_cursor: null};
+    }, {cols: Array.from({length: 20}, (_, index) => 1000 + index)});
+    assert.equal(a1Run("chatPatientColumnCount()"), 20, "twenty patient columns are open");
+    a1Run('setActiveChatColumn("p1005")');
+    await a1Run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎", time: "09:00"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    assert.equal(a1Run("chatFlow"), null, "the flow ends");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p1005", "the reader stays on the column they were reading");
+    const ended = a1Col("p1005").querySelector(".chat-flow-ended");
+    assert.ok(ended, "the column the reader is on says why");
+    assert.match(content(ended), /20人/, "the reason names the column limit");
+    assert.ok(ended.querySelector(".chat-flow-repick"), "and offers to choose again");
+  } finally {await a1Close(saved);}
+}
+
+// A1-10 (#1070): a shared facility room's column says whose visit the flow is on: the bar names
+// the patient, the picker row names the room as shared. The column heading still carries no
+// resident's name.
+async function checkChatA1FlowSharedRoom() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [{visit_id: 12, patient_id: 2, patient_name: "合成 次郎", start_time: "10:00", staff_id: 8, staff_name: "合成 職員8",
+    status: "planned", kind: null, visit_date: date}];
+  try {
+    await a1Open(async kind => {
+      if (kind === "people") return {items: [{patient_id: 2, project_id: 203, mcs_state: "in_scope", link_kind: "facility_group"}]};
+      if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+      if (kind === "hc/rounds") return {items: []};
+      if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+      return {items: [], next_cursor: null};
+    });
+    a1Run('state.patients = [{project_id: 203, patient_name: "合成 施設 共有部屋"}]');
+    a1Col("feed").querySelector(".chat-flow-open").onclick();
+    await a1Flush();
+    const row = document.body.querySelector(".chat-flow").querySelector(".chat-flow-row");
+    assert.match(content(row), /施設で共有する部屋/, "the picker row names the shared room");
+    a1Run("closeChatFlow({restore: false})");
+    await a1Run(`startChatFlow([{visitId: 12, patientId: 2, name: "合成 次郎", time: "10:00"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    const bar = a1Col("p203").querySelector(".chat-flow-bar");
+    assert.match(content(bar), /合成 次郎さんの訪問/, "the bar says whose visit it is");
+    assert.doesNotMatch(content(a1Col("p203").querySelector(".chat-col-head")), /合成 次郎/, "the heading names no resident");
+  } finally {await a1Close(saved);}
+}
+
+// A1-11 (#1071): the button that opens 「あとで確認」 shows its words and the count. It is built
+// before the column joins the page, as in the browser: connectByParent makes the fake DOM say so.
+async function checkChatA1SavedOpenerLabel() {
+  const saved = a1Saved();
+  try {
+    connectByParent = true;
+    await a1Open(async kind => kind === "chats" ? {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    connectByParent = false;
+    const opener = a1Col("feed").querySelector(".chat-saved-open");
+    assert.match(content(opener), /保存/, "the opener shows its words before anything is saved");
+    for (const card of a1Col("feed").querySelectorAll(".chat-save")) card.onclick();
+    assert.match(content(opener), /保存 3/, "the opener counts the saved posts");
+    assert.ok(opener.title, "and says what it opens");
+  } finally {await a1Close(saved);}
+}
+
+// ---------- 波2a (A2-1〜A2-16, #1061〜#1071): the unit contract on screen, each run through collectCheck ----------
+// The fixtures answer in the S-1 shape: a column read names the rooms it read (project_ids, in unit
+// order) and its column_state, and every row its unit (unit_id, the unit's first room) and unit_kind.
+// The patient list is held back (its next page still out, or a search for another name) wherever the
+// check is about not depending on it. The deck's memory of what the server said is cleared before and
+// after each check, so the older-server checks that follow never see it.
+function a2Post(id, project, extra = {}) {
+  return a1Post(id, {project_id: project, unit_id: project, unit_kind: "patient", ...extra});
+}
+function a2Column(rooms, rows, extra = {}) {
+  return {items: rows, next_cursor: null, replies: [], replies_truncated: false, replies_next_cursor: null,
+    project_ids: rooms, column_state: rooms.length ? "ok" : "no_access", ...extra};
+}
+function a2ForgetUnits() {
+  a1Run('if (typeof chatServerUnits !== "undefined") chatServerUnits = null; if (typeof chatRoomUnits !== "undefined") chatRoomUnits.clear()');
+}
+const a2Columns = () => a1Run('chatWorkspace.columns.join(",")');
+const a2Hash = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, "")).get("cols");
+const a2Mounted = () => document.getElementById("timeline").querySelectorAll(".chat-col").length;
+const a2OpenRows = () => document.getElementById("chat-open-list").querySelectorAll(".chat-open-row").length;
+async function a2Close(saved) {
+  try {a1Run("closeChatCompare({restore: false})");} catch {}
+  await a1Close(saved);
+  a1Run("state.patients = []; state.patientPage = {q: \"\", cursor: null}");
+  a2ForgetUnits();
+}
+// Rooms 11 and 22 are one chart's two rooms as the server pairs them (paired.on); the feed carries
+// another patient only, so nothing but a column's own answer can name them.
+function a2PairApi(asked, paired) {
+  return async (kind, values) => {
+    // The list holds none of these rooms; the deck is told its next page is still out (state.patientPage).
+    if (kind === "patients") return {items: [], next_cursor: null};
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    asked.push(values?.project ?? "feed");
+    if (values?.project == null) return {items: [a2Post(1, 90, {patient_name: "合成 べつ"})], next_cursor: null, replies: []};
+    const rooms = paired.on && [11, 22].includes(values.project) ? [11, 22] : [values.project];
+    return a2Column(rooms, rooms.map(room => a2Post(room, room, {unit_id: rooms[0]})));
+  };
+}
+
+// A2-1 (#1061): a column's key and rooms come from the answer's project_ids alone. The patient list
+// has not reached the chart (its next page is still out), so only the server can say that rooms 11
+// and 22 are one patient: in either order, from a restored link, and on a phone that shows the
+// restored columns one at a time, the deck settles on one column keyed by the unit's first room.
+// Where the list disagrees with the answers, the key follows the answers and stays when the list
+// arrives again.
+async function checkChatA2OneColumnPerPatient() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns;
+  const asked = [], paired = {on: true};
+  const api = a2PairApi(asked, paired);
+  const incomplete = () => a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+  try {
+    a2ForgetUnits();
+    await a1Open(api);
+    incomplete();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "11 then 22: the chart's second room focuses the open column");
+    assert.equal(a2Mounted(), 2, "one patient column on the page");
+    assert.equal(a2Hash(), "11", "the link names the unit once");
+
+    await a2Close(saved);
+    await a1Open(api);
+    incomplete();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "22 then 11: a column opened by the second room takes the unit's key from its answer");
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the first room then focuses that column");
+    assert.equal(a2Mounted(), 2);
+
+    await a2Close(saved);
+    await a1Open(api);
+    incomplete();
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "a restored cols=22,11 settles on one column once both are read");
+    assert.equal(a2Mounted(), 2);
+    assert.equal(a2Hash(), "11", "the restored link is rewritten to the unit's key");
+
+    // A phone shows one column at a time: the restored pair waits unread; showing the second room's
+    // column reads it, and the pair becomes one column, listed once in 「開いている患者」.
+    await a2Close(saved);
+    sandbox.mobileColumns = () => true;
+    await a1Open(api);
+    incomplete();
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    await a1Run("focusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the shown room's answer merges the pair");
+    assert.equal(a2OpenRows(), 1, "「開いている患者」 lists the patient once");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection follows to the merged column");
+    sandbox.mobileColumns = mobile;
+
+    // The list pairs 11 and 22, the server reads them apart: each room keeps its own column.
+    await a2Close(saved);
+    paired.on = false;
+    await a1Open(api);
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", message_count: 2}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "rooms the server reads apart keep their own columns, whatever the list pairs");
+    a1Run("patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "the list drawn again does not merge them");
+
+    // The list lists the rooms apart, the server pairs them: one column.
+    await a2Close(saved);
+    paired.on = true;
+    await a1Open(api);
+    sandbox.a2Rows = [{project_id: 11, patient_name: "合成 花子", message_count: 1}, {project_id: 22, patient_name: "合成 花子", message_count: 1}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "rooms the server pairs share one column although the list lists them apart");
+    a1Run("patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "and the list drawn again does not split them");
+  } finally {
+    sandbox.mobileColumns = mobile;
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), the allowed remainder: while both columns of one patient are unread hidden columns (a
+// phone restoring cols=22,11 on the feed), nothing has named their rooms yet, so 「開いている患者」 lists
+// them twice. Neither is read until it is shown.
+async function checkChatA2UnreadPairListedTwice() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns;
+  const asked = [];
+  try {
+    a2ForgetUnits();
+    sandbox.mobileColumns = () => true;
+    await a1Open(a2PairApi(asked, {on: true}));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.deepEqual(asked.filter(project => project !== "feed"), [], "the hidden columns are not read");
+    assert.equal(a2Columns(), "feed,p22,p11", "both restored columns wait under their own keys");
+    assert.equal(a2OpenRows(), 2, "「開いている患者」 lists the unread pair twice until one is shown");
+  } finally {
+    sandbox.mobileColumns = mobile;
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), an older server: answers without project_ids or unit_id keep the patient list's way.
+// Two rooms opened before the list arrives are two columns; the list's pair row merges them.
+async function checkChatA2OlderServerUsesList() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "patients") return {items: [], next_cursor: null};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [a1Post(1, {project_id: 90})], next_cursor: null, replies: []};
+      return {items: [a1Post(values.project, {project_id: values.project})], next_cursor: null, replies: []};
+    });
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "without the list an older server's rooms stay apart");
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", message_count: 2}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the list's pair row merges them");
+    assert.equal(a2Hash(), "11");
+  } finally {await a2Close(saved);}
+}
+
+// A2-1 (#1061), the merge: room 11's column has read (alone, as the server then read it) when the
+// server pairs it with room 22, and the reader opens 22. Its column waits under its own key until its
+// answer names the unit; then the column that has read stays and the new one goes, handing over what
+// the reader had on it: the selection, the maximized view, the keyboard place and the visit flow's
+// bar. The saved post stays.
+async function checkChatA2MergeKeepsState() {
+  const saved = a1Saved();
+  const asked = [], paired = {on: false};
+  const pair = a2PairApi(asked, paired);
+  let gate = null;
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "chats" && values?.project === 22 && gate) await gate;
+      return pair(kind, values);
+    });
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "room 11 opens alone while the server reads it alone");
+    a1Col("p11").querySelector(".chat-save").onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "a post of room 11 is saved");
+    paired.on = true;
+    let release = null;
+    gate = new Promise(resolve => {release = resolve;});
+    void a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "room 22 waits under its own key until its answer names the unit");
+    a1Run('chatMaximize("p22")');
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 22, name: "合成 花子", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    assert.ok(a1Col("p22").querySelector(".chat-flow-bar"), "the flow's bar is on room 22's column");
+    a1Run('chatColumnState.get("p22").headEls.title.focus()');
+    release();
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the column that has read stays and the new one goes");
+    assert.equal(a1Run('chatColumnState.get("p11").loaded'), true, "the kept column keeps its window");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection moves to the kept column");
+    assert.equal(a1Run("chatWorkspace.maximized"), "p11", "so does the maximized view");
+    assert.ok(a1Col("p11").contains(document.activeElement), "and the keyboard place");
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "the saved post stays");
+    assert.notEqual(a1Run("chatFlow"), null, "the visit flow goes on");
+    assert.ok(a1Col("p11").querySelector(".chat-flow-bar"), "with its bar on the kept column");
+  } finally {
+    a1Run("chatFlow = null");
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), a failed column: a column whose first read failed holds nothing, and gives way to the
+// column of room 22 whose answer names the same unit. A column that holds a read window keeps it when
+// a later read (a refresh, a next page) failed: the window is what the reader was reading.
+async function checkChatA2FailedColumnYields() {
+  const saved = a1Saved();
+  const asked = [], paired = {on: false};
+  const pair = a2PairApi(asked, paired);
+  let fail = false;
+  const open = async () => {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (fail && kind === "chats" && values?.project === 11) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+      return pair(kind, values);
+    });
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+  };
+  try {
+    // The first read fails: nothing to keep.
+    fail = true;
+    await open();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && !chatColumnState.get("p11").items.length'), "room 11's first read failed");
+    paired.on = true;
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "one column for the patient");
+    assert.equal(a1Run('chatColumnState.get("p11").error'), null, "the column whose first read failed gave way");
+    assert.equal(a1Run('chatColumnState.get("p11").items.some(row => row.project_id === 22)'), true,
+      "the kept column is the one that read both rooms");
+
+    // A read window, then a failed refresh: the window stays.
+    await a2Close(saved);
+    fail = false;
+    paired.on = false;
+    await open();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    fail = true;
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && chatColumnState.get("p11").items.length > 0'),
+      "room 11's column holds a window and its refresh failed");
+    a1Run('globalThis.a2Kept = chatColumnState.get("p11")');
+    paired.on = true;
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "one column for the patient");
+    assert.equal(a1Run('chatColumnState.get("p11") === a2Kept'), true, "the column with a read window is kept");
+  } finally {
+    a1Run("globalThis.a2Kept = null");
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), closing a stale column: rooms 11 and 22 open apart, then a new generation pairs them.
+// Room 11's column reads the pair; room 22's column is hidden and has not read again. Its close button
+// closes that column, never room 11's, and the visit flow on room 11 goes on with its saved post.
+async function checkChatA2CloseStaleColumn() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [], paired = {on: false};
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a21c-1"; pendingSnapshot(null)');
+    await a1Open(a2PairApi(asked, paired));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "the rooms open apart while the server reads them apart");
+    a1Col("p11").querySelector(".chat-save").onclick();
+    a1Run('setActiveChatColumn("p11")');
+    ioFire(a1Col("p22"), false);
+    await a1Flush();
+    paired.on = true;
+    a1Run('pendingSnapshot({generation_id: "g-a21c-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "room 11's column read the pair");
+    assert.equal(a1Run('chatColumnState.get("p22").stale'), true, "room 22's column waits, stale");
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 11, name: "合成 花子", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    a1Col("p22").querySelector(".chat-col-close").onclick();
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the close button closes its own column");
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "room 11's saved post stays");
+    assert.notEqual(a1Run("chatFlow"), null, "the visit flow on room 11 goes on");
+  } finally {
+    a1Run("chatFlow = null; pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), a column's unit is the answer of its own generation: room 11's column read 11 and 22
+// as one patient, then hid. A new generation reads them apart; the hidden column has not read again,
+// so its old unit is not trusted, and opening room 22 opens its own column.
+async function checkChatA2StaleUnitNotTrusted() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [], paired = {on: true};
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a21s-1"; pendingSnapshot(null)');
+    await a1Open(a2PairApi(asked, paired));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "the column read both rooms");
+    // The selected column always counts as shown: the reader moves to the feed, then the column scrolls away.
+    a1Run('setActiveChatColumn("feed")');
+    ioFire(a1Col("p11"), false);
+    await a1Flush();
+    paired.on = false;
+    a1Run('pendingSnapshot({generation_id: "g-a21s-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("p11").stale'), true, "the hidden column waits to read the new generation");
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "room 22 opens its own column, not the stale one");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-2 (#1061, D-05): column_state tells the column's states apart. no_access keeps the column open
+// with the patient list's reason, worded as the collecting account's, never the reader's; unknown_room
+// closes the column and says so in the feed; ok with no posts keeps the usual words.
+async function checkChatA2ColumnStates() {
+  const saved = a1Saved();
+  const status = key => content(a1Col(key).querySelector(".empty"));
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+      if ([77, 78].includes(values.project)) return a2Column([], [], {column_state: "no_access"});
+      if (values.project === 79) return a2Column([79], [a2Post(1, 79)], {column_state: "unknown_room"});
+      return a2Column([values.project], []);
+    });
+    sandbox.a2Rows = [{project_id: 77, patient_name: "合成 七子", fetch_state: "forbidden", fetch_reason_label: "閲覧権限なし", message_count: 0}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Run("openOrFocusChatColumn(77)");
+    await a1Flush();
+    assert.ok(a1Col("p77"), "a room closed to the collection keeps its column open");
+    assert.match(status("p77"), /収集に使う MCS アカウント/, "the column says the collecting account cannot read the room");
+    assert.match(status("p77"), /閲覧権限なし/, "with the patient list's own reason");
+    assert.doesNotMatch(status("p77"), /保存済みの投稿はありません/, "a closed room is not shown as an empty one");
+    assert.doesNotMatch(status("p77"), /あなた|操作者/, "the words never blame the reader's permissions");
+    await a1Run("openOrFocusChatColumn(78)");
+    await a1Flush();
+    assert.match(status("p78"), /収集に使う MCS アカウント/, "without a list row the column still says why");
+    await a1Run("openOrFocusChatColumn(80)");
+    await a1Flush();
+    assert.match(status("p80"), /この患者の保存済みの投稿はありません/, "an empty room that is read keeps the usual words");
+    await a1Run("openOrFocusChatColumn(79)");
+    await a1Flush();
+    assert.ok(!a2Columns().split(",").includes("p79"), "a room the snapshot does not know closes its column");
+    assert.match(content(a1Col("feed").querySelector(".chat-deck-notice")), /MCS ID 79[\s\S]*見つからない/, "the feed says which column closed and why");
+  } finally {await a2Close(saved);}
+}
+
+// A2-3 (#1063): the reader's place is a reply older than the first replies window (read with
+// 「以前の返信を表示」). After a new generation the column restarts; parent pages never hold a reply,
+// so no parent page is read in search of it, and the column says at once that the place is lost.
+async function checkChatA2ReplyAnchorNoParentSearch() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [];
+  const reply = (id, ts) => a1Post(id, {parent_id: 1, posted_at_ts: a1Day + ts});
+  const first = () => ({items: [a1Post(10), a1Post(9), a1Post(8)], next_cursor: "c1",
+    replies: [reply(50, 95)], replies_truncated: true, replies_next_cursor: "r1"});
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a23-1"; pendingSnapshot(null)');
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      asked.push({cursor: values?.cursor ?? null, replies: values?.replies_cursor ?? null});
+      if (values?.replies_cursor) return {items: [], next_cursor: null, replies: [reply(52, 40)], replies_next_cursor: null};
+      if (values?.cursor) return {items: [a1Post(Number(values.cursor.slice(1)) + 1)], next_cursor: `c${Number(values.cursor.slice(1)) + 1}`, replies: []};
+      return first();
+    });
+    a1Col("feed").querySelector(".chat-replies-more").onclick();
+    await a1Flush();
+    assert.ok(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 52)'), "the earlier reply joined the window");
+    a1Run('(function(){const cs = chatColumnState.get("feed"); cs.anchor = {message: "101:52", delta: 0}; cs.scrollTop = 300;})()');
+    asked.length = 0;
+    a1Run('pendingSnapshot({generation_id: "g-a23-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.deepEqual(asked.filter(entry => entry.cursor), [], "no parent page is read to look for a reply");
+    assert.match(content(a1Col("feed").querySelector(".chat-col-posts")), /元の位置を復元できません/, "the lost place is said at once");
+    assert.equal(a1Run('chatColumnState.get("feed").seek'), null, "nothing is left searching");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-4 (#1064 #1065): the replies opened inside cards read through the deck's loader. Ten columns
+// with an open thread each, seven of them scrolled away: a new generation reads the shown columns'
+// threads within the three-read limit and none of the hidden ones; a hidden column reads its thread
+// when it is shown.
+async function checkChatA2InlineThreadsQueued() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const projects = Array.from({length: 10}, (_, at) => 101 + at);
+  const threads = [];
+  let inflight = 0, peak = 0;
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a24-1"; pendingSnapshot(null)');
+    await a1Open(async (kind, values) => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      try {
+        await tick();
+        if (kind === "thread") {
+          threads.push(values.project);
+          return {project_id: values.project, items: [a1Post(2, {project_id: values.project, parent_id: 1, body_text: `合成の返信 ${values.project}`})], next_cursor: null};
+        }
+        if (kind !== "chats") return {items: [], next_cursor: null};
+        if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+        return a2Column([values.project], [a2Post(1, values.project, {stored_replies: 1, reply_count: 1})]);
+      } finally {inflight -= 1;}
+    }, {cols: projects});
+    for (const project of projects) a1Col(`p${project}`).querySelector(".chat-inline-replies-toggle").onclick();
+    await a1Flush();
+    assert.deepEqual([...threads].sort(), projects, "every column opened its thread");
+    for (const project of projects.slice(3)) ioFire(a1Col(`p${project}`), false);
+    await a1Flush();
+    threads.length = 0;
+    peak = inflight;
+    a1Run('pendingSnapshot({generation_id: "g-a24-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.deepEqual(threads.filter(project => project > 103), [], "hidden columns read no thread on a new generation");
+    assert.ok(peak <= 3, `at most three reads run at once (peak ${peak})`);
+    assert.deepEqual([...threads].sort(), [101, 102, 103], "each shown column reads its open thread once");
+    ioFire(a1Col("p105"), true);
+    await a1Flush();
+    assert.deepEqual(threads.filter(project => project > 103), [105], "a hidden column reads its thread when shown");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-4 (#1063): 「前回の訪問からの変化」 reads through the same three slots. Five columns open their
+// changes for a period at once: the two hidden ones wait until shown, and no more than three reads
+// run at a time.
+async function checkChatA2VisitChangesQueued() {
+  const saved = a1Saved();
+  const projects = [201, 202, 203, 204, 205];
+  const panels = [];
+  let inflight = 0, peak = 0;
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      try {
+        await tick();
+        if (kind === "panel") {
+          panels.push(values.project);
+          return {snapshot: {generation_id: "g-a24v"}, section: "changes", unit_kind: "patient",
+            panel: {title: "変化", head: [], items: [{text: `合成の変化 ${values.project}`, message_id: 1}], notes: [], page: 0, pages: 1}};
+        }
+        if (kind !== "chats") return {items: [], next_cursor: null};
+        if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+        return a2Column([values.project], [a2Post(1, values.project)]);
+      } finally {inflight -= 1;}
+    }, {cols: projects});
+    for (const project of projects.slice(3)) ioFire(a1Col(`p${project}`), false);
+    await a1Flush();
+    peak = inflight;
+    for (const project of projects) {
+      a1Run(`chatColumnState.get("p${project}").visitPeriod = "day"`);
+      a1Col(`p${project}`).querySelector(".chat-visit-toggle").onclick();
+    }
+    await a1Flush();
+    assert.deepEqual([...panels].sort(), [201, 202, 203], "the shown columns read their changes; the hidden ones wait");
+    assert.ok(peak <= 3, `at most three reads run at once (peak ${peak})`);
+    ioFire(a1Col("p205"), true);
+    await a1Flush();
+    assert.deepEqual(panels.filter(project => project > 203), [205], "a hidden column reads its changes when shown");
+  } finally {await a2Close(saved);}
+}
+
+// A2-5 (#1067): a reply that is new to the column but older than its newest reply arrived late. The
+// pill counts it apart from the new replies, as it lands inside the window, not at the top.
+async function checkChatA2LateReplies() {
+  const saved = a1Saved();
+  const reply = (id, ts) => a1Post(id, {parent_id: 1, posted_at_ts: a1Day + ts});
+  let replies = [reply(50, 25)];
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats"
+      ? {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: null, replies: replies.map(row => ({...row})), replies_next_cursor: null}
+      : {items: [], next_cursor: null});
+    a1Run('chatColumnState.get("feed").scrollTop = 200');
+    replies = [reply(60, 40), reply(50, 25), reply(55, 22)];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    const pill = a1Col("feed").querySelector(".chat-new-pill");
+    assert.ok(pill, "the refresh raises the pill");
+    assert.match(pill.textContent, /あとから届いた返信 1件/, "a reply older than the newest reply is counted as late");
+    assert.match(pill.textContent, /返信 1件/, "only the newer reply counts as a new reply");
+    assert.doesNotMatch(pill.textContent, /返信 2件/);
+  } finally {await a2Close(saved);}
+}
+
+// A2-7 (#1067): with a chosen period the panel's own unit_kind decides whether the room is a
+// facility's shared room. The room's row is not in the list, so only the answer can say so.
+async function checkChatA2PeriodSharedRoom() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "panel") return {snapshot: {generation_id: "g-a27"}, section: "changes", unit_kind: "shared",
+        panel: {title: "変化", head: [], items: [{text: "合成の変化 一", message_id: 1}, {text: "合成の変化 二", message_id: 2}], notes: [], page: 0, pages: 1}};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+      return a2Column([55], [a2Post(1, 55, {unit_kind: "shared", patient_name: "合成 施設"})]);
+    }, {cols: [55]});
+    a1Run('chatColumnState.get("p55").visitPeriod = "day"');
+    a1Col("p55").querySelector(".chat-visit-toggle").onclick();
+    await a1Flush();
+    const visit = a1Col("p55").querySelector(".chat-visit");
+    assert.match(content(visit), /合成の変化 一/, "the period's changes are listed");
+    assert.equal(visit.querySelector(".chat-visit-count"), null, "a shared room's changes are not counted as the patient's");
+    assert.match(content(visit), /施設で共有しています/, "the panel says the room is shared");
+  } finally {await a2Close(saved);}
+}
+
+// A2-10 (#1068): 患者別 groups by the rows' unit_id and labels by unit_kind. The list is searched for
+// another name, so it knows none of these rooms: the chart's two rooms are still one group, the
+// shared room keeps its label, and a room of unknown kind is never called shared.
+async function checkChatA2PatientGroupsByUnit() {
+  const saved = a1Saved();
+  const rows = [a2Post(5, 55, {unit_kind: null, patient_name: "合成 種別不明"}), a2Post(4, 44, {unit_kind: "shared", patient_name: "合成 施設"}),
+    a2Post(3, 33, {patient_name: "合成 あお"}), a2Post(2, 22, {unit_id: 11, patient_name: "合成 あお"}), a2Post(1, 11, {patient_name: "合成 あお"})];
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    sandbox.a2Rows = [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+    const groups = a1Col("feed").querySelectorAll(".chat-group");
+    assert.equal(groups.length, 4, "one group per unit: the chart's two rooms are one group while the list is searched elsewhere");
+    const chart = groups.find(card => content(card).includes("投稿2"));
+    assert.ok(chart, "the chart's group holds both rooms' posts");
+    assert.match(content(groups.find(card => content(card).includes("合成 施設"))), /施設の共有部屋/, "the shared room keeps its label");
+    assert.doesNotMatch(content(groups.find(card => content(card).includes("合成 種別不明"))), /施設の共有部屋/, "a room of unknown kind is never called shared");
+  } finally {await a2Close(saved);}
+}
+
+// A2-11 (#1068): two people with the same name read apart in 患者別: each group names its MCS ids
+// and place under the name, from the list when it knows them and from the rows when it does not.
+async function checkChatA2SameNameGroups() {
+  const saved = a1Saved();
+  const rows = [a2Post(3, 33, {patient_name: "合成 あお"}), a2Post(2, 22, {unit_id: 11, patient_name: "合成 あお"}), a2Post(1, 11, {patient_name: "合成 あお"})];
+  const subs = () => a1Col("feed").querySelectorAll(".chat-group").map(card => content(card.querySelector(".chat-group-sub") || {textContent: "", children: []}));
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 あお", station_name: "合成 東ステーション", message_count: 2},
+      {project_id: 33, patient_name: "合成 あお", station_name: "合成 西ステーション", message_count: 1}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+    let lines = subs();
+    assert.equal(lines.length, 2, "two same-named people are two groups");
+    assert.ok(lines.some(line => /MCS ID 11 \/ 22[\s\S]*合成 東ステーション/.test(line)), "the chart's group names its rooms and place");
+    assert.ok(lines.some(line => /MCS ID 33[\s\S]*合成 西ステーション/.test(line)), "the other person's group names theirs");
+    a1Run('state.patients = []; state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    lines = subs();
+    assert.ok(lines.some(line => /MCS ID 11 \/ 22/.test(line)), "without the list the rows still name the chart's rooms");
+    assert.ok(lines.some(line => /MCS ID 33/.test(line)));
+  } finally {await a2Close(saved);}
+}
+
+// A2-12 (#1068): the 患者別 range note says what it summed: the conditions applied with their counts,
+// and how to read further, parents and replies apart.
+async function checkChatA2PatientRangeNote() {
+  const saved = a1Saved();
+  const reply = a1Post(20, {parent_id: 2, posted_at_ts: a1Day + 25});
+  let answer = {items: [a1Post(3), a1Post(2)], next_cursor: "c1", replies: [reply], replies_next_cursor: null};
+  const note = () => content(a1Col("feed").querySelector(".chat-group-scope"));
+  const patientView = () => a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    assert.match(note(), /過去の投稿の続きは投稿順の表示で/, "more parents: the note says where they are read");
+    assert.doesNotMatch(note(), /以前の返信/, "and does not promise earlier replies");
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["reply"]))');
+    assert.match(note(), /読込み済みの範囲（投稿2件・返信1件）のうち、絞込み「返信」に当たる投稿0件・返信1件/, "a filtered grouping counts what it shows");
+    await a2Close(saved);
+    answer = {items: [a1Post(3), a1Post(2)], next_cursor: null, replies: [reply], replies_next_cursor: "r1"};
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    assert.match(note(), /以前の返信の続きは投稿順の表示で/, "more replies only: the note says so");
+    assert.doesNotMatch(note(), /過去の投稿/, "and does not promise more parents");
+    // 「判定できない投稿も表示」: the posts no condition can decide are shown, and counted apart from
+    // the matches.
+    await a2Close(saved);
+    answer = {items: [a1Post(3, {summary_zones: [{key: "action", label: "依頼", items: [{text: "合成の依頼"}]}], summary_state: "done"}), a1Post(2)],
+      next_cursor: null, replies: [], replies_next_cursor: null};
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    a1Run('{const cs = chatColumnState.get("feed"); chatSetFilters(cs, new Set(["action"])); cs.showUndecided = true; renderChatPosts(cs);}');
+    assert.match(note(), /絞込み「依頼」に当たる投稿1件・返信0件/, "the shown undecidable post is not counted as a match");
+    assert.match(note(), /判定できない投稿1件・返信0件/, "it is counted apart");
+  } finally {await a2Close(saved);}
+}
+
+// A2-16 (#1071, D-11): two saved posts compare when the server puts them in one patient's unit now
+// (unit_id, unit_kind "patient" of each post read again, evidence) and that is the unit they were saved
+// in. The list is searched for another name, so only the server can say it. A shared room, another
+// person, a unit with a room the ledger links as a facility's shared room, and a room of unknown kind
+// never compare; nor do two posts whose rooms were separated after saving, or any pair while the
+// ledger's links cannot be read. Each post read again names its unit's rooms (unit_project_ids) as the
+// server pairs them at that read, and each must hold the other's room. mode "base" runs the plain pairs,
+// "ledger" the ledger's links, "separated" a separation after saving, "split" a separation between the
+// two reads, "nounit" reads that name no unit, "mixed" a reference saved without a unit beside one with,
+// so that each shows its own failure.
+async function checkChatA2CompareByUnit(mode = "base") {
+  const saved = a1Saved();
+  const rows = [
+    a2Post(9, 306, {patient_name: "合成 入居者"}),
+    a2Post(8, 308, {unit_id: 305, unit_kind: null, patient_name: "合成 種別不明"}), a2Post(7, 307, {unit_id: 306, patient_name: "合成 入居者"}),
+    a2Post(6, 306, {patient_name: "合成 入居者"}), a2Post(5, 305, {unit_kind: null, patient_name: "合成 種別不明"}),
+    a2Post(4, 304, {unit_kind: "shared", patient_name: "合成 施設"}), a2Post(3, 303, {patient_name: "合成 さくら"}),
+    a2Post(2, 302, {unit_id: 301, patient_name: "合成 さくら"}), a2Post(1, 301, {patient_name: "合成 さくら"}),
+    // A row as an older server sent it: no unit.
+    a1Post(10, {project_id: 301, patient_name: "合成 さくら"})];
+  // How the server pairs the rooms now (unit -> its rooms, in unit order) and each unit's kind.
+  const unitRooms = {301: [301, 302], 303: [303], 304: [304], 305: [305, 308], 306: [306, 307]};
+  const unitOf = room => Number(Object.keys(unitRooms).find(unit => unitRooms[unit].includes(room)));
+  const unitKinds = {304: "shared", 305: null};
+  const evidence = [];
+  let separated = false, peopleFail = false;
+  const tray = () => document.getElementById("chat-tray");
+  const pick = key => tray().querySelector(`.chat-tray-row[data-key="${key}"]`).querySelector(".chat-tray-pick");
+  const pair = (a, b) => {
+    for (const node of tray().querySelectorAll(".chat-tray-pick")) if (node.getAttribute("aria-pressed") === "true") node.onclick();
+    pick(a).onclick();
+    pick(b).onclick();
+  };
+  const compare = () => tray().querySelector(".chat-tray-compare");
+  const hint = () => content(tray().querySelector(".chat-tray-hint"));
+  const reopen = async () => {
+    a1Run("closeChatSavedTray({restore: false})");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+  };
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") {
+        if (peopleFail) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+        // The ledger links unit 306 as a facility's shared room; the server names a unit by its first room.
+        return {items: [{patient_id: 9, project_id: 306, mcs_state: "in_scope", link_kind: "facility_group"}]};
+      }
+      if (kind === "evidence") {
+        evidence.push(`${values.project}:${values.message}`);
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        const {unit_id, unit_kind, ...plain} = row;
+        if (mode === "nounit") return {message: plain};
+        // A post read again names its unit as the server pairs the rooms at that read.
+        let unit = unitOf(row.project_id), rooms = unitRooms[unit];
+        // Separated after saving: room 302 is its own.
+        if (separated && row.project_id === 302) {unit = 302; rooms = [302];}
+        // Separated between the two reads: 302 was read paired, 301 alone. Both name unit 301.
+        if (mode === "split" && row.project_id === 301) rooms = [301];
+        return {message: {...plain, unit_id: unit, unit_project_ids: rooms, unit_kind: unit in unitKinds ? unitKinds[unit] : "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    sandbox.a2Rows = [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 10, "every post is saved");
+    if (mode === "separated") {
+      // After saving, the ledger separated rooms 301 and 302: the posts read again name two units.
+      separated = true;
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, "posts separated after saving never compare");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      compare().onclick();
+      await a1Flush();
+      assert.equal(document.getElementById("chat-compare").querySelectorAll(".chat-compare-card").length, 0,
+        "the comparison does not show them side by side either");
+      return;
+    }
+    if (["split", "nounit", "mixed"].includes(mode)) {
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      if (mode === "mixed") {
+        pair("301:10", "302:2");
+        assert.equal(compare().disabled, true, "a reference saved without a unit never compares with one saved with a unit");
+        return;
+      }
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, mode === "split" ? "a pair separated between the two reads never compares"
+        : "posts read again without a unit never compare");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      return;
+    }
+    if (mode === "ledger") {
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      pair("306:6", "306:9");
+      assert.equal(compare().disabled, true, "no room of a unit with a room the ledger links as a facility's shared room compares");
+      // The ledger's links cannot be read: no pair compares.
+      peopleFail = true;
+      await reopen();
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, "without the ledger's links no pair compares");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      return;
+    }
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    assert.equal(evidence.length, 10, "the tray reads every saved post again");
+    pair("301:1", "302:2");
+    assert.equal(compare().disabled, false, "two posts of one patient's unit compare while the list is searched elsewhere");
+    compare().onclick();
+    await a1Flush();
+    assert.equal(document.getElementById("chat-compare").querySelectorAll(".chat-compare-card").length, 2, "the comparison shows both posts");
+    a1Run("closeChatCompare({restore: false})");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    pair("301:1", "303:3");
+    assert.equal(compare().disabled, true, "another person's post never compares");
+    pair("301:1", "304:4");
+    assert.equal(compare().disabled, true, "a facility's shared room never compares");
+    pair("306:6", "307:7");
+    assert.equal(compare().disabled, true, "a room the ledger links as a facility's shared room never compares");
+    pair("305:5", "308:8");
+    assert.equal(compare().disabled, true, "rooms of unknown kind never compare");
+    assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says why in its own words");
+  } finally {await a2Close(saved);}
+}
+
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
@@ -4494,6 +6098,70 @@ async function checkChatCardDensity() {
   } finally {
     Object.assign(sandbox, saved);
     run('chatWorkspace.density = "standard"');
+    await run('setScreen("patients", {view: "mcs"})');
+  }
+}
+
+// A4-5 (#1066, F6): three sentences mixed in one post — a family member's state told by the
+// patient, a conditional request and a dated negation — in a short and a long post at each of
+// the three densities, checked against a truth table: every sentence stays readable without
+// opening anything, the family's state never reads as the patient's own change, the condition
+// and the qualifier keep their own lines outside any fold, and 「なし」「本日」 are never cut off.
+async function checkChatDensityTruthTable() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = {api: sandbox.api, opsPost: sandbox.opsPost, hcPost: sandbox.hcPost};
+  const day = 1793491200;
+  let writes = 0;
+  sandbox.opsPost = async () => {writes += 1; return {};};
+  sandbox.hcPost = async () => {writes += 1; return {};};
+  sandbox.api = async () => ({items: [], next_cursor: null});
+  // who / condition / negation and time, one row per sentence
+  const truth = [
+    {sentence: "母が食べられないと本人が話した", zone: "others", label: "👪", line: "母が食べられない（本人の話・家族の状態）", tone: "aside", qualifier: true},
+    {sentence: "本人が希望した場合のみ連絡", zone: "conditional", label: "📎", line: "本人が希望した場合のみ連絡", tone: "act", qualifier: true},
+    {sentence: "本日は発熱なし", zone: "condition", label: "🩺", line: "本日は発熱なし", tone: "change", qualifier: false},
+  ];
+  const short = truth.map(row => row.sentence).join("。") + "。";
+  const long = short + "\n" + "合成の経過記録".repeat(14);
+  const row = (id, text) => ({project_id: 101, message_id: id, patient_name: "合成 花子", sender_name: "合成 職員",
+    posted_at_ts: day + id, body_state: "full", body_complete: true, body_text: text, summary_state: "done",
+    summary_lines: ["合成の要約"], summary_zones: truth.map(item => ({key: item.zone, label: item.label, total: 1, items: [{text: item.line}]})),
+    stamp_line: "既読 1/3", confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
+  const card = data => {sandbox.cardRow = data; return run('chatPost(cardRow, chatColumn("feed"), {feed: false})');};
+  const outsideFold = (node, line) => !node.querySelector(".chat-tiers")?.contains(line);
+  const readable = (node, text) => {
+    const original = node.querySelector(".post-original");
+    if (original?.open && content(original).includes(text)) return true;
+    return node.querySelectorAll(".zone").some(line => outsideFold(node, line) && content(line).includes(text));
+  };
+  try {
+    run('hc.enabled = true; hc.routes = false; hc.mode = "chats"; hc.scope = "all"; hc.actor = null; state.project = null; chatColumnState.clear()');
+    assert.ok(Array.from(short).length <= 80 && Array.from(long).length > 80, "one short and one long post");
+    for (const density of ["standard", "compact", "original"]) {
+      run(`chatWorkspace.density = ${JSON.stringify(density)}`);
+      for (const [variant, text, id] of [["short", short, 501], ["long", long, 502]]) {
+        const node = card(row(id, text));
+        const where = `${density}/${variant}`;
+        for (const item of truth) {
+          assert.ok(readable(node, item.sentence) || readable(node, item.line), `${where}: 「${item.sentence}」 reads without opening anything`);
+          if (item.qualifier) {
+            const line = node.querySelectorAll(`.zone-${item.tone}`).find(zone => content(zone).includes(item.line));
+            assert.ok(line, `${where}: 「${item.line}」 keeps its own line`);
+            assert.ok(outsideFold(node, line), `${where}: 「${item.line}」 never folds`);
+          }
+        }
+        assert.ok(!node.querySelectorAll(".zone-change").some(zone => content(zone).includes("食べられない")),
+          `${where}: the family's state never reads as the patient's own change`);
+        for (const zone of node.querySelectorAll(".zone").filter(zone => content(zone).includes("発熱"))) {
+          assert.match(content(zone), /本日[\s\S]*なし/, `${where}: the negation and the day stay with 発熱`);
+        }
+        assert.match(content(node), /本日は発熱なし/, `${where}: the original sentence is kept`);
+      }
+    }
+    assert.equal(writes, 0, "showing the densities sends nothing");
+  } finally {
+    Object.assign(sandbox, saved);
+    run('chatWorkspace.density = "standard"; chatColumnState.clear()');
     await run('setScreen("patients", {view: "mcs"})');
   }
 }
@@ -7190,7 +8858,7 @@ async function checkPrescriptionEntry() {
     };
     const searches = [];
     sandbox.api = async (kind, params) => {
-      if (kind === "drugs") return new Promise(resolve => searches.push([params.q, resolve]));
+      if (kind === "drugs" || kind === "hc/pharmacy/drug-search") return new Promise(resolve => searches.push([params.q, resolve]));
       if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], institutions: []};
       throw new Error(kind);
     };
@@ -7882,6 +9550,37 @@ async function checkGroupLinkScreens() {
   sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
   run("hc.enabled = false; state.project = null");
 }
+// #1025 F5-3: a finding kind's label comes from the module's declaration in the meta, its wording from the module script.
+async function checkModuleCheckRules() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = run("hc.meta");
+  try {
+    run('hc.meta = {...(hc.meta || {}), check_rules: {nursing_visit_frequency: "合成の回数の確認", pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）", pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"}}');
+    assert.equal(run('checkLabel({rule: "nursing_visit_frequency", detail: {}})'), "合成の回数の確認", "a module's finding kind takes the declared label");
+    assert.deepEqual([...Object.keys(run("CHECK_RULES"))].filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
+    const labels = [...run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))')];
+    assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
+    // The filter of the results names a module's kinds the same way, not "その他" (objects from the vm realm compare as JSON).
+    const choices = JSON.parse(run('JSON.stringify(checkRuleChoices([{rule: "pharmacy_weekly_limit"}, {rule: "pharmacy_no_coverage"}, {rule: "pharmacy_weekly_limit"}, {rule: "synthetic_unknown_kind"}]))'));
+    assert.deepEqual(choices, [["pharmacy_weekly_limit", "週の訪問回数が目安を超過（2）"], ["pharmacy_no_coverage", "保険の別が未登録（1）"], ["synthetic_unknown_kind", "その他（1）"]], "the filter names a module's finding kinds by their declared labels");
+    const explain = rule => run(`checkExplanation({rule: ${JSON.stringify(rule)}, detail: {week: "2026-01-12", count: 3, limit: 2}}, {})`);
+    assert.equal(explain("no_start_time"), "訪問時間の重なりを判定できません。", "the core's own kinds keep their wording");
+    assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
+    // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
+    if (!run("Boolean(hc.modules.pharmacy)")) {
+      assert.equal(explain("pharmacy_no_coverage"), "", "the pharmacy wording lives in the pharmacy script");
+      return;
+    }
+    assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
+    assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
+    assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
+    assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");
+    assert.equal(explain("pharmacy_spacing_care_six_days"), "6日以上の間隔が目安です。");
+    assert.equal(explain("pharmacy_spacing_six_days"), "6日以上の間隔が目安です。");
+  } finally {
+    run("hc").meta = saved;
+  }
+}
 
 function checkVocabularyFallbacks() {
   // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
@@ -8467,6 +10166,52 @@ async function checkTodayScreen() {
   button(round, "巡回を終える").onclick();
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
+}
+// A5-1: past the hourly republish plus two ticks, the today screen and the patient list both start with
+// a band that names the data's age without claiming nothing new arrived; the 30-minute refresh mark alone raises none.
+async function checkStaleSnapshotBand() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, snapshotAt: run("state.snapshotAt"), enabled: run("hc.enabled"), todayKind: run("hc.todayKind"),
+    resident: run("hc.resident"), user: run("hc.user")};
+  const realNow = run("Date.now"), now = 1_800_000_000;
+  const listBands = () => byId("directory-tools").querySelectorAll(".stale-band");
+  const todayBands = () => byId("panel-view").querySelectorAll(".stale-band");
+  const shown = bands => bands.filter(band => !band.hidden);
+  try {
+    run(`Date.now = () => ${now} * 1000`);
+    run('hc.enabled = false; hc.todayKind = ""; hc.resident = false; hc.user = null');
+    sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+    run(`state.snapshotAt = ${now} - 31 * 60`);
+    await run("showToday()");
+    assert.equal(byId("refresh").classList.contains("stale"), true, "the refresh control still marks 30 minutes");
+    assert.equal(listBands().length, 1);
+    assert.equal(todayBands().length, 1);
+    assert.equal(byId("panel-view").querySelector(".hc-today").firstElementChild, todayBands()[0], "the band leads the today screen");
+    assert.equal(byId("directory-tools").firstElementChild, listBands()[0], "the band leads the patient list controls");
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "31 minutes is normal running: no band");
+    run(`state.snapshotAt = ${now} - (3600 + 1200); snapshotNote()`);
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "no band at the threshold itself");
+    assert.equal(listBands()[0].textContent + todayBands()[0].textContent, "", "a hidden band carries no text");
+    run(`state.snapshotAt = ${now} - (3600 + 1201); snapshotNote()`);
+    for (const band of [listBands()[0], todayBands()[0]]) {
+      assert.equal(band.hidden, false, "past the threshold both screens show the band");
+      assert.equal(band.getAttribute("role"), "status");
+      assert.equal(band.textContent, "表示は1時間前のものです。新着なしとは限りません。");
+    }
+    await run("showToday()");
+    run("snapshotNote(); snapshotNote()");
+    assert.equal(listBands().length, 1, "repeated notes keep one band on the list");
+    assert.equal(todayBands().length, 1, "a redrawn today screen keeps one band");
+    assert.equal(todayBands()[0].hidden, false, "a redrawn today screen shows the band at once");
+    run(`state.snapshotAt = ${now} - 600; snapshotNote()`);
+    assert.deepEqual(shown([...listBands(), ...todayBands()]), [], "a fresh snapshot clears both bands");
+  } finally {
+    sandbox.api = saved.api;
+    sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow");
+    sandbox.__savedSnapshotAt = saved.snapshotAt; run("state.snapshotAt = __savedSnapshotAt; delete globalThis.__savedSnapshotAt");
+    sandbox.__savedHc = saved; run("Object.assign(hc, {enabled: __savedHc.enabled, todayKind: __savedHc.todayKind ?? \"\", resident: __savedHc.resident, user: __savedHc.user}); delete globalThis.__savedHc");
+    for (const band of listBands()) band.remove();
+  }
 }
 async function checkLoopAdoptionCard() {
   const run = code => vm.runInContext(code, sandbox);
@@ -13058,18 +14803,238 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
+// #1084 group 4: the drug candidates come from the ledger-aware drug-search route, adopted first; Enter takes a
+// candidate and goes on to the dose, Tab leaves without choosing, and the adopted-drug screen keeps one green button.
+async function checkPrescriptionDrugSearch() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxLineRow") !== "function") return;
+  assert.equal(run("typeof adoptedDrugsPanel"), "function", "the adopted-drug screen is part of the pharmacy scripts");
+  const prior = {api: sandbox.api, csrfPost: sandbox.csrfPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout,
+    Event: sandbox.Event, AbortController: sandbox.AbortController, TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf, meta: model.meta};
+  const primaries = node => findAll(node, child => child.tagName === "button" && !child.hidden &&
+    String(child.className).split(" ").includes("button-primary"));
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", meta: {qualifications: {}, roles: {}, visit_kinds: {},
+      modules: [{name: "pharmacy"}]}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    sandbox.AbortController = AbortController;
+    sandbox.TextDecoder = TextDecoder;
+    sandbox.TextEncoder = TextEncoder;
+    const timers = new Map();
+    let serial = 0;
+    sandbox.setTimeout = callback => {timers.set(++serial, callback); return serial;};
+    sandbox.clearTimeout = id => {timers.delete(id);};
+    // Not awaited: the search it starts waits for the reply the check gives next.
+    const fire = () => {const [id, callback] = [...timers.entries()].at(-1); timers.delete(id); callback();};
+    const reads = [];
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/pharmacy/drug-search") return new Promise(resolve => reads.push([kind, params.q, resolve]));
+      throw new Error(kind);
+    };
+    const type = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    let prevented = 0;
+    const key = (input, name) => input.listeners.keydown({key: name, preventDefault() {prevented++;}, stopPropagation() {}, isComposing: false});
+    const items = [
+      {name: "見本錠J 5mg", generic_name: "見本ジピン", code: "6200000J1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "1", adopted: true, recent: false, generic: true},
+      {name: "見本錠S 5mg", generic_name: "見本エス", code: "6200000S1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "6", adopted: false, recent: true, generic: false},
+      {name: "ミホン錠5", generic_name: null, code: "6200000M1", code_system: "mhlw_medicine", unit: "錠",
+        form_code: "3", adopted: false, recent: false, generic: null}];
+
+    // ---- 1. The ledger-aware route, never api/drugs; marks, the second line and the count beyond the cut.
+    const row = run("rxLineRow")();
+    row.dispatchEvent = () => {};
+    const name = row.querySelector('[name="drug_name"]'), dose = row.querySelector('[name="dose"]');
+    name.dispatchEvent = () => {};
+    type(name, "見本 5");
+    fire();
+    assert.deepEqual(reads.map(([kind, q]) => [kind, q]), [["hc/pharmacy/drug-search", "見本 5"]]);
+    reads[0][2]({status: "active", items, more: 25});
+    await settle();
+    const choices = row.querySelector(".rx-choices");
+    assert.equal(choices.children.length, 3, "only the candidates sit in the listbox");
+    assert.ok(choices.children.every(option => option.getAttribute("role") === "option"));
+    const first = content(choices.children[0]), second = content(choices.children[1]), third = content(choices.children[2]);
+    assert.match(first, /見本錠J 5mg/);
+    assert.match(first, /採用/);
+    assert.match(first, /後発/);
+    assert.match(first, /見本ジピン・内用・6200000J1/);
+    assert.match(second, /最近/);
+    assert.doesNotMatch(second, /採用|後発/);
+    assert.match(second, /見本エス・外用・6200000S1/);
+    assert.doesNotMatch(third, /採用|最近|後発/);
+    assert.match(third, /6200000M1/);
+    assert.doesNotMatch(third, /内用|外用|注射/, "a form code without a known name shows no form");
+    const status = row.querySelector(".rx-code").textContent;
+    assert.match(status, /候補3件、採用薬が先頭/);
+    assert.match(status, /ほかに 25 件。規格や剤形を足すと絞れます/);
+
+    // ---- 2. Enter takes the active candidate with its code and goes on to the dose.
+    key(name, "ArrowDown");
+    assert.equal(choices.children[0].getAttribute("aria-selected"), "true");
+    key(name, "Enter");
+    assert.equal(name.value, "見本錠J 5mg");
+    assert.equal(row.dataset.code, "6200000J1");
+    assert.equal(row.dataset.system, "mhlw_medicine");
+    assert.equal(document.activeElement, dose, "Enter moves on to the dose");
+    assert.equal(row.querySelector(".rx-choices").children.length, 0);
+    assert.match(row.querySelector(".rx-code").textContent, /マスターのコード　6200000J1・採用薬/);
+
+    // ---- 3. Tab leaves without choosing: the typed name stays, no code, the candidates close.
+    const other = run("rxLineRow")();
+    other.dispatchEvent = () => {};
+    const otherName = other.querySelector('[name="drug_name"]');
+    otherName.dispatchEvent = () => {};
+    type(otherName, "見本");
+    fire();
+    reads.at(-1)[2]({status: "active", items, more: 0});
+    await settle();
+    assert.equal(other.querySelector(".rx-choices").children.length, 3);
+    assert.doesNotMatch(other.querySelector(".rx-code").textContent, /ほかに/);
+    prevented = 0;
+    key(otherName, "Tab");
+    assert.equal(prevented, 0, "Tab keeps its default move to the next field");
+    assert.equal(otherName.value, "見本");
+    assert.equal(other.dataset.code, "");
+    assert.equal(other.querySelector(".rx-choices").children.length, 0);
+
+    // ---- 4. The adopted-drug screen: one green button, removed rows on request, drugs gone from the master marked.
+    const listing = {items: [
+      {adopted_id: 1, code_system: "mhlw_medicine", drug_code: "6200000J1", name: "見本錠J 5mg", generic_name: "見本ジピン",
+        form_code: "1", generic: true, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: null, removed_by: null, version: 1},
+      {adopted_id: 2, code_system: "mhlw_medicine", drug_code: "6200000Q1", name: "見本錠Q 10mg", generic_name: null,
+        form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: null, removed_by: null, version: 1},
+      {adopted_id: 3, code_system: "mhlw_medicine", drug_code: "6200000L1", name: "見本軟膏L 0.1%", generic_name: null,
+        form_code: "6", generic: null, in_master: true, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: 1796100000, removed_by: 2, version: 2},
+      {adopted_id: 4, code_system: "mhlw_medicine", drug_code: "6200000G1", name: "見本錠G 1mg", generic_name: null,
+        form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
+        removed_at: 1796100000, removed_by: 2, version: 2}],
+      catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
+    const panelReads = [];
+    sandbox.api = async (kind, params) => {
+      panelReads.push(kind);
+      if (kind === "hc/pharmacy/adopted-drugs") return listing;
+      throw new Error(kind);
+    };
+    const posts = [];
+    let answer = () => ({ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}});
+    sandbox.csrfPost = async (path, body) => {posts.push([path, JSON.parse(JSON.stringify(body))]); return answer(path, body);};
+    const panel = run("adoptedDrugsPanel")(() => true);
+    await settle();
+    assert.deepEqual(panelReads, ["hc/pharmacy/adopted-drugs"]);
+    let text = content(panel);
+    assert.match(text, /見本錠J 5mg/);
+    assert.match(text, /マスターから消えた/);
+    assert.doesNotMatch(text, /見本軟膏L/, "removed drugs stay hidden until asked for");
+    assert.match(text, /2026\/12\/03 版/);
+    assert.match(text, /作り直し/);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["＋ 薬を採用する"]);
+    const include = find(panel, node => node.tagName === "input" && node.name === "include_removed");
+    include.checked = true;
+    include.onchange();
+    text = content(panel);
+    assert.match(text, /見本軟膏L 0\.1%/);
+    assert.ok(button(panel, "もう一度採用する"), "a removed drug can be adopted again");
+    assert.equal(findAll(panel, node => node.tagName === "button" && node.textContent === "もう一度採用する").length, 1,
+      "a removed drug the dictionary no longer has offers no re-adoption");
+    assert.match(text, /辞書にないため採用できません/);
+    assert.equal(primaries(panel).length, 1);
+
+    // ---- 5. Removing goes through the write with its version.
+    await button(panel, "外す").onclick();
+    await settle();
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.remove", {id: 1, expected_version: 1, actor: 1}]);
+
+    // ---- 6. CSV: more than 500 lines is refused on the screen; a preview shows what will and will not be saved,
+    // and only "この内容で採用する" is green while it is shown.
+    const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
+    const choose = async (fileName, body) => {
+      const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+      fileInput.files = [{name: fileName, size: bytes.length, arrayBuffer: async () => bytes.buffer}];
+      await fileInput.onchange();
+      await settle();
+    };
+    posts.length = 0;
+    await choose("多すぎる.csv", Array.from({length: 501}, (_, i) => `62000${String(i).padStart(4, "0")}`).join("\n"));
+    assert.equal(posts.length, 0, "an oversized list is never sent");
+    assert.match(content(panel), /500行まで/);
+    // Bytes neither UTF-8 nor Shift_JIS can read are refused, never sent with replacement characters.
+    await choose("壊れた.csv", new Uint8Array([0x82, 0x20, 0x0a]));
+    assert.equal(posts.length, 0, "an unreadable file is never sent");
+    assert.match(content(panel), /読めませんでした/);
+    // A Shift_JIS file under 64KB can grow past the request limit as UTF-8: refused before sending.
+    const wide = new Uint8Array(400 * 121);
+    for (let n = 0; n < 400; n++) {
+      for (let c = 0; c < 60; c++) wide.set([0x82, 0xa0], n * 121 + c * 2);   // あ in Shift_JIS
+      wide[n * 121 + 120] = 0x0a;
+    }
+    await choose("全角の多い一覧.csv", wide);
+    assert.equal(posts.length, 0, "a list over the request limit is never sent");
+    assert.match(content(panel), /一度に取り込める量を超えています/);
+    answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
+      digest: "d".repeat(64), resolved: [{line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"}],
+      ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
+        {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
+      missing: [{line: 4, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
+    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏"], actor: 1}],
+      "blank lines are sent too, so each line keeps its number in the file");
+    text = content(panel);
+    assert.match(text, /まだ保存していません/);
+    assert.match(text, /1行目「6200000J1」→ 見本錠J 5mg（6200000J1）/, "each line that will be adopted names its drug and code");
+    assert.match(text, /2行目「見本錠R」は規格が複数/);
+    assert.match(text, /5行目「見本軟膏」は名前が完全には一致しません（候補: 見本軟膏L 0\.1%）/);
+    assert.match(text, /4行目「見本錠Z 1mg」はマスターに見つかりません/);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],
+      "while the import is reviewed only its acceptance is green");
+    await button(panel, "この内容で採用する").onclick();
+    await settle();
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.import", {codes: ["6200000J1"], digest: "d".repeat(64), actor: 1}]);
+    assert.deepEqual(primaries(panel).map(node => node.textContent), ["＋ 薬を採用する"], "the review closes after the import");
+    assert.equal(button(panel, "この内容で採用する"), null);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
+// The chat wave-0 checks (A4-1〜A4-7) run through collectCheck: a failure prints its name at once
+// and is collected, the later checks still run, and main() fails the whole run at its end when
+// any was collected. The earlier checks keep their plain awaits.
+const collectedFailures = [];
+async function collectCheck(name, check) {
+  try {
+    await check();
+  } catch (error) {
+    collectedFailures.push(`${name}: ${error?.message || error}`);
+    console.error(`DOM check failed: ${name}\n${error?.stack || error}`);
+  }
+}
+
 async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
+  await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
+  await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
+  await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
+  await checkModuleCheckRules();
   await checkMcsProfessionals();
+  await checkStaleSnapshotBand();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
+  await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
   await checkTenantCollabAndNotifications();
+  assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 // Node can exit while a stubbed request is still pending and no handles are live.

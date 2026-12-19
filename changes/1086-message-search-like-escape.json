@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "連絡の検索で % と _ がワイルドカードとして働く問題を修正",
+  "summary": "在宅台帳の連絡の検索が、入力した文字どおりにだけ一致するようになります。これまでは「50%」や「A_B」のような語で検索すると % や _ が任意文字として働き、含まれていない連絡も一致していました（「%」だけなら全件一致）。タスクや通知の検索と同じく、連絡でも入力はリテラルとして扱われます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "検索語の %・_・\\ をエスケープして LIKE に渡し、ESCAPE 句を付けました。",
+    "エスケープの処理はタスク検索と通知検索に別々にあったものを homecare_store の escape_like に集約し、3か所で共通に使います。画面ごとの検索結果の意味の食い違いはなくなります。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_messages.py",
+    "mcs/homecare/core/homecare_store.py",
+    "mcs/homecare/core/homecare_tasks.py",
+    "mcs/homecare/core/homecare_notifications.py"
+  ]
+}

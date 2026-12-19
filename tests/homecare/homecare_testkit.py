@@ -74,31 +74,63 @@ def _residency_periods(resident, overall):
     return periods
 
 
+def _post_message(post, data, *, body=None, body_state="full"):
+    return mcs_contract.Message(
+        message_id=int(post["post_id"][1:]),
+        project_id=room_project_id(post["room_ref"], data),
+        parent_id=None,
+        sender_id=1,
+        sender_name=f"合成投稿者-{post['author_role']}",
+        sender_type="user",
+        profession=post["author_role"],
+        organization="合成施設",
+        posted_at=f"{post['occurred_on']}T09:00:00+09:00",
+        body_html=post["body"] if body is None else body,
+        body_state=body_state,
+        is_unread=False,
+        reply_count=0,
+    )
+
+
 def load_posts_into_ledger(ledger_db, data):
     """Load the fixture's synthetic posts into a temporary original ledger, grouped by room."""
     grouped = {}
     for post in data["posts"]:
-        project_id = room_project_id(post["room_ref"], data)
-        posted_at = f"{post['occurred_on']}T09:00:00+09:00"
-        grouped.setdefault(project_id, []).append(mcs_contract.Message(
-            message_id=int(post["post_id"][1:]),
-            project_id=project_id,
-            parent_id=None,
-            sender_id=1,
-            sender_name=f"合成投稿者-{post['author_role']}",
-            sender_type="user",
-            profession=post["author_role"],
-            organization="合成施設",
-            posted_at=posted_at,
-            body_html=post["body"],
-            body_state="full",
-            is_unread=False,
-            reply_count=0,
-        ))
+        message = _post_message(post, data)
+        grouped.setdefault(message.project_id, []).append(message)
     for project_id, messages in grouped.items():
         ledger_db.ensure_patient(project_id)
         ledger_db.save_messages(messages, project_id=project_id)
     return grouped
+
+
+def _failed_room(event, data):
+    """The collector's patient block for a room whose fetch failed: no posts, the reason code kept."""
+    room_ref = event["room_ref"]
+    return mcs_contract.UnreadPatient(
+        project_id=room_project_id(room_ref, data),
+        project_type="group" if room_ref.startswith("facility_group:") else "medical",
+        patient_name="", disease="", station_name="合成施設", url="",
+        fetch_state="incomplete", fetch_reason=event["fetch_reason"])
+
+
+def apply_source_events(ledger_db, data):
+    """Replay the fixture's later observations through the ledger's own capture paths.
+
+    A correction or retraction re-saves the same message with the observed body state.  A fetch
+    failure goes through ``save_patient`` with an incomplete patient block and the reason code,
+    as the unread collection stage stores a room it could not fully read.  Call after
+    ``load_posts_into_ledger``.
+    """
+    posts = {post["post_id"]: post for post in data["posts"]}
+    for event in data["source_events"]:
+        if event["kind"] == "fetch_failure":
+            # observed_on is a fixture label, not the ledger's observation time: no snapshot
+            # timestamp or notify intent is passed, so nothing is announced or acknowledged.
+            ledger_db.save_patient(_failed_room(event, data))
+            continue
+        message = _post_message(posts[event["post_id"]], data, body=event["body"], body_state=event["body_state"])
+        ledger_db.save_messages([message], project_id=message.project_id)
 
 
 def load_facility_fixture(db, actor, *, ledger_db=None, fixture_path=FIXTURE_PATH):

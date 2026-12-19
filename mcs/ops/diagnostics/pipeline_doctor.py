@@ -1,4 +1,4 @@
-"""クラウドLLM・ローカルLLM・Jev・患者コンテキストが直近の窓で進んでいるかを、読取り専用で件数と理由コードだけ診断する。"""
+"""クラウドLLM・ローカルLLM・Jev・患者コンテキストが直近の窓で進んでいるかを、読取り専用で件数・時間と理由コードだけ診断する。"""
 from __future__ import annotations
 
 import argparse
@@ -96,6 +96,14 @@ _PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.R
 # so it is counted with the passes that did no work, never as a failure
 _PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
 TOP_CODES = 3
+# Where a context pass spent its time (cloud_backlog_codes._context_pass_observation): the selection
+# scan, the work up to the save stage and the save under the run lock, in milliseconds.
+_PASS_TIMES = ("scan_ms", "work_ms", "save_ms")
+_LANES = ("A", "B", "C")
+# The per-pass waiting counters the same record keeps, each counting patients a pass passed over.
+_WAIT_KEYS = ("wait_no_eligible_sources", "wait_no_due_lane", "wait_generation_quota",
+              "wait_readiness_unverified", "wait_dependency_incomplete", "wait_patient_busy",
+              "wait_other_role", "wait_cloud_worker", "wait_paid_history")
 
 
 class _Stopped(Exception):
@@ -297,8 +305,11 @@ def _context_passes(records, start, now, reaches_back):
     (judge_context). A resting worker repeats the reason of the pass before it, so a code counts passes,
     not patients. A unit that failed is logged ``failed`` once, by the pass that saved its failure with a
     wait before its retry (patient_context_refresh._unit_result), on whichever lane it ran; its saved row
-    is replaced by the next attempt, so only the log keeps every failure."""
+    is replaced by the next attempt, so only the log keeps every failure. ``timing`` keeps the window's
+    pass times, scan interruptions and waiting counters (_timing_summary)."""
     last, failures, codes = None, 0, {"cloud": Counter(), "local": Counter()}
+    timing = {"passes": 0, "scan_interrupts": 0, "times": {key: [] for key in _PASS_TIMES},
+              "lanes": {lane: {key: [] for key in _PASS_TIMES} for lane in _LANES}, "waits": Counter()}
     for record in records:
         if record.get("event") == "patient_context_pass":
             worker, observed = "cloud", record
@@ -310,6 +321,7 @@ def _context_passes(records, start, now, reaches_back):
         status = observed.get("status")
         if record["ts"] < start:
             continue
+        _add_timing(timing, observed)
         failures += status == "failed"
         if status in ("progressed", "failed") or observed.get("done") == 1:
             continue
@@ -318,7 +330,44 @@ def _context_passes(records, start, now, reaches_back):
         code = status if status == "error" else observed.get("cloud_refusal") or observed.get("reason") or status
         codes[worker][code if type(code) is str and code in _PASS_CODES | _PASS_STATUSES else "unclassified"] += 1
     silent = False if last is not None and now - last <= SILENT_S else True if reaches_back else None
-    return {"codes": codes, "failures": failures, "silent": silent}
+    return {"codes": codes, "failures": failures, "silent": silent, "timing": timing}
+
+
+def _add_timing(timing, observed):
+    """Add one pass of the window: every pass counts, a worked one too (its work and save times)."""
+    timing["passes"] += 1
+    timing["scan_interrupts"] += _count(observed.get("scan_interrupts")) or 0
+    lane = observed.get("lane")
+    for key in _PASS_TIMES:
+        value = _count(observed.get(key))
+        if value is None:
+            continue
+        timing["times"][key].append(value)
+        if type(lane) is str and lane in _LANES:
+            timing["lanes"][lane][key].append(value)
+    for key in _WAIT_KEYS:
+        timing["waits"][key] += _count(observed.get(key)) or 0
+
+
+def _quantiles(values):
+    """``n``, the median, the 95th percentile (nearest rank) and the largest value; None without samples."""
+    if not values:
+        return None
+    ordered = sorted(values)
+
+    def rank(share):
+        return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+    return {"n": len(ordered), "p50": rank(0.5), "p95": rank(0.95), "max": ordered[-1]}
+
+
+def _timing_summary(timing):
+    """Counts and milliseconds only: the window's passes, their scan interruptions, each time's
+    quantiles overall and by lane, and the waiting counters summed over the passes (patient-passes)."""
+    return {"passes": timing["passes"], "scan_interrupts": timing["scan_interrupts"],
+            **{key: _quantiles(timing["times"][key]) for key in _PASS_TIMES},
+            "lanes": {lane: {key: _quantiles(values[key]) for key in ("work_ms", "save_ms")}
+                      for lane, values in timing["lanes"].items() if values["work_ms"] or values["save_ms"]},
+            "waits": {key: timing["waits"][key] for key in _WAIT_KEYS if timing["waits"][key]}}
 
 
 def _context_outputs(ledger, start):
@@ -446,6 +495,49 @@ def _jev(ledger, cfg, start, now):
     return _row(*judge_jev(points, done, due, waiting, circuit, excluded), points=[*points, due], completions=done)
 
 
+# Per active patient: the latest saved overview and the first post after it (the oldest post it does
+# not reflect yet); a patient never summarized counts from its first post. Only counts and seconds
+# leave _freshness, never a project ID.
+_FRESHNESS_SQL = (
+    "SELECT pid, made IS NULL, (SELECT MIN(m.posted_at_ts) FROM messages m "
+    "WHERE m.project_id=pid AND (made IS NULL OR m.posted_at_ts>made)) FROM ("
+    "SELECT p.project_id AS pid, (SELECT MAX(a.created_at) FROM artifacts a "
+    "WHERE a.kind=? AND a.project_id=p.project_id) AS made "
+    "FROM patients p WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0)")
+
+
+def _group(waits):
+    stale = [wait for wait in waits if wait is not None]
+    return {"patients": len(waits), "stale": len(stale),
+            "rate": round(len(stale) / len(waits), 3) if waits else None,
+            "longest_wait_s": max(stale) if stale else None}
+
+
+def _freshness(ledger, home, now):
+    """The context's freshness by group, read-only: the set the context's order puts first
+    (homecare_visit_priority.priority_projects: a near planned visit or an open follow-up item) and
+    every other active patient. A patient is stale while a post is newer than its latest overview; its
+    wait is the age of the oldest such post. This is an approximation from stored rows, not the
+    readiness states: a patient whose new posts give no usable input stays stale. Without a readable
+    home-care ledger there is no first group (``priority_state`` says why) and every patient is in the
+    second."""
+    import homecare_visit_priority
+
+    # the same set the context's order reads (patient_context_refresh_selection._priority_projects)
+    priority, state = homecare_visit_priority.priority_projects(
+        home, now, ledger.db, prepare=lambda db: sql_deadline.stop_at(db, ledger.deadline, clock=ledger.clock))
+    ledger.check()
+    first, other, never = [], [], 0
+    for pid, unmade, oldest in ledger.each(ledger.rows(_FRESHNESS_SQL, (patient_context_refresh_state.KIND,))):
+        wait = None if oldest is None else max(0, int(now - oldest))
+        never += wait is not None and unmade == 1
+        (first if priority is not None and pid in priority else other).append(wait)
+    everyone = first + other
+    return {"priority_state": state, "priority": _group(first) if priority is not None else None,
+            "other": _group(other), "never_made": never,
+            "oldest_wait_s": _group(everyone)["longest_wait_s"]}
+
+
 def _context(ledger, cfg, start, passes, log_stop):
     if cfg is None:
         return _row("unknown", "config_unreadable")
@@ -480,7 +572,7 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
     passes = _context_passes(records, start, now, first_ts is not None and first_ts <= now - SILENT_S)
     records = [record for record in records if record["ts"] >= start]
     path = data / "ledger.db"
-    pipelines = {}
+    pipelines, freshness = {}, None
     try:
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(path)
@@ -498,12 +590,20 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
                          "local_llm": _local(ledger, start, records, log_stop),
                          "jev": _jev(ledger, cfg, start, now),
                          "patient_context": _context(ledger, cfg, start, passes, log_stop)}
+            if pipelines["patient_context"]["verdict"] != "disabled" and cfg is not None:
+                # after the verdicts, so a slow freshness read never takes their time
+                value, stop = ledger.step(lambda: _freshness(ledger, home, now))
+                freshness = {"stop": stop} if stop else value
         finally:
             sql_deadline.release(db)
             db.close()
     verdicts = {row["verdict"] for row in pipelines.values()}
     overall = next((verdict for verdict in _ATTENTION if verdict in verdicts), "ok")
-    return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
+    # The context passes' times are reported beside the verdicts and never decide them; a log that
+    # does not cover the window gives none (not zero).
+    timing = None if log_stop else _timing_summary(passes["timing"])
+    return {"window_min": window_min, "overall": overall, "pipelines": pipelines, "context_timing": timing,
+            "context_freshness": freshness}
 
 
 _PRIORITY = (*_ATTENTION, "progressing", "drained", "disabled")
@@ -547,9 +647,69 @@ def _lines(report, *, terminal=False):
                     yield f"{count}回  {code}"
             else:
                 yield title + " " + "・".join(f"{code} {count}回" for code, count in row["codes"])
+    if "context_timing" in report:
+        yield from _timing_lines(report["context_timing"])
+    if report.get("context_freshness") is not None:
+        yield from _freshness_lines(report["context_freshness"])
     if report["overall"] != "ok":
         yield "調べる期間を分単位で変える例"
         yield "  mcs doctor pipelines --window-min 30"
+
+
+_TIME_LABELS = {"scan_ms": "走査", "work_ms": "作業", "save_ms": "保存"}
+
+
+def _quantile_text(stats):
+    if stats is None:
+        return "記録なし"
+    return f"中央{stats['p50']}ms・p95 {stats['p95']}ms・最大{stats['max']}ms（{stats['n']}回）"
+
+
+def _timing_lines(timing):
+    """The context passes' times; a window the log does not cover is shown as not read, never as 0."""
+    if timing is None:
+        yield "患者コンテキストの処理時間: 未取得（期間のログがそろっていません）"
+        return
+    yield (f"患者コンテキストの処理時間: 記録{timing['passes']}回、"
+           f"走査の中断{timing['scan_interrupts']}回")
+    for key in _PASS_TIMES:
+        yield f"    {_TIME_LABELS[key]} {_quantile_text(timing[key])}"
+    for lane, values in sorted(timing["lanes"].items()):
+        yield (f"    レーン{lane} 作業 {_quantile_text(values['work_ms'])}、"
+               f"保存 {_quantile_text(values['save_ms'])}")
+    if timing["waits"]:
+        yield "    待たせた患者（延べ） " + "・".join(f"{key} {count}" for key, count in timing["waits"].items())
+
+
+_PRIORITY_STATE = {"missing": "在宅台帳がありません", "unreadable": "在宅台帳を読み取れません"}
+
+
+def _duration(seconds):
+    if seconds is None:
+        return "なし"
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"{hours}時間{minutes}分" if hours else f"{minutes}分"
+
+
+def _freshness_lines(freshness):
+    """Counts and durations only; a group that could not be read is shown as not read."""
+    title = "患者コンテキストの更新状況（最新の作成より新しい投稿がある患者を未更新と数えます）"
+    if "stop" in freshness:
+        yield f"{title}: 未取得（{freshness['stop']}）"
+        return
+    yield title
+    first = freshness["priority"]
+    if first is None:
+        yield f"    訪問2日以内・対応待ちの患者: 未取得（{_PRIORITY_STATE[freshness['priority_state']]}）"
+    else:
+        rate = "—" if first["rate"] is None else f"{first['rate'] * 100:.1f}%"
+        yield (f"    訪問2日以内・対応待ちの患者: {first['patients']}人中 未更新{first['stale']}人（{rate}）、"
+               f"最長待機 {_duration(first['longest_wait_s'])}")
+    other = freshness["other"]
+    yield (f"    それ以外の患者: {other['patients']}人中 未更新{other['stale']}人、"
+           f"最長待機 {_duration(other['longest_wait_s'])}")
+    yield (f"    全体の最古待機 {_duration(freshness['oldest_wait_s'])}"
+           f"（一度も作成されていない患者{freshness['never_made']}人を含む）")
 
 
 def _window(value):

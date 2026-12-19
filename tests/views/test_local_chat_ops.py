@@ -1079,6 +1079,7 @@ def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
 
 
 def test_cooperation_statistics():
+    import homecare_catalog
     import homecare_statistics
 
     db = sqlite3.connect(":memory:")
@@ -1092,7 +1093,7 @@ def test_cooperation_statistics():
             (1,'reported','high','invoiced'),(2,'cancelled','high','unconfirmed');
     """)
     db.execute("PRAGMA query_only=ON")
-    counts = homecare_statistics.office_counts(db)
+    counts = homecare_statistics.office_counts(db, homecare_catalog.registry(["pharmacy"]))
     assert (counts["coop_total"], counts["coop_contract"], counts["coop_patient"]) == (2, 1, 0)
     assert (counts["cases_people"], counts["cases_total"], counts["cases_urgent"]) == (2, 3, 1)
     assert (counts["cases_invoiced"], counts["cases_unconfirmed"]) == (1, 0)
@@ -1100,10 +1101,11 @@ def test_cooperation_statistics():
 
 
 def test_cooperation_statistics_missing_tables_are_empty():
+    import homecare_catalog
     import homecare_statistics
 
     db = sqlite3.connect(":memory:")
-    assert homecare_statistics.office_counts(db) == {}
+    assert homecare_statistics.office_counts(db, homecare_catalog.registry(["pharmacy"])) == {}
     db.close()
 
 

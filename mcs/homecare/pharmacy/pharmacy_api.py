@@ -4,6 +4,8 @@ from __future__ import annotations
 import homecare_registry
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
 from homecare_store import Conflict, transaction
+import pharmacy_adopted as adopted
+import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
@@ -54,6 +56,14 @@ def schedule_checks(db, registry, start, end):
     """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
     import pharmacy_checks
     return pharmacy_checks.run(db, registry, start, end)
+
+
+def run_importer(code, ledger_db, homecare_db, registry, *, limit):
+    """Run one of the module's declared importers (#1019): the cooperative-pharmacy template posts from the MCS ledger."""
+    if code != "pharmacy.cooperation_import":
+        raise ValueError("unknown_importer")
+    import pharmacy_cooperation_import
+    return pharmacy_cooperation_import.scan_messages(ledger_db, homecare_db, registry, limit=limit)
 
 
 
@@ -279,6 +289,21 @@ def _read_missing_starts(db, params, ctx):
     return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
+def _read_pending_periods(db, params, ctx):
+    # Prescriptions a pharmacist has not confirmed yet; ``missing_start`` tells the ones that need a start first.
+    items, truncated = _office_list(db.execute(
+        "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution, "
+        "EXISTS (SELECT 1 FROM pharmacy_prescription_lines l WHERE l.prescription_id=p.prescription_id "
+        "AND l.started_on IS NULL) AS missing_start FROM pharmacy_prescriptions p "
+        "JOIN patients pa ON pa.patient_id=p.patient_id "
+        f"WHERE {prescriptions.EFFECTIVE} AND p.period_confirmed_at IS NULL "
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
+    for item in items:
+        item["missing_start"] = bool(item["missing_start"])
+    _hide_names_out_of_range(db, ctx.allowed, items)
+    return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
+
+
 def _read_usage_review(db, params, ctx):
     # Lines without a kind, read by the rules for a person to check; nothing is saved here.
     lines, truncated = _office_list(db.execute(
@@ -312,6 +337,15 @@ def _read_sources(db, params, ctx):
     return {"items": sources.for_office(db),
             "patient_items": sources.for_patient(db, _id(patient)) if patient not in (None, "") else [],
             "candidates": sources.candidates(db)}
+
+
+def _read_drug_search(db, params, ctx):
+    # A prescription line's candidates: adopted and recently used drugs first (#1084 design 3.12).
+    return drug_search.search(db, drug_search.config(), params.get("q"))
+
+
+def _read_adopted_drugs(db, params, ctx):
+    return adopted.listing(db, drug_search.config())
 
 
 def _copy_selection(params):
@@ -444,9 +478,12 @@ READS = {
     "count-exceptions": homecare_registry.read(_read_count_exceptions),
     "period-end": homecare_registry.read(_read_period_end),
     "missing-starts": homecare_registry.read(_read_missing_starts),
+    "pending-periods": homecare_registry.read(_read_pending_periods),
     "usage-review": homecare_registry.read(_read_usage_review),
     "usage": homecare_registry.read(_read_usage),
     "sources": homecare_registry.read(_read_sources),
+    "drug-search": homecare_registry.read(_read_drug_search),
+    "adopted-drugs": homecare_registry.read(_read_adopted_drugs),
     "cooperation/enrollment": homecare_registry.read(_read_cooperation_enrollment),
     "cooperation/enrollments": homecare_registry.read(_read_cooperation_enrollments),
     "cooperation/profile": homecare_registry.read(_read_cooperation_profile),
@@ -615,10 +652,43 @@ def _usage_preview(db, body, op, ctx):
 
 
 def _write_prescription_create(db, body, op, ctx):
-    actor = ctx.actor
-    return {"record": prescriptions.create(db, body.get("values"), actor=actor,
-                                            expected_source_version=body.get("expected_source_version"),
-                                            expected_patient_version=body.get("expected_patient_version"))}
+    """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
+
+    The confirmation is refused as a whole (pharmacist_required, a missing start): no registration is left behind.
+    Only a new registration takes it; an edit keeps the two steps (owner decision 2 of design v4)."""
+    confirm = body.get("confirm_periods", False)
+    if type(confirm) is not bool:
+        raise InvalidFields(["confirm_periods"])
+    with transaction(db):
+        record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
+                                         expected_source_version=body.get("expected_source_version"),
+                                         expected_patient_version=body.get("expected_patient_version"))
+        if confirm:
+            record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
+                                                      actor=ctx.actor, registry=ctx.registry)
+    return {"record": record}
+
+
+# A draft has no id yet; as a comparison subject it comes after every saved prescription, as its save would.
+_DRAFT_ID = 2 ** 62
+
+
+def _write_prescription_preview(db, body, op, ctx):
+    """The outlook of a draft being entered (design 3.15): its lines as a save would write them, the expected next
+    date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
+    edited = body.get("id")
+    draft = prescriptions.draft(db, body.get("values"), prescription_id=None if edited in (None, "") else _id(edited))
+    subject = {**draft, "prescription_id": draft["prescription_id"] or _DRAFT_ID}
+    selection = copying.select_comparison(db, subject)
+    previous = selection["previous"]
+    return {"lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
+            "rp_numbers": draft["rp_numbers"],
+            "expected_next": None if draft["prescription_kind"] == "temporary"
+            else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
+            "comparison_state": selection["state"], "unchosen": selection["unchosen"],
+            "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
+                                                        "version")} if previous else None,
+            "differences": copying.compare_lines(previous["lines"], draft["lines"]) if previous else []}
 
 
 def _write_prescription_update(db, body, op, ctx):
@@ -698,6 +768,25 @@ def _write_source_backfill(db, body, op, ctx):
     return {"record": sources.backfill(db, actor=actor)}
 
 
+def _write_adopted_drug_add(db, body, op, ctx):
+    return {"record": adopted.add(db, drug_search.config(), body.get("code"), actor=ctx.actor)}
+
+
+def _write_adopted_drug_remove(db, body, op, ctx):
+    return {"record": adopted.remove(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                     actor=ctx.actor)}
+
+
+def _adopted_drug_preview(db, body, op, ctx):
+    """What an import of the CSV lines would adopt; nothing is saved (the import repeats the check)."""
+    return adopted.preview(drug_search.config(), body.get("lines"))
+
+
+def _write_adopted_drug_import(db, body, op, ctx):
+    return {"record": adopted.import_codes(db, drug_search.config(), body.get("codes"), body.get("digest"),
+                                           actor=ctx.actor)}
+
+
 def _write_prescription_restore(db, body, op, ctx):
     actor = ctx.actor
     return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
@@ -775,6 +864,8 @@ WRITES = {
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update),
     "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
+    "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
+                                                    idempotent=True),
     "prescription.update": homecare_registry.write(_write_prescription_update),
     "prescription.void": homecare_registry.write(_write_prescription_void),
     "coverage.create": homecare_registry.write(_write_coverage_create),
@@ -788,6 +879,11 @@ WRITES = {
     "source.unmerge": homecare_registry.write(_write_source_unmerge),
     "source.backfill": homecare_registry.write(_write_source_backfill),
     "prescription.restore": homecare_registry.write(_write_prescription_restore),
+    "adopted-drug.add": homecare_registry.write(_write_adopted_drug_add),
+    "adopted-drug.remove": homecare_registry.write(_write_adopted_drug_remove),
+    "adopted-drug.preview": homecare_registry.write(_adopted_drug_preview, actor="none", transactional=False,
+                                                   idempotent=True),
+    "adopted-drug.import": homecare_registry.write(_write_adopted_drug_import),
 }
 
 

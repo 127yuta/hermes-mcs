@@ -23,6 +23,10 @@ def answers(monkeypatch, selections, keys=()):
     monkeypatch.setattr(api_key_setup.getpass, 'getpass', lambda _: next(secrets))
 
 
+def fitting_key(index):
+    """Key material matching each provider's known prefix, all synthetic."""
+    return ['synthetic-key', 'sk-ant-api03-synthetic', 'sk-proj-synthetic'][index]
+
 def test_save_selected_key_preserves_other_credentials_and_never_prints_values(tmp_path, terminal, capsys):
     path = tmp_path / '.env'
     path.write_text('MCS_PASSWORD=synthetic-password\nOTHER=keep\nOTHER=keep-again\n')
@@ -49,21 +53,21 @@ def test_declining_save_preserves_file(tmp_path, terminal):
 
 
 def test_both_keys_and_quoted_characters_round_trip(tmp_path, terminal):
-    answers(terminal, ['1', '1', '2', '1'], ['synthetic-jev', 'synthetic-"anthropic'])
+    answers(terminal, ['1', '1', '2', '1'], ['synthetic-jev', 'sk-ant-api03-synthetic"quoted'])
     assert api_key_setup.run(tmp_path) == 0
     assert mcs_util.private_env_value('TYPESAFE_API_KEY', tmp_path) == 'synthetic-jev'
-    assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) == 'synthetic-"anthropic'
+    assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) == 'sk-ant-api03-synthetic"quoted'
 
 
 def test_openai_key_can_be_added_without_replacing_other_keys(tmp_path, terminal, capsys):
     path = tmp_path / '.env'
     path.write_text('MCS_ANTHROPIC_API_KEY=synthetic-retained\n')
     path.chmod(0o600)
-    answers(terminal, ['2', '2', '1', '1'], ['synthetic-openai'])
+    answers(terminal, ['2', '2', '1', '1'], ['sk-proj-synthetic-openai'])
     assert api_key_setup.run(tmp_path) == 0
-    assert mcs_util.private_env_value('MCS_OPENAI_API_KEY', tmp_path) == 'synthetic-openai'
+    assert mcs_util.private_env_value('MCS_OPENAI_API_KEY', tmp_path) == 'sk-proj-synthetic-openai'
     assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) == 'synthetic-retained'
-    assert 'synthetic-openai' not in capsys.readouterr().out
+    assert 'sk-proj-synthetic-openai' not in capsys.readouterr().out
 
 
 def test_explicit_change_replaces_exported_duplicate(tmp_path, terminal):
@@ -170,11 +174,11 @@ def test_config_change_during_entry_prevents_saving(tmp_path, terminal, index, c
     answers(terminal, selections)
     def enter(_):
         current[0] = False
-        return 'synthetic-key'
+        return fitting_key(index)
     terminal.setattr(api_key_setup.getpass, 'getpass', enter)
     assert api_key_setup.run(tmp_path, admission=lambda: current[0]) == 1
     assert not (tmp_path / '.env').exists()
-    assert 'synthetic-key' not in capsys.readouterr().out
+    assert fitting_key(index) not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('index', range(3))
@@ -188,7 +192,7 @@ def test_replaced_root_during_entry_never_receives_key(tmp_path, terminal, index
     def enter(_):
         root.rename(original)
         root.mkdir(mode=0o700)
-        return 'synthetic-key'
+        return fitting_key(index)
     terminal.setattr(api_key_setup.getpass, 'getpass', enter)
     assert api_key_setup.run(root) == 1
     assert not (root / '.env').exists() and not (original / '.env').exists()
@@ -198,7 +202,7 @@ def test_replaced_root_during_entry_never_receives_key(tmp_path, terminal, index
 def test_post_publication_replacement_is_not_reported_as_success(tmp_path, terminal, index, capsys):
     selections = ['2', '2', '2', '1']
     selections[index] = '1'
-    answers(terminal, selections, ['synthetic-key'])
+    answers(terminal, selections, [fitting_key(index)])
     original = api_key_setup.safe_io.atomic_write
     def replace(*args, **kwargs):
         original(*args, **kwargs)
@@ -280,3 +284,41 @@ def test_init_handles_key_failure_without_hiding_partial_state(tmp_path, termina
     assert mcs_setup.main(['init']) == expected
     assert bool(called) is proceeds
     assert '設定は保存済み' in capsys.readouterr().out
+def test_format_warning_detects_cross_provider_paste():
+    assert api_key_setup._format_warning('MCS_OPENAI_API_KEY', 'sk-ant-api03-synthetic') is not None
+    assert api_key_setup._format_warning('MCS_ANTHROPIC_API_KEY', 'sk-proj-synthetic') is not None
+    assert api_key_setup._format_warning('MCS_ANTHROPIC_API_KEY', 'synthetic-no-prefix') is not None
+    assert api_key_setup._format_warning('MCS_OPENAI_API_KEY', 'synthetic-no-prefix') is not None
+
+
+def test_format_warning_accepts_known_prefixes_and_skips_jev():
+    assert api_key_setup._format_warning('MCS_ANTHROPIC_API_KEY', 'sk-ant-api03-synthetic') is None
+    assert api_key_setup._format_warning('MCS_OPENAI_API_KEY', 'sk-proj-synthetic') is None
+    assert api_key_setup._format_warning('MCS_OPENAI_API_KEY', 'sk-synthetic-legacy') is None
+    assert api_key_setup._format_warning('TYPESAFE_API_KEY', 'synthetic-any-format') is None
+
+
+def test_warning_then_reentry_uses_corrected_key(tmp_path, terminal, capsys):
+    answers(terminal, ['2', '1', '1', '2', '1'], ['synthetic-wrong', 'sk-ant-api03-synthetic'])
+    assert api_key_setup.run(tmp_path) == 0
+    assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) == 'sk-ant-api03-synthetic'
+    text = capsys.readouterr().out
+    assert '既知の形式' in text and 'synthetic-wrong' not in text
+
+
+def test_warning_then_keep_saves_unusual_key(tmp_path, terminal):
+    answers(terminal, ['2', '1', '2', '2', '1'], ['synthetic-unusual'])
+    assert api_key_setup.run(tmp_path) == 0
+    assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) == 'synthetic-unusual'
+
+
+def test_warning_then_abort_saves_nothing(tmp_path, terminal):
+    answers(terminal, ['2', '1', '0'], ['synthetic-unusual'])
+    assert api_key_setup.run(tmp_path) == 0
+    assert mcs_util.private_env_value('MCS_ANTHROPIC_API_KEY', tmp_path) is None
+
+
+def test_cross_provider_warning_mentions_anthropic(tmp_path, terminal, capsys):
+    answers(terminal, ['2', '2', '1', '0'], ['sk-ant-api03-synthetic'])
+    assert api_key_setup.run(tmp_path) == 0
+    assert 'Anthropicの形式' in capsys.readouterr().out

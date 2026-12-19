@@ -741,7 +741,13 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 }
 .chat-visit-toggle::before { content: "▸ "; }
 .chat-visit-toggle.open::before { content: "▾ "; }
-.chat-visit-panel { padding: 0 10px 8px; }
+/* The open panel never takes the posts' room: it stops at about a third of the viewport and
+   scrolls inside, so the posts keep a readable height and Tab never pushes the column around. */
+.chat-visit { flex: 0 0 auto; }
+.chat-visit-panel {
+  padding: 0 10px 8px; max-block-size: min(32vh, 280px); overflow-y: auto; overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
 .chat-visit-group { margin: 8px 0 2px; font-size: var(--fs-sm); color: var(--muted); }
 .chat-visit-item { padding-block: 2px; }
 .chat-visit-item p, .chat-visit-item blockquote { margin: 2px 0; }
@@ -786,6 +792,11 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-col-name, .chat-col-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-col-sub { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
 .chat-col-title-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Phone: the name takes the whole first row of the head; the controls wrap below it. */
+@media (max-width: 899px) {
+  .chat-col-head .chat-col-title { flex: 1 0 100%; }
+  .chat-col-title-button { inline-size: 100%; }
+}
 /* Patient list in the deck: an open column is a quiet outline; the selected one keeps .selected. */
 .patient.open { border-color: var(--line-strong, #c8cdd6); }
 .patient-open-mark { flex-shrink: 0; margin-inline-start: auto; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
@@ -823,6 +834,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 /* Patient grouping (#1068): what was summed, what a group is, and every report of a line. */
 .chat-group-scope { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); }
 .chat-group-kind { padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-xs); color: var(--muted); }
+/* Same-named people read apart: the MCS ids and place under the group's name. */
+.chat-group-sub { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
 .chat-group-warn { color: var(--warn-ink); font-weight: 700; }
 .chat-group-ref-meta { display: block; color: var(--muted); font-size: var(--fs-xs); }
 .chat-group-refs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); }

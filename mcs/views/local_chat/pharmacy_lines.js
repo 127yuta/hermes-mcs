@@ -33,12 +33,14 @@ function drugPicker(row, name, line) {
     choices.replaceChildren();
     name.removeAttribute("aria-activedescendant");
     name.setAttribute("aria-expanded", "false");
-    current.textContent = row.dataset.code ? `マスターのコード　${row.dataset.code}` : "";
+    current.textContent = rxAdoptedState(row.dataset.code, row.dataset.adopted);
   };
   const select = item => {
     row.dataset.code = item.code || "";
     row.dataset.system = item.code_system || "";
     row.dataset.name = item.name || "";
+    // Only a candidate from the ledger-aware search knows whether the office adopted it.
+    row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";
     close();
   };
   select({code: line.drug_code, code_system: line.code_system, name: line.drug_name});
@@ -50,12 +52,11 @@ function drugPicker(row, name, line) {
     const fresh = () => version === token && row.isConnected && name.value.trim() === query;
     current.textContent = "薬剤マスターを検索しています…";
     try {
-      const data = await api("drugs", {q: query}, {signal: pending.signal});
+      // Adopted and recently used drugs first, ranked before the cut (design 3.12); api/drugs stays ledger-free.
+      const data = await api("hc/pharmacy/drug-search", {q: query}, {signal: pending.signal});
       if (!fresh()) return;
       for (const item of data.items) {
-        const choice = el("button", [item.name, item.generic_name, item.unit, item.code].filter(Boolean).join(" ・ "),
-          "text-button", {type: "button", role: "option", tabIndex: -1, "aria-selected": "false",
-            id: choices.id + "-" + choices.children.length});
+        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length);
         // Keep focus on the text field so a pointer selection survives blur.
         choice.onmousedown = event => event.preventDefault();
         choice.onclick = () => {
@@ -63,12 +64,13 @@ function drugPicker(row, name, line) {
           name.value = item.name;
           select(item);
           name.dispatchEvent(new Event("input", {bubbles: true}));
-          name.focus();
+          // A chosen drug goes on to its dose.
+          (rxInput(row, "dose") || name).focus();
         };
         choices.append(choice);
       }
       name.setAttribute("aria-expanded", String(data.items.length > 0));
-      current.textContent = data.items.length ? `候補${data.items.length}件。規格を確認し、上下キーとEnterで選べます。` :
+      current.textContent = data.items.length ? rxDrugCount(data) :
         data.status === "active" ? "一致する薬剤がありません。薬剤名だけでも登録できます。" :
           "薬剤マスターは利用できません。薬剤名だけで登録できます。";
     } catch {
@@ -105,6 +107,9 @@ function drugPicker(row, name, line) {
       event.preventDefault();
       if (active >= 0) options[active].click();
       else close();
+    } else if (event.key === "Tab" && (options.length || timer || pending)) {
+      // Tab moves on without choosing: the typed name stays as free input.
+      close();
     }
   });
   search.onclick = () => {name.focus(); return lookup();};

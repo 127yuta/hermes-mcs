@@ -11,6 +11,7 @@ import homecare_records as records
 import homecare_settings
 import homecare_visits
 from pharmacy_document import document
+import pharmacy_settings
 from homecare_store import Conflict, audit
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
@@ -292,7 +293,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         if field == "leftover" and snapshot.get("leftover_none"):
             value = "　".join(filter(None, ("残薬なし", value)))
         fields.append((LABELS[field], value))
-    footer_note = homecare_settings.stored_value(db, "pharmacy.report.footer_note") or ""
+    footer_note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note") or ""
     if isinstance(footer_note, str) and footer_note.strip():
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")

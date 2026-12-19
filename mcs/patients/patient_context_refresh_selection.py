@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from mcs_util import safe_error_code, valid_hash
 import patient_context_plan as context_plan
 import patient_context_schedule as context_schedule
@@ -223,6 +224,27 @@ def _raise_if_systemic(unreadable, scanned):
         raise unreadable[0]
 
 
+def _priority_projects(ledger, now):
+    """The patients the activity turns put first (patient_context_schedule.plan), read-only and never
+    stored: homecare_visit_priority.priority_projects (a near planned visit or an open follow-up item,
+    only where the home-care ledger is readable). Without the set, or when any read fails, it is None
+    and the order stays as before. A worker reuses it for homecare_visit_priority.REUSE_S seconds."""
+    clock = time.monotonic()  # the real clock: a test's faked one stays untouched by this cache
+    cached = ledger.__dict__.get('_patient_context_priority')
+    if cached is not None and clock < cached[0]:
+        return cached[1]
+    reuse = 300
+    try:
+        import homecare_visit_priority
+        import mcs_util
+        reuse = homecare_visit_priority.REUSE_S
+        projects, _state = homecare_visit_priority.priority_projects(mcs_util.HOME, now, ledger.db)
+    except Exception:  # noqa: BLE001 - an unreadable set keeps the plain order, never stops the scan
+        projects = None
+    ledger.__dict__['_patient_context_priority'] = (clock + reuse, projects)
+    return projects
+
+
 class _Selection:
     """One selection pass: its inputs, the scan bookmark it holds and the counters its stages share."""
 
@@ -242,6 +264,8 @@ class _Selection:
         self.passed_over = passed_over
         self.history_waits = history_waits
         self.cloud_scan = patient_context_refresh_readiness._cloud_scan_for(ledger, cfg)
+        # read before the selection lock: the patients the activity turns take first, or None
+        self.priority = _priority_projects(ledger, now)
         self.scan_key = _scan_key(role)
         self.scanned, self.waiting, self.seen = 0, 0, set()
         self.scan_reads, self.scan_interrupts = 0, 0
@@ -402,7 +426,7 @@ def _reserve_candidate(sel, reader, candidate_budget):
         reader.db.scan_until = min(sel.deadline - patient_context_refresh_state.COMMIT_MARGIN,
                                    patient_context_refresh_state.time.monotonic() + 1.0)
         try:
-            plan = context_schedule.plan(reader.db, bookmark)
+            plan = context_schedule.plan(reader.db, bookmark, sel.priority)
         except Exception:
             # A cancelled candidate query still uses its turn; retain the query error.
             try:

@@ -2,6 +2,7 @@
 from dataclasses import asdict, replace
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 
@@ -391,6 +392,61 @@ def test_signed_wrong_homecare_inventory_is_rejected(world, monkeypatch):
 
     with pytest.raises(backup_evidence.BackupError, match="backup_inventory_mismatch"):
         backup.verify(str(path), backup.file_sha256(path), world[3], lambda: KEY)
+
+
+def _drop_added_tables(path):
+    """Shape a synthetic copy like a backup taken before pharmacy migration 0020 added its three tables.
+
+    Later pharmacy migrations are taken out too (their new tables and rows), so the copy stays a
+    contiguous ledger as a real pre-0020 backup is."""
+    later = [sql for number, _name, sql in homecare_store.migrations(pharmacy_module.MODULE.migrations)
+             if number > 20]
+    created = re.findall(r"CREATE TABLE (\w+)", "\n".join(later))
+    db = sqlite3.connect(path)
+    try:
+        with db:
+            for table in (*reversed(created), "pharmacy_prescription_prep_members",
+                          "pharmacy_prescription_prep_groups", "pharmacy_prescription_mixes"):
+                db.execute(f'DROP TABLE "{table}"')
+            db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number>=20")
+    finally:
+        db.close()
+
+
+def _without_added(inventory):
+    return {"migrations": inventory["migrations"],
+            "counts": {table: count for table, count in inventory["counts"].items()
+                       if table not in backup_evidence.HOMECARE_COUNT_TABLES_ADDED}}
+
+
+def test_homecare_inventory_counts_the_prescription_preparation_tables(world, monkeypatch):
+    _live, paired = _paired_homecare(world, monkeypatch)
+    inventory = backup_evidence.homecare_inventory_snapshot(paired)
+    assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
+        "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
+        "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0}
+    assert backup_evidence.homecare_inventory_matches(paired, inventory)
+    changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
+    assert not backup_evidence.homecare_inventory_matches(paired, changed)
+
+
+def test_inventory_saved_before_the_added_tables_still_verifies_its_own_backup(world, monkeypatch, tmp_path):
+    # #1123: a backup taken before 0020 carries an inventory without the three tables.
+    _live, paired = _paired_homecare(world, monkeypatch)
+    old = tmp_path / "before-0020.db"
+    old.write_bytes(paired.read_bytes())
+    os.chmod(old, paired.stat().st_mode & 0o777)
+    _drop_added_tables(old)
+    saved = _without_added(backup_evidence.homecare_inventory_snapshot(old))
+    assert backup_evidence.homecare_inventory_matches(old, saved)
+    # The same old-format inventory does not vouch for a backup that holds the tables.
+    assert not backup_evidence.homecare_inventory_matches(paired, _without_added(
+        backup_evidence.homecare_inventory_snapshot(paired)))
+    # Only the added tables may be omitted; a stripped or extended table set is refused.
+    stripped = {**saved, "counts": {k: v for k, v in saved["counts"].items() if k != "patients"}}
+    assert not backup_evidence.homecare_inventory_matches(old, stripped)
+    extended = {**saved, "counts": {**saved["counts"], "synthetic_unknown_table": 0}}
+    assert not backup_evidence.homecare_inventory_matches(old, extended)
 
 
 def test_readiness_plan_reports_paired_homecare_inventory(world, monkeypatch, tmp_path):

@@ -47,11 +47,12 @@ def configured(cfg):
 
 
 def registry(names):
-    """The core plus the named modules; an unknown name is refused rather than ignored."""
+    """The core plus the named modules, knowing every shipped module's declarations; an unknown name is refused
+    rather than ignored."""
     unknown = [name for name in names if name not in AVAILABLE]
     if unknown or not names:
         raise ValueError("unknown_module")
-    return Registry([AVAILABLE[name] for name in dict.fromkeys(names)])
+    return Registry([AVAILABLE[name] for name in dict.fromkeys(names)], bundled=AVAILABLE.values())
 
 
 mcs_config.register_homecare_module_validator(problem)

@@ -1,0 +1,73 @@
+"""処方の薬の候補: 採用薬と最近使った薬のコードを台帳から読み、医薬品の検索に先に並べる集合として渡す。"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+import time
+
+import pharmacy_prescriptions as prescriptions
+
+RECENT_DAYS = 90
+# The recent counts read the prescription lines of 90 days; they are kept this long per ledger and day.
+RECENT_SECONDS = 300
+LIMIT = 20
+MAX_QUERY = 100
+FIELDS = ("code", "code_system", "name", "generic_name", "unit", "form_code", "adopted", "recent", "generic")
+_clock = time.monotonic
+_RECENT: dict = {}  # (ledger file, first day) -> (read at, {official code: prescriptions using it})
+
+
+def config():
+    """The running configuration, read when a search needs the dictionary (as ``local_chat_view.drugs`` does)."""
+    from mcs_util import load_config
+    return load_config()
+
+
+def _ledger_file(db):
+    return next((row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"), "")
+
+
+def _recent(db, system, first_day):
+    key = (_ledger_file(db), first_day)
+    kept = _RECENT.get(key)
+    if kept is not None and _clock() - kept[0] < RECENT_SECONDS:
+        return kept[1]
+    counts = {row[0]: row[1] for row in db.execute(
+        "SELECT l.drug_code, count(DISTINCT p.prescription_id) FROM pharmacy_prescription_lines l "
+        "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
+        f"WHERE p.{prescriptions.EFFECTIVE} AND p.issued_on>=? AND l.code_system=? AND l.drug_code IS NOT NULL "
+        "GROUP BY l.drug_code", (first_day, system))}
+    # This ledger's older days and any expired set are dropped when the set is read again.
+    now = _clock()
+    for entry, (read_at, _) in list(_RECENT.items()):
+        if entry[0] == key[0] or now - read_at >= RECENT_SECONDS:
+            _RECENT.pop(entry, None)
+    _RECENT[key] = (now, counts)
+    return counts
+
+
+def preferred(db, *, today=None):
+    """The adopted codes (read every time, so a change shows at once) and the recent use counts (kept a while)."""
+    import drug_catalog  # deferred: the medicine catalog is loaded only when a search runs
+    system = drug_catalog.CODE_SYSTEM
+    adopted = frozenset(row[0] for row in db.execute(
+        "SELECT drug_code FROM pharmacy_adopted_drugs WHERE removed_at IS NULL AND code_system=?", (system,)))
+    if today is None:
+        import homecare_visits  # deferred: the site's calendar day only matters for the recent window
+        today = date.fromisoformat(homecare_visits.site_today())
+    first_day = (today - timedelta(days=RECENT_DAYS)).isoformat()
+    return {"adopted": adopted, "recent": dict(_recent(db, system, first_day))}
+
+
+def search(db, cfg, query, *, today=None):
+    """Up to 20 candidates ranked adopted, recent, then the rest, with the count beyond them and the dictionary state."""
+    import drug_catalog
+    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
+        raise ValueError("bad_request")
+    try:
+        page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today))
+    except ValueError as exc:
+        if str(exc) == "drug_catalog_query":
+            raise ValueError("bad_request") from None
+        raise
+    return {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in FIELDS} for item in page["items"]],
+            "more": page["more"]}
