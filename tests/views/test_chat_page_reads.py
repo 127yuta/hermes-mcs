@@ -82,6 +82,17 @@ class ChatPageReadsTest(unittest.TestCase):
                                        message_id=row["message_id"])["message"]
                     self.assertEqual(row, single)
 
+    def test_feed_rows_across_rooms_match_single_post_reads(self):
+        """One page read for every room must not lend a parent, reply or status to another room."""
+        result = chat.chats(self.view, None)
+        rows = [*result["items"], *result["replies"]]
+        self.assertEqual({row["project_id"] for row in rows}, {11, 22, 33})
+        self.assertTrue(result["replies"])
+        for row in rows:
+            single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
+            shown = {key: value for key, value in row.items() if key not in ("patient_name", "reply_card", "room_kind")}
+            self.assertEqual(shown, {key: value for key, value in single.items() if key != "room_kind"})
+
     def test_page_checks_status_only_for_visible_messages_without_summary(self):
         statements = []
         self.view.db.set_trace_callback(statements.append)
