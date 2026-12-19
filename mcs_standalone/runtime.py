@@ -350,6 +350,17 @@ class Runtime(RestartCoordination):
         if self.write_error.pop(name, None) is not None:
             log("state_write_recovered", file=name)
 
+    def _write_state(self, name, body) -> bool:
+        """Replace one private state file with JSON; a failure is logged, never raised."""
+        try:
+            atomic_write(str(self.data / name),
+                         lambda stream: json.dump(body, stream), mode=0o600)
+        except OSError as exc:
+            self._write_failed(name, exc)
+            return False
+        self._write_ok(name)
+        return True
+
     def _load_fired(self):
         """(fired, inflight): the newest slot fired per job, and for a slot
         whose run has not been seen to end, the mark to restore if it never
@@ -369,14 +380,7 @@ class Runtime(RestartCoordination):
             return fired, {}
 
     def _save_fired(self):
-        body = {"v": 1, "fired": self.fired, "inflight": self.inflight}
-        try:
-            atomic_write(str(self.data / SCHEDULE_FILE),
-                         lambda stream: json.dump(body, stream), mode=0o600)
-        except OSError as exc:
-            self._write_failed(SCHEDULE_FILE, exc)
-        else:
-            self._write_ok(SCHEDULE_FILE)
+        self._write_state(SCHEDULE_FILE, {"v": 1, "fired": self.fired, "inflight": self.inflight})
 
     def _publish_status(self, now, updating):
         body = {"pid": os.getpid(), "generation": self.generation, "started_at": self.started_at,
@@ -399,14 +403,8 @@ class Runtime(RestartCoordination):
                 and 0 <= now - self.status_written < HEARTBEAT_S:
             return
         snapshot = {**json.loads(text), "updated_at": now}
-        try:
-            atomic_write(str(self.data / service.STATUS_FILE),
-                         lambda stream: json.dump(snapshot, stream), mode=0o600)
-        except OSError as exc:
-            self._write_failed(service.STATUS_FILE, exc)
-            return
-        self._write_ok(service.STATUS_FILE)
-        self.status_body, self.status_written = text, now
+        if self._write_state(service.STATUS_FILE, snapshot):
+            self.status_body, self.status_written = text, now
 
     # ------------------------------------------------------------- children
 
