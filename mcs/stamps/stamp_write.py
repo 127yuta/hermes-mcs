@@ -406,14 +406,27 @@ def _enqueue_local_tx(db, req, cfg, root, now):
     """Validate and enqueue a resident-screen stamp command on the live ledger; never perform HTTP."""
     if root is None or not _local_account_matches(req, cfg):
         return "stamp_not_allowed", {}
-    own, error = live_post_state(db, req)
+    own, error = _local_live_own(db, req)
     if error is None:
         error = _observation_problem(req, own)
     if error is not None:
         return error, {}
-    if req["op"] == "cancel" and own["type"] is None:
-        return "stamp_own_changed", {}
     return _queue_intent_tx(db, req, root, now)
+
+
+def _local_live_own(db, req):
+    """The observed own stamp of a resident-screen target, or a refusal code.
+
+    A cancel needs an own stamp to remove; both the enqueue and the send recheck
+    read the live post the same way."""
+    own, error = live_post_state(db, req)
+    if error is not None:
+        return own, error
+    if own["state"] != "observed":
+        return own, "stamp_observation_required"
+    if req["op"] == "cancel" and own["type"] is None:
+        return own, "stamp_own_changed"
+    return own, None
 
 
 def _observation_problem(req, own):
@@ -668,13 +681,9 @@ def _check_live_intent(db, req, cfg, root, now, value):
     if req["cmd"] == "ops.mcs_reaction_local":
         # The source hash records what was shown. Local sends use the live
         # observation without a notification card, token or form.
-        own, error = live_post_state(db, req)
+        _, error = _local_live_own(db, req)
         if error is not None:
             raise StampRefused(error)
-        if own["state"] != "observed":
-            raise StampRefused("stamp_observation_required")
-        if req["op"] == "cancel" and own["type"] is None:
-            raise StampRefused("stamp_own_changed")
         return
     card = notify_scope.card_row(db, req["card_id"])
     if card is None:
