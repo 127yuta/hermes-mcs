@@ -229,7 +229,7 @@ def select_comparison(db, rx):
     other = _previous(db, rx, None)
     if other is None:
         return {"previous": None, "state": "first", "unchosen": None}
-    unchosen = _reference(prescriptions.prescription(db, other["prescription_id"]))
+    unchosen = reference(prescriptions.prescription(db, other["prescription_id"]))
     state = "unlinked" if key is None else "no_same_source"
     return {"previous": None, "state": state, "unchosen": unchosen}
 
@@ -243,15 +243,15 @@ def newest_comparable(db, patient_id):
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
 
-def _reference(rx):
+def reference(rx):
     return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")} if rx else None
 
 
 def comparison(db, rx):
     """Use the same two prescription identities for the displayed dates and the actual comparison."""
     selection = select_comparison(db, rx)
-    return {"prescription_diff": _diff_text(rx, selection), "prescription": _reference(rx),
-            "previous": _reference(selection["previous"]), "comparison_state": selection["state"]}
+    return {"prescription_diff": _diff_text(rx, selection), "prescription": reference(rx),
+            "previous": reference(selection["previous"]), "comparison_state": selection["state"]}
 
 
 def _diff_text(rx, selection):
@@ -301,7 +301,7 @@ def _selection(db, prescription_id, fmt, position):
 def review(db, prescription_id, fmt, position=None):
     """Only identity and comparison metadata. Generating the actual text requires a recorded output."""
     rx, patient, selection, digest = _selection(db, prescription_id, fmt, position)
-    prior = _reference(selection["previous"])
+    prior = reference(selection["previous"])
     return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
             "previous": prior, "digest": digest, "comparison_state": selection["state"], "unchosen": selection["unchosen"]}
 

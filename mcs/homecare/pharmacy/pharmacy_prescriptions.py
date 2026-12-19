@@ -126,6 +126,44 @@ def _clean_line(line, bad, where):
     return row
 
 
+def _blank_value(value):
+    if value is None or value is False:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, dict)):
+        return not value
+    return False
+
+
+def _empty_input_line(line):
+    """A row the input carries nothing in: known keys only, and every one of them blank."""
+    return isinstance(line, dict) and all(key in LINE_FIELDS for key in line) \
+        and all(_blank_value(value) for value in line.values())
+
+
+def draft_lines(lines):
+    """The validated lines of a prescription still being composed; nothing here is stored.
+
+    A row without any input drops out — a form's untouched placeholder row is not content. Every other
+    row answers to the same schema a save answers to, and the error fields count the rows as sent,
+    so the form can mark the very row it shows."""
+    if not isinstance(lines, list):
+        raise InvalidFields(["lines"])
+    bad = []
+    rows = []
+    if len(lines) > MAX_LINES:
+        bad.append(f"lines.{MAX_LINES + 1}")
+    else:
+        for index, line in enumerate(lines, 1):
+            if _empty_input_line(line):
+                continue
+            rows.append(_clean_line(line, bad, f"lines.{index}"))
+    if bad:
+        raise InvalidFields(bad)
+    return rows
+
+
 def _line(row):
     return {**dict(row), "timings": json.loads(row["timings"] or "[]"),
             "one_pack": True if row["one_pack"] else None, "mixing": True if row["mixing"] else None}

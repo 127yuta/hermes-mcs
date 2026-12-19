@@ -129,7 +129,7 @@ function rxStructuredRow(line) {
     const box = el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (line.timings || []).includes(key)});
     times.append(el("label", null, "rx-timing", box, el("span", label)));
   }
-  group.append(rxField(["line_kind", "区分", "select", {"": "未設定", ...RX_LINE_KINDS}], line), times,
+  group.append(times,
     rxField(["per_day", "1日の回数", "number"], line), rxField(["daily_quantity", "1日の量", "number"], line),
     rxField(["quantity_unit", "単位"], line), rxField(["interval_days", "間隔（日）", "number"], line),
     el("input", null, "", {name: "usage_read", type: "hidden", value: line.usage_read || ""}));
@@ -139,13 +139,16 @@ function rxStructuredRow(line) {
 const rxInput = (row, key) => row.querySelector(`[name="${key}"]`);
 function rxPeriod(row) {
   const [start, days, end, kind] = ["started_on", "days", "ended_on", "line_kind"].map(key => rxInput(row, key));
-  const note = el("p", "", "hc-quiet rx-period-note", {role: "status"});
+  const note = row.querySelector(".rx-period-note");
+  const badge = row.querySelector(".rx-auto-end");
+  const showBadge = on => {if (badge) badge.hidden = !on;};
   let derived = false, token = 0;
   const update = async (onlyDerived = false) => {
     if (end.validity?.badInput || (onlyDerived && end.value && !derived)) return;
     const turn = ++token;
     if (derived) end.value = "";
     derived = false;
+    showBadge(false);
     note.textContent = "";
     if (end.value) {
       note.textContent = "終了日はそのままです。開始日と日数に合っているか確認してください。";
@@ -159,15 +162,15 @@ function rxPeriod(row) {
       if (!data.ended_on) throw new Error();
       end.value = data.ended_on;
       derived = true;
+      showBadge(true);
       note.textContent = "開始日を1日目として終了日を入力しました。";
       row.dispatchEvent(new Event("input", {bubbles: true}));
     } catch {
       if (turn === token) note.textContent = "終了日を計算できませんでした。入力内容を確認するか、日付を直接入力してください。";
     }
   };
-  end.addEventListener("input", () => {token++; derived = false; note.textContent = "";});
+  end.addEventListener("input", () => {token++; derived = false; showBadge(false); note.textContent = "";});
   for (const input of [start, days, kind]) input.addEventListener("input", () => {row.periodRead = update();});
-  row.append(note);
   return update;
 }
 
@@ -262,15 +265,51 @@ function rxUsage(row, line, group, updatePeriod) {
   group.append(message);
 }
 
+const RX_EXCLUDED_KINDS = ["prn", "topical", "injection"];
 function rxLineRow(line = {}, onRemove = node => node.remove()) {
+  // One drug is one compact row: the columns carry the reading order of a prescription.
+  // Everything beyond the columns keeps its place in the per-row detail, so the row stays one line tall.
   const row = el("fieldset", null, "rx-line"), group = rxStructuredRow(line);
-  const remove = el("button", "この薬剤を削除", "text-button", {type: "button", onclick: () => onRemove(row)});
+  const legend = el("legend", "薬剤", "rx-line-no");
   const labels = RX_LINE.map(spec => rxField(spec, line));
-  const picker = drugPicker(row, rxInput(labels[0], "drug_name"), line);
-  row.append(el("legend", "薬剤"), labels[0], picker, ...labels.slice(1), group);
+  const [nameField, doseField, usageField, daysField, startField, endField] = labels;
+  const kindField = rxField(["line_kind", "区分", "select", {"": "未設定", ...RX_LINE_KINDS}], line);
+  const picker = drugPicker(row, rxInput(nameField, "drug_name"), line);
+  const badge = el("span", "自動", "rx-auto-end", {hidden: true});
+  const endCell = el("div", null, "rx-cell rx-cell-end", endField, badge);
+  const detail = el("div", null, "rx-line-detail", {hidden: true});
+  const toggle = el("button", "詳細", "text-button rx-detail-toggle", {type: "button", "aria-expanded": "false"});
+  const remove = el("button", "削除", "text-button rx-line-remove", {type: "button", onclick: () => onRemove(row)});
+  const state = el("p", "", "rx-line-state", {role: "status"});
+  const note = el("p", "", "hc-quiet rx-period-note", {role: "status"});
+  const syncExclusion = () => {
+    const excluded = RX_EXCLUDED_KINDS.includes(rxInput(row, "line_kind").value);
+    const classes = row.className.split(" ").filter(item => item && item !== "rx-excluded");
+    if (excluded) classes.push("rx-excluded");
+    row.className = classes.join(" ");
+    state.textContent = excluded ? "頓服・外用・注射は、薬が切れる見込み日の計算に入りません。" : "";
+  };
+  const hasDetail = (line.timings || []).length || line.per_day || line.daily_quantity || line.interval_days ||
+    (line.comment || "").trim() || line.one_pack || line.mixing;
+  toggle.onclick = () => {
+    const open = detail.hidden;
+    detail.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "詳細を閉じる" : "詳細";
+  };
+  if (hasDetail) toggle.onclick();
+  const main = el("div", null, "rx-line-main",
+    el("div", null, "rx-cell rx-cell-drug", nameField, picker),
+    el("div", null, "rx-cell", doseField), el("div", null, "rx-cell", usageField),
+    el("div", null, "rx-cell", kindField), el("div", null, "rx-cell rx-cell-days", daysField),
+    el("div", null, "rx-cell", startField), endCell,
+    el("div", null, "rx-cell rx-cell-tools", toggle, remove));
+  detail.append(group, rxInstructions(line), note);
+  row.append(legend, main, state, detail);
+  rxInput(row, "line_kind").addEventListener("input", syncExclusion);
+  syncExclusion();
   const updatePeriod = rxPeriod(row);
   rxUsage(row, line, group, updatePeriod);
-  row.append(rxInstructions(line), remove);
   row.refreshPeriod = () => {row.periodRead = updatePeriod();};
   return row;
 }

@@ -614,6 +614,27 @@ def _usage_preview(db, body, op, ctx):
     return _read_usage(db, body, ctx)
 
 
+def _comparison_preview(db, body, op, ctx):
+    """The typed lines compared with the patient's comparison partner. Nothing here is stored.
+
+    A prescription being edited is compared with its own partner — the same pairing the saved
+    comparison will use. Anything else starts from the patient's newest comparable prescription,
+    and the answer always names the partner so the screen never compares silently."""
+    patient_id = _id(body.get("patient"))
+    lines = prescriptions.draft_lines(body.get("lines"))
+    exclude = body.get("exclude")
+    basis = None
+    if exclude not in (None, ""):
+        current = prescriptions.prescription(db, _id(exclude))
+        if current["patient_id"] != patient_id:
+            raise ValueError("not_found")
+        basis = copying.select_comparison(db, current)["previous"]
+    else:
+        basis = copying.newest_comparable(db, patient_id)
+    rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
+    return {"rows": rows, "basis": copying.reference(basis)}
+
+
 def _write_prescription_create(db, body, op, ctx):
     actor = ctx.actor
     return {"record": prescriptions.create(db, body.get("values"), actor=actor,
@@ -774,6 +795,7 @@ WRITES = {
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update),
     "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
+    "comparison.preview": homecare_registry.write(_comparison_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.update": homecare_registry.write(_write_prescription_update),
     "prescription.void": homecare_registry.write(_write_prescription_void),

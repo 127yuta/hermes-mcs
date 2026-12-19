@@ -1260,40 +1260,91 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-form { min-width: 0; max-width: 100%; width: 100%; overflow-wrap: anywhere; text-align: left; color: var(--ink); }
 .rx-form .hc-field, .rx-form .review-reason { display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; align-items: start; color: var(--ink-2); font-size: var(--fs-sm); }
 .rx-form :is(input:not([type=checkbox]), textarea, select) { font-size: var(--fs); min-height: 44px; min-width: 0; margin: 0; width: 100%; }
-.rx-form .rx-main, .rx-form .rx-line, .rx-form .rx-structured {
+/* Prescription entry: the reading order follows the work — receive, enter the lines, check the periods, save. */
+.rx-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15em, 19em); gap: 16px 20px; align-items: start; }
+.rx-form-main { min-width: 0; }
+.rx-rail { display: grid; gap: 10px; min-width: 0; position: sticky; top: 8px; }
+.rx-rail-block { margin: 0; padding: 8px 10px; background: var(--bg-soft, var(--accent-soft)); border-radius: var(--radius-sm); }
+.rx-rail-block h4 { margin: 0 0 4px; font-size: var(--fs-sm); }
+.rx-rail-block p { margin: 0; font-size: var(--fs-sm); }
+.rx-rail-notes { margin: 0; padding-inline-start: 1.2em; font-size: var(--fs-sm); display: grid; gap: 4px; }
+@container (max-width: 899px) {
+  .rx-columns { grid-template-columns: minmax(0, 1fr); }
+  .rx-rail { position: static; grid-row: 1; }
+}
+.rx-form .rx-main {
   min-width: 0; margin: 12px 0; display: grid; gap: 10px 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 0; padding: 0;
 }
-.rx-main legend, .rx-line legend { padding: 0; margin-bottom: 6px; font-weight: 650; color: var(--ink); }
+.rx-main legend { padding: 0; margin-bottom: 6px; font-weight: 650; color: var(--ink); }
 .rx-main .hc-field { grid-column: span 2; }
-.rx-main .hc-field:last-child { grid-column: 1 / -1; }
+.rx-main .hc-field:last-of-type { grid-column: 1 / -1; }
 .rx-main .rx-source-picker { grid-column: 1 / -1; align-self: end; }
 .rx-source-picker:not([hidden]) { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: end; }
 .rx-source-picker .review-reason { flex: 1 1 14em; }
 .rx-person { font-weight: 650; margin: 0 0 6px; color: var(--accent-ink); }
-.rx-form .rx-line { padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); }
-.rx-line > legend { padding-inline: 5px; margin-bottom: 0; }
-.rx-line > .hc-field { grid-column: span 2; }
-.rx-line > .hc-field:first-of-type { grid-column: span 4; }
-.rx-line > .hc-field:nth-of-type(3) { grid-column: span 4; }
-.rx-line > .rx-search { display: contents; }
-.rx-search > .text-button { grid-column: span 2; align-self: end; min-height: 44px; }
-.rx-search > :is(.rx-code, .rx-choices) { grid-column: 1 / -1; min-width: 0; margin: 0; }
-.rx-line > .rx-structured { grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
-.rx-line > .rx-structured > legend { margin: 0 0 6px; font-size: var(--fs-sm); }
-.rx-timings { min-width: 0; grid-column: span 3; display: flex; gap: 2px 8px; flex-wrap: wrap; padding: 0; margin: 0; border: 0; }
-.rx-timings legend { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 400; }
-.rx-timing { min-height: 44px; display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; font-size: var(--fs-sm); }
-.rx-timing:has(:checked) { background: var(--accent-soft); border-radius: var(--radius-sm); }
-.rx-instructions { grid-column: 1 / -1; display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 4px 12px; align-items: end; min-width: 0; margin: 0; padding: 0; border: 0; }
-.rx-line .rx-instructions legend { margin: 0; font-size: var(--fs-sm); }
-.rx-removed { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: var(--fs-sm); }
-.rx-removed .rx-undo { min-height: 44px; }
-.rx-line > .text-button { justify-self: start; grid-column: 1 / -1; }
-.rx-unread, .rx-period-note { grid-column: 1 / -1; margin: 2px 0; }
-.rx-code:empty, .rx-unread:empty, .rx-period-note:empty, .rx-choices:empty, .rx-form .state-note:empty { display: none; }
-.rx-choices { display: grid; gap: 2px; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; }
+.rx-kind-field { grid-column: span 2; display: grid; gap: 5px; align-content: start; font-size: var(--fs-sm); color: var(--ink-2); }
+.rx-kind-switch { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; width: fit-content; }
+.rx-kind { border: 0; background: var(--bg); color: var(--ink); padding: 0 18px; min-height: 44px; font-size: var(--fs); cursor: pointer; }
+.rx-kind + .rx-kind { border-inline-start: 1px solid var(--line-strong); }
+.rx-kind[aria-pressed="true"] { background: var(--accent); color: var(--accent-on, #fff); font-weight: 650; }
+.rx-kind:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* One drug is one compact row; the column headings above the rows carry the labels. */
+.rx-medicines { min-width: 0; margin: 12px 0; display: grid; gap: 6px; }
+.rx-medicines > h4 { margin: 0; }
+.rx-line-heads, .rx-line-main {
+  display: grid; gap: 4px 8px; align-items: end;
+  grid-template-columns: minmax(11em, 1.9fr) minmax(4.2em, 0.75fr) minmax(6.5em, 1.15fr) minmax(5.6em, 0.95fr) minmax(3.4em, 0.5fr) minmax(8.2em, 1fr) minmax(8.2em, 1fr) auto;
+}
+.rx-line-heads { font-size: var(--fs-sm); color: var(--ink-2); padding-inline: 10px; }
+.rx-line-heads span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rx-lines { display: grid; gap: 6px; min-width: 0; }
+.rx-form .rx-line { min-width: 0; margin: 0; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); }
+.rx-line > legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.rx-line.rx-excluded { background: var(--bg-soft, var(--accent-soft)); color: var(--ink-2); }
+.rx-line-state { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.rx-line-state:empty { display: none; }
+.rx-cell { min-width: 0; display: grid; gap: 2px; align-content: end; }
+.rx-cell .hc-field { display: grid; gap: 2px; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.rx-cell .hc-field > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.rx-form .rx-cell :is(input:not([type=checkbox]), select) { min-height: 40px; padding-block: 4px; }
+.rx-cell-days input { text-align: end; }
+.rx-cell-end { position: relative; }
+.rx-auto-end { position: absolute; inset-inline-end: 6px; top: -8px; font-size: 11px; padding: 0 5px; background: var(--info-soft, var(--accent-soft)); color: var(--ink-2); border-radius: 999px; border: 1px solid var(--line); }
+.rx-auto-end[hidden] { display: none; }
+.rx-cell-tools { display: flex; gap: 2px; align-items: end; align-self: end; padding-bottom: 2px; }
+.rx-cell-tools .text-button { min-height: 40px; padding-inline: 6px; white-space: nowrap; }
+.rx-cell-drug { position: relative; }
+.rx-cell-drug .rx-search { display: grid; gap: 2px; min-width: 0; }
+.rx-cell-drug .rx-search > .text-button { position: absolute; inset-inline-end: 2px; top: -4px; font-size: 11px; min-height: 0; padding: 0 4px; }
+.rx-cell-drug .rx-code { font-size: 11px; margin: 0; }
+.rx-cell-drug .rx-code:empty { display: none; }
+.rx-choices {
+  position: absolute; z-index: 30; inset-inline: 0; top: 100%; display: grid; gap: 2px; max-height: 15rem; overflow-y: auto;
+  overscroll-behavior: contain; background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.12); padding: 4px;
+}
+.rx-choices:empty { display: none; }
 .rx-choices .text-button { min-height: 44px; color: var(--accent-ink); text-align: start; overflow-wrap: anywhere; justify-content: start; }
 .rx-choices [aria-selected="true"] { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
+.rx-line-detail { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--line); display: grid; gap: 8px; }
+.rx-line-detail[hidden] { display: none; }
+.rx-line-detail .rx-structured { min-width: 0; display: grid; gap: 8px 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 0; padding: 0; margin: 0; }
+.rx-line-detail .rx-structured > legend { margin: 0 0 4px; font-size: var(--fs-sm); }
+.rx-timings { min-width: 0; grid-column: 1 / -1; display: flex; gap: 2px 10px; flex-wrap: wrap; padding: 0; margin: 0; border: 0; }
+.rx-timings legend { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 400; }
+.rx-timing { display: inline-flex; gap: 4px; align-items: center; font-size: var(--fs-sm); }
+.rx-line-detail .rx-instructions { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 4px 12px; align-items: end; min-width: 0; margin: 0; padding: 0; border: 0; }
+.rx-line-detail .rx-instructions legend { margin: 0; font-size: var(--fs-sm); }
+.rx-line-detail .rx-period-note { margin: 0; font-size: var(--fs-sm); }
+.rx-period-note:empty, .rx-unread:empty, .rx-form .state-note:empty { display: none; }
+.rx-line-actions { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; }
+.rx-line-actions .hc-quiet { margin: 0; font-size: var(--fs-sm); }
+.rx-timing:has(:checked) { color: var(--accent-ink); font-weight: 600; }
+.rx-unread { margin: 0; font-size: var(--fs-sm); grid-column: 1 / -1; }
+.rx-removed .rx-undo { min-height: 36px; }
+.rx-add-line { min-height: 40px; }
+.rx-removed { display: flex; gap: 10px; align-items: center; padding: 6px 10px; font-size: var(--fs-sm); color: var(--ink-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
 .rx-form .form-problems { scroll-margin-top: 72px; }
 .rx-form .rx-save, .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
 .rx-save .button { min-height: 44px; min-width: 6em; }

@@ -397,3 +397,53 @@ def test_same_day_strength_mix_reorders_without_false_differences(db):
     text = copying.copy_text(db, stepped["prescription_id"], "diff", actor=actor)["text"]
     assert "変更 合成A錠4mg → 合成A錠8mg（規格の変更）" in text, text
     assert "追加" not in text and "記載なし" not in text
+
+def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    older = _rx(db, patient, actor, "2026-10-31",
+                lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}])
+    current = _rx(db, patient, actor, "2026-11-20",
+                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}])
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    fresh = _patient(db, actor, "合成 太郎")
+    other = _patient(db, actor, "合成 次郎")
+    stray = _rx(db, other, actor, "2026-11-01")
+    before = db.total_changes
+    # A new prescription starts from the patient's newest comparable prescription.
+    result = preview({"patient": str(patient), "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14},
+        {"drug_name": "合成薬B", "dose": "1回2錠", "usage": "朝食後", "days": 14}]})
+    assert result["basis"]["prescription_id"] == current["prescription_id"]
+    assert result["basis"]["institution"] == "合成病院"
+    assert any(row.startswith("追加") and "合成薬B" in row for row in result["rows"])
+    # The partner is named even when nothing differs: the comparison is never silent.
+    same = preview({"patient": str(patient), "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert same["rows"] == [] and same["basis"]["prescription_id"] == current["prescription_id"]
+    # A prescription being edited pairs with its own comparison partner, not with itself.
+    edited = preview({"patient": str(patient), "exclude": str(current["prescription_id"]), "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert edited["basis"]["prescription_id"] == older["prescription_id"]
+    # A patient without prescriptions has no partner, and the answer says so.
+    empty = preview({"patient": str(fresh), "lines": [{"drug_name": "合成錠A", "days": 7}]})
+    assert empty["basis"] is None and empty["rows"] == []
+    # Empty placeholder rows are not content; the save schema guards every other row.
+    blank = preview({"patient": str(patient), "lines": [
+        {"drug_name": "", "dose": "", "usage": "", "days": "", "comment": ""},
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert blank["rows"] == []
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": [{"drug_name": "X" * 101}]})
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": [{"drug_name": "合成錠A", "days": "abc"}]})
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "lines": "not-a-list"})
+    # An edited prescription of another patient is not found here.
+    with pytest.raises(ValueError):
+        preview({"patient": str(patient), "exclude": str(stray["prescription_id"]), "lines": []})
+    assert before == db.total_changes
+

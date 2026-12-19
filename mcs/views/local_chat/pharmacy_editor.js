@@ -57,11 +57,18 @@ function rxSourcePicker(form, patientId) {
 }
 function rxLineList(identity, initial, problems) {
   const list = el("div", null, "rx-lines"), count = el("h4", "薬剤", "", {tabIndex: -1});
-  const add = el("button", "薬剤を追加", "button", {type: "button"});
+  const add = el("button", "＋ 薬剤を追加", "text-button rx-add-line", {type: "button"});
   const limit = el("p", "", "state-note", {role: "status"});
   const master = el("input", null, "", {type: "date", "aria-label": "服用開始日（まとめて）"});
+  // The column headings carry the labels; each input keeps its own visually hidden label.
+  const heads = el("div", null, "rx-line-heads", {ariaHidden: "true"});
+  for (const text of ["薬剤名", "用量", "用法", "区分", "日数", "服用開始日", "服用終了日", ""]) {
+    heads.append(el("span", text));
+  }
   const container = el("div", null, "rx-medicines", count,
-    reviewField("共通の服用開始日", master, "開始日が空欄の薬剤に入ります。薬剤ごとに変更できます。"), list, limit, add);
+    reviewField("服用開始日（この処方）", master, "空いている行すべてに入ります。薬剤ごとに変更できます。"), heads, list, limit,
+    el("div", null, "rx-line-actions", add,
+      el("span", "頓服・外用・注射は、薬が切れる見込み日の計算に入りません。", "hc-quiet")));
   // A deletion has no input control left. Track the composition of the list as well as its values.
   const order = el("input", null, "", {type: "hidden"});
   container.append(order);
@@ -71,7 +78,7 @@ function rxLineList(identity, initial, problems) {
     count.textContent = `薬剤（${rows.length} / ${RX_MAX_LINES}）`;
     rows.forEach((row, i) => {
       row.querySelector("legend").textContent = `薬剤 ${i + 1}`;
-      const remove = row.lastElementChild;
+      const remove = row.querySelector(".rx-line-remove");
       remove.disabled = rows.length < 2;
       remove.setAttribute("aria-label", `薬剤 ${i + 1} を削除`);
     });
@@ -206,29 +213,135 @@ function rxConfirmation(patientId, record, onSaved, form) {
   return area;
 }
 
+function rxKindSwitch(value) {
+  // 定期・臨時 is a two-way switch, not a dropdown: the choice is always visible.
+  const hidden = el("input", null, "", {type: "hidden", name: "prescription_kind", value: value || ""});
+  const box = el("div", null, "rx-kind-switch", {role: "group", "aria-label": "定期・臨時"});
+  const sync = () => {
+    for (const button of box.querySelectorAll("button")) {
+      const on = button.dataset.kind === hidden.value;
+      button.setAttribute("aria-pressed", String(on));
+    }
+  };
+  for (const [kind, label] of [["regular", "定期"], ["temporary", "臨時"]]) {
+    const button = el("button", label, "rx-kind", {type: "button", "aria-pressed": "false"});
+    button.dataset.kind = kind;
+    button.onclick = () => {
+      hidden.value = hidden.value === kind ? "" : kind;
+      sync();
+      hidden.dispatchEvent(new Event("input", {bubbles: true}));
+    };
+    box.append(button);
+  }
+  sync();
+  const wrap = el("div", null, "rx-kind-field", el("span", "定期・臨時", "rx-kind-label"), box, hidden);
+  return wrap;
+}
+
+function rxRailDiff(patientId, form, exclude = null) {
+  // Before anything is saved, the lines being typed are compared with the patient's previous prescription.
+  const box = el("section", null, "rx-rail-block rx-rail-diff", el("h4", "前回との違い"));
+  const body = el("div", null, "rx-diff-body");
+  box.append(body);
+  let token = 0, timer = null;
+  const render = async () => {
+    const turn = ++token;
+    const lines = rxLines(form).filter(line => line.drug_name.trim());
+    if (!lines.length) {
+      body.replaceChildren(el("p", "薬剤を入力すると、前回の処方との違いがここに出ます。", "hc-quiet"));
+      return;
+    }
+    try {
+      const {ok, data} = await csrfPost("api/hc/pharmacy/comparison.preview", {
+        patient: patientId, lines, ...(exclude ? {exclude} : {})}, hc.csrf);
+      if (turn !== token || !form.isConnected) return;
+      if (!ok || !data) throw new Error("bad_response");
+      const parts = [];
+      if (data.basis) {
+        const at = [data.basis.institution, data.basis.department].filter(Boolean).join("・");
+        parts.push(el("p", `比べている相手　${dayLabel(data.basis.issued_on)}${at ? " " + at : ""}`, "hc-quiet rx-diff-basis"));
+      } else {
+        parts.push(el("p", "比べられる前回の処方はありません。", "hc-quiet rx-diff-basis"));
+      }
+      if (data.rows?.length) {
+        const list = el("ul", null, "rx-diff-rows");
+        for (const row of data.rows) list.append(el("li", row));
+        parts.push(list);
+      } else if (data.basis) {
+        parts.push(el("p", "前回から変わりはありません。", "hc-quiet"));
+      }
+      body.replaceChildren(...parts);
+    } catch {
+      if (turn !== token || !form.isConnected) return;
+      body.replaceChildren(el("p", "前回との違いを読み込めませんでした。保存の前の確認画面でも内容を確かめられます。", "hc-quiet"));
+    }
+  };
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (form.isConnected) render();
+    }, 700);
+  };
+  form.addEventListener("input", event => {
+    if (event.target?.closest?.(".rx-medicines")) schedule();
+  });
+  render();
+  return box;
+}
+
+function rxRailState(current) {
+  const box = el("section", null, "rx-rail-block", el("h4", "状態"));
+  if (!current) {
+    box.append(el("p", "新しい処方です。保存すると服用期間は「確定待ち」になり、確定は薬剤師が行います。", "hc-quiet"));
+  } else if (current.period_confirmed_at) {
+    box.append(el("p", "服用期間は確定済みです。日数や日付を変えると再度の確定が必要です。", "hc-quiet"));
+  } else {
+    box.append(el("p", "服用期間は確定待ちです。薬剤師が保存済みの期間を確認して確定します。", "hc-quiet"));
+  }
+  return box;
+}
+function rxRailGuidance() {
+  return el("section", null, "rx-rail-block", el("h4", "確かめること"),
+    el("ul", null, "rx-rail-notes",
+      el("li", "服用開始日は交付日・訪問日ではなく、飲み始める日です。"),
+      el("li", "服用終了日は開始日を1日目として自動で入ります。直すと自動の印が消えます。"),
+      el("li", "一包化・混合・コメントや用法の内訳は、行の「詳細」にあります。")));
+}
 function rxForm(patientId, record, onSaved, copiedFrom = null) {
   const form = el("form", null, "rx-form", {noValidate: true});
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
-  const header = el("fieldset", null, "rx-main", el("legend", "処方元と処方日"));
+  // The reading order follows the work: receive it, enter the lines, check the periods, save.
+  const header = el("fieldset", null, "rx-main", el("legend", "処方を受け取る"));
   // A copied draft can belong to a patient outside the current sidebar search.
   const identity = () => copiedFrom ? patientRef(copiedFrom.patient) : rxPatient(patientId);
   const allergies = prescriptionAllergies(patientId, copiedFrom?.patient.allergies);
   form.append(el("p", identity()[1], "rx-person"), allergies, problems.summary);
   if (copiedFrom) form.append(el("p", "処方を複製しました。処方日、受付日時、服用期間と期間の確定は引き継いでいません。", "state-note"));
+  const kindWrap = rxKindSwitch(record?.prescription_kind);
   for (const spec of RX_FORM) {
     const key = spec[0];
+    if (key === "prescription_kind") {
+      header.append(kindWrap, rxSourcePicker(form, patientId));
+      continue;
+    }
     header.append(field(spec, record?.[key], "rx"));
-    if (key === "prescription_kind") header.append(rxSourcePicker(form, patientId));
   }
   for (const [name, length] of [["institution", 100], ["department", 60], ["prescriber", 60], ["note", 500]]) {
     rxInput(header, name).maxLength = length;
   }
   rxInput(header, "issued_on").required = true;
   let current = record && !copiedFrom ? record : null;
-  const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
+  const pharmacist = rxProfession();
+  const save = el("button", current ? "保存" : pharmacist ? "処方を登録" : "保存して、薬剤師に確定を頼む",
+    "button button-primary", {type: "submit"});
   const data = el("div", null, "rx-data", header, rxLineList(identity, record?.lines, problems));
   const tools = el("div", null, "rx-save", save, el("span", "次の画面で内容を確認します。", "hc-quiet"));
-  form.append(data, tools, message);
+  const rail = el("aside", null, "rx-rail");
+  const columns = el("div", null, "rx-columns", el("div", null, "rx-form-main", data, tools), rail);
+  form.append(columns, message);
+  // The diff reads the rows through the form, so it is wired only once every part is attached.
+  rail.append(rxRailState(current), rxRailDiff(patientId, form, current?.prescription_id || null), rxRailGuidance());
   if (current) form.append(rxConfirmation(patientId, current, onSaved, form));
   const reset = guardForm(form, "処方");
   if (copiedFrom) trackEditor(form, true, "写した処方");
