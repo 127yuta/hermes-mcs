@@ -61,6 +61,9 @@ async function reviewPatientVisit(patient, values, record, form) {
     if (!form.isConnected || hc.actor !== actor) return false;
     controls.push(...visitChecks(plan, detached));
   } else if (detached) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
+  // Leaving 実施 clears the actual times on the server; the change history keeps them.
+  const cleared = record?.status === "done" && values.status !== "done" && visitActualText(record);
+  if (cleared) controls.push(el("p", `実施を外すと、入れてある実際の時刻（${cleared}）も消えます。変更の履歴には残ります。`, "state-note"));
   if (record?.series_id) controls.push(el("p", "繰り返しのうち、この1件だけを変更します。", "hc-quiet"));
   const action = {done: "実施として記録", cancelled: "中止として記録", planned: record ? "変更を保存" : "予定を登録"};
   return reviewAction({title: record ? "訪問の変更を確認" : "訪問の登録を確認", fields, controls, accept: action[values.status]});

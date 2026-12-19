@@ -102,6 +102,9 @@ function chooseRecordVisit(patientId, data, reload) {
   return root;
 }
 
+// Record writes that the server refused because the record or its visit changed since this screen read them
+// (the same codes recordActions treats as stale for these operations).
+const RECORD_WRITE_STALE = ["version_conflict", "not_found", "already_confirmed", "not_confirmed"];
 // The visit's actual times, with the visit form's fields. They are the visit's own (visit.update), so no record
 // keeps a copy. A record lists its visit without them, and its form reads the visit; only a done visit takes them.
 function recordVisitTimes(patientId, visit, ready) {
@@ -110,8 +113,13 @@ function recordVisitTimes(patientId, visit, ready) {
   const show = row => {
     times.row = row;
     times.editable = row.status === "done";
-    box.replaceChildren(times.editable ? visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, row[item[0]], "visit-record"))) :
-      el("p", "訪問を実施済みにすると、実際の時刻を入れられます。", "hc-quiet"));
+    if (!times.editable) box.replaceChildren(el("p", "訪問を実施済みにすると、実際の時刻を入れられます。", "hc-quiet"));
+    else {
+      // Only staff who may change the done visit see the times; the draft itself stays open to everyone.
+      const allowed = () => canChangeDoneVisit(row.kind);
+      box.replaceChildren(restrictToActor(visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, row[item[0]], "visit-record"))), allowed),
+        restrictToActor(el("p", "実際の時刻は、この種類の訪問の実施を記録できる資格のある職員が入れます。", "hc-quiet"), () => !allowed()));
+    }
     ready();
   };
   const load = async () => {
@@ -125,7 +133,7 @@ function recordVisitTimes(patientId, visit, ready) {
       if (box.isConnected) box.replaceChildren(readProblem("訪問の実際の時刻を読み込めませんでした。", error, load));
     }
   };
-  times.values = () => times.editable ? visitActualRead(box) : null;
+  times.values = () => times.editable && canChangeDoneVisit(times.row.kind) ? visitActualRead(box) : null;
   times.input = key => box.querySelector(`[name="${key}"]`);
   if (Object.hasOwn(visit, "actual_start_time")) show(visit);
   else load();
@@ -216,7 +224,8 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && Number.isSafeInteger(row.version) && row.version > visitVersion,
       review: recordChanged ? {...review, description: `訪問の実際の時刻を先に保存し、続けて記録を保存します。${review.description}`} :
-        {title: "訪問の実際の時刻を保存しますか？", fields: summary, accept: "実際の時刻を保存"},
+        {title: "訪問の実際の時刻を保存しますか？", fields: summary, accept: "実際の時刻を保存",
+          description: correction && reason.value.trim() ? "時刻だけの変更では、入力した訂正の理由は使いません。記録は変わりません。" : "記録は変わりません。"},
       onResult: async ({record: row}) => {
         times.row = row; visitVersion = row.version;
         if (recordChanged) {
@@ -226,9 +235,13 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
           try {await hcPost(op, body, {quiet: true});}
           catch (error) {
             if (!form.isConnected) return;
-            actions.controls.disabled = false;
-            actions.message.textContent = `実際の時刻は保存しました。訪問記録は保存できませんでした（${error.message || "理由不明"}）。` +
-              "入力は残しています。もう一度保存すると記録だけを送ります。";
+            const lost = error.code === "outcome_unknown", stale = RECORD_WRITE_STALE.includes(error.code);
+            actions.message.textContent = lost ? "実際の時刻は保存しました。記録は保存できたか確認できません。画面を読み直して確かめてください。" :
+              stale ? "実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません。画面を読み直してください。" :
+              `実際の時刻は保存しました。訪問記録は保存できませんでした（${error.message || "理由不明"}）。入力は残しています。もう一度保存すると記録だけを送ります。`;
+            // A record that may be stored, or that changed meanwhile, is never resent from here: only read back.
+            if (lost || stale) actions.message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)}));
+            else actions.controls.disabled = false;
             actions.message.focus();
             return;
           }

@@ -7556,6 +7556,10 @@ async function checkVisitActualTimesForm() {
     const back = {...planned, status: "planned", actual_start_time: "09:05", actual_end_time: "09:40", actual_end_next_day: true};
     assert.equal(await review(person, back, planned, other), true);
     assert.deepEqual(actualSent(back), [null, null, null], "a visit that is not done sends no actual times");
+    question = null;
+    const withTimes = {...done, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await review(person, {...withTimes, status: "cancelled"}, withTimes, other);
+    assert.ok(question?.controls.some(node => /実際の時刻（実際 23:40〜翌 00:25）も消えます/.test(content(node))), "leaving 実施 says the times go");
   } finally {
     restore(); Object.assign(sandbox, previous);
   }
