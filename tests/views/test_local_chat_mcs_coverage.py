@@ -422,6 +422,36 @@ def test_chats_rows_carry_addressed_to_own_station_and_review_flags(tmp_path):
     assert {row["message_id"]: row["mention_own_station"] for row in unknown}[1] is None
 
 
+def test_chat_rows_carry_an_opaque_sender_key_for_consecutive_posts(tmp_path):
+    path = tmp_path / "senders.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成 花子')")
+            store.db.executemany(
+                "INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,body_text,"
+                "body_state,content_hash) VALUES(?,1,?,?,?,?,'合成記録','full',printf('%064x',?))",
+                [(1, None, 7, "合成 看護師", NOW + 1, 1), (2, None, 7, "合成 看護師", NOW + 2, 2),
+                 (3, None, 8, "合成 看護師", NOW + 3, 3), (4, None, None, "合成 看護師", NOW + 4, 4),
+                 (5, 1, 7, "合成 看護師", NOW + 5, 5)])
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    page = chat.response(snapshot, None, "chats", "")
+    keys = {row["message_id"]: row["sender_key"] for row in [*page["items"], *page["replies"]]}
+    # The same poster shares one key across roots and replies; the same name is not the same poster.
+    assert keys[1] == keys[2] == keys[5] and keys[3] != keys[1]
+    # An unknown poster has no key: two unknown posters are never taken for one.
+    assert keys[4] is None
+    for key in (keys[1], keys[3]):
+        assert isinstance(key, str) and len(key) == 16
+        # Neither the staff ID itself nor a plain digest of it that anyone could recompute.
+        assert key not in {str(sid) for sid in (7, 8)}
+        assert key not in {hashlib.sha256(str(sid).encode()).hexdigest()[:16] for sid in (7, 8)}
+    timeline = chat.response(snapshot, None, "timeline", "project=1")["items"]
+    assert {row["message_id"]: row["sender_key"] for row in timeline} == {mid: keys[mid] for mid in (1, 2, 3, 4)}
+
+
 def test_mention_self_unknown_without_own_identity():
     import message_metadata
     assert local_chat_view.flags is message_metadata.flags      # the chat cards' own reading
@@ -708,7 +738,7 @@ def test_timeline_reads_each_post_detail_once_per_page(snapshot, monkeypatch):
     result, statements = _page_statements(snapshot, "timeline", "project=1")
     assert len(result["items"]) == 2
     once = ("FROM message_revisions r", "FROM message_reaction_actor_fetch WHERE message_id IN",
-            "ROW_NUMBER() OVER (PARTITION BY parent_id", "SELECT message_id,profession,organization FROM messages",
+            "ROW_NUMBER() OVER (PARTITION BY parent_id", "SELECT message_id,profession,organization,sender_id FROM messages",
             "SELECT parent_id,count(*) FROM messages", "SELECT message_id,state,count(*) AS count FROM attachments")
     for text in once:
         if text == "FROM message_revisions r":

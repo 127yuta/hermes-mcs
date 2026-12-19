@@ -1,9 +1,12 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import math
 import re
+import secrets
 import sqlite3
 import time
 
@@ -657,8 +660,8 @@ class _PageReads:
         db = view.db
         ids = [row["message_id"] for row in rows]
         marks = ",".join("?" * len(ids))
-        self.senders = {r[0]: (r[1], r[2]) for r in db.execute(
-            f"SELECT message_id,profession,organization FROM messages WHERE message_id IN ({marks})", ids)}
+        self.senders = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
+            f"SELECT message_id,profession,organization,sender_id FROM messages WHERE message_id IN ({marks})", ids)}
         parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
         self.parents = {r[0] for r in db.execute(
             f"SELECT message_id FROM messages WHERE project_id=? AND message_id IN ({','.join('?' * len(parents))})",
@@ -762,7 +765,7 @@ def _message(view, row, reads):
     result["summary_lines"], urgency, zones = reads.summaries.pop(mid, ([], None, ()))
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]
-    result.update(profession=sender[0], organization=sender[1],
+    result.update(profession=sender[0], organization=sender[1], sender_key=_sender_key(sender[2]),
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
     own = row["is_self_sender"]
     metadata = {**row["message_metadata"], "own_post": own}
@@ -793,6 +796,18 @@ def _message(view, row, reads):
                                      SUMMARY_UNKNOWN_LABEL if result["summary_state"] == "unknown"
                                      else "要約 " + SUMMARY_EMPTY_LABELS[result["summary_state"]])
     return result
+
+
+# Keyed per server process: a poster's key cannot be recomputed from the staff ID outside it.
+_SENDER_KEY_SECRET = secrets.token_bytes(32)
+
+
+def _sender_key(sender_id):
+    """An opaque key that is equal for the same poster within this process (for grouping consecutive
+    posts), or None when the poster is unknown; never the staff ID or name."""
+    if sender_id is None:
+        return None
+    return hmac.new(_SENDER_KEY_SECRET, str(sender_id).encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def _summary_state(db, mid, reads):
