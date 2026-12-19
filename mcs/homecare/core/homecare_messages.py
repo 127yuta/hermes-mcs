@@ -346,6 +346,14 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         if parent is None:
             raise ValueError("not_found")
         if parent["parent_id"] is not None:
+            # A reply is never a valid parent, but only a reader of its thread
+            # may learn that the reply exists.
+            root = db.execute(
+                f"SELECT 1 FROM tenant_messages m WHERE m.message_id=? AND {visible}",
+                (parent["parent_id"], *args),
+            ).fetchone()
+            if root is None:
+                raise ValueError("not_found")
             bad.append("parent_id")
         elif not parent["visible"]:
             raise ValueError("not_found")

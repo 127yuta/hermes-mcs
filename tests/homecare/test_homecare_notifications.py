@@ -106,6 +106,19 @@ def test_large_threads_and_notification_batches_do_not_expand_sql_parameters(db)
     assert [item["entity_id"] for item in remaining] == [outside["message_id"]]
 
 
+def test_reply_parent_in_hidden_thread_is_not_found(db):
+    s1, s2, s3, _p1 = _setup_tenant(db)
+    dm = homecare_messages.create(db, {"channel": "direct", "body": "@合成職員B 合成の個別相談"}, actor=s1)
+    reply = homecare_messages.create(db, {"parent_id": dm["message_id"], "body": "合成の返信"}, actor=s2)
+    # A participant still learns that a reply cannot be a parent.
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_messages.create(db, {"parent_id": reply["message_id"], "body": "合成"}, actor=s1)
+    assert rejected.value.fields == ["parent_id"]
+    # An outsider gets the same answer as for a missing message.
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.create(db, {"parent_id": reply["message_id"], "body": "合成"}, actor=s3)
+
+
 def test_reference_ids_are_checked_before_sql_binding(db):
     actor, *_ = _setup_tenant(db)
     oversized = 2**63
