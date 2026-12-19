@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 
 from homecare_records import InvalidFields
@@ -17,6 +18,10 @@ MAX_LINES = 500
 MAX_LINE = 100
 # A line naming several strengths shows at most this many of them.
 CANDIDATES_SHOWN = 5
+# A name line is checked against this many search hits (the catalog's most).
+SEARCHED = 200
+# A line of letters and digits only may be an official code: looked up with the others at once.
+_CODE_LINE = re.compile(r"[0-9A-Za-z]{1,64}")
 
 
 def _catalog():
@@ -118,35 +123,43 @@ def _digest(sha256, codes):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _resolve(catalog, cfg, text):
-    """One line's products: a code or a name matching one product exactly, else every product its words hit."""
+def _named(catalog, cfg, text):
+    """(exact, hits): the products whose folded name is this line, and every product its words hit."""
     try:
-        hits = catalog.search(cfg, text, limit=50)
+        hits = catalog.search(cfg, text, limit=SEARCHED)
     except ValueError:
-        return []
+        return [], []
     key = search_fold(text)
-    exact = [item for item in hits if item["code"] == text or search_fold(item["name"]) == key]
-    return exact if len(exact) == 1 else hits
+    return [item for item in hits if search_fold(item["name"]) == key], hits
 
 
 def preview(cfg, lines):
-    """What an import of these lines would adopt, without saving: resolved, several strengths, not found."""
+    """What an import of these lines would adopt, without saving: resolved, to check, not found.
+
+    Only an official code or a product name matching exactly (after folding) resolves a line; code
+    lines are looked up together in one pass. A line its words hit only in part, even one product,
+    is shown with its candidates and never adopted. Blank lines are skipped but keep their numbers."""
     catalog = _catalog()
     lines = _strings(lines, "lines", MAX_LINE)
     state = catalog.edition(cfg)
+    texts = [(number, raw.strip()) for number, raw in enumerate(lines, start=1) if raw.strip()]
+    active = state["status"] == "active"
+    coded = [text for _, text in texts if _CODE_LINE.fullmatch(text)]
+    by_code = catalog.lookup_many(cfg, coded) if active and coded else {}
     resolved, ambiguous, missing, codes = [], [], [], []
-    for number, raw in enumerate(lines, start=1):
-        text = raw.strip()
-        if not text:
-            continue
-        hits = _resolve(catalog, cfg, text) if state["status"] == "active" else []
-        if len(hits) == 1:
-            resolved.append({"line": number, "text": text, "code": hits[0]["code"], "name": hits[0]["name"]})
-            if hits[0]["code"] not in codes:
-                codes.append(hits[0]["code"])
-        elif hits:
+    for number, text in texts:
+        if text in by_code:
+            exact, hits = [by_code[text]], []
+        else:
+            exact, hits = _named(catalog, cfg, text) if active else ([], [])
+        if len(exact) == 1:
+            resolved.append({"line": number, "text": text, "code": exact[0]["code"], "name": exact[0]["name"]})
+            if exact[0]["code"] not in codes:
+                codes.append(exact[0]["code"])
+        elif exact or hits:
+            shown = exact or hits
             ambiguous.append({"line": number, "text": text,
-                              "candidates": [item["name"] for item in hits[:CANDIDATES_SHOWN]], "count": len(hits)})
+                              "candidates": [item["name"] for item in shown[:CANDIDATES_SHOWN]], "count": len(shown)})
         else:
             missing.append({"line": number, "text": text})
     return {"status": state["status"], "resolved": resolved, "ambiguous": ambiguous, "missing": missing,

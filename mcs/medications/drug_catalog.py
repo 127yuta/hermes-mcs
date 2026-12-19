@@ -56,6 +56,8 @@ def _products(dictionary):
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _CODE_WORD = re.compile(r"[a-z0-9]+")
 _SEP = "\x1f"
+# A digits-only word shorter than this is a strength ("1" of 1mg), never the head of a code.
+_CODE_HEAD_DIGITS = 4
 # (dictionary sha256, search-file path, its signature) -> rows in the default order
 _INDEX: list = [None, ()]
 
@@ -124,9 +126,10 @@ def _words(query) -> tuple:
 
 
 def _matches(row: _Row, words) -> bool:
-    """Every word hits: a number by strength or code head, a code word also by code head."""
+    """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
     for kind, word in words:
-        coded = kind != "text" and any(code.startswith(word) for code in row.codes)
+        coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
+                 and any(code.startswith(word) for code in row.codes))
         if kind == "number":
             if word not in row.numbers and not coded:
                 return False
@@ -183,7 +186,7 @@ def search(cfg, query, *, limit=20) -> list[dict]:
 
     A text word matches a name, alias, generic name or kana; a letter/digit word also
     the head of an official, drug-price or general-name code; a digits-only word only
-    a strength number of the name or a code head. Ordered by product name."""
+    a strength number of the name or, from four digits, a code head. Ordered by product name."""
     dictionary, rows, _, _ = _search(cfg, query, limit, None)
     return [_item(dictionary, row.product, row.generic_name) for row in rows]
 

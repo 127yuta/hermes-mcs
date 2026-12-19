@@ -39,18 +39,22 @@ function rxAdoptedEntry() {
     el("button", "採用薬を開く", "text-button", {type: "button", onclick: () => setScreen("pharmacy.adopted")}));
 }
 
-// Reading a CSV in the browser: UTF-8 first, else Shift_JIS. Each line names one drug by code or name (its first cell).
+// Reading a CSV in the browser: UTF-8 first, else Shift_JIS; both strict, so unreadable bytes throw instead of
+// turning into replacement characters. Each line names one drug by code or name (its first cell).
 function rxDecodeCsv(buffer) {
   try {return new TextDecoder("utf-8", {fatal: true}).decode(buffer).replace(/^\uFEFF/, "");} catch {
-    return new TextDecoder("shift_jis").decode(buffer);
+    return new TextDecoder("shift_jis", {fatal: true}).decode(buffer);
   }
 }
+// Blank lines stay (as "") so each line keeps its number in the file; only the blanks at the end go.
 function rxCsvLines(text) {
-  return text.split(/\r?\n/).map(line => {
+  const lines = text.split(/\r?\n/).map(line => {
     const cell = line.trim();
     const quoted = cell.match(/^"((?:[^"]|"")*)"/);
     return (quoted ? quoted[1].replace(/""/g, '"') : cell.split(/[,\t]/)[0]).trim();
-  }).filter(Boolean);
+  });
+  while (lines.length && !lines.at(-1)) lines.pop();
+  return lines;
 }
 
 function adoptedDrugsPanel(current, readPart = api) {
@@ -104,8 +108,11 @@ function adoptedDrugsPanel(current, readPart = api) {
       const name = el("div", null, "rx-adopted-name", el("strong", row.name));
       if (row.in_master === false) name.append(chip("マスターから消えた", "warn"));
       if (row.removed_at) name.append(chip("外した", "muted"));
-      if (row.in_master === false) name.append(el("small", "今の医薬品マスターに無い薬です。外すか、後継の薬を採用してください。", "rx-adopted-gone"));
-      const action = row.removed_at ?
+      if (row.in_master === false) {
+        name.append(el("small", row.removed_at ? "辞書にないため採用できません。後継の薬を採用してください。" :
+          "今の医薬品マスターに無い薬です。外すか、後継の薬を採用してください。", "rx-adopted-gone"));
+      }
+      const action = row.removed_at && row.in_master === false ? "" : row.removed_at ?
         el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${row.name}をもう一度採用する`,
           onclick: () => write("pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${row.name}をもう一度採用しました。`)}) :
         el("button", "外す", "text-button", {type: "button", "aria-label": `${row.name}を外す`,
@@ -177,12 +184,17 @@ function adoptedDrugsPanel(current, readPart = api) {
   // CSV: read on the screen, checked by the server without saving, then adopted as reviewed in one write.
   const closeReview = () => {review.hidden = true; review.replaceChildren(); primary();};
   const showReview = (fileName, count, preview) => {
-    const items = el("ul", null, "rx-adopted-review-list");
     const duplicates = preview.resolved.length - preview.codes.length;
-    items.append(el("li", `${preview.resolved.length}行はマスターの薬と1つに決まりました${duplicates ? `（重複を除くと${preview.codes.length}件）` : ""}。`));
-    const problems = [
-      ...preview.ambiguous.map(row => `${row.line}行目「${row.text}」は規格が複数あります（${row.candidates.join("／")}${row.count > row.candidates.length ? " ほか" : ""}）。入れません。規格を足した名前かコードで書いてください。`),
-      ...preview.missing.map(row => `${row.line}行目「${row.text}」はマスターに見つかりません。入れません。`)];
+    // Every line that will be adopted, with the drug and code it became: the review is checked line by line.
+    const taken = el("ul", null, "rx-adopted-review-list rx-adopted-review-taken", {"aria-label": "採用する薬", tabIndex: 0});
+    for (const row of preview.resolved) taken.append(el("li", `${row.line}行目「${row.text}」→ ${row.name}（${row.code}）`));
+    const candidates = row => `${row.candidates.join("／")}${row.count > row.candidates.length ? " ほか" : ""}`;
+    const skipped = [...preview.ambiguous.map(row => ({...row, problem: "ambiguous"})),
+      ...preview.missing.map(row => ({...row, problem: "missing"}))].sort((a, b) => a.line - b.line);
+    const problems = skipped.map(row => `${row.line}行目「${row.text}」` + (row.problem === "missing" ? "はマスターに見つかりません。入れません。" :
+      row.count > 1 ? `は規格が複数あります（${candidates(row)}）。入れません。規格を足した名前かコードで書いてください。` :
+        `は名前が完全には一致しません（候補: ${candidates(row)}）。入れません。品名どおりかコードで書いてください。`));
+    const items = el("ul", null, "rx-adopted-review-list", {"aria-label": "入れない行"});
     for (const text of problems.slice(0, RX_ADOPTED_PROBLEMS_SHOWN)) items.append(el("li", text));
     if (problems.length > RX_ADOPTED_PROBLEMS_SHOWN) items.append(el("li", `ほか ${problems.length - RX_ADOPTED_PROBLEMS_SHOWN} 行も入れません。`));
     const accept = el("button", "この内容で採用する", "button button-primary", {type: "button"});
@@ -193,7 +205,11 @@ function adoptedDrugsPanel(current, readPart = api) {
         record => `${record.added + record.readopted}件を採用しました${record.unchanged ? `（${record.unchanged}件はすでに採用中）` : ""}。`);
       if (result) closeReview(); else if (box.isConnected) accept.disabled = false;
     };
-    review.replaceChildren(el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"), items,
+    const parts = [el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"),
+      el("p", `採用するのは次の${preview.codes.length}件です（コードか品名がマスターと完全に一致した行${duplicates ? `。重複した${duplicates}行は1件にまとめます` : ""}）。`),
+      preview.resolved.length ? taken : el("p", "採用できる行はありません。", "hc-quiet")];
+    if (problems.length) parts.push(el("p", `入れない行 ${problems.length}行`), items);
+    review.replaceChildren(...parts,
       el("div", null, "rx-adopted-review-actions", el("button", "やめる", "button", {type: "button", onclick: closeReview}), accept));
     review.hidden = false;
     primary();
@@ -212,14 +228,19 @@ function adoptedDrugsPanel(current, readPart = api) {
     if (lines.length > RX_ADOPTED_CSV_LINES) {
       message.textContent = `1回に取り込めるのは500行までです（このファイルは${lines.length}行）。ファイルを分けてください。`; return;
     }
-    if (!lines.length) {message.textContent = "取り込める行がありません。1行に1つ、コードか薬剤名を書いてください。"; return;}
+    const count = lines.filter(Boolean).length;
+    if (!count) {message.textContent = "取り込める行がありません。1行に1つ、コードか薬剤名を書いてください。"; return;}
+    // A Shift_JIS file under 64KB can grow past the request limit as UTF-8: refuse before sending.
+    if (new TextEncoder().encode(JSON.stringify({lines, actor: hc.actor})).length > RX_ADOPTED_CSV_BYTES) {
+      message.textContent = "一度に取り込める量を超えています。ファイルを2つ以上に分けて、1つずつ取り込んでください。"; return;
+    }
     message.textContent = "ファイルの内容を確認しています…";
     try {
       const preview = await hcPost("pharmacy/adopted-drug.preview", {lines}, {quiet: true});
       if (!box.isConnected || !current()) return;
       if (preview.status !== "active") {message.textContent = "医薬品マスターが使えないため、取り込めません。"; return;}
       message.textContent = "";
-      showReview(chosen.name, lines.length, preview);
+      showReview(chosen.name, count, preview);
     } catch (error) {
       if (box.isConnected) message.textContent = error.code === "invalid_fields" ?
         "1行が長すぎるか、行が多すぎます。1行に1つ、100字までで書いてください。" : failure(error);

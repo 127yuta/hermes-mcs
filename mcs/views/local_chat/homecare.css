@@ -1309,6 +1309,8 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-adopted-add h3, .rx-adopted-review h3, .rx-adopted-review p, .rx-adopted-review ul { margin: 0; }
 .rx-adopted-add > .text-button { justify-self: start; }
 .rx-adopted-review ul { padding-inline-start: 1.2em; display: grid; gap: 2px; overflow-wrap: anywhere; }
+/* up to 500 adopted lines: the list scrolls so the acceptance stays near */
+.rx-adopted-review-taken { max-height: 18rem; overflow-y: auto; }
 .rx-adopted-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .rx-adopted-review-actions .button { min-height: 44px; }
 .rx-adopted-message:empty { display: none; }
