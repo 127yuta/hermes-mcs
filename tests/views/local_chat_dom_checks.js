@@ -14206,7 +14206,7 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
     if (kind === "hc/pharmacy/prescriptions") return {items: [], more: false, previous: []};
     if (kind === "hc/patient") return {patient};
     if (kind === "hc/pharmacy/period-end") return {ended_on: rxShiftDay(params.started_on, Number(params.days) - 1)};
-    if (kind === "hc/pharmacy/usage-candidates") return {items: [], more: false};
+    if (kind === "hc/pharmacy/usage-candidates") return {items: [], more: 0};
     if (kind === "hc/pharmacy/drug-search") return {status: "active", items: [], more: 0};
     if (kind === "hc/files") return {items: []};
     throw new Error(`unexpected read ${kind}`);
@@ -14574,7 +14574,7 @@ async function checkPrescriptionUsagePresets() {
     const evening = {preset_id: 4, number: 4, text: "1日1回 夕食後", line_kind: "regular", timings: ["evening"], per_day: 1, interval_days: null, source: "preset"};
     const previousUse = {preset_id: null, number: null, text: "1日1回 夕食後", line_kind: "regular", timings: ["evening"], per_day: 1, interval_days: null, source: "previous"};
     const often = {preset_id: 2, number: 2, text: "1日2回 朝夕食後", line_kind: "regular", timings: ["morning", "evening"], per_day: 2, interval_days: null, source: "frequent"};
-    h.answers["hc/pharmacy/usage-candidates"] = params => ({items: params.q === "4" ? [evening] : [previousUse, evening, often], more: false});
+    h.answers["hc/pharmacy/usage-candidates"] = params => ({items: params.q === "4" ? [evening] : [previousUse, evening, often], more: 0});
     const form = h.run("rxForm")(1, null, () => {});
     await settle();
     const rp = rxRps(form)[0], usage = rp.querySelector('[name="usage"]');
@@ -14784,7 +14784,8 @@ async function checkUsagePresetsPanel() {
       {preset_id: 1, number: 1, text: "1日1回 朝食後", reading: "いっかい", line_kind: "regular", timings: ["morning"], per_day: 1,
         interval_days: null, sort_order: 1, active: 1, version: 3, use_count: 12, updated_at: 1796000000, updated_by_name: "合成 五月"},
       {preset_id: 9, number: 9, text: "合成の外した用法", reading: "", line_kind: "", timings: [], per_day: null,
-        interval_days: null, sort_order: 3, active: 0, version: 2, use_count: 0, updated_at: 1796000000, updated_by_name: "合成 五月"}]};
+        interval_days: null, sort_order: 3, active: 0, version: 2, use_count: 0, updated_at: 1796000000, updated_by_name: "合成 五月"}],
+      digest: "d".repeat(64)};
     h.answers["hc/pharmacy/usage-presets"] = listing;
     const primaries = node => findAll(node, child => child.tagName === "button" && !child.hidden && String(child.className).split(" ").includes("button-primary"));
     const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
@@ -14816,16 +14817,18 @@ async function checkUsagePresetsPanel() {
     await settle();
     assert.deepEqual(h.posts.filter(([path]) => path.endsWith("usage-preset.remove")).at(-1)[1], {id: 1, expected_version: 3, actor: 1});
     assert.match(content(panel), /用法の候補を変えられるのは管理者・薬剤師・事務です/);
-    // Moving down with Alt+↓ sends the whole new order.
-    h.writes["pharmacy/usage-preset.reorder"] = () => ({ok: true, data: {record: {}}});
+    // Moving down with Alt+↓ sends every preset in use once, with the digest of the list it was read from.
+    h.writes["pharmacy/usage-preset.reorder"] = () => ({ok: true, data: {record: listing}});
     const firstRow = findAll(panel, node => node.tagName === "tr" && content(node).includes("1日1回 朝食後"))[0];
     firstRow.listeners?.keydown?.({key: "ArrowDown", altKey: true, target: firstRow, preventDefault() {}, stopPropagation() {}});
     await settle();
-    assert.deepEqual(h.posts.filter(([path]) => path.endsWith("usage-preset.reorder")).at(-1)?.[1].ids, [2, 1, 9]);
+    const reordered = h.posts.filter(([path]) => path.endsWith("usage-preset.reorder")).at(-1)?.[1];
+    assert.deepEqual(reordered?.ids, [2, 1]);
+    assert.equal(reordered.digest, "d".repeat(64));
     // CSV: checked by the server first; only the import's acceptance is green while it is reviewed.
     h.writes["pharmacy/usage-preset.preview"] = () => ({ok: true, data: {digest: "e".repeat(64), rows: [
-      {line: 1, number: 30, text: "1日1回 就寝前", reading: "しゅうしん"}, {line: 2, number: 1, text: "重複", reading: "", error: "duplicate_number"}]}});
-    h.writes["pharmacy/usage-preset.import"] = () => ({ok: true, data: {record: {added: 1}}});
+      {line: 1, number: 30, text: "1日1回 就寝前", reading: "しゅうしん", existing: false}, {line: 2, number: 1, text: "重複", reading: "", error: "duplicate"}]}});
+    h.writes["pharmacy/usage-preset.import"] = () => ({ok: true, data: {record: {created: 1, updated: 0, unchanged: 0}}});
     const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
     const bytes = new TextEncoder().encode("30,1日1回 就寝前,しゅうしん\n1,重複\n");
     fileInput.files = [{name: "用法.csv", size: bytes.length, arrayBuffer: async () => bytes.buffer}];
@@ -14901,18 +14904,20 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   checkReviewKeyboard(); checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await collectCheck("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch);
-  await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
-  await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
-  await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
-  await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
-  await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);
-  await collectCheck("1084-2 checkPrescriptionUsagePresets", checkPrescriptionUsagePresets);
-  await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
-  await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
-  await collectCheck("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport);
-  await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
-  await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
-  await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);
+  // The workspace checks need the pharmacy scripts; the first pass runs without them.
+  const pharmacyLoaded = vm.runInContext("typeof rxTable", sandbox) === "function";
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsagePresets", checkPrescriptionUsagePresets);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNoCrossPatientCopy", checkPrescriptionNoCrossPatientCopy);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
