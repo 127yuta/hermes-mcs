@@ -148,11 +148,12 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
 
 
 def _homecare_cooperation_target(cfg):
-    """``(path, names, skip_reason)`` for the optional cooperative-pharmacy scan."""
+    """``(path, names, skip_reason)`` for the import an enabled home-care module declares (#1019 stage 1)."""
     import homecare_catalog
     import homecare_store
     names = homecare_catalog.configured(cfg or {})
-    if "pharmacy" not in names:
+    if not homecare_catalog.registry(names).importers:
+        # The historical reason: until #1019 only the pharmacy module could declare an import.
         return None, names, "pharmacy_module_disabled"
     path = homecare_store.default_path(HOME)
     if not path.exists():
@@ -161,18 +162,20 @@ def _homecare_cooperation_target(cfg):
 
 
 def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
-    """Import cooperative-pharmacy template posts into an initialized home-care ledger."""
+    """Run the declared import of the enabled modules into an initialized home-care ledger."""
     db = None
     try:
         import homecare_catalog
         import homecare_store
-        import pharmacy_cooperation_import
         registry = homecare_catalog.registry(names)
+        # The registry allows one enabled importer in this stage; its module runs it through its api.
+        code = next(iter(registry.importers))
+        module = next(module for module in registry.modules if code in module.importers)
         db = homecare_store.connect(path, registry.modules)
         # Template parsing is deterministic and small; the fixed batch keeps a long
         # initial history from crowding out signals and follow-up derivation.
-        return pharmacy_cooperation_import.scan_messages(
-            ledger.db, db, registry, limit=min(200, max(20, int((work_deadline - time.monotonic()) * 20))))
+        return module.api.run_importer(
+            code, ledger.db, db, registry, limit=min(200, max(20, int((work_deadline - time.monotonic()) * 20))))
     finally:
         if db is not None:
             db.close()
