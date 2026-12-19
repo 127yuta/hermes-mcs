@@ -44,7 +44,7 @@ _METADATA_BATCH = 500   # message ids per IN list, below SQLite's bound-paramete
 
 
 def _capture_metadata(db, message_ids):
-    """``{message_id: (content, last_error)}`` of the capture metadata rows, read in IN-list batches."""
+    """``{message_id: {"content", "last_error"}}`` of the capture metadata rows, read in IN-list batches."""
     found = {}
     for start in range(0, len(message_ids), _METADATA_BATCH):
         chunk = message_ids[start:start + _METADATA_BATCH]
