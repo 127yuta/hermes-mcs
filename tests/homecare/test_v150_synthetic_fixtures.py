@@ -24,7 +24,7 @@ def test_facility_fixture_keeps_the_required_confusing_premises():
     assert len(data["facilities"]) == 2
     assert [len(facility["units"]) for facility in data["facilities"]] == [3, 2]
     assert len(data["residents"]) == 30
-    assert len(data["posts"]) == 84
+    assert len(data["posts"]) == 86
     assert len({post["author_role"] for post in data["posts"]}) >= 6
     assert {post["expected_scope"] for post in data["posts"]} >= {
         "resident", "multiple_residents", "facility_wide", "staff_only", "ambiguous_resident", "quoted_repost",
@@ -43,6 +43,19 @@ def test_facility_fixture_keeps_the_required_confusing_premises():
     assert residents[expected["shared_room_pair"][0]]["shared_room_with"] == expected["shared_room_pair"][1]
     assert {post.get("confirmation_pattern") for post in data["posts"]} >= set(expected["confirmation_patterns"])
     assert all("【合成投稿" in post["body"] for post in data["posts"])
+    posts = {post["post_id"]: post for post in data["posts"]}
+    events = {event["event_id"]: event for event in data["source_events"]}
+    assert {event["kind"] for event in events.values()} == {"correction", "retraction", "fetch_failure"}
+    corrections = [event for event in events.values() if event["kind"] == "correction"]
+    assert [event["post_id"] for event in corrections] == [expected["corrected_post"]]
+    assert corrections[0]["body_state"] == "full" and corrections[0]["body"].startswith("【合成投稿085】")
+    assert corrections[0]["body"] != posts[expected["corrected_post"]]["body"]
+    retractions = [event for event in events.values() if event["kind"] == "retraction"]
+    assert [(event["post_id"], event["body_state"], event["body"]) for event in retractions] == [
+        (expected["retracted_post"], "deleted", "")]
+    failures = [event for event in events.values() if event["kind"] == "fetch_failure"]
+    assert [event["fetch_reason"] for event in failures] == expected["fetch_failure_reasons"]
+    assert len({event["room_ref"] for event in failures}) == len(failures)
     assert all("施設記号" in facility["name"] for facility in data["facilities"])
 
 
@@ -149,14 +162,37 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
         assert len(loaded["prescription_ids"]) == 6
         assert len(loaded["round_ids"]) == 2
         assert len(loaded["visit_ids"]) > 2
-        assert sum(len(rows) for rows in loaded["posts_by_project"].values()) == 84
+        assert sum(len(rows) for rows in loaded["posts_by_project"].values()) == 86
         assert db.execute("SELECT count(*) FROM facilities").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM facility_units").fetchone()[0] == 5
         assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 30
         assert db.execute("SELECT count(*) FROM patient_residencies").fetchone()[0] >= 30
         assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 6
         assert db.execute("SELECT count(*) FROM patient_absences").fetchone()[0] == 2
-        assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 84
+        assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 86
+
+        data = loaded["data"]
+        expected = data["expected"]
+        homecare_testkit.apply_source_events(ledger_db, data)
+        assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 86
+
+        def message(post_id):
+            return ledger_db.db.execute(
+                "SELECT body_state,body_text FROM messages WHERE message_id=?", (int(post_id[1:]),)).fetchone()
+
+        correction = next(event for event in data["source_events"] if event["kind"] == "correction")
+        assert tuple(message(expected["corrected_post"])) == ("full", correction["body"])
+        assert tuple(message(expected["retracted_post"])) == ("deleted", "")
+        assert tuple(message("P001"))[0] == "full"
+        failures = {
+            homecare_testkit.room_project_id(event["room_ref"], data): event["fetch_reason"]
+            for event in data["source_events"] if event["kind"] == "fetch_failure"}
+        stored = {row[0]: (row[1], row[2]) for row in ledger_db.db.execute(
+            "SELECT project_id,fetch_state,fetch_reason FROM patients")}
+        for project_id, reason in failures.items():
+            assert stored[project_id] == ("incomplete", reason)
+        posted_room = homecare_testkit.room_project_id("facility_group:FAC-SYN-A", data)
+        assert stored[posted_room][1] is None
     finally:
         ledger_db.close()
         db.close()
