@@ -10,13 +10,13 @@ import time
 from mcs_contract import project_url
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
-from message_metadata import flags
+from message_metadata import flags, mentions_own_station
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
 from notify_render_ocr import original_post_text
 import patient_channels
 import patient_channel_view
-from self_identity import is_self_message
+from self_identity import is_self_message, own_station_ids
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
@@ -687,6 +687,8 @@ class _PageReads:
             self.files.setdefault(r[1], []).append(r[0])
         self._cfg = None
         self._db = db
+        # The own office's station IDs (empty when unknown), for the 自事業所宛て condition.
+        self.stations = own_station_ids(db)
         # Check every available summary through the normal proof path. Only rows without
         # displayable lines need the much more expensive progress checks.
         visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
@@ -770,6 +772,8 @@ def _message(view, row, reads):
                             if stamp_counts(metadata) != {} or metadata["last_error"] else "")
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
+    # True / False only on observed mentions and known own stations; None is "cannot tell", never "no".
+    result["mention_own_station"] = mentions_own_station(metadata, reads.stations)
     result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(db, mid, reads)
     confirmation_state = reads.confirmations.get(mid, {})
     result["confirmations"] = confirmation_state.get("confirmations", [])
@@ -783,7 +787,8 @@ def _message(view, row, reads):
     result["deleted_observed_at"] = revision[1] if revision and revision[0] == "deleted" else None
     if deleted:
         result.update(summary_lines=[], summary_zones=[], stamp_line="", patient_context=[], attachments=[],
-                      attachments_ocr=[], stamps=None, flags=None, summary_state=None, urgency=None)
+                      attachments_ocr=[], stamps=None, flags=None, summary_state=None, urgency=None,
+                      mention_own_station=None)
     result["summary_state_label"] = (None if result["summary_state"] in (None, "done") else
                                      SUMMARY_UNKNOWN_LABEL if result["summary_state"] == "unknown"
                                      else "要約 " + SUMMARY_EMPTY_LABELS[result["summary_state"]])

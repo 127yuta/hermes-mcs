@@ -382,6 +382,46 @@ def test_last_reply_is_incomplete_while_replies_are_missing(snapshot):
         view.close()
 
 
+def _addressed_snapshot(tmp_path, *, stations):
+    path = tmp_path / "addressed.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            db = store.db
+            db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成 花子')")
+            db.executemany("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,"
+                           "body_text,body_state,content_hash) VALUES(?,1,NULL,7,'合成 看護師',?,?,?,printf('%064x',?))",
+                           [(mid, NOW + mid, f"合成記録 {mid}", "deleted" if mid == 5 else "full", mid)
+                            for mid in range(1, 6)])
+            self_identity.record_station_staff(db, [{"staff_id": 8, "is_self": True}, {"staff_id": 7}])
+            if stations:
+                self_identity.record_self_profile(db, {"sender_id": 8, "name": "合成 薬剤師",
+                                                       "stations": [{"id": 500, "name": "合成ステーション"}]})
+            mentions = {1: [{"type": "station", "id": 500}], 2: [{"type": "station", "id": 600}],
+                        3: [{"type": "user", "id": 8}], 5: [{"type": "station", "id": 500}]}
+            db.executemany("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES(?,'capture',?,?)",
+                           [(mid, json.dumps({"mentions": {"value": value, "observed_at": NOW}}), NOW)
+                            for mid, value in mentions.items()])
+        return ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+
+
+def test_chats_rows_carry_addressed_to_own_station_and_review_flags(tmp_path):
+    rows = {row["message_id"]: row for row in chat.response(
+        _addressed_snapshot(tmp_path, stations=True), None, "chats", "")["items"]}
+    # Addressed to the own office only on an observed station mention; never guessed from silence.
+    assert {mid: row["mention_own_station"] for mid, row in rows.items()} == {
+        1: True, 2: False, 3: False, 4: None, 5: None}
+    assert rows[3]["flags"]["mention_self"] == {"value": True, "state": "observed"}
+    for row in rows.values():
+        assert "urgency" in row and "flags" in row       # the review and @self conditions ride on the row
+    (tmp_path / "unknown").mkdir()
+    unknown = chat.response(_addressed_snapshot(tmp_path / "unknown", stations=False), None, "chats", "")["items"]
+    # Without the own stations the mention is undecided, not "not addressed".
+    assert {row["message_id"]: row["mention_own_station"] for row in unknown}[1] is None
+
+
 def test_mention_self_unknown_without_own_identity():
     import message_metadata
     assert local_chat_view.flags is message_metadata.flags      # the chat cards' own reading
