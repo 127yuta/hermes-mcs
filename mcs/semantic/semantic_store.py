@@ -170,17 +170,8 @@ def fingerprint_input_matches(db, project_id: int, bundle: dict, fingerprint: st
     if not valid_fingerprint(fingerprint):
         return False
     current = semantic_input_generation_from_members(bundle.get("members"))
-    if current is None:
-        return False
-    key = (project_id, fingerprint)
-    if cache is not None and key in cache:
-        stored = cache[key]
-    else:
-        stored = _stored_bundle_input_generation(db, project_id, fingerprint,
-                                                 root_id=bundle.get("root_id"))
-        if cache is not None:
-            cache[key] = stored
-    return stored == current
+    return stored_input_generation_matches(db, project_id, current, fingerprint,
+                                           root_id=bundle.get("root_id"), cache=cache)
 
 
 def stored_input_generation_matches(db, project_id: int, current_generation: str,
