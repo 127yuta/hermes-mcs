@@ -99,3 +99,29 @@ def test_lane_satisfied_patients_do_not_block_a_processable_patient(runtime, mon
         if _attempted(led, 7):
             break
     assert _attempted(led, 7), 'a processable patient waited behind lane-satisfied patients'
+
+
+def test_mixed_waiting_patients_never_block_a_processable_patient(runtime, monkeypatch):
+    led, _, _ = runtime
+    # Time-waiting: three patients brought to completion have satisfied lanes.
+    for pid in range(1, 4):
+        seed(led, mid=pid, pid=pid)
+    for _ in range(400):
+        if step(runtime, cfg=LOCAL_CFG)['status'] == 'complete':
+            break
+    else:
+        raise AssertionError('warmup did not finish')
+    # Extraction-waiting: three more patients with newer posts whose extraction is open.
+    for pid in range(4, 7):
+        seed(led, mid=pid, pid=pid, proof=False, posted_at=NEW_POST)
+    # A small limit makes starvation observable: if either waiting kind consumed the
+    # budget, the mixture ahead would end the scan before it reaches the processable
+    # patient. Free skips compose: whichever kind the rotation meets, the scan passes
+    # over it and still selects the one patient it can advance.
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 2)
+    seed(led, mid=7, pid=7, posted_at='2026-10-17T20:00:00+09:00')
+    for pass_index in range(3):
+        step(runtime, cfg=LOCAL_CFG)
+        if _attempted(led, 7):
+            break
+    assert _attempted(led, 7), 'a processable patient waited behind a mixture of waiting patients'
