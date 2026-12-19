@@ -106,6 +106,8 @@ def _tally(rows):
             "waiting": sum(row["waiting"] or 0 for row in rows),
             "waiting_people": sum(1 for row in rows if row["waiting"]),
             "uncounted": sum(1 for row in rows if not _known(row)),
+            # Counts from an incomplete fetch are only a lower bound.
+            "incomplete": sum(1 for row in rows if row["waiting"] and not row["complete"]),
             "absent": sum(1 for row in rows if row["absence_kind"])}
 
 

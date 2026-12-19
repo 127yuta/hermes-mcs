@@ -283,6 +283,8 @@ def office_counts(stats):
     signals = stats["open_signals"]
     if signals["status"] == "ok":
         counts["signals_open"] = signals["open"]
+    elif signals["status"] == "partial":
+        counts["signals_open_unreadable"] = 1
     closing = stats["daily_closing"]
     if closing["status"] == "ok":
         counts.update(days=closing["close_days"], excluded_days=closing["days_with_uncounted_rooms"],

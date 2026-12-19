@@ -71,8 +71,8 @@ def _reside(db, patient, facility, unit, room, order=None):
                "VALUES(?,?,?,?,?,?)", (patient, facility, unit, "2026-01-01", room, order))
 
 
-def _scenario(tmp_path, **mcs):
-    view = _mcs(tmp_path, rooms=(1, 2, 3, 4, 9), items={1: 1, 9: 2, 4: 3}, incomplete=(3,), **mcs)
+def _scenario(tmp_path, incomplete=(3,), **mcs):
+    view = _mcs(tmp_path, rooms=(1, 2, 3, 4, 9), items={1: 1, 9: 2, 4: 3}, incomplete=incomplete, **mcs)
     db, registry, admin = _ledger(tmp_path)
     with db:
         facility, (north, south) = _facility(db)
@@ -248,6 +248,18 @@ def test_held_and_inactive_rooms_show_no_counts_like_the_patient_directory(tmp_p
             else:
                 assert rows["合成 終了"]["state"] == "on_hold" and rows["合成 終了"]["waiting"] is None
             assert found["totals"]["waiting"] == 1
+    finally:
+        view.close()
+        db.close()
+
+
+def test_a_count_from_an_incomplete_fetch_is_flagged_as_a_lower_bound(tmp_path):
+    view, db, facility, _ = _scenario(tmp_path, incomplete=(1, 3))
+    try:
+        found = facility_board.facility_board(view, db, facility, {1, 2, 3, 9}, now=NOW)
+        assert found["totals"]["waiting_people"] == 1 and found["totals"]["incomplete"] == 1
+        [item] = facility_board.facility_summaries(view, db, {1, 2, 3, 9}, now=NOW)["items"]
+        assert item["incomplete"] == 1
     finally:
         view.close()
         db.close()

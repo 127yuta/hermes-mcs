@@ -147,14 +147,18 @@ function facilityWaitingChip(summary) {
   if (!summary) return chip(`対応待ち ${acquisitionLabel("not_fetched")}`, "muted");
   if (!summary.residents) return null;
   const known = summary.waiting_people ? `対応待ち ${summary.waiting_people}人（${summary.waiting}件）` : summary.uncounted ? "" : "対応待ちなし";
-  const parts = [known, summary.uncounted ? `未集計 ${summary.uncounted}人` : ""].filter(Boolean);
+  const parts = [known, summary.incomplete ? "取得不足あり" : "", summary.uncounted ? `未集計 ${summary.uncounted}人` : ""].filter(Boolean);
   return chip(parts.join("・"), summary.waiting_people ? "warn" : summary.uncounted ? "muted" : "");
 }
 
+// Mirrors facility_board._known: a zero from an incomplete fetch is not a known count.
+function facilityCountKnown(row) {
+  return row.waiting != null && (row.complete || row.waiting > 0);
+}
 // The facility board: residents unit by unit with their open items and the last seven days.
 const FACILITY_ROW_REASONS = {unlinked: "MCSの部屋が未連携", on_hold: "MCSの部屋を確認中", missing: "MCSの部屋を読み込めません"};
 function facilityRowWaiting(row) {
-  if (row.waiting == null) return `対応待ち 未集計（${FACILITY_ROW_REASONS[row.state] || acquisitionLabel("not_fetched")}）`;
+  if (row.waiting == null) return `対応待ち 未集計（${FACILITY_ROW_REASONS[row.state] || "集計していません"}）`;
   if (!row.complete) return row.waiting ? `対応待ち ${row.waiting}件（取得不足あり）` : "対応待ち 未確定（取得不足）";
   return row.waiting ? `対応待ち ${row.waiting}件` : "対応待ちなし";
 }
@@ -226,7 +230,7 @@ function facilityBoardView(data) {
       for (const item of items) {
         item.node.hidden = !inUnit || onlyWaiting && !item.row.waiting;
         if (!item.node.hidden) visible++;
-        if (inUnit && onlyWaiting && item.row.waiting == null) skipped++;
+        if (inUnit && onlyWaiting && !facilityCountKnown(item.row)) skipped++;
       }
       section.hidden = !inUnit || onlyWaiting && !visible;
       shown += visible;

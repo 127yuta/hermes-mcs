@@ -862,4 +862,5 @@ def test_open_signals_count_the_latest_state_and_withhold_an_unreadable_one(db):
     _signal(db, "a", "", content="not json")   # an unreadable latest row may hide a closed state
     result = run(db, stat="open_signals")["open_signals"]
     assert result["status"] == "partial" and "open" not in result
-    assert "signals_open" not in office_counts(run(db, stats=mcs_stats.OFFICE_STATS, limit=1))
+    counts = office_counts(run(db, stats=mcs_stats.OFFICE_STATS, limit=1))
+    assert "signals_open" not in counts and counts["signals_open_unreadable"] == 1

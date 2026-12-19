@@ -3812,7 +3812,8 @@ async function checkFacilityBoard() {
   const sections = view.querySelectorAll("section");
   assert.deepEqual(sections.map(node => node.hidden), [false, true, true]);
   assert.deepEqual(rowsOf().filter(row => !row.parentNode?.parentNode?.parentNode?.hidden).map(row => row.querySelector("b").textContent), ["合成 花子（201）"]);
-  assert.match(content(view), /対応待ちが未集計の1人は含みません/);
+  // A zero from an incomplete fetch is not known either, so it is counted among the excluded.
+  assert.match(content(view), /対応待ちが未集計の2人は含みません/);
   waitingPick.value = "all"; unitPick.value = "6"; unitPick.onchange();
   assert.deepEqual(sections.map(node => node.hidden), [true, false, true]);
   unitPick.value = ""; unitPick.onchange();
@@ -3832,6 +3833,9 @@ async function checkFacilityBoard() {
   assert.doesNotMatch(uncounted, /表示範囲の外/);
   // Directory chips: a failed MCS read is 未取得, and the next round names its day.
   assert.equal(run("facilityWaitingChip(null)").textContent, "対応待ち 未取得");
+  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 0, incomplete: 1})").textContent, "対応待ち 1人（3件）・取得不足あり");
+  // A linked room whose count was not tallied says so instead of calling it unfetched.
+  assert.equal(run("facilityRowWaiting({state: \"ok\", waiting: null})"), "対応待ち 未集計（集計していません）");
   assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 1})").textContent, "対応待ち 1人（3件）・未集計 1人");
   assert.equal(run("facilityWaitingChip({residents: 2, waiting: 0, waiting_people: 0, uncounted: 2})").textContent, "未集計 2人");
   assert.equal(run("facilityWaitingChip({residents: 0})"), null);
@@ -6030,6 +6034,8 @@ async function checkOfficeSystem() {
   const signalRow = cards => [...cards.querySelectorAll("tr")].find(row => row.querySelector("th")?.textContent === "開いているシグナル");
   const signalCards = vm.runInContext("mcsStatsCards", sandbox);
   assert.equal(signalRow(signalCards({counts: {}})).querySelector("td").textContent, "未取得");
+  // An unreadable latest signal row withholds the count as not tallied, distinct from not fetched.
+  assert.equal(signalRow(signalCards({counts: {signals_open_unreadable: 1}})).querySelector("td").textContent, "集計不可（読めない記録あり）");
   assert.equal(signalRow(signalCards({counts: {signals_open: 0}})).querySelector("td").textContent, "0件");
   assert.equal(signalRow(signalCards({counts: {signals_open: 5}})).querySelector("td").textContent, "5件");
   const statsPage = document.getElementById("panel-view");
