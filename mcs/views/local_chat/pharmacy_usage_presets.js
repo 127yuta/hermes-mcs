@@ -88,7 +88,9 @@ function usagePresetsPanel(current, readPart = api) {
   box.append(el("p", "処方の用法欄で、番号・かな・文字の一部から選べる定型の用法です。事業所全体で使います。", "hc-quiet"),
     el("p", "一覧の並びを変えられます（行を選んで Alt+↑／Alt+↓ でも動かせます）。処方の用法欄の候補は、前回・よく使う用法のあとに番号の順で出ます。", "hc-quiet"),
     tools, file, message, adder, review, list, footer);
-  let data = null, showRemoved = false, editing = null, focusId = null, busy = false;
+  let data = null, showRemoved = false, editing = null, focusId = null, busy = false, conflicted = false;
+  // The open correction is kept across redraws (a toggle, another row moved), so what is typed in it stays.
+  let editForm = null;
   const fields = rxPresetFields();
   const addNote = el("p", "", "rx-preset-note", {role: "status"});
   const save = el("button", "足す", "button", {type: "submit"});
@@ -119,7 +121,7 @@ function usagePresetsPanel(current, readPart = api) {
       if (!box.isConnected) return null;
       note.textContent = failure(error, body);
       // The versions on screen are old: read again, and close a correction that was based on them.
-      if (error.code === "version_conflict") {message.textContent = note.textContent; editing = null; await load();}
+      if (error.code === "version_conflict") {conflicted = true; message.textContent = note.textContent; editing = null; editForm = null; await load();}
       return null;
     } finally {busy = false;}
   };
@@ -156,7 +158,12 @@ function usagePresetsPanel(current, readPart = api) {
     const tr = el("tr", null, "rx-preset-editing", cell);
     tr.setAttribute("role", "row");
     tr.focusForm = own.focus;
+    tr.presetId = row.preset_id;
     return tr;
+  };
+  const editingRow = row => {
+    if (!editForm || editForm.presetId !== row.preset_id) editForm = editRow(row);
+    return editForm;
   };
   const presetRow = (row, shown) => {
     const name = el("div", null, "rx-preset-name", el("strong", row.text));
@@ -197,6 +204,7 @@ function usagePresetsPanel(current, readPart = api) {
     return tr;
   };
   const render = () => {
+    if (editing == null) editForm = null;
     const shown = visible();
     const table = rowTable(RX_PRESET_COLUMNS, {label: "用法の候補の一覧", className: "hc-table rx-preset-rows"});
     if (!shown.length) {
@@ -205,7 +213,7 @@ function usagePresetsPanel(current, readPart = api) {
     }
     let target = null;
     for (const row of shown) {
-      const tr = editing === row.preset_id ? editRow(row) : presetRow(row, shown);
+      const tr = editing === row.preset_id ? editingRow(row) : presetRow(row, shown);
       if (row.preset_id === focusId) target = tr;
       table.body.append(tr);
     }
@@ -264,9 +272,15 @@ function usagePresetsPanel(current, readPart = api) {
     accept.disabled = !good.length;
     accept.onclick = async () => {
       accept.disabled = true;
+      conflicted = false;
       const result = await write("pharmacy/usage-preset.import", {rows: good, digest: preview.digest},
         record => `取り込みました（新規 ${record.created ?? 0}件・上書き ${record.updated ?? 0}件・変更なし ${record.unchanged ?? 0}件）。`);
-      if (result) closeReview(); else if (box.isConnected) accept.disabled = false;
+      if (result) closeReview();
+      else if (box.isConnected && conflicted) {
+        // The review was checked against a list that has changed: the same digest would be refused again.
+        closeReview();
+        message.textContent = "ほかの人が先に用法の候補を変えたので、取り込んでいません。読み直した一覧を確かめて、もう一度ファイルを選んでください。";
+      } else if (box.isConnected) accept.disabled = false;
       return result;
     };
     const parts = [el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"),
