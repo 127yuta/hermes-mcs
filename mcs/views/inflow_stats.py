@@ -14,7 +14,6 @@ import stats_contract
 from mcs_queries import DAY_S, JST
 
 INFLOW_DAYS = 30
-_CONFIRMED_ACK_STATES = ("assigned", "deferred")
 
 
 def _window(scope):

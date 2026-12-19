@@ -66,6 +66,8 @@ def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
     verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
     if verdict == "defer" and not cloud_requested:
         verdict = "hold"
+    if verdict not in UNIT_VERDICTS:
+        raise ValueError(f"unknown unit verdict: {verdict}")
     return verdict, code, verdict == "local" and (history or stage != "pre_send")
 
 
