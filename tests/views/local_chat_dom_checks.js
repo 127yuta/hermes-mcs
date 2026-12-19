@@ -2911,7 +2911,8 @@ async function checkChatRepliesContinuation() {
     assert.ok(button().hidden, "a refresh does not reopen replies already read to the end");
     delete Element.prototype.getBoundingClientRect;
 
-    // A replies cursor from another generation restarts the column from its first page.
+    // A replies cursor from another generation keeps the loaded posts and asks for 「更新」, which
+    // restarts the column from its first page (A1-2).
     run('chatColumnState.clear()');
     await run('setScreen("patients", {view: "mcs"})');
     await run('setScreen("chats")');
@@ -2924,8 +2925,15 @@ async function checkChatRepliesContinuation() {
     };
     button().onclick();
     await flush();
-    assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}, {cursor: null, replies_cursor: null}], "a stale replies cursor restarts from the first page");
-    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r1", "the fresh first page sets the continuation again");
+    assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}], "a stale replies cursor reads nothing more on its own");
+    assert.equal(ids(), "10,50,9,51,8", "the loaded posts stay");
+    assert.ok(button().hidden, "the void replies cursor is not offered again");
+    assert.match(content(feedEl().querySelector(".chat-window-moved")), /「更新」で読み直してください/);
+    respond = () => firstPage;
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(run('chatColumnState.get("feed").repliesCursor'), "r1", "the refreshed first page sets the continuation again");
+    assert.equal(feedEl().querySelector(".chat-window-moved"), null, "the note leaves after the refresh");
 
     // An older server: truncation without the continuation key keeps the note, no button.
     run('chatColumnState.clear()');
@@ -3742,7 +3750,7 @@ async function checkChatPatientBrief() {
     post(1, 101, "合成 職員A", [zone("action", "合成 依頼1"), zone("condition", "残薬あり")]),
     post(2, 101, "合成 職員B", [zone("action", "合成 依頼2")]),
     post(3, 102, "合成 職員C", [zone("action", "合成 依頼3"), zone("condition", "残薬あり")]),
-    post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {review: true, review_label: "要確認"}}),
+    post(4, 101, "合成 職員A", [zone("action", "合成 依頼4（条件つき）"), zone("unverified", "合成 確かめる")], {urgency: {level: null, label: null, reasons: [], qc_note: "", review: "subject_unconfirmed", review_label: "要確認"}}),
     {...post(5, 101, "合成 職員B"), parent_id: 1}, {...post(6, 102, "合成 職員C"), parent_id: 1}, {...post(7, 101, "合成 職員A"), parent_id: 1},
     {...post(8, 103, "合成 職員D"), patient_name: "合成 不明"}, {...post(9, 104, "合成 職員E"), patient_name: "合成 施設"}];
   sandbox.briefRows = [{project_id: 101, project_ids: [101, 102], patient_name: "合成 花子", message_count: 7},
@@ -3824,7 +3832,7 @@ async function checkChatFilters() {
     patient_context: [], ...extra});
   const rows = [
     post(1, [zone("action", "合成 依頼")], {flags: {mention_self: {value: true}}, sender_own_station: true, sender_self: false}),
-    post(2, [zone("medication", "合成 薬剤")], {urgency: {review: true, review_label: "要確認"}, flags: {mention_self: {value: false}}}),
+    post(2, [zone("medication", "合成 薬剤")], {urgency: {level: null, label: null, reasons: [], qc_note: "", review: "urgent_request", review_label: "要確認"}, flags: {mention_self: {value: false}}}),
     post(3, [], {summary_state: "pending"}),
     post(4, [], {body_state: "missing", summary_state: null}),
     post(5, [], {body_state: "deleted", summary_state: null}),
