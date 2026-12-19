@@ -514,19 +514,19 @@ def _group(waits):
 
 
 def _freshness(ledger, home, now):
-    """The context's freshness by group, read-only: the patients with a planned visit within
-    homecare_visit_priority.VISIT_DAYS days or an open follow-up item (the set the context's order puts
-    first) and every other active patient. A patient is stale while a post is newer than its latest
-    overview; its wait is the age of the oldest such post. Without a readable home-care ledger there is
-    no first group (``priority_state`` says why) and every patient is in the second."""
+    """The context's freshness by group, read-only: the set the context's order puts first
+    (homecare_visit_priority.priority_projects: a near planned visit or an open follow-up item) and
+    every other active patient. A patient is stale while a post is newer than its latest overview; its
+    wait is the age of the oldest such post. This is an approximation from stored rows, not the
+    readiness states: a patient whose new posts give no usable input stays stale. Without a readable
+    home-care ledger there is no first group (``priority_state`` says why) and every patient is in the
+    second."""
     import homecare_visit_priority
-    import patient_context_schedule
 
-    priority, state = homecare_visit_priority.read_visit_projects(
-        home, now, prepare=lambda db: sql_deadline.stop_at(db, ledger.deadline, clock=ledger.clock))
+    # the same set the context's order reads (patient_context_refresh_selection._priority_projects)
+    priority, state = homecare_visit_priority.priority_projects(
+        home, now, ledger.db, prepare=lambda db: sql_deadline.stop_at(db, ledger.deadline, clock=ledger.clock))
     ledger.check()
-    if priority is not None:
-        priority |= patient_context_schedule.followup_projects(ledger.db)
     first, other, never = [], [], 0
     for pid, unmade, oldest in ledger.each(ledger.rows(_FRESHNESS_SQL, (patient_context_refresh_state.KIND,))):
         wait = None if oldest is None else max(0, int(now - oldest))

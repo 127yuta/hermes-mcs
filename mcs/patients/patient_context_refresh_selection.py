@@ -224,29 +224,24 @@ def _raise_if_systemic(unreadable, scanned):
         raise unreadable[0]
 
 
-_PRIORITY = "_patient_context_priority"
-# How long a worker reuses the set of patients its activity turns put first.
-PRIORITY_TTL_S = 300
-
-
 def _priority_projects(ledger, now):
     """The patients the activity turns put first (patient_context_schedule.plan), read-only and never
-    stored: a planned visit within homecare_visit_priority.VISIT_DAYS site days in the home-care ledger,
-    or an open follow-up item. Only a site with a readable home-care ledger has the set; without one, or
-    when any read fails, it is None and the order stays as before. Reused for PRIORITY_TTL_S."""
+    stored: homecare_visit_priority.priority_projects (a near planned visit or an open follow-up item,
+    only where the home-care ledger is readable). Without the set, or when any read fails, it is None
+    and the order stays as before. A worker reuses it for homecare_visit_priority.REUSE_S seconds."""
     clock = time.monotonic()  # the real clock: a test's faked one stays untouched by this cache
-    cached = ledger.__dict__.get(_PRIORITY)
+    cached = ledger.__dict__.get('_patient_context_priority')
     if cached is not None and clock < cached[0]:
         return cached[1]
+    reuse = 300
     try:
         import homecare_visit_priority
         import mcs_util
-        projects, _state = homecare_visit_priority.read_visit_projects(mcs_util.HOME, now)
-        if projects is not None:
-            projects = projects | context_schedule.followup_projects(ledger.db)
+        reuse = homecare_visit_priority.REUSE_S
+        projects, _state = homecare_visit_priority.priority_projects(mcs_util.HOME, now, ledger.db)
     except Exception:  # noqa: BLE001 - an unreadable set keeps the plain order, never stops the scan
         projects = None
-    ledger.__dict__[_PRIORITY] = (clock + PRIORITY_TTL_S, projects)
+    ledger.__dict__['_patient_context_priority'] = (clock + reuse, projects)
     return projects
 
 

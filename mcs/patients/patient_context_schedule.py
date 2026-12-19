@@ -40,12 +40,6 @@ def _bookmark(value):
     return {**value, 'activity_after': None if activity is None else list(activity)}
 
 
-def followup_projects(db):
-    """The patients with an open follow-up item (``followup_items`` not closed), read-only."""
-    return frozenset(row[0] for row in db.execute(
-        'SELECT DISTINCT project_id FROM followup_items WHERE closed_at IS NULL AND project_id>0'))
-
-
 def advance_turn(patient_scan):
     """Reserve only the next turn before a cancellable candidate query."""
     state = _bookmark(patient_scan)
