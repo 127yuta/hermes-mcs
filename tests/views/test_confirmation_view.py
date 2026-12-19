@@ -111,8 +111,6 @@ def test_stamp_observation_states_reads_all_posts_in_one_batch(led, monkeypatch)
 
 def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_limit(led, monkeypatch):
     """有効なカードが多くても、カードの確認の照会は SQLite の変数上限を超えない。"""
-    import sqlite3
-
     _patient(led)
     mids = (400, 401, 402)
     for mid in mids:
@@ -126,8 +124,15 @@ def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_lim
             (card_id, manifest_id, f"slack:team:user{mid}", f"cmd-{mid}", f"cmd-{mid}", NOW - 20))
     led.db.commit()
     monkeypatch.setattr(confirmation_view, "_BATCH", 2)
-    # Two card ids and the two timestamps fit; all three cards in one IN list would not.
-    led.db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 4)
-    found = confirmation_view.confirmations(led.db, list(mids), as_of=NOW)
+    # Other reads on this path bind more variables, so lowering the SQLite limit would
+    # fail them first. Count the acknowledgement reads instead: three cards, two batches.
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        found = confirmation_view.confirmations(led.db, list(mids), as_of=NOW)
+    finally:
+        led.db.set_trace_callback(None)
+    ack_reads = [sql for sql in statements if "FROM notification_acknowledgements" in sql]
+    assert len(ack_reads) == 2
     assert {mid: [row["actor_ref"] for row in found[mid] if row["source"] == "card_ack"] for mid in mids} == {
         mid: [f"slack:team:user{mid}"] for mid in mids}
