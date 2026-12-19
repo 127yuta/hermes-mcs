@@ -956,7 +956,7 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current, pending)
        : tab === "profile" ? patientEditor(data.patient, schema, current, section)
-       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register)).card
+       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register), section).card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
