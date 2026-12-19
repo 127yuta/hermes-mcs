@@ -18,15 +18,15 @@
 | 1.3.4 | [受入記録](v1.3.4/ACCEPTANCE_1.3.4.md) · [変更一覧](v1.3.4/changelog-1.3.4.md) · [変更記録の対応表](v1.3.4/change-map.json) · [説明図](v1.3.4/patient-context-flow-v134.png) |
 | 1.3.3 | [受入記録](v1.3.3/ACCEPTANCE_1.3.3.md) · [変更一覧](v1.3.3/changelog-1.3.3.md) · [変更記録の対応表](v1.3.3/change-map.json) · [説明図](v1.3.3/request-ops-flow-v133.png) |
 | 1.3.2 | [受入記録](v1.3.2/ACCEPTANCE_1.3.2.md) · [変更一覧](v1.3.2/changelog-1.3.2.md) · [変更記録の対応表](v1.3.2/change-map.json) · [説明図](v1.3.2/rehold-order-v132.png) |
-| 1.3.1（候補） | [受入記録](v1.3.1/ACCEPTANCE_1.3.1.md) · [変更の要点](v1.3.1/release-summary-1.3.1.md) · [変更記録の対応表](v1.3.1/change-map.json) · [説明図](v1.3.1/notification-observation.png) |
-| 1.3.0（候補） | [受入・残条件](v1.3.0/ACCEPTANCE_1.3.0.md) · [変更の要点](v1.3.0/README.md) · [変更記録の対応表](v1.3.0/change-map.json) · [説明図](v1.3.0/homecare-drug-search-v130.png) |
-| 1.2.1（候補） | [受入・残条件](v1.2.1/ACCEPTANCE_1.2.1.md) · [変更の要点](v1.2.1/README.md) · [変更記録の対応表](v1.2.1/change-map.json) · [説明図](v1.2.1/notification-flow-v121.png) |
-| 1.2.0（候補） | [受入・残条件](v1.2.0/ACCEPTANCE_1.2.0.md) · [変更の要点](v1.2.0/README.md) · [変更記録の対応表](v1.2.0/change-map.json) · [説明図](v1.2.0/notification-card-v120.png) |
-| 1.1.2（候補） | [受入・残条件](v1.1.2/ACCEPTANCE_1.1.2.md) · [変更の要点](v1.1.2/README.md) · [変更記録の対応表](v1.1.2/change-map.json) · [説明図](v1.1.2/cloud-continuity.png) |
+| 1.3.1 | [受入記録](v1.3.1/ACCEPTANCE_1.3.1.md) · [変更の要点](v1.3.1/release-summary-1.3.1.md) · [変更記録の対応表](v1.3.1/change-map.json) · [説明図](v1.3.1/notification-observation.png) |
+| 1.3.0 | [受入・残条件](v1.3.0/ACCEPTANCE_1.3.0.md) · [変更の要点](v1.3.0/README.md) · [変更記録の対応表](v1.3.0/change-map.json) · [説明図](v1.3.0/homecare-drug-search-v130.png) |
+| 1.2.1 | [受入・残条件](v1.2.1/ACCEPTANCE_1.2.1.md) · [変更の要点](v1.2.1/README.md) · [変更記録の対応表](v1.2.1/change-map.json) · [説明図](v1.2.1/notification-flow-v121.png) |
+| 1.2.0 | [受入・残条件](v1.2.0/ACCEPTANCE_1.2.0.md) · [変更の要点](v1.2.0/README.md) · [変更記録の対応表](v1.2.0/change-map.json) · [説明図](v1.2.0/notification-card-v120.png) |
+| 1.1.2 | [受入・残条件](v1.1.2/ACCEPTANCE_1.1.2.md) · [変更の要点](v1.1.2/README.md) · [変更記録の対応表](v1.1.2/change-map.json) · [説明図](v1.1.2/cloud-continuity.png) |
 | 1.1.1 | [受入・残条件](v1.1.1/ACCEPTANCE_1.1.1.md) · [変更の要点](v1.1.1/README.md) · [変更記録の対応表](v1.1.1/change-map.json) · [説明図](v1.1.1/inference-flow.png) |
-| 1.1.0（候補） | [受入・残条件](v1.1.0/ACCEPTANCE_1.1.0.md) · [変更の要点](v1.1.0/README.md) · [変更記録の対応表](v1.1.0/change-map.json) |
-| 1.0.29（候補） | [受入・残条件](v1.0.29/ACCEPTANCE_1.0.29.md) · [変更の要点](v1.0.29/README.md) · [変更記録の対応表](v1.0.29/change-map.json) |
-| 1.0.28（候補） | [受入・残条件](v1.0.28/ACCEPTANCE_1.0.28.md) · [スタンプの説明図](v1.0.28/README.md) |
+| 1.1.0 | [受入・残条件](v1.1.0/ACCEPTANCE_1.1.0.md) · [変更の要点](v1.1.0/README.md) · [変更記録の対応表](v1.1.0/change-map.json) |
+| 1.0.29 | [受入・残条件](v1.0.29/ACCEPTANCE_1.0.29.md) · [変更の要点](v1.0.29/README.md) · [変更記録の対応表](v1.0.29/change-map.json) |
+| 1.0.28 | [受入・残条件](v1.0.28/ACCEPTANCE_1.0.28.md) · [スタンプの説明図](v1.0.28/README.md) |
 | 1.0.27 | [受入・残条件](v1.0.27/ACCEPTANCE_1.0.27.md) · [統合対応表](v1.0.27/integration-manifest.json) · [処理の説明図](v1.0.27/README.md) |
 | 1.0.26 | [受入・公開前の残件](v1.0.26/ACCEPTANCE_1.0.26.md) · [統合対応表](v1.0.26/integration-manifest.json) · [画面例](v1.0.26/README.md) |
 | 1.0.25 | [受入](v1.0.25/ACCEPTANCE_1.0.25.md) · [患者背景の計画](v1.0.25/PATIENT_CONTEXT_1.0.25.md) · [画面例](v1.0.25/README.md) |

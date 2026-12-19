@@ -6,7 +6,7 @@
   "details": [
     "数字でない id は従来も 400 bad_request でした。",
     "ID の読み取りは同じ API のほかの経路と同じ homecare_records.record_id を使います。",
-    "次回の予定日の取得（expected-next）も、患者IDが正の整数でないときは同じ入力エラーを返します。これまでは数字でない値で内部エラーになることがありました。"
+    "次回の予定日の取得（expected-next）も、患者 ID が 0 や負の値のときは空の結果ではなく同じ入力エラーを返します。数字でない値は、これまでどおり入力エラーです。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_api.py"
