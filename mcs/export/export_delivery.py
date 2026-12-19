@@ -187,6 +187,24 @@ def _require_sink_binding(entry: dict, sink: LocalSink) -> None:
         raise export_contract.ContractError("sink_binding_mismatch")
 
 
+def _require_authorized_envelope(envelope: dict, auth: dict, now: float) -> None:
+    """The envelope carries exactly what the loaded authorization permits at ``now``."""
+    if envelope["contract"] == C1_CONTRACT:
+        if any(envelope[key] != auth[key] for key in (
+                "auth_id", "destination", "purpose", "scope", "retention_days")):
+            raise export_contract.ContractError("authorization_envelope_mismatch")
+        if envelope["created_at"] > now \
+                or envelope["snapshot_generated_at"] > now:
+            raise export_contract.ContractError("snapshot_time_invalid")
+        if now - envelope["snapshot_generated_at"] > auth["max_snapshot_age_s"]:
+            raise export_contract.ContractError("snapshot_stale")
+    else:
+        expected = export_contract.build_envelope(envelope["records"], auth,
+                                                  envelope["snapshot_generated_at"], now=now)
+        if any(envelope[key] != expected[key] for key in expected if key != "created_at"):
+            raise export_contract.ContractError("authorization_envelope_mismatch")
+
+
 def _discard_settled(sink: LocalSink, envelope_id: str) -> None:
     """Remove a settled staging copy; only the handoff outbox keeps one."""
     if isinstance(sink, HandoffSink):
@@ -282,23 +300,9 @@ class GovernedExporter:
             eid = envelope["envelope_id"]
             if auth_path is None:
                 raise export_contract.ContractError("auth_required")
-            c1 = envelope["contract"] == C1_CONTRACT
             now = time.time()
-            auth = load_authorization(auth_path, now, c1=c1)
-            if c1:
-                if any(envelope[key] != auth[key] for key in (
-                        "auth_id", "destination", "purpose", "scope", "retention_days")):
-                    raise export_contract.ContractError("authorization_envelope_mismatch")
-                if envelope["created_at"] > now \
-                        or envelope["snapshot_generated_at"] > now:
-                    raise export_contract.ContractError("snapshot_time_invalid")
-                if now - envelope["snapshot_generated_at"] > auth["max_snapshot_age_s"]:
-                    raise export_contract.ContractError("snapshot_stale")
-            else:
-                expected = export_contract.build_envelope(envelope["records"], auth,
-                                          envelope["snapshot_generated_at"], now=now)
-                if any(envelope[key] != expected[key] for key in expected if key != "created_at"):
-                    raise export_contract.ContractError("authorization_envelope_mismatch")
+            auth = load_authorization(auth_path, now, c1=envelope["contract"] == C1_CONTRACT)
+            _require_authorized_envelope(envelope, auth, now)
             prior = self._journal(eid)
             sink_root = _sink_root(sink)
             if prior and prior["status"] != "refused" and prior.get("sink_root") != sink_root:
@@ -307,27 +311,9 @@ class GovernedExporter:
             intent = export_contract.export_intent_hash(envelope)
             if prior and prior["status"] != "refused" and prior.get("intent_sha256") != intent:
                 raise export_contract.ContractError("envelope_identity_conflict")
-            if prior and prior["status"] == "acked":
-                self._audit("deliver", "already_acked",
-                            envelope_id=eid)
-                return {"status": "already_acked", "envelope_id": eid}
-            if prior and prior["status"] == "rejected":
-                self._audit("deliver", "rejected", envelope_id=eid)
-                return {"status": "rejected", "envelope_id": eid}
-            if prior and prior["status"] in ("sent", "held"):
-                # outcome is UNKNOWN — holding beats re-sending PHI
-                self._audit("deliver", "held_unknown_outcome",
-                            envelope_id=eid)
-                return {"status": "held",
-                        "reason": "ack_unknown", "envelope_id": eid}
-            if prior and prior["status"] in ("withdrawn",
-                                             "delete_held"):
-                # a withdrawn envelope never silently re-sends
-                self._audit("deliver", "refused", envelope_id=eid,
-                            reason="envelope_withdrawn")
-                return {"status": "refused",
-                        "reason": "envelope_withdrawn",
-                        "envelope_id": eid}
+            settled = self._no_resend_outcome(prior, eid)
+            if settled is not None:
+                return settled
             # Reserve durably before any effect. A crash, sink exception or
             # lost response leaves sent/unknown, never an unjournaled retry.
             self._set_journal(eid, "sent", sink_root=sink_root,
@@ -369,6 +355,31 @@ class GovernedExporter:
                         auth_id=auth.get("auth_id") if auth else None, reason=reason)
             return {"status": "refused", "reason": reason,
                     "envelope_id": eid}
+
+    def _no_resend_outcome(self, prior, eid):
+        """The audited result for a journaled envelope that must not be sent again, else None."""
+        if prior and prior["status"] == "acked":
+            self._audit("deliver", "already_acked",
+                        envelope_id=eid)
+            return {"status": "already_acked", "envelope_id": eid}
+        if prior and prior["status"] == "rejected":
+            self._audit("deliver", "rejected", envelope_id=eid)
+            return {"status": "rejected", "envelope_id": eid}
+        if prior and prior["status"] in ("sent", "held"):
+            # outcome is UNKNOWN — holding beats re-sending PHI
+            self._audit("deliver", "held_unknown_outcome",
+                        envelope_id=eid)
+            return {"status": "held",
+                    "reason": "ack_unknown", "envelope_id": eid}
+        if prior and prior["status"] in ("withdrawn",
+                                         "delete_held"):
+            # a withdrawn envelope never silently re-sends
+            self._audit("deliver", "refused", envelope_id=eid,
+                        reason="envelope_withdrawn")
+            return {"status": "refused",
+                    "reason": "envelope_withdrawn",
+                    "envelope_id": eid}
+        return None
 
     @staticmethod
     def _valid_ack(ack, entry):
