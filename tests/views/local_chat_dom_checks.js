@@ -5541,6 +5541,10 @@ async function checkFacilityBoard() {
   assert.deepEqual(kinds.children.map(node => [node.textContent, node.className]), [["緊急 1", "chip chip-urgent"], ["依頼 1", "facility-kinds"]]);
   assert.match(text, /合成 花子（201）[\s\S]*次回訪問 11\/5/);
   assert.doesNotMatch(text, /緊急1・依頼1/, "the server's status string is not repeated beside the breakdown");
+  // Kinds this version does not know never show their internal name, and are added up under one label.
+  assert.equal(run('itemKindLabel("synthetic_kind")'), "その他の確認項目");
+  assert.deepEqual([...run('facilityOpenKinds({synthetic_a: 2, task: 1, synthetic_b: 1, urgent: 1})')].map(node => node.textContent),
+    ["緊急 1", "依頼 1・その他の確認項目 3"]);
   // One line for the whole facility; no next round without the directory's facility.
   const summary = content(view.querySelector(".facility-board-summary"));
   assert.match(summary, /確認項目あり 1人（2件）[\s\S]*うち緊急 1人[\s\S]*未集計 2人[\s\S]*不在 1人/);
@@ -5646,6 +5650,7 @@ async function checkFacilityBoard() {
   assert.equal(headingButtons(), 1);
   run("facilityReturnAction(11)")[0].onclick();
   assert.deepEqual(moves.pop(), ["facilities", {}]);
+  assert.equal(run("hc.facilityView.returning"), true, "only the return button marks the trip back");
   assert.equal(run("facilityReturnAction(11)").length, 0, "the way back ends with the next screen change");
   run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
   assert.equal(headingButtons(), 0);
@@ -5702,8 +5707,13 @@ async function checkFacilityBoard() {
     throw new Error(`unexpected ${kind}`);
   };
   run('hc.facilityView = {id: 2, panel: "board", board: {facility_id: 2, unit: "5", filter: "waiting"}, back: {facility_id: 2, patient_id: 11, scroll: 480}}');
+  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
   run("scroller().scrollTop = 0; hc.facilitySort = 'name'");
-  await run("showFacilities()");
+  // The real order: the screen change moves the request counter on, then the board draws.
+  const realSetScreen = sandbox.setScreen;
+  sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
+  await run("facilityReturnAction(11)")[0].onclick();
+  sandbox.setScreen = realSetScreen;
   await tick();
   const names = () => page.querySelectorAll(".facility-card").map(node => node.querySelector("strong").textContent);
   const opened = page.querySelectorAll(".facility-card").filter(node => node.open);
@@ -5725,6 +5735,18 @@ async function checkFacilityBoard() {
   await tick();
   assert.deepEqual(names(), ["見本ホーム", "見本の里", "合成荘", "終了ホーム"]);
   assert.equal(run("hc.facilitySort"), "waiting");
+  // Arriving by the navigation while that chart was shown: the facility and panel open again, but neither the
+  // scroll nor the focus comes back.
+  run('hc.facilityView.back = {facility_id: 2, patient_id: 11, scroll: 480}');
+  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
+  document.activeElement = null;
+  run("++state.patientRequest; scroller().scrollTop = 0");
+  await run("showFacilities()");
+  await tick();
+  assert.equal(run("scroller().scrollTop"), 0, "the navigation does not restore the board's scroll");
+  assert.equal(document.activeElement, null, "nor the focus on the resident");
+  assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
+  assert.equal(run("hc.facilityView.back"), null);
   run("hc.facilitySort = 'name'; hc.facilityView = null");
   sandbox.api = realApi;
 }
@@ -7626,10 +7648,12 @@ async function checkDailyWorkUx() {
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
+  let failSecondPage = false;
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
+    if (kind === "followups" && failSecondPage && params.cursor === "p2") throw new Error("合成の失敗");
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
       : {items: [item("a"), namesake], next_cursor: "p2", not_counted: []};
@@ -7670,6 +7694,28 @@ async function checkDailyWorkUx() {
     document.activeElement = null;
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
+    // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
+    await run("showToday({focusNotices: true})"); await tick(); await tick();
+    assert.equal(document.activeElement?.textContent, "台帳のお知らせ 2件");
+    // A re-read that fails part way says so and offers to read again; the pages to read again are kept.
+    failSecondPage = true;
+    await run("showToday()"); await tick(); await tick();
+    const reread = byId("panel-view").querySelectorAll(".read-problem").find(node => /続きを読み直せませんでした。/.test(content(node)));
+    assert.ok(reread, "a failed re-read is not silent");
+    assert.equal(run("todayPlace().pages"), 3);
+    failSecondPage = false; reads.length = 0;
+    await button(reread, "もう一度読み込む").onclick(); await tick(); await tick();
+    assert.deepEqual(reads.filter(([kind]) => kind === "followups").map(([, cursor]) => cursor), [null, "p2", "p3"]);
+    assert.ok(!byId("panel-view").querySelectorAll(".read-problem").some(node => /続きを読み直せませんでした/.test(content(node))));
+    // One patient's two rooms are one patient by the room pair or the ledger patient; a ledger patient number never
+    // matches a room number, and rooms with neither stay one person each.
+    run("todayNames.clear(); todayLabels.clear()");
+    run(`noteTodayNames([{project_id: 21, patient_id: 5, patient_name: "合成 二部屋"}, {project_id: 22, patient_id: 5, patient_name: "合成 二部屋"},
+      {project_id: 5, patient_name: "合成 番号"}, {project_id: 23, patient_id: 5, patient_name: "合成 番号"},
+      {project_id: 24, patient_name: "合成 部屋"}, {project_id: 25, patient_name: "合成 部屋"}])`);
+    assert.equal(run('todayPatient({project_id: 22, patient_id: 5, patient_name: "合成 二部屋"})'), "合成 二部屋");
+    assert.equal(run('todayPatient({project_id: 5, patient_name: "合成 番号"})'), "合成 番号（MCS ID 5）");
+    assert.equal(run('todayPatient({project_id: 25, patient_name: "合成 部屋"})'), "合成 部屋（MCS ID 25）");
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");
@@ -9989,6 +10035,18 @@ async function checkAdminUx() {
   assert.deepEqual(cells("減った"), ["2", "5", "−3"]);
   assert.deepEqual(cells("担当未定"), ["2", "0", "対象なし", "対象なし"]);
   assert.doesNotMatch(text(output), /—/);
+  {
+    const files = [], saved = {Blob: sandbox.Blob, downloadBlob: sandbox.downloadBlob};
+    sandbox.Blob = class {constructor(parts) {this.parts = parts;}};
+    sandbox.downloadBlob = blob => files.push(blob.parts.join(""));
+    try {output.querySelectorAll("button").find(node => node.textContent === "集計CSV").onclick();}
+    finally {Object.assign(sandbox, saved);}
+    const rows = files[0].replace(/^\uFEFF/, "").split("\r\n");
+    const row = label => rows.find(line => line.includes(`"${label}"`));
+    assert.match(row("カード"), /"件","取得できない","3","計算できない"$/);
+    assert.match(row("中央値"), /"時間","対象なし","対象なし","計算できない"$/);
+    assert.match(row("減った"), /"件","2","5","'-3"$/, "a number stays a number");
+  }
   // Choosing a section only selects it; the move button moves the focus.
   const lookup = output.querySelector(".stats-lookup");
   const pick = lookup.querySelector("select"), go = lookup.querySelector("button");
@@ -10023,7 +10081,7 @@ async function checkAdminUx() {
     button("合成 予定なし二").onclick();
     button("合成 担当なし").onclick();
     button("合成 患者").onclick();
-    assert.deepEqual(opened, [["tasks", "overdue"], ["today", null], ["patient", 9], ["patient", 10], ["patient", 7]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(opened)), [["tasks", "overdue"], ["today", {focusNotices: true}], ["patient", 9], ["patient", 10], ["patient", 7]]);
     const quiet = run("el")("div", null, "", ...run("overviewCards")({notices: {open: null}, patients: {no_next: 0, no_team: null}}));
     assert.equal(quiet.querySelectorAll("button").filter(node => node["aria-label"]).length, 0, "an unread or zero count is not a link");
     const load = text(cards);
@@ -10382,7 +10440,7 @@ async function checkStaffSecurityScreens() {
     // The audit log: labelled period, a reversed period is caught, raw codes stay off the screen, CSV of this page.
     const root = new Element("div");
     const audit = {tab: "audit", items: [{at: 1000, kind: "session.revoke_staff", kind_label: "全端末ログアウト", actor: "合成 管理者",
-      entity_id: 18, summary: "終了したログイン: 3件"}], kinds: [{kind: "session.revoke_staff", label: "全端末ログアウト"}],
+      entity_id: 18, summary: "終了したログイン: 3件"}], kinds: [{label: "全端末ログアウト"}, {label: "その他の操作"}],
       more: false, through: 5};
     const device = {tab: "device", items: [{at: 1000, device_key: "d".repeat(64), device_label: null, mode: "shared",
       staff_name: null, source: "local"}], more: false, through: 3};
@@ -10401,7 +10459,7 @@ async function checkStaffSecurityScreens() {
       ), ["期間（開始）", "期間（終了）"]);
     const [from, to] = labels.map(node => node.children.find(child => child.tagName === "input"));
     const kinds = form.children.find(node => node.tagName === "select");
-    assert.deepEqual(plain(kinds.children.map(option => option.textContent)), ["すべての種別", "全端末ログアウト"]);
+    assert.deepEqual(plain(kinds.children.map(option => option.textContent)), ["すべての種別", "全端末ログアウト", "その他の操作"]);
     const csv = form.children.find(node => node.tagName === "button" && /CSV/.test(node.textContent));
     assert.equal(csv.textContent, "表示中の1件をCSV出力");
     const files = [];
@@ -10417,6 +10475,18 @@ async function checkStaffSecurityScreens() {
     assert.match(head, /監査イベント（表示中の1〜1件目） ／ 種別: すべて ／ 操作者: すべて ／ 期間: 2026-12-01〜2026-12-10/,
       "the conditions of the page on screen, not the edited form");
     assert.match(name, /^audit-audit-2026-12-01_2026-12-10-1-1\.csv$/);
+    // A kind is chosen by its name: every kind under that name is read, and no internal code is sent or named.
+    from.value = "";
+    kinds.value = "その他の操作";
+    await form.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(reads.at(-1)[1].kind_label, "その他の操作");
+    assert.equal(reads.at(-1)[1].kind, undefined);
+    csv.onclick();
+    assert.match(files.at(-1)[0].replace(/^\uFEFF/, "").split("\r\n")[0], /種別: その他の操作/);
+    assert.match(files.at(-1)[1], /^audit-audit-start_2026-12-10-1-1\.csv$/);
+    kinds.value = "";
+    from.value = "2026-12-31";
     const before = reads.length;
     await form.onsubmit({preventDefault() {}});
     assert.equal(reads.length, before, "a reversed period reads nothing");

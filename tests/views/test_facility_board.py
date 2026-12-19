@@ -317,3 +317,31 @@ def test_a_resident_with_one_room_unread_is_never_a_known_zero(tmp_path):
     finally:
         view.close()
         db.close()
+
+
+def test_a_resident_with_a_room_outside_the_session_is_never_a_known_zero(tmp_path):
+    # Two personal rooms: room 1 (inside, no open item) and room 7 (outside, two open items). Room 7 is not read
+    # and not named, so the zero from room 1 alone is not a known count.
+    view = _mcs(tmp_path, rooms=(1, 7), items={7: 2})
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            patient = _patient(db, registry, admin, "合成 範囲跨ぎ")
+            _reside(db, patient, facility, north, "101")
+            _link(db, admin, patient, 1)
+            _link(db, admin, patient, 7)
+        found = facility_board.facility_board(view, db, facility, {1}, now=NOW)
+        [row] = found["items"]
+        assert row["state"] == "ok" and row["waiting"] == 0 and row["project_id"] == 1
+        assert row["complete"] is False and not facility_board._known(row)
+        assert found["totals"]["uncounted"] == 1 and found["outside"] == 0
+        assert "project_ids" not in row and 7 not in [pid for item in found["items"] for pid in item.get("project_ids", [])]
+        [summary] = facility_board.facility_summaries(view, db, {1}, now=NOW)["items"]
+        assert summary["uncounted"] == 1 and summary["project_ids"] == [1]
+        # Without a session limit both rooms are read and the count is known.
+        [whole] = facility_board.facility_board(view, db, facility, None, now=NOW)["items"]
+        assert whole["waiting"] == 2 and whole["complete"] is True
+    finally:
+        view.close()
+        db.close()

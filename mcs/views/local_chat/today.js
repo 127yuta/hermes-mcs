@@ -8,19 +8,24 @@ const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "de
 // boards and the board marks. It mirrors local_chat_vocabulary.ITEM_KINDS for a server that sends no vocabulary.
 const ITEM_KIND_LABELS = {urgent: "緊急", task: "依頼", mention: "宛先確認", own_unreacted: "自分の投稿の反応",
   rx_period: "処方期限", signal: "シグナル", notify_review: "通知レベルの見直し", loop: "未完了のやり取り候補"};
+// A kind this version does not know is named generically: its internal name is never shown.
 function itemKindLabel(kind) {
-  return (typeof hc === "undefined" ? null : hc.vocabulary)?.item_kinds?.[kind] || ITEM_KIND_LABELS[kind] || kind;
+  return (typeof hc === "undefined" ? null : hc.vocabulary)?.item_kinds?.[kind] || ITEM_KIND_LABELS[kind] || "その他の確認項目";
 }
 
 const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
 
 // Patients are named by name. The room's MCS ID is a supplement only when two patients shown on
-// this screen share a name, or when the name is missing. Two rooms of one patient are one patient.
+// this screen share a name, or when the name is missing. Two rooms of one patient are one patient: the room pair
+// (project_ids) or the ledger patient (patient_id) tells so. A row with neither is one person per room.
 const todayNames = new Map(), todayLabels = new Set();
 const todayName = row => (row.heading || row.patient_name || "").trim();
 const todayPerson = row => {
-  const ids = channelIds(row);
-  return ids.length ? Math.min(...ids) : row.project_id;
+  if (Object.hasOwn(row, "project_ids")) {
+    const ids = channelIds(row);
+    if (ids.length) return `room:${Math.min(...ids)}`;
+  }
+  return row.patient_id != null ? `patient:${row.patient_id}` : `room:${row.project_id}`;
 };
 // Sections arrive in any order: when a later one brings a second patient of a shown name, the lines already drawn
 // are named again so that every one of them carries its room.
@@ -517,7 +522,7 @@ async function showRoundScreen(items, labels, actionLabels) {
   stepScreen("巡回", queue.length, async (index, frame) => {
     if (!queue.length) {progress.controls(frame); return;}
     const item = queue[index];
-    frame.body.append(el("h2", `${todayPatient(item)} — ${labels[item.kind] || item.kind}`));
+    frame.body.append(el("h2", `${todayPatient(item)} — ${labels[item.kind] || itemKindLabel(item.kind)}`));
     frame.body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
     const evidence = el("div", null, "round-evidence");
     evidence.append(el("p", "投稿を読込中…", "empty"));
@@ -733,7 +738,7 @@ async function loadNotices(card, {showAcked = false, message = ""} = {}) {
 function noticesCard(highCount = null) {
   const card = el("section", null, "card hc-notices", el("h3", "台帳のお知らせ"), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
   card.highCount = highCount;
-  loadNotices(card);
+  card.loaded = loadNotices(card);
   return card;
 }
 
@@ -760,7 +765,7 @@ async function adoptLoopCandidate(item, button, status) {
   }
 }
 
-async function showToday({focusRound = false, focusFilter = false} = {}) {
+async function showToday({focusRound = false, focusFilter = false, focusNotices = false} = {}) {
   shell.heading("今日の対応");
   todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
@@ -834,15 +839,16 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     controls.append(roundStart, remaining, closeButton, closeStatus);
     queue.append(history.panel);
   }
+  let jump = null, notices = null;
   if (hc.enabled) {
     // Notices that need action are not left under the long list: a band above it names how many and leads there.
     const band = el("p", null, "state-note today-notice-band", {hidden: true});
-    const notices = noticesCard(count => {
+    notices = noticesCard(count => {
       band.hidden = !count;
       band.replaceChildren(...(count ? [chip("要対応", "warn"), " ",
         el("button", `要対応のお知らせ ${count}件`, "text-button", {type: "button", onclick: () => jump.onclick()})] : []));
     });
-    const jump = el("button", "お知らせへ", "text-button today-jump");
+    jump = el("button", "お知らせへ", "text-button today-jump");
     jump.type = "button";
     jump.onclick = () => {
       const title = notices.querySelector("h3");
@@ -923,7 +929,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
         }
       }
       const title = workItemLine({
-        kindLabel: labels[item.kind] || item.kind,
+        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
         patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
         place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
         reason: item.reason,
@@ -1011,15 +1017,17 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     }
     appendPage(page);
     // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
-    let pages = 1;
+    let pages = 1, reread = null;
     while (cursor && pages < Math.min(place.pages, 10)) {
       let next;
-      try {next = await readItems();} catch {break;}
+      try {next = await readItems();} catch (error) {reread = error; break;}
       if (!next) return;
       appendPage(next);
       pages++;
     }
-    place.pages = pages;
+    // A failed re-read is said so, and the pages to read stay as they were for the next try.
+    if (reread) list.append(readProblem("続きを読み直せませんでした。", reread, showToday));
+    else place.pages = pages;
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
@@ -1072,6 +1080,12 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     }
   }
   finally {loading.remove();}
+  // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
+  if (focusNotices && jump) {
+    await notices.loaded;
+    if (host.isConnected && notices.isConnected) jump.onclick();
+    return;
+  }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();
   } else if (!focusRound && !focusFilter && place.opened && host.isConnected) {

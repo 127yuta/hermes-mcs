@@ -862,7 +862,8 @@ function renderAuditLog(root, current) {
     const params = {};
     if (hc.actor) params.actor = hc.actor;
     if (activeTab !== "audit") params.tab = activeTab;
-    if (activeTab === "audit" && kindSelect.value) params.kind = kindSelect.value;
+    // The choice is the staff-facing name: every kind shown under it is read, and no internal code leaves the server.
+    if (activeTab === "audit" && kindSelect.value) params.kind_label = kindSelect.value;
     if (staffSelect.value) params.staff = staffSelect.value;
     if (fromInput.value || toInput.value) params.range = `${fromInput.value || ""}..${toInput.value || ""}`;
     if (offset > 0) {
@@ -872,7 +873,7 @@ function renderAuditLog(root, current) {
       if (pinThrough) params.through = pinThrough;
     }
 
-    const query = {tab: activeTab, kind: params.kind || "", kindLabel: kindSelect.selectedOptions?.[0]?.textContent || params.kind || "",
+    const query = {tab: activeTab, kind: params.kind_label || "", kindLabel: params.kind_label || "",
       staff: params.staff || "", staffLabel: staffSelect.selectedOptions?.[0]?.textContent || params.staff || "",
       from: fromInput.value, to: toInput.value, first: offset + 1};
     const data = await api("hc/audit-log", params).catch(() => null);
@@ -887,7 +888,7 @@ function renderAuditLog(root, current) {
       const prev = kindSelect.value;
       lastKindOptions = data.kinds;
       kindSelect.replaceChildren(new Option("すべての種別", ""),
-        ...data.kinds.map(k => new Option(k.label, k.kind)));
+        ...data.kinds.map(k => new Option(k.label, k.label)));
       kindSelect.value = prev;
     }
     lastItems = data.items;

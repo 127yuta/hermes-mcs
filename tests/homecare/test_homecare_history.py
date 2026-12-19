@@ -212,3 +212,28 @@ def test_audit_kind_labels_never_show_the_internal_code():
     assert homecare_history.kind_label("pharmacy.prescription.void") == "薬局の記録の取消し"
     for unknown in ("synthetic.unheard_of", "nodot", "", None):
         assert homecare_history.kind_label(unknown) == "その他の操作"
+
+
+def test_audit_kinds_sharing_a_name_are_one_choice_that_reads_them_all(db, world):
+    """Two kinds this version cannot name are both 「その他の操作」: one choice, both read, no code on the list."""
+    actor, pid = world
+    _visit(db, actor, pid)
+    for at, kind in ((5000.0, "synthetic.unheard_of"), (5001.0, "another.unknown_kind")):
+        db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?)",
+                   (at, actor, kind, 1, None, None))
+    whole = homecare_history.audit_log(db)
+    labels = [row["label"] for row in whole["kinds"]]
+    assert labels.count("その他の操作") == 1 and len(labels) == len(set(labels))
+    assert "synthetic.unheard_of" not in json.dumps(whole["kinds"], ensure_ascii=False)
+    other = homecare_history.audit_log(db, label="その他の操作")
+    assert sorted(row["kind"] for row in other["items"]) == ["another.unknown_kind", "synthetic.unheard_of"]
+    visits = homecare_history.audit_log(db, label=homecare_history.kind_label("visit.create"))
+    assert visits["items"] and {row["kind"] for row in visits["items"]} == {"visit.create"}
+    assert homecare_history.audit_log(db, label="合成の存在しない種別")["items"] == []
+    # The exact and prefix kinds keep working as before.
+    assert [row["kind"] for row in homecare_history.audit_log(db, kind="synthetic.unheard_of")["items"]] == ["synthetic.unheard_of"]
+    with pytest.raises(ValueError):
+        homecare_history.audit_log(db, label="あ" * 81)
+    # The browser's read gate lets the name through.
+    import local_chat_homecare
+    assert local_chat_homecare._read_params("audit-log", "kind_label=x")["kind_label"] == "x"
