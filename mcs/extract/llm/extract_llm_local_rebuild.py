@@ -111,6 +111,15 @@ def _valid_material(db, row):
     return final is not None and mcs_queries.selected_artifact_proof_valid(db, final[0], material=True)
 
 
+def _meta_tag(raw):
+    """The local_rebuild tag of one stored meta; None when absent, unreadable or not an object."""
+    try:
+        meta = strict_json(raw) if isinstance(raw, str) else None
+    except (ValueError, TypeError, RecursionError):
+        meta = None
+    return meta.get('local_rebuild') if type(meta) is dict else None
+
+
 def _chunk_tags(db, row):
     """The local_rebuild tag of every raw checkpoint row of the message (every model, generation
     and invalidated state, quality repair started/origin records included); None when untagged.
@@ -118,11 +127,7 @@ def _chunk_tags(db, row):
     tags = []
     for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind='extract_llm_chunk' AND project_id=? "
                              "AND message_id=? ORDER BY artifact_id", (row["project_id"], row["message_id"])):
-        try:
-            meta = strict_json(raw) if isinstance(raw, str) else None
-        except (ValueError, TypeError, RecursionError):
-            meta = None
-        tags.append(meta.get('local_rebuild') if type(meta) is dict else None)
+        tags.append(_meta_tag(raw))
     return tags
 
 
@@ -133,11 +138,7 @@ def _hold_tags(db, row):
     for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=? "
                              "AND message_id=? AND instr(COALESCE(meta,''),'\"local_rebuild\"')>0 "
                              "ORDER BY artifact_id", (UPGRADE_KIND, row["project_id"], row["message_id"])):
-        try:
-            meta = strict_json(raw) if isinstance(raw, str) else None
-        except (ValueError, TypeError, RecursionError):
-            meta = None
-        tags.append(meta.get('local_rebuild') if type(meta) is dict else None)
+        tags.append(_meta_tag(raw))
     return tags
 
 
