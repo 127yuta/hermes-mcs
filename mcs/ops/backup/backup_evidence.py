@@ -1401,9 +1401,9 @@ def _inspection_signature(st: os.stat_result) -> tuple[int, ...]:
 
 
 
-def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
-                   max_steps: int, deadline: float) -> tuple[int, Inventory]:
-    """Inspect one private static candidate using the existing SQLite inventory."""
+def _static_candidate(snapshot: str, policy: BackupPolicy
+                      ) -> tuple[Path, str, os.stat_result]:
+    """Require a private static copy before inspecting it: (path, hash, stat)."""
     source = Path(snapshot)
     require_private_directory(source.parent)
     st = source.lstat()
@@ -1413,13 +1413,27 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
             or has_sqlite_sidecars(source)):
         raise BackupError("backup_static_snapshot_required")
     before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
-    inventory = inventory_snapshot(
-        source, max_steps=max_steps, deadline=deadline)
+    return source, before_hash, before
+
+
+def _unchanged_since(source: Path, policy: BackupPolicy, before_hash: str,
+                     before: os.stat_result) -> os.stat_result:
+    """After inspecting: the copy's bytes and identity must be what was hashed."""
     after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
     if (before_hash != after_hash
             or _inspection_signature(before) != _inspection_signature(after)
             or has_sqlite_sidecars(source)):
         raise BackupError("backup_source_changed")
+    return after
+
+
+def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
+                   max_steps: int, deadline: float) -> tuple[int, Inventory]:
+    """Inspect one private static candidate using the existing SQLite inventory."""
+    source, before_hash, before = _static_candidate(snapshot, policy)
+    inventory = inventory_snapshot(
+        source, max_steps=max_steps, deadline=deadline)
+    after = _unchanged_since(source, policy, before_hash, before)
     check_fresh(inventory["last_successful_run"], policy)
     return after.st_size, inventory
 
@@ -1428,22 +1442,10 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
 def _homecare_snapshot_info(snapshot: str, policy: BackupPolicy, *,
                             max_steps: int, deadline: float) -> tuple[int, HomecareInventory]:
     """Inspect one private static home-care candidate using the static-copy fence."""
-    source = Path(snapshot)
-    require_private_directory(source.parent)
-    st = source.lstat()
-    if (source.resolve() != source or not source.is_absolute()
-            or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-            or stat.S_IMODE(st.st_mode) != 0o600
-            or has_sqlite_sidecars(source)):
-        raise BackupError("backup_static_snapshot_required")
-    before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
+    source, before_hash, before = _static_candidate(snapshot, policy)
     inventory = homecare_inventory_snapshot(
         source, max_steps=max_steps, deadline=deadline)
-    after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
-    if (before_hash != after_hash
-            or _inspection_signature(before) != _inspection_signature(after)
-            or has_sqlite_sidecars(source)):
-        raise BackupError("backup_source_changed")
+    after = _unchanged_since(source, policy, before_hash, before)
     return after.st_size, inventory
 
 
