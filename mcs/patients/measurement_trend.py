@@ -77,18 +77,22 @@ def read(db, project_id, *, cfg, now) -> dict:
 
 def _analyses(db, message_ids):
     """``{message_id: identity}`` of each post's source and of the analysis results a reading is taken from."""
-    ids = json.dumps(list(message_ids))
+    message_ids = list(message_ids)
+    # Rows come back by the position of the requested id (json_each.key), so each id is compared
+    # by SQLite exactly as a lookup of that one id would compare it, whatever its Python type.
+    # CROSS JOIN keeps the id list as the outer loop, so each id is an index lookup.
+    ids = json.dumps(message_ids)
     sources = {row[0]: list(row[1:]) for row in db.execute(
-        "SELECT message_id,content_hash,body_state FROM messages "
-        "WHERE message_id IN (SELECT value FROM json_each(?))", (ids,))}
+        "SELECT j.key,m.content_hash,m.body_state FROM json_each(?) j "
+        "CROSS JOIN messages m ON m.message_id=j.value", (ids,))}
     results = {}
-    for row in db.execute("SELECT message_id,artifact_id,kind,created_at,length(content) FROM artifacts "
-                          "WHERE kind IN ('extract_v1','extract_llm') AND message_id IN (SELECT value FROM json_each(?)) "
-                          "ORDER BY artifact_id", (ids,)):
+    for row in db.execute("SELECT j.key,a.artifact_id,a.kind,a.created_at,length(a.content) FROM json_each(?) j "
+                          "CROSS JOIN artifacts a ON a.message_id=j.value "
+                          "WHERE a.kind IN ('extract_v1','extract_llm') ORDER BY a.artifact_id", (ids,)):
         results.setdefault(row[0], []).append(list(row[1:]))
-    return {message_id: hashlib.sha256(json.dumps([sources.get(message_id), results.get(message_id, [])],
+    return {message_id: hashlib.sha256(json.dumps([sources.get(index), results.get(index, [])],
                                                   separators=(',', ':')).encode()).hexdigest()
-            for message_id in message_ids}
+            for index, message_id in enumerate(message_ids)}
 
 
 def _analysis(db, message_id):
@@ -98,15 +102,18 @@ def _analysis(db, message_id):
 
 def _stored_records(db, message_ids):
     """``{message_id: (project_id, analysis, series)}`` of each post's stored record, or ``(None, None, [])``."""
+    message_ids = list(message_ids)
     rows = {}
-    for row in db.execute("SELECT a.message_id,a.project_id,CASE WHEN length(a.content)<=16384 THEN a.content END,a.meta "
-                          "FROM artifacts a JOIN messages m ON m.message_id=a.message_id AND m.project_id=a.project_id "
-                          "WHERE a.kind=? AND a.message_id IN (SELECT value FROM json_each(?)) ORDER BY a.artifact_id",
-                          (KIND, json.dumps(list(message_ids)))):
+    # Matched by the position of the requested id, as in _analyses.
+    for row in db.execute("SELECT j.key,a.project_id,CASE WHEN length(a.content)<=16384 THEN a.content END,a.meta "
+                          "FROM json_each(?) j CROSS JOIN artifacts a ON a.message_id=j.value "
+                          "JOIN messages m ON m.message_id=a.message_id AND m.project_id=a.project_id "
+                          "WHERE a.kind=? ORDER BY a.artifact_id",
+                          (json.dumps(message_ids), KIND)):
         found = rows.setdefault(row[0], [])
         if len(found) < 2:          # two rows already make the record ambiguous
             found.append(row[1:])
-    return {message_id: _stored_record(rows.get(message_id, [])) for message_id in message_ids}
+    return {message_id: _stored_record(rows.get(index, [])) for index, message_id in enumerate(message_ids)}
 
 
 def _stored_record(rows):
