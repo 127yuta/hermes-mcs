@@ -7817,6 +7817,8 @@ async function checkAdminUx() {
   assert.equal(lines(covered)[1].querySelector("meter"), null, "a padded bin draws no meter");
   assert.match(rows[3], /2026-12-21\n未取得（取得範囲より後の期間です）/);
   assert.match(rows[4], /2026-12-28（12\/28〜12\/31のみ）[\s\S]*1件[\s\S]*未取得の可能性/);
+  // A partial last bin is checked only for the days the period holds.
+  assert.doesNotMatch(text(trend({"2026-12-30": 1}, {投稿: "2026-12-31"})), /未取得/);
   const unknown = trend({"2026-12-02": 3, "2026-12-30": 1}, {});
   assert.equal(lines(unknown).length, 2, "no verified range: only bins with records");
   assert.match(text(unknown), /取得範囲を確認できないため、記録のある区分だけ/);
@@ -7825,7 +7827,8 @@ async function checkAdminUx() {
   const output = run('el("div")');
   const report = (sections, extra = {}) => ({start: "2026-12-01", end: "2026-12-07", missing: [], series: {}, sections, ...extra});
   run("renderPeriod")(output, {
-    selected: report({"通知": [["カード", null], ["中央値", null, "時間"], ["減った", 2]]}, {unavailable: {"通知": ["カード"]}}),
+    selected: report({"通知": [["カード", null], ["中央値", null, "時間"], ["減った", 2]]}, {unavailable: {"通知": ["カード"]},
+      tables: {staff_load: [{staff_id: null, visits: 2, emergency: 0, records_confirmed: null, tasks_done: null}]}}),
     previous: report({"通知": [["カード", 3], ["中央値", null, "時間"], ["減った", 5]]}),
     current: report({}), choices: {}, favorites: [], snapshot: {generation_id: "g", generated_at: 1797000000}}, "");
   const cells = label => output.querySelectorAll("tr").find(row => row.querySelector("th")?.textContent.startsWith(label))
@@ -7833,6 +7836,8 @@ async function checkAdminUx() {
   assert.deepEqual(cells("カード"), ["取得できない", "3", "計算できない"]);
   assert.deepEqual(cells("中央値"), ["対象なし", "対象なし", "計算できない"]);
   assert.deepEqual(cells("減った"), ["2", "5", "−3"]);
+  assert.deepEqual(cells("担当未定"), ["2", "0", "対象なし", "対象なし"]);
+  assert.doesNotMatch(text(output), /—/);
   // Choosing a section only selects it; the move button moves the focus.
   const lookup = output.querySelector(".stats-lookup");
   const pick = lookup.querySelector("select"), go = lookup.querySelector("button");
@@ -7848,17 +7853,27 @@ async function checkAdminUx() {
   sandbox.openTaskView = view => opened.push(["tasks", view]);
   try {
     const cards = run("el")("div", null, "", ...run("overviewCards")({
-      patients: {no_next: 2, no_team: 1, stale: [{patient_id: 7, name: "合成 患者", days_since: 15, has_planned: false}]},
+      patients: {no_next: 2, no_team: 1, no_next_patients: [{patient_id: 8, name: "合成 予定なし"}, {patient_id: 9, name: "合成 予定なし二"}],
+                 no_team_patients: [{patient_id: 10, name: "合成 担当なし"}],
+                 stale: [{patient_id: 7, name: "合成 患者", days_since: 15, has_planned: false}]},
       notices: {open: 4}, collaboration: {tasks: {overdue: 3}},
       staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 45, week_target: 40}],
                    over_weekly_guide: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}]}}));
     const button = label => cards.querySelectorAll("button").find(node => (node["aria-label"] || node.textContent).startsWith(label));
-    button("今日の画面のお知らせで患者").onclick();
+    // A patient count opens the list of the same patients, each opening that patient's page.
+    const listOf = summary => cards.querySelectorAll("details").find(node => node.querySelector("summary").textContent === summary);
+    button("次の訪問予定がない患者の一覧").onclick();
+    assert.equal(listOf("次の訪問予定がない患者の一覧").open, true);
+    assert.equal(document.activeElement, listOf("次の訪問予定がない患者の一覧").querySelector("summary"));
+    button("担当職員がいない患者の一覧").onclick();
+    assert.equal(listOf("担当職員がいない患者の一覧").open, true);
     button("期限超過のタスク").onclick();
     button("今日の画面でお知らせ").onclick();
+    button("合成 予定なし二").onclick();
+    button("合成 担当なし").onclick();
     button("合成 患者").onclick();
-    assert.deepEqual(opened, [["today", null], ["tasks", "overdue"], ["today", null], ["patient", 7]]);
-    const quiet = run("el")("div", null, "", ...run("overviewCards")({notices: {open: null}, patients: {no_next: 0}}));
+    assert.deepEqual(opened, [["tasks", "overdue"], ["today", null], ["patient", 9], ["patient", 10], ["patient", 7]]);
+    const quiet = run("el")("div", null, "", ...run("overviewCards")({notices: {open: null}, patients: {no_next: 0, no_team: null}}));
     assert.equal(quiet.querySelectorAll("button").filter(node => node["aria-label"]).length, 0, "an unread or zero count is not a link");
     const load = text(cards);
     assert.match(load, /45件\n目安超/);
@@ -7885,6 +7900,9 @@ async function checkAdminUx() {
   }
   assert.equal(linkOf(entry({attachment_id: 3, state: "failed", mcs_url: null, ocr: {}})), null, "a group room has no derived address");
   assert.doesNotMatch(text(entry({attachment_id: 4, state: "downloaded", ocr: {state: "unknown", reason: "config_unreadable"}})), /OCR/);
+  const mcsText = text(run("mcsStatsCards")({counts: {}}));
+  assert.doesNotMatch(mcsText, /構成要素|投稿者ID不明/);
+  assert.match(mcsText, /通知を分けて送った部分（合計）[\s\S]*観測済み・投稿者を特定できない投稿|観測済み・投稿者を特定できない投稿[\s\S]*通知を分けて送った部分（合計）/);
   // Office settings speak Japanese: no setting key, raw choice value or internal badge reaches the staff.
   const priorApi = sandbox.api;
   sandbox.api = async kind => kind === "hc/settings" ? {settings: {"core.security.normal_mode_write_level": {module: "core",

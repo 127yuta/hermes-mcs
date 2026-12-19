@@ -88,24 +88,36 @@ function collabOverview(collab) {
   return card("事業所内の連絡・タスク", body);
 }
 
-function overviewCards(data) {
-  const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
-  const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
-    ["次の訪問予定がない患者", countLink(patients.no_next, "人", "今日の画面のお知らせで患者を確認する", () => setScreen("today"))],
-    ["担当職員がいない患者", observedCount(patients.no_team, "人")],
-    ["位置情報の登録なし", observedCount(patients.no_location, "人")]];
-  if (patients.no_coverage != null) fields.push(["保険の登録なし", observedCount(patients.no_coverage, "人")]);
-  const details = el("details", null, "stats-extra", el("summary", "前回の訪問から14日以上の患者"));
-  if (!patients.stale?.length) details.append(el("p", Array.isArray(patients.stale) ? "該当する患者はいません。" : "一覧は未取得です。", "hc-quiet"));
+// The patients behind a count, each opening that patient's page. The server sends at most 20 of them.
+function statsPatientList(summary, rows, total, note = "", detail = () => "", tone = () => "hc-quiet") {
+  const box = el("details", null, "stats-extra", el("summary", summary));
+  if (!Array.isArray(rows)) box.append(el("p", "一覧は未取得です。", "hc-quiet"));
+  else if (!rows.length) box.append(el("p", "該当する患者はいません。", "hc-quiet"));
   else {
-    details.append(el("p", "訪問から日数が経った順に20人まで表示します。", "hc-quiet"));
-    for (const row of patients.stale) {
-      const status = row.has_planned ? "予定あり" : "予定なし", name = patientRef(row)[1];
+    const shown = Number.isSafeInteger(total) && total > rows.length ? `${total}人のうち${rows.length}人を表示します。` : "";
+    if (note || shown) box.append(el("p", [note, shown].filter(Boolean).join(""), "hc-quiet"));
+    for (const row of rows) {
+      const name = patientRef(row)[1];
       const open = Number.isSafeInteger(row.patient_id) && row.patient_id > 0
         ? el("button", name, "text-button", {type: "button", onclick: () => openPatient(row.patient_id)}) : name;
-      details.append(el("p", null, row.has_planned ? "hc-quiet" : "hc-caution", open, ` ・ ${row.days_since}日 ・ ${status}`));
+      box.append(el("p", null, tone(row), open, detail(row)));
     }
   }
+  return box;
+}
+
+function overviewCards(data) {
+  const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
+  const noNext = statsPatientList("次の訪問予定がない患者の一覧", patients.no_next_patients, patients.no_next);
+  const noTeam = statsPatientList("担当職員がいない患者の一覧", patients.no_team_patients, patients.no_team);
+  const reveal = list => () => {list.open = true; list.querySelector("summary").focus();};
+  const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
+    ["次の訪問予定がない患者", countLink(patients.no_next, "人", "次の訪問予定がない患者の一覧を開く", reveal(noNext))],
+    ["担当職員がいない患者", countLink(patients.no_team, "人", "担当職員がいない患者の一覧を開く", reveal(noTeam))],
+    ["位置情報の登録なし", observedCount(patients.no_location, "人")]];
+  if (patients.no_coverage != null) fields.push(["保険の登録なし", observedCount(patients.no_coverage, "人")]);
+  const stale = statsPatientList("前回の訪問から14日以上の患者", patients.stale, null, "訪問から日数が経った順に20人まで表示します。",
+    row => ` ・ ${row.days_since}日 ・ ${row.has_planned ? "予定あり" : "予定なし"}`, row => row.has_planned ? "hc-quiet" : "hc-caution");
   const docs = [["実施した訪問", observedCount(records.month_done)], ["訪問メモあり", observedCount(records.memo_written)],
     ["訪問メモの記録なし", observedCount(records.memo_missing)]];
   if (records.rx_records_confirmed_month != null) docs.push(["確定した訪問記録", observedCount(records.rx_records_confirmed_month)]);
@@ -117,7 +129,7 @@ function overviewCards(data) {
     ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today"))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
-  return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), details]),
+  return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}),
     collabOverview(data.collaboration)];
@@ -225,7 +237,7 @@ function mcsStatsCards(data) {
       ["送信合計", "stamp_sent"], ...stamps.map(([key, label]) => [label, "sent_" + key])]),
     section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
       ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
-      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
+      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者を特定できない投稿", "stamp_unknown_sender"]]),
     ...(data.coop_labels ? [
     section(data.coop_labels.enrollment, "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : data.coop_labels.unavailable, [
       ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
@@ -256,7 +268,7 @@ function mcsStatsCards(data) {
     section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
       ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
       ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
-      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
+      ["通知を分けて送った部分（合計）", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
     section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
       ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
@@ -503,7 +515,8 @@ function renderPeriod(output, data, filter, detail = "") {
         : (staffNames.get(row.staff_id) || `職員ID ${row.staff_id}`);
       const th = el("th", label, "", {scope: "row"});
       if (row.staff_id != null && staffNames.has(row.staff_id)) th.append(el("small", `職員ID ${row.staff_id}`));
-      const fmt = v => Number.isFinite(v) ? String(v) : "—";
+      // A blank here has nothing to count: no visit-record or task ledger in use, or tasks under a facility filter.
+      const fmt = v => Number.isFinite(v) ? String(v) : "対象なし";
       body.append(el("tr", null, "", th,
         el("td", fmt(row.visits), "", {"data-label": "訪問件数"}),
         el("td", fmt(row.emergency), "", {"data-label": "緊急対応"}),
@@ -603,10 +616,11 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
     const max = Math.max(1,...bins.values());
     for (const [day, count] of [...bins].sort()) {
       const [first, last] = spanOf(day);
-      // A bin the period only partly covers names the days it holds.
-      let name = day;
+      // A bin the period only partly covers names the days it holds, and only those days are checked against the range.
+      let name = day, from = first, until = last;
       if (entry.fill && unit.value !== "日") {
-        const from = first < entry.fill[0] ? entry.fill[0] : first, until = last > entry.fill[1] ? entry.fill[1] : last;
+        if (first < entry.fill[0]) from = entry.fill[0];
+        if (last > entry.fill[1]) until = entry.fill[1];
         if (from !== first || until !== last) name += `（${monthDay(from)}〜${monthDay(until)}のみ）`;
       }
       const line = el("div"), label = el("span", name);
@@ -614,10 +628,10 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
         const open = el("button", day, "text-button", {type: "button"});
         open.onclick = () => setScreen("visits", {date: day}); label.replaceChildren(open);
       }
-      const beyond = entry.coveredThrough && last > entry.coveredThrough;
+      const beyond = entry.coveredThrough && until > entry.coveredThrough;
       if (filled.has(day)) {
         // No record in this bin: never drawn as a measured zero, and never zero at all past the verified range.
-        const text = entry.coveredThrough && first > entry.coveredThrough ? "未取得（取得範囲より後の期間です）"
+        const text = entry.coveredThrough && from > entry.coveredThrough ? "未取得（取得範囲より後の期間です）"
           : "記録なし（0件として扱っています）" + (beyond ? "・一部は未取得の可能性" : "");
         line.append(label, el("span", text, "hc-quiet"));
       } else {

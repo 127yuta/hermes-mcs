@@ -99,11 +99,15 @@ def test_patient_holes_follow_team_and_visits(world):
     day = "2026-01-12"
     result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (1, 1)
+    # The lists behind the counts name the same patients, so the screen can open each one.
+    assert [row["patient_id"] for row in result["patients"]["no_next_patients"]] == [pid]
+    assert [row["patient_id"] for row in result["patients"]["no_team_patients"]] == [pid]
     homecare_team.assign(db, REGISTRY, pid, actor, "pharmacy.primary_pharmacist", expected_assignments=[], actor=actor)
     homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                           "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
     result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
     assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (0, 0)
+    assert result["patients"]["no_next_patients"] == result["patients"]["no_team_patients"] == []
 
 
 def test_memos_reduce_the_missing_count(world):
