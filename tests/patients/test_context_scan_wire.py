@@ -127,6 +127,41 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     assert echo == 0 and len(quoted['patient_context']) == 2
 
 
+def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
+    units = plan.scan_units(BODY)
+    # Rule-extracted evidence is often a fragment of the sentence the model is told is known.
+    fragment = {'category': 'living', 'subject': 'patient', 'evidence': '階段に手すりがない',
+                'details': []}
+    assert plan.known_units([fragment], units) == [[1, 'living', 'patient', []]]
+    row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, _ = plan.scan_answer({'new': [row]}, units, [fragment])
+    assert echo == 1 and quoted == {'patient_context': []}
+    # Another subject at the same sentence, or a quote reaching into the next sentence, is new.
+    for other in ({**row, 'subject': 'family'}, {**row, 'u': [1, 2]}):
+        quoted, _, echo, _, _ = plan.scan_answer({'new': [other]}, units, [fragment])
+        assert echo == 0 and len(quoted['patient_context']) == 1
+
+
+def test_refused_item_is_named_by_its_index_in_the_models_answer():
+    body = '合成の管理者が服薬を支援。'
+    supported = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+                 'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}
+    unsupported = {'u': [0], 'category': 'living', 'subject': 'patient',
+                   'details': [{'key': 'value', 'value': '原文に無い値'}]}
+    answers = []
+
+    def answer(payload):
+        answers.append(payload)
+        return {'new': [supported] if 'rejected' in payload else [supported, supported, unsupported]}
+
+    saved = patient_context_scan.scan_source(_source(body), {}, 'w', answer_for=answer, clock=lambda: 1)
+    # The repeat is dropped before the checks, so the refused item keeps its answer index.
+    assert len(answers) == 2 and answers[1]['rejected'] == [
+        {'index': 2, 'reason': 'details_not_in_quote'}]
+    assert saved['complete'] and saved['repairs'] == 1
+    assert [fact['category'] for fact in saved['facts']] == ['medication_management']
+
+
 def test_known_values_distinguish_additions_from_echoes_for_the_same_key():
     sentence = '本人の薬は一包化し、服薬カレンダーも使う。'
     details = [{'key': 'support_method', 'value': value, 'evidence': sentence}
