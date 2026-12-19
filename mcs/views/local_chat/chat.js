@@ -1220,7 +1220,9 @@ function chatForgetState(reason) {
   if (everything) {
     chatSavedPosts.clear();
     chatFlow = null;
+    chatFlowEnded = null;  // names a patient and a visit of the old scope
     closeChatFlow({restore: false});
+    syncChatFlowBars();
   }
   chatPeopleCache = null;
   closeChatSavedTray();
@@ -2226,6 +2228,7 @@ function closeChatColumn(project) {
   else syncChatMobileVisibility();
   syncChatArrangement();
   syncChatOpenList();
+  syncChatFlowBars();
   if (focusNext) chatFocusHead(chatColumnState.get(wasActive ? neighborKey : chatWorkspace.activeKey));
   return Promise.resolve();
 }
@@ -2888,7 +2891,14 @@ function syncChatFlowBars({focus = false} = {}) {
     if (!cs?.el) return;
     const bar = el("section", null, "chat-flow-bar chat-flow-ended", {"aria-label": "訪問の流れ"});
     const repick = el("button", "選び直す", "button button-primary chat-flow-repick", {type: "button", "aria-haspopup": "dialog"});
-    repick.onclick = () => {chatFlowEnded = null; syncChatFlowBars(); openChatFlow(feedOpen || document.activeElement);};
+    // Closing the picker returns to 「訪問の順に開く」 when the feed is shown, else to this column's head
+    // (a folded feed, a maximized column or the phone's single column hide the feed's button).
+    const feedCs = chatColumnState.get("feed");
+    repick.onclick = () => {
+      chatFlowEnded = null;
+      syncChatFlowBars();
+      openChatFlow(feedOpen && feedCs && chatColumnShown(feedCs) ? feedOpen : cs.headEls?.title || null);
+    };
     const dismiss = el("button", "閉じる", "text-button chat-flow-dismiss", {type: "button"});
     dismiss.onclick = () => {chatFlowEnded = null; syncChatFlowBars(); chatFocusHead(cs);};
     bar.append(el("p", chatFlowEnded, "chat-flow-reason", {role: "status"}), el("div", null, "chat-flow-moves", repick, dismiss));

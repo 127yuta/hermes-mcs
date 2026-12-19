@@ -3826,13 +3826,20 @@ async function checkChatVisitFlow() {
     await flush();
     run("closeChatColumn(201)");
     assert.equal(run("chatFlow"), null, "closing the current patient's column ends the flow");
+    assert.equal(byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").textContent, "訪問の順に開く",
+      "the feed's button stops counting steps");
     // A folded feed unfolds on the phone (no fold control there) and folds back on the PC.
     run('chatWorkspace.feedCollapsed = true; syncChatArrangement()');
     const feedEl = byId("timeline").querySelector(".chat-feed");
     assert.ok(feedEl.classList.contains("chat-col-collapsed"));
     sandbox.mobileColumns = () => true;
-    run("syncChatMobileVisibility()");
+    run('setActiveChatColumn("feed"); (function(){const cs = chatColumnState.get("feed"); chatCancelRead(cs); chatResetWindow(cs); cs.loaded = false; cs.error = null;})()');
+    const readsBefore = asked.filter(kind => kind === "chats").length;
+    run('syncChatMobileVisibility(); chatEnsureRead(chatColumn("feed"))');
     assert.equal(feedEl.classList.contains("chat-col-collapsed"), false, "the phone shows the feed unfolded");
+    assert.equal(run('chatColumnShown(chatColumnState.get("feed"))'), true, "the unfolded feed counts as shown");
+    assert.ok(asked.filter(kind => kind === "chats").length > readsBefore, "and it reads");
+    await flush();
     sandbox.mobileColumns = saved.mobileColumns;
     run("syncChatMobileVisibility()");
     assert.ok(feedEl.classList.contains("chat-col-collapsed"), "the PC folds it again");
@@ -3845,7 +3852,11 @@ async function checkChatVisitFlow() {
     await flush();
     people[0] = {...people[0], project_id: 201, mcs_state: "in_scope"};
     assert.equal(run("chatFlow"), null, "a link held since choosing ends the flow");
-    run("chatFlowEnded = null; syncChatFlowBars()");
+    assert.ok(byId("timeline").querySelector(".chat-flow-ended"));
+    // The ended note names a patient of the old scope: a scope change takes it away.
+    run('chatForgetState("scope")');
+    assert.equal(run("chatFlowEnded"), null, "a scope change forgets the ended note");
+    assert.equal(byId("timeline").querySelector(".chat-flow-ended"), null);
     // A scope or operator change ends it too.
     await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
