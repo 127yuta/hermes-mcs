@@ -265,6 +265,7 @@ function rxRailDiff(patientId, form, exclude = null) {
       const {ok, data} = await csrfPost("api/hc/pharmacy/comparison.preview", {
         patient: patientId, lines, ...(exclude ? {exclude} : {}),
         institution, department: rxInput(form, "department")?.value.trim() || "",
+        prescription_kind: rxInput(form, "prescription_kind")?.value || "",
         issued_on: rxInput(form, "issued_on")?.value || ""}, hc.csrf);
       if (turn !== token || !form.isConnected) return;
       if (!ok || !data) throw new Error("bad_response");
@@ -272,6 +273,8 @@ function rxRailDiff(patientId, form, exclude = null) {
       if (data.basis) {
         const at = [data.basis.institution, data.basis.department].filter(Boolean).join("・");
         parts.push(el("p", `前回の処方　${dayLabel(data.basis.issued_on)}${at ? " " + at : ""}`, "hc-quiet rx-diff-basis"));
+      } else if (data.state === "temporary") {
+        parts.push(el("p", "臨時の処方は前回の処方と比べません。", "hc-quiet rx-diff-basis"));
       } else {
         parts.push(el("p", "比べられる前回の処方はありません。", "hc-quiet rx-diff-basis"));
       }
@@ -298,7 +301,7 @@ function rxRailDiff(patientId, form, exclude = null) {
   };
   form.addEventListener("input", event => {
     // The pairing follows the entered source: a new institution means a different comparison partner.
-    if (event.target?.closest?.(".rx-medicines") || ["institution", "department", "issued_on"].includes(event.target?.name)) schedule();
+    if (event.target?.closest?.(".rx-medicines") || ["institution", "department", "issued_on", "prescription_kind"].includes(event.target?.name)) schedule();
   });
   render();
   return box;

@@ -304,6 +304,42 @@ def test_the_duplicate_key_follows_merges_and_separates_unlinked_institutions(wo
                       actor=actor, registry=REGISTRY)
 
 
+def test_a_detached_adjustment_never_blocks_the_series_next_correction(world):
+    """新しい処方で計算から外れた補正は、同じ系列への新しい補正を塞がない——画面に取消す手段がなくても行き止まらない。"""
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    first = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                      "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
+                       "reason": "合成の事情", "basis_prescription_id": first["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    # 同じ処方元に新しい処方が入ると最初の補正は読取りから外れる
+    second = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成医院",
+                                       "lines": [_line("合成薬", 14, "2026-01-15")]}, actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert "human_adjustment" not in reading, "the older correction no longer applies"
+    # それでも行は取消しされずに残るが、新しい基準への補正は受け付ける——外れた補正は塞がない
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-02-01",
+                       "reason": "新しい処方への直し", "basis_prescription_id": second["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-02-01" and reading["human_adjustment"]["reason"] == "新しい処方への直し", \
+        "the new correction leads the reading"
+    # 生きている補正はやはり拒否される——新しい補正の二重登録は防ぐ
+    with pytest.raises(homecare_store.Conflict, match="supply_adjustment_exists"):
+        supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-02-02",
+                           "reason": "重ねての直し", "basis_prescription_id": second["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+    # 無効化でも外れる: 基準を取消した補正は読取りに効かず、新しい補正を塞がない
+    prescriptions.void(db, second["prescription_id"], "other", "合成の取消し",
+                       expected_version=second["version"], actor=actor)
+    third = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-02-01", "institution": "合成医院",
+                                      "lines": [_line("合成薬", 14, "2026-02-01")]}, actor=actor)
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-02-20",
+                       "reason": "取消しの後の直し", "basis_prescription_id": third["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+
+
 def test_a_voided_or_temporary_basis_is_refused_at_write_time(world):
     """読取りで一度も効かない補正を残さない——無効化済み・臨時の基準は保存時に拒否する。"""
     import pharmacy_supply as supply

@@ -60,9 +60,20 @@ def adjust_tx(db, values, *, actor, registry):
         "SELECT adjustment_id, basis_prescription_id FROM pharmacy_supply_adjustments "
         "WHERE patient_id=? AND kind=? AND cancelled_at IS NULL",
         (patient["patient_id"], kind)).fetchall()
+    # Only a live correction blocks: one whose basis stopped being the newest of its source no longer
+    # applies at read time either, so refusing the new correction would dead-end the series with no
+    # screen to clear the dead row — the same rule _live_adjustments reads by.
+    effective = db.execute(
+        f"SELECT prescription_id, institution, department, source_id FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND prescription_kind<>'temporary' "
+        "ORDER BY issued_on, prescription_id", (patient["patient_id"],)).fetchall()
+    newest = {}
+    for row in effective:
+        newest[group_key(key_of(db, row), row["institution"], row["department"])] = row["prescription_id"]
     for sibling in siblings:
         other = prescriptions.prescription(db, sibling["basis_prescription_id"])
-        if group_key(key_of(db, other), other["institution"], other.get("department")) == key:
+        other_key = group_key(key_of(db, other), other["institution"], other.get("department"))
+        if other_key == key and newest.get(other_key) == sibling["basis_prescription_id"]:
             raise Conflict("supply_adjustment_exists")
     now = time.time()
     adjustment_id = db.execute(

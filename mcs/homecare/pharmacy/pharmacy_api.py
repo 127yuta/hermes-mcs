@@ -669,26 +669,35 @@ def _comparison_preview(db, body, op, ctx):
     issued = body.get("issued_on") or None
     if issued is not None and not calendar_date(issued):
         raise InvalidFields(["issued_on"])
+    kind = body.get("prescription_kind") or ""
+    if kind not in ("", "regular", "temporary"):
+        raise InvalidFields(["prescription_kind"])
     exclude = body.get("exclude")
     basis = None
+    state = None
     if exclude not in (None, ""):
         current = prescriptions.prescription(db, _id(exclude))
         if current["patient_id"] != patient_id:
             raise ValueError("not_found")
         # the pairing follows what a save would make of the record: the entered spelling resolves
         # its source again (-1 for one no record has yet — a save would create it, so nothing earlier
-        # shares it), and the entered issue day places the record in the ordering. Comparing with the
-        # pre-edit source instead would show a difference the save never asks about.
+        # shares it), and the entered issue day and kind place the record in the ordering. Comparing
+        # with the pre-edit values instead would show a difference the save never asks about.
         source_id = sources.find(db, institution, department)
         if source_id is None and sources.fold_of(institution, department):
             source_id = -1
         subject = {**current, "institution": institution, "department": department,
-                   "issued_on": issued or current["issued_on"], "source_id": source_id}
-        basis = copying.select_comparison(db, subject)["previous"]
+                   "issued_on": issued or current["issued_on"], "source_id": source_id,
+                   "prescription_kind": kind or current["prescription_kind"]}
+        selection = copying.select_comparison(db, subject)
+        basis, state = selection["previous"], selection["state"]
+    elif kind == "temporary":
+        # A temporary prescription never joins the comparison chain — the same answer the save gives.
+        state = "temporary"
     else:
         basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
     rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
-    return {"rows": rows, "basis": copying.reference(basis)}
+    return {"rows": rows, "basis": copying.reference(basis), "state": state}
 
 
 def _write_prescription_create(db, body, op, ctx):

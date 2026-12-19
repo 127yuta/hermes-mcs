@@ -503,3 +503,65 @@ def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(d
         preview({"patient": str(patient), "exclude": str(stray["prescription_id"]), "lines": []})
     assert before == db.total_changes
 
+def test_comparison_preview_follows_the_entered_kind(db):
+    # 入力中の区分が比較を決める: 臨時は比べず、保存後の答えと同じ状態が返る
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _rx(db, patient, actor, "2026-10-31",
+        lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+    current = _rx(db, patient, actor, "2026-11-20",
+                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    lines = [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}]
+    # a temporary entry never compares — the answer the save would give, before anything is stored
+    temporary = preview({"patient": str(patient), "institution": "合成病院",
+                         "prescription_kind": "temporary", "lines": lines})
+    assert temporary["basis"] is None and temporary["rows"] == [] and temporary["state"] == "temporary"
+    # a regular entry of the same source pairs as before
+    regular = preview({"patient": str(patient), "institution": "合成病院",
+                       "prescription_kind": "regular", "lines": lines})
+    assert regular["basis"]["prescription_id"] == current["prescription_id"]
+    # editing: the entered kind replaces the saved one — a regular prescription switched to temporary
+    # stops comparing, exactly as its save will
+    switched = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                        "institution": "合成病院", "prescription_kind": "temporary", "lines": lines})
+    assert switched["basis"] is None and switched["state"] == "temporary"
+    # unsent kind keeps the record's own: the answer for a regular record pairs normally
+    kept = preview({"patient": str(patient), "exclude": str(current["prescription_id"]),
+                    "institution": "合成病院", "lines": lines})
+    assert kept["basis"] is not None and kept["state"] == "ok"
+    with pytest.raises(records.InvalidFields):
+        preview({"patient": str(patient), "institution": "合成病院", "prescription_kind": "odd", "lines": lines})
+
+
+def test_comparison_preview_never_pairs_unlinked_rows(db):
+    # 未リンクの旧処方は比較元にしない——保存後の比較が使わない相手を保存前に約束しない
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    legacy = _rx(db, patient, actor, "2026-10-31",
+                 lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}])
+    db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE prescription_id=?",
+               (legacy["prescription_id"],))
+
+    def preview(values):
+        return pharmacy_api.write(db, "comparison.preview", values, actor=None, registry=REGISTRY)
+
+    lines = [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14}]
+    result = preview({"patient": str(patient), "institution": "合成病院", "lines": lines})
+    assert result["basis"] is None and result["rows"] == [], "an unlinked past never pairs — the save compares inside the source only"
+    # once the office's backfill links the row, the same spelling pairs again
+    import pharmacy_sources
+    pharmacy_sources.backfill(db, actor=actor)
+    linked = preview({"patient": str(patient), "institution": "合成病院", "lines": lines})
+    assert linked["basis"]["prescription_id"] == legacy["prescription_id"]
+
+
+def test_group_keys_never_collide_across_delimiter_spellings():
+    # 区切りを含む表記でも系列キーは別の組を区別する
+    import pharmacy_sources
+    assert pharmacy_sources.group_key(None, "合成A|B院", "内科") != pharmacy_sources.group_key(None, "合成A院", "B|内科")
+    assert pharmacy_sources.group_key(None, "合成医院", "内科") == pharmacy_sources.group_key(None, "合成医院", "内科")
+

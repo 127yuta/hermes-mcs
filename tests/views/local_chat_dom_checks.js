@@ -8562,6 +8562,44 @@ async function checkPrescriptionFlowRedesign() {
     run("trackEditor")(kindForm, false);
     sandbox.csrfPost = prevPost;
 
+    // ---- 11b. The kind switch re-asks the comparison with the entered kind: a temporary entry
+    // is honest about not comparing instead of pairing and unpairing on save.
+    const kindPreviews = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") {
+        kindPreviews.push(body);
+        if (body.prescription_kind === "temporary") return Promise.resolve({ok: true, data: {rows: [], basis: null, state: "temporary"}});
+        return Promise.resolve({ok: true, data: {rows: [], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}, state: "ok"}});
+      }
+      return prevPost(path, body);
+    };
+    const kindPairForm = run("rxForm")(1, null, () => {});
+    const kindHidden = kindPairForm.querySelector('[name="prescription_kind"]');
+    kindHidden.dispatchEvent = () => kindPairForm.listeners.input({target: kindHidden});  // the harness does not bubble; the browser does
+    kindPairForm.querySelector('[name="institution"]').value = "合成医院";
+    const pairLine = find(kindPairForm, node => node.name === "drug_name");
+    pairLine.value = "合成薬A";
+    kindPairForm.listeners.input({target: pairLine});
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 1, "typing pairs the comparison");
+    const kindSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "臨時" && (node.className || "").includes("rx-kind"));
+    kindSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.length, 2, "switching the kind re-asks the comparison");
+    assert.equal(kindPreviews.at(-1).prescription_kind, "temporary", "the entered kind travels");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /臨時の処方は前回の処方と比べません/, "a temporary entry never promises a comparison");
+    assert.ok(!content(kindPairForm.querySelector(".rx-rail")).includes("比べられる前回の処方はありません"), "the state is named, not a bare no-partner");
+    const regularSwitch = find(kindPairForm, node => node.tagName === "button" && node.textContent === "定期" && (node.className || "").includes("rx-kind"));
+    regularSwitch.onclick();
+    await runTimers();
+    await settle();
+    assert.equal(kindPreviews.at(-1).prescription_kind, "regular", "switching back re-pairs as regular");
+    assert.match(content(kindPairForm.querySelector(".rx-rail")), /合成医院/, "the partner returns with the regular kind");
+    run("trackEditor")(kindPairForm, false);
+    sandbox.csrfPost = prevPost;
+
     // ---- 12. The error link reaches into a closed detail: revealing the field opens the expander
     // with the toggle state in step.
     const revealRow = run("rxLineRow")({drug_name: "合成薬"});
