@@ -6532,6 +6532,46 @@ async function checkChatC5CompareReturnRefused() {
   } finally {await a2Close(saved);}
 }
 
+// A2-18c (PR #1141): the original opened from the comparison belongs to its own post's patient, not to the
+// button the tray was opened from. Opened from a patient column's 「保存」, closing that patient's column
+// closes the detail too, so a save the column took away cannot be made again from a detail left open.
+async function checkChatC5CompareDetailClosesWithColumn() {
+  const saved = a1Saved();
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301)];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "evidence") {
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        return {message: {...row, unit_id: 301, unit_project_ids: [301, 302], unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    }, {cols: [301]});
+    for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+    const entry = a1Col("p301").querySelector(".chat-saved-open");
+    assert.ok(entry, "the patient column carries its own 「保存」");
+    entry.focus();
+    entry.onclick();
+    await a1Flush();
+    const tray = document.getElementById("chat-tray");
+    for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+    tray.querySelector(".chat-tray-compare").onclick();
+    await a1Flush();
+    const sheet = a1Run("chatCompareSheet");
+    assert.equal(sheet.querySelectorAll(".chat-compare-card").length, 2, "the two posts compare");
+    sheet.querySelectorAll(".chat-compare-card")[0].querySelector(".chat-compare-original").onclick();
+    await a1Flush();
+    assert.ok(document.getElementById("detail").classList.contains("open"), "the original opens in the detail");
+    await a1Run("closeChatColumn(301)");
+    await a1Flush();
+    assert.equal(a1Run("chatSavedPosts.size"), 0, "closing the patient's column takes its saves");
+    assert.equal(document.getElementById("detail").classList.contains("open"), false,
+      "closing the patient's column closes the original opened from the comparison");
+    assert.equal(a1Run("chatCompareSheet"), null, "and nothing brings the comparison back");
+  } finally {await a2Close(saved);}
+}
+
 // A2-19 (#1071): the post detail offers 「あとで確認」 with the card's own control: the post and each reply
 // in the thread are saved as references only, and the card in the column shows the same state.
 async function checkChatC5DetailSave() {
@@ -16115,7 +16155,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A2-16r checkChatA2bReplyCompareByUnit separated", () => checkChatA2bReplyCompareByUnit("separated")); await collectCheck("A2-16q checkChatA2bReplyCompareByUnit same", () => checkChatA2bReplyCompareByUnit("same")); await collectCheck("A2-14m checkChatA2bFlowOriginPerStep mine", () => checkChatA2bFlowOriginPerStep("mine")); await collectCheck("A2-14t checkChatA2bFlowOriginPerStep today", () => checkChatA2bFlowOriginPerStep("today")); await collectCheck("A2-20f checkChatA2bCompareFailedSummary", checkChatA2bCompareFailedSummary); await collectCheck("A2-6v checkChatA2bSinceFieldRules", checkChatA2bSinceFieldRules); await collectCheck("A2-13r checkChatA2bMemoLandsAfterRetry retry", () => checkChatA2bMemoLandsAfterRetry("retry")); await collectCheck("A2-13m checkChatA2bMemoLandsAfterRetry missing", () => checkChatA2bMemoLandsAfterRetry("missing"));
   await collectCheck("A2-16t checkChatA2bReplyCompareByUnit split", () => checkChatA2bReplyCompareByUnit("split")); await collectCheck("A2-16x checkChatA2bReplyCompareByUnit other", () => checkChatA2bReplyCompareByUnit("other"));
   await collectCheck("A2-18 checkChatC5CompareReturnsAfterDetail button", () => checkChatC5CompareReturnsAfterDetail("button")); await collectCheck("A2-18e checkChatC5CompareReturnsAfterDetail escape", () => checkChatC5CompareReturnsAfterDetail("escape")); await collectCheck("A2-19 checkChatC5DetailSave", checkChatC5DetailSave); await collectCheck("A2-6j checkChatC5SinceJstBoundary", checkChatC5SinceJstBoundary);
-  await collectCheck("A2-18r checkChatC5CompareReturnRefused", checkChatC5CompareReturnRefused); await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-2y checkChatC5FocusAddedYields", checkChatC5FocusAddedYields); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
+  await collectCheck("A2-18r checkChatC5CompareReturnRefused", checkChatC5CompareReturnRefused); await collectCheck("A2-18c checkChatC5CompareDetailClosesWithColumn", checkChatC5CompareDetailClosesWithColumn); await collectCheck("A3-1 checkChatC5ListReselection", checkChatC5ListReselection); await collectCheck("A3-2 checkChatC5FocusRule", checkChatC5FocusRule); await collectCheck("A3-2l checkChatC5FocusAtLimit", checkChatC5FocusAtLimit); await collectCheck("A3-2y checkChatC5FocusAddedYields", checkChatC5FocusAddedYields); await collectCheck("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace); await collectCheck("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce);
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
