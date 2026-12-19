@@ -326,7 +326,7 @@ function usePendingSnapshot() {
   state.snapshotWarnings = [];
   pendingSnapshot(null);
   snapshotNote();
-  // The chat deck forgets cursors, closed columns and saved posts of the previous generation.
+  // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
 }
 async function checkSnapshotGeneration() {
