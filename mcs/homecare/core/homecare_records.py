@@ -235,6 +235,15 @@ def require_version(row, version):
         raise Conflict("version_conflict")
 
 
+def require_same_version(row, expected, *, optional=False):
+    """Compare the version the screen showed. Unlike ``require_version`` a missing or non-integer version is a
+    conflict, not a field error; ``optional`` lets callers that showed no version through."""
+    if optional and expected is None:
+        return
+    if type(expected) is not int or row["version"] != expected:
+        raise Conflict("version_conflict")
+
+
 def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     """Check the person shown for review inside an authorized writer's transaction."""
     if not active and expected_version is None:
@@ -242,8 +251,7 @@ def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
     row = db.execute("SELECT version,active FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     if row is None or active and not row["active"]:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    require_same_version(row, expected_version, optional=True)
 
 
 def staff_for_login(db, login):

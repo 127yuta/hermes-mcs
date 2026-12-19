@@ -270,8 +270,7 @@ def set_primary_tx(db, patient_id, condition_id, *, actor, expected_primary=None
         row = _require_condition(db, condition_id)
         if row["patient_id"] != patient_id or row["ended_on"] is not None:
             raise ValueError("not_found")
-        if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-            raise homecare_store.Conflict("version_conflict")
+        records.require_same_version(row, expected_version, optional=True)
     now = time.time()
     db.execute("UPDATE patient_conditions SET primary_flag=0,version=version+1,updated_at=? "
                "WHERE patient_id=? AND primary_flag=1", (now, patient_id))

@@ -5,7 +5,8 @@ import json
 import re
 import time
 
-from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
+from homecare_records import (InvalidFields, calendar_date, get, require_actor, require_same_version, text_field,
+                              unknown_fields)
 from homecare_store import Conflict, audit, transaction
 import pharmacy_sources as sources
 import pharmacy_staff
@@ -173,9 +174,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         if type(copied_from) is not int:
             raise InvalidFields(["copied_from"])
         origin = prescription(db, copied_from)
-        if expected_source_version is not None and (type(expected_source_version) is not int or
-                                                    origin["version"] != expected_source_version):
-            raise Conflict("version_conflict")
+        require_same_version(origin, expected_source_version, optional=True)
         if origin["patient_id"] != row["patient_id"]:
             # Across patients only a wrong-patient void's re-entry, never a quiet move.
             if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":

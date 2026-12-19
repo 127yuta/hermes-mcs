@@ -175,8 +175,7 @@ def _report(db, report_id, expected_version=None, patient_id=None):
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None or patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version, optional=True)
     return dict(row)
 
 
@@ -184,9 +183,7 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
     row = _record(db, record_id)
     if patient_id is not None and (type(patient_id) is not int or row["patient_id"] != patient_id):
         raise ValueError("not_found")
-    if expected_record_version is not None and (
-            type(expected_record_version) is not int or row["version"] != expected_record_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_record_version, optional=True)
     _visit_version(db, row["visit_id"], expected_visit_version)
     return row
 

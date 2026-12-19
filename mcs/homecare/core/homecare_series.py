@@ -245,8 +245,7 @@ def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=T
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if type(expected_version) is not int or row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version)
     if row["stopped_at"] is not None:
         raise Conflict("already_ended")
     future = _future(db, series_id, visits.site_today()) if cancel_future else []
@@ -276,8 +275,7 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_v
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None or row["stopped_at"] is not None:
         raise ValueError("not_found")
-    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version, optional=True)
     days = _generation_dates(db, registry, row, visits.site_today(), series_id=series_id, horizon_days=horizon_days)
     if expected_days is not None and expected_days != review_days(db, row["patient_id"], days):
         raise Conflict("batch_stale")

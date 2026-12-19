@@ -82,8 +82,7 @@ def _checked_meeting(db, meeting_id, expected_version, actor):
     before = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
     if before is None:
         raise ValueError("not_found")
-    if type(expected_version) is not int or before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(before, expected_version)
     return before
 
 
@@ -274,8 +273,7 @@ def issue_answer_document(db, meeting_id, *, actor, expected_version=None):
                              (meeting_id,)).fetchone()
         if meeting is None:
             raise ValueError("not_found")
-        if expected_version is not None and (type(expected_version) is not int or meeting["version"] != expected_version):
-            raise Conflict("version_conflict")
+        records.require_same_version(meeting, expected_version, optional=True)
         rendered = render_answer_html(db, meeting_id)
         outputs.record_output(db, actor, "meeting-answer-document",
                               {"meeting_id": meeting_id, "patient_id": meeting["patient_id"]}, "print", "document", 1)

@@ -2127,3 +2127,18 @@ def test_output_route_returns_csv_bytes_with_a_download_header(server):
                                                 "scope": {"date": "2026-06-15"}}, op="output")
     assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
     assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)
+
+
+def test_a_seen_version_that_is_missing_or_not_an_integer_is_a_conflict():
+    row = {"version": 1}
+    records.require_same_version(row, 1)
+    records.require_same_version(row, None, optional=True)
+    for seen in (None, True, 1.0, "1", 2):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            records.require_same_version(row, seen)
+    for seen in (True, 1.0, "1", 0):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            records.require_same_version(row, seen, optional=True)
+    # The field-checked variant keeps answering with the field.
+    with pytest.raises(records.InvalidFields):
+        records.require_version(row, "1")

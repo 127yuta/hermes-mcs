@@ -61,8 +61,7 @@ def versioned(db, plan_id, expected_version, *, patient_id=None):
     row = get(db, plan_id)
     if patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
-    if type(expected_version) is not int or row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    records.require_same_version(row, expected_version)
     return row
 
 
