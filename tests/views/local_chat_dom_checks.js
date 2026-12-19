@@ -5410,6 +5410,8 @@ async function checkChatA2StaleUnitNotTrusted() {
     await a1Run("openOrFocusChatColumn(11)");
     await a1Flush();
     assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "the column read both rooms");
+    // The selected column always counts as shown: the reader moves to the feed, then the column scrolls away.
+    a1Run('setActiveChatColumn("feed")');
     ioFire(a1Col("p11"), false);
     await a1Flush();
     paired.on = false;
