@@ -38,16 +38,21 @@ async function reviewPatientVisit(patient, values, record, form) {
   if (!hc.actor) throw new Error(HC_ERRORS.actor_required);
   const actor = hc.actor;
   values.start_time ||= null;
+  // Only a done visit keeps actual times; any other status sends none (the server clears them).
+  const actual = visitActualValues(values.status === "done" ? values : {});
+  Object.assign(values, actual);
   const invalid = [];
   if (!values.visit_date) invalid.push("visit_date");
   if (!values.kind) invalid.push("kind");
   if (values.status === "done" && !values.staff_id) invalid.push("staff_id");
+  invalid.push(...visitActualProblems(actual));
   if (invalid.length) throw Object.assign(new Error(HC_ERRORS.invalid_fields), {code: "invalid_fields", fields: invalid});
   const moved = record && !sameMove(record, values);
   if (record && !moved && record.kind === values.kind && record.status === values.status) return true;
   const fields = [patientRef(patient)];
   if (record) fields.push(["変更前", `${visitWhen(record)}　${visitDescription(record)}`]);
   fields.push([record ? "変更後" : "登録内容", visitDescription(values)]);
+  if (values.status === "done") fields.push(["実際の時刻", visitActualText(values) || "未入力"]);
   if (values.note) fields.push(["申し送り", values.note]);
   const detached = moved && record.round_id;
   const controls = [];
@@ -67,7 +72,8 @@ function patientVisitForm(patient, record, saved, date = "") {
   const kind = !record && Object.keys(kinds).length === 1 ? Object.keys(kinds)[0] : "";
   const spec = [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
-    ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ["note", "記録・申し送り", "textarea"]];
+    ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
+    ["note", "記録・申し送り", "textarea"]];
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date}, createLabel: "登録内容を確認",
     review: (values, current, form) => reviewPatientVisit(patient, values, current, form),
@@ -77,6 +83,12 @@ function patientVisitForm(patient, record, saved, date = "") {
   form.setAttribute("aria-label", name);
   form.prepend(el("div", null, "visit-form-title", el("h4", name), el("span", patientRef(patient)[1], "hc-quiet")));
   form.querySelector('[name="note"]').maxLength = 500;
+  // The actual times sit under the status and show only while it is 実施.
+  const status = form.querySelector('[name="status"]');
+  const actual = visitActualGroup(VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`).closest(".hc-field")));
+  status.closest(".hc-field").after(actual);
+  const sync = () => {actual.hidden = status.value !== "done";};
+  status.addEventListener("change", sync); sync();
   return form;
 }
 
@@ -122,6 +134,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const visitRow = visit => {
     const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
     const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
+    const actual = visitActualText(visit);
+    if (actual) key.append(el("small", actual, "visit-actual-time"));
     if (visit.round_id) key.append(chip("施設巡回"));
     if (visit.series_id) key.append(chip("繰り返し"));
     const changed = dirty => {

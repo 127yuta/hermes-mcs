@@ -239,10 +239,56 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
   }
 }
 
+// When a done visit actually started and ended (homecare_visits.ACTUAL_FIELDS). They belong to the visit itself:
+// the visit form and the pharmacy visit record both edit them through visit.update, never a copy of their own.
+const VISIT_ACTUAL_SPEC = [["actual_start_time", "実際の開始", "time"], ["actual_end_time", "実際の終了", "time"],
+  ["actual_end_next_day", "終了は翌日", "checkbox", false]];
+function visitActualGroup(fields) {
+  const set = el("fieldset", null, "hc-group visit-actual", el("legend", "実際の時刻"));
+  set.append(el("div", null, "hc-group-fields visit-actual-fields", ...fields),
+    el("p", "予定の時刻は変わりません。日付をまたいで終わったときは「終了は翌日」に印を付けます。", "hc-quiet"));
+  return set;
+}
+// As sent: an empty time is not recorded, and the mark exists only with an end (or is kept, to be refused, without one).
+function visitActualValues(values) {
+  const end = values.actual_end_time || null, mark = Boolean(values.actual_end_next_day);
+  return {actual_start_time: values.actual_start_time || null, actual_end_time: end, actual_end_next_day: end || mark ? Number(mark) : null};
+}
+function visitActualRead(root) {
+  const input = name => root?.querySelector(`[name="${name}"]`);
+  return visitActualValues({actual_start_time: input("actual_start_time")?.value, actual_end_time: input("actual_end_time")?.value,
+    actual_end_next_day: input("actual_end_next_day")?.checked});
+}
+// The server's rule, checked before sending: an end needs its start and comes after it, or before it on the next day.
+function visitActualProblems(values) {
+  const {actual_start_time: start, actual_end_time: end, actual_end_next_day: mark} = values;
+  if (!end) return mark ? ["actual_end_next_day"] : [];
+  if (!start) return ["actual_end_time"];
+  return (mark ? end >= start : end <= start) ? ["actual_end_time"] : [];
+}
+function visitActualIssue(key, values) {
+  if (key === "actual_end_next_day") return "「終了は翌日」は、実際の終了を入れたときに付けてください。";
+  if (key === "actual_start_time") return "実際の開始の時刻を確かめてください。";
+  if (!values.actual_start_time) return "実際の終了を入れるときは、実際の開始も入れてください。";
+  return values.actual_end_next_day ? "「終了は翌日」のときは、終了を開始より前の時刻にしてください。" :
+    "終了が開始と同じか前になっています。日付をまたいで終わったときは「終了は翌日」に印を付けてください。";
+}
+// Shown only when entered: 「実際 23:40〜翌 00:25」, or 「実際 23:40〜（終了は未入力）」 with the start alone.
+function visitActualText(visit) {
+  if (!visit?.actual_start_time) return "";
+  const end = visit.actual_end_time ? `${visit.actual_end_next_day ? "翌 " : ""}${visit.actual_end_time}` : "（終了は未入力）";
+  return `実際 ${visit.actual_start_time}〜${end}`;
+}
+function sameVisitActual(visit, values) {
+  const held = visitActualValues(visit || {});
+  return Object.keys(held).every(key => held[key] === values[key]);
+}
+
 // Use the field definitions for labels and links. Server field names never become selectors.
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
+  if (key.startsWith("actual_")) return visitActualIssue(key, visitActualRead(input.closest("form")));
   if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
   if (key === "phone" || key === "contact_phone") {
     if (!input.value?.trim()) return `${label}を入力してください。`;
