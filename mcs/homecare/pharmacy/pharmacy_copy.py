@@ -242,6 +242,39 @@ def newest_comparable(db, patient_id):
         (patient_id,)).fetchone()
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
+def preview_partner(db, patient_id, institution, department="", before=None):
+    """The partner a new prescription's comparison will use once saved: the newest effective
+    non-temporary prescription of the same source the entered institution resolves to — the pairing
+    ``select_comparison`` applies, answered before anything exists to save. The entered spelling is
+    resolved through the source register first, so a merged institution's prescriptions pair under
+    either spelling; legacy rows without a source link still match by the fold of their recorded
+    spelling. ``before`` keeps the pairing strictly earlier than the date being entered. No entered
+    institution and no same-source match means no partner — never a silent cross-source comparison."""
+    key = sources.fold_of(institution, department)
+    if not key:
+        return None
+    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    surviving = (found["merged_into"] or found["source_id"]) if found is not None else None
+    rows = db.execute(
+        f"SELECT prescription_id, issued_on, institution, department, source_id FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND prescription_kind<>'temporary' "
+        "ORDER BY issued_on DESC, prescription_id DESC", (patient_id,)).fetchall()
+    resolved = {}
+    for row in rows:
+        if before and row["issued_on"] and row["issued_on"] >= before:
+            continue
+        if row["source_id"] is not None:
+            if surviving is None:
+                continue
+            if row["source_id"] not in resolved:
+                source = db.execute("SELECT merged_into FROM pharmacy_rx_sources WHERE source_id=?",
+                                    (row["source_id"],)).fetchone()
+                resolved[row["source_id"]] = (source["merged_into"] or row["source_id"]) if source is not None else row["source_id"]
+            if resolved[row["source_id"]] == surviving:
+                return prescriptions.prescription(db, row["prescription_id"])
+        elif sources.fold_of(row["institution"], row["department"] or "") == key:
+            return prescriptions.prescription(db, row["prescription_id"])
+    return None
 
 def reference(rx):
     return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")} if rx else None

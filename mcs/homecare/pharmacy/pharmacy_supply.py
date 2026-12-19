@@ -44,7 +44,7 @@ def adjust_tx(db, values, *, actor, registry):
         raise InvalidFields(["basis_prescription_id"])
     import datetime
     try:
-        datetime.date.fromisoformat(str(values["adjusted_on"]))
+        adjusted_on = datetime.date.fromisoformat(str(values["adjusted_on"])).isoformat()
     except (TypeError, ValueError):
         raise InvalidFields(["adjusted_on"]) from None
     reason = str(values["reason"]).strip()
@@ -61,7 +61,7 @@ def adjust_tx(db, values, *, actor, registry):
     adjustment_id = db.execute(
         "INSERT INTO pharmacy_supply_adjustments(patient_id,kind,adjusted_on,reason,basis_prescription_id,"
         "source_id,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        (patient["patient_id"], kind, str(values["adjusted_on"]), reason, basis["prescription_id"],
+        (patient["patient_id"], kind, adjusted_on, reason, basis["prescription_id"],
          source_id, actor, now, now)).lastrowid
     created = get_adjustment(db, adjustment_id)
     audit(db, actor, "pharmacy.supply.adjust", adjustment_id, None, created)

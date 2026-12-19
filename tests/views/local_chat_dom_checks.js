@@ -7531,13 +7531,39 @@ async function checkPrescriptionFlowRedesign() {
     end.listeners.input();
     assert.ok(badge.hidden, "a manual edit clears the mark");
 
-    // ---- 7. The rail diff reads the typed lines through the preview endpoint.
+    // ---- 7. The rail diff reads the typed lines through the preview endpoint. An edited
+    // prescription carries its id, so the pairing excludes itself without needing the institution.
     assert.ok(previews.length >= 0, "preview calls are deferred to input");
-    const typed = run("rxForm")(1, {lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14}]}, () => {});
+    const typed = run("rxForm")(1, {prescription_id: 3, institution: "合成医院",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14}]}, () => {});
     await settle();
     assert.ok(previews.length >= 1, "a form with lines asks for the comparison");
     assert.match(content(typed.querySelector(".rx-rail")), /合成医院/, "the basis prescription is named");
     assert.match(content(typed.querySelector(".rx-rail")), /追加 合成薬A/, "the difference rows are listed");
+
+    // ---- 7b. A new form pairs by the entered source: before the institution is typed there is
+    // nothing honest to compare with, and the rail says so instead of answering cross-source.
+    const fresh = run("rxForm")(1, null, () => {});
+    await settle();
+    const abortBefore = sandbox.AbortController;
+    sandbox.AbortController = AbortController;
+    const previewsBefore = previews.length;
+    const freshInstitution = fresh.querySelector('[name="institution"]');
+    freshInstitution.value = "";
+    const firstLine = find(fresh, node => node.name === "drug_name");
+    firstLine.value = "合成薬A";
+    fresh.listeners.input({target: firstLine});
+    await runTimers();
+    await settle();
+    assert.equal(previews.length, previewsBefore, "no comparison is asked before the institution is known");
+    assert.match(content(fresh.querySelector(".rx-rail")), /医療機関を入れると/);
+    freshInstitution.value = "合成医院";
+    fresh.listeners.input({target: freshInstitution});
+    await runTimers();
+    await settle();
+    assert.ok(previews.length > previewsBefore, "typing the institution pairs the comparison");
+    sandbox.AbortController = abortBefore;
+    run("trackEditor")(fresh, false);  // the probe form is discarded here, never saved
 
     // ---- 8. The main flow stays two operations: one submit, one review accept.
     const reviews = [];
@@ -7590,32 +7616,26 @@ async function checkRxMobileGate() {
     const note = find(section, node => (node.className || "").split(" ").includes("rx-mobile-note"));
     assert.ok(note, "the explanation is in the tree, hidden by CSS except on phones");
     assert.match(note.textContent, /画面の広い端末で行えます/);
-    assert.match(note.textContent, /参照と訂正はこの画面で行えます/);
+    assert.match(note.textContent, /参照と編集はこの画面で行えます/);
     const strip = section.querySelector(".rx-previous");
     assert.ok(strip.className.split(" ").includes("rx-create-entry"), "the copy shortcut strip carries the gate class");
 
-    // The draft tab of a record: on a narrow screen the heavy form is never built; wide screens get the form.
+    // The draft tab of a record: the form is built once and carries the same create-entry gate,
+    // so phone CSS hides it and rotation back restores it — no script decision is re-run either way.
     const entry = run("rxEntry")(rx, async () => {});
     entry.open = true;
     entry.ontoggle();
     const draftTab = find(entry, node => node.tagName === "button" && node.textContent === "下書き");
     assert.ok(draftTab, "the draft tab exists either way");
-    sandbox.matchMedia = () => ({matches: true, addEventListener() {}});
     await draftTab.onclick();
     await settle();
     const narrowPanel = entry.querySelector(".rx-panel");
     assert.match(content(narrowPanel), /画面の広い端末で行えます/);
-    assert.ok(!find(narrowPanel, node => (node.className || "").split(" ").includes("rx-draft")), "the draft form is not built on a narrow screen");
-    assert.ok(!find(narrowPanel, node => node.tagName === "form"), "no creation form reaches the narrow screen");
-
-    const wide = run("rxEntry")(rx, async () => {});
-    wide.open = true;
-    wide.ontoggle();
-    delete sandbox.matchMedia;
-    const wideTab = find(wide, node => node.tagName === "button" && node.textContent === "下書き");
-    await wideTab.onclick();
-    await settle();
-    assert.ok(find(wide.querySelector(".rx-panel"), node => (node.className || "").split(" ").includes("rx-draft")), "a wide screen builds the draft form");
+    const draftInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-draft"));
+    assert.ok(draftInPanel, "the draft form is built once");
+    assert.ok(draftInPanel.className.split(" ").includes("rx-create-entry"), "the draft form carries the phone gate class");
+    const noteInPanel = find(narrowPanel, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(noteInPanel, "the explanation rides with the draft, shown only on phones");
 
     // Reading and correction panels stay offered on the narrow screen: the gate never touches them.
     const panels = findAll(entry, node => node.tagName === "button").map(node => node.textContent);

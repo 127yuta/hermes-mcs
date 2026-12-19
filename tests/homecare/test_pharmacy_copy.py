@@ -413,26 +413,38 @@ def test_comparison_preview_pairs_like_the_saved_comparison_and_writes_nothing(d
     other = _patient(db, actor, "合成 次郎")
     stray = _rx(db, other, actor, "2026-11-01")
     before = db.total_changes
-    # A new prescription starts from the patient's newest comparable prescription.
-    result = preview({"patient": str(patient), "lines": [
+    # A new prescription pairs with the newest of the source being entered — the pairing the
+    # saved comparison will use — never with a different hospital's prescription.
+    result = preview({"patient": str(patient), "institution": "合成病院", "lines": [
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14},
         {"drug_name": "合成薬B", "dose": "1回2錠", "usage": "朝食後", "days": 14}]})
     assert result["basis"]["prescription_id"] == current["prescription_id"]
     assert result["basis"]["institution"] == "合成病院"
     assert any(row.startswith("追加") and "合成薬B" in row for row in result["rows"])
     # The partner is named even when nothing differs: the comparison is never silent.
-    same = preview({"patient": str(patient), "lines": [
+    same = preview({"patient": str(patient), "institution": "合成病院", "lines": [
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
     assert same["rows"] == [] and same["basis"]["prescription_id"] == current["prescription_id"]
+    # A different hospital being entered has no partner here — cross-source is never silent noise.
+    cross = preview({"patient": str(patient), "institution": "合成 別の医院", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert cross["basis"] is None and cross["rows"] == []
+    # No institution entered at all pairs nothing either: the screen asks for the source first.
+    unpaired = preview({"patient": str(patient), "lines": [{"drug_name": "合成錠A", "days": 7}]})
+    assert unpaired["basis"] is None and unpaired["rows"] == []
+    # The pairing follows the entered date: a backdated entry compares with what came before it.
+    backdated = preview({"patient": str(patient), "institution": "合成病院", "issued_on": "2026-11-01", "lines": [
+        {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
+    assert backdated["basis"]["prescription_id"] == older["prescription_id"]
     # A prescription being edited pairs with its own comparison partner, not with itself.
     edited = preview({"patient": str(patient), "exclude": str(current["prescription_id"]), "lines": [
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
     assert edited["basis"]["prescription_id"] == older["prescription_id"]
     # A patient without prescriptions has no partner, and the answer says so.
-    empty = preview({"patient": str(fresh), "lines": [{"drug_name": "合成錠A", "days": 7}]})
+    empty = preview({"patient": str(fresh), "institution": "合成病院", "lines": [{"drug_name": "合成錠A", "days": 7}]})
     assert empty["basis"] is None and empty["rows"] == []
     # Empty placeholder rows are not content; the save schema guards every other row.
-    blank = preview({"patient": str(patient), "lines": [
+    blank = preview({"patient": str(patient), "institution": "合成病院", "lines": [
         {"drug_name": "", "dose": "", "usage": "", "days": "", "comment": ""},
         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]})
     assert blank["rows"] == []

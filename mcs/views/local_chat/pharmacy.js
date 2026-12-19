@@ -74,6 +74,13 @@ function expectedNextNodes(width, computed = width?.expected) {
     if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
     return lines;
   };
+  if (width?.human_adjustment) {
+    // A pharmacist's correction is never dressed as a calculation: their date leads under its own
+    // name, and the day the calculation would have given stays visible next to the reason.
+    const correction = width.human_adjustment;
+    return [main("薬剤師が直した見込み日", computed),
+      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}・直した理由　${correction.reason}`, "hc-quiet"), ...provenance()];
+  }
   if (width?.adjusted) {
     return [main("見込み日（傾向で補正）", width.adjusted),
       el("p", `服用期間からの計算日 ${longDay(width.expected)}${width.label ? `・${width.label}` : ""}`, "hc-quiet"), ...provenance()];

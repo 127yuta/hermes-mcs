@@ -196,7 +196,10 @@ def _source_group_key(row):
 
 def _live_adjustments(adjustment_rows, prescriptions):
     """The adjustments that still apply: the basis prescription is the newest effective, non-temporary one of
-    its source. A newer prescription does not rewrite anything — the row simply stops applying at read time."""
+    its source. A newer prescription does not rewrite anything — the row simply stops applying at read time.
+    The source is re-resolved from the live prescriptions rather than the stored ``source_id``: when two
+    institutions merge, their prescriptions become one series, and a newer prescription of the merged
+    series then ends the correction — the stored key documents where the correction was written."""
     by_id = {row["prescription_id"]: row for row in prescriptions}
     newest = {}
     for row in prescriptions:  # ordered ascending — the last of each group is its newest

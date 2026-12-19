@@ -214,14 +214,17 @@ function rxConfirmation(patientId, record, onSaved, form) {
 }
 
 function rxKindSwitch(value) {
-  // 定期・臨時 is a two-way switch, not a dropdown: the choice is always visible.
+  // 定期・臨時 is a two-way switch, not a dropdown: the choice is always visible — and so is
+  // its absence, since an unchosen kind stays a valid record the reading treats as estimated.
   const hidden = el("input", null, "", {type: "hidden", name: "prescription_kind", value: value || ""});
   const box = el("div", null, "rx-kind-switch", {role: "group", "aria-label": "定期・臨時"});
+  const note = el("p", "", "hc-quiet rx-kind-note");
   const sync = () => {
     for (const button of box.querySelectorAll("button")) {
       const on = button.dataset.kind === hidden.value;
       button.setAttribute("aria-pressed", String(on));
     }
+    note.textContent = hidden.value ? "" : "未選択です。区別のない処方は推定として扱われます。";
   };
   for (const [kind, label] of [["regular", "定期"], ["temporary", "臨時"]]) {
     const button = el("button", label, "rx-kind", {type: "button", "aria-pressed": "false"});
@@ -234,7 +237,7 @@ function rxKindSwitch(value) {
     box.append(button);
   }
   sync();
-  const wrap = el("div", null, "rx-kind-field", el("span", "定期・臨時", "rx-kind-label"), box, hidden);
+  const wrap = el("div", null, "rx-kind-field", el("span", "定期・臨時", "rx-kind-label"), box, note, hidden);
   return wrap;
 }
 
@@ -251,15 +254,24 @@ function rxRailDiff(patientId, form, exclude = null) {
       body.replaceChildren(el("p", "薬剤を入力すると、前回の処方との違いがここに出ます。", "hc-quiet"));
       return;
     }
+    // The pairing is the same-source one the saved comparison will use — never a silent
+    // cross-source answer — so before the institution is known there is nothing honest to compare with.
+    const institution = rxInput(form, "institution")?.value.trim() || "";
+    if (!institution && !exclude) {
+      body.replaceChildren(el("p", "医療機関を入れると、その処方元の前回の処方と比べます。", "hc-quiet"));
+      return;
+    }
     try {
       const {ok, data} = await csrfPost("api/hc/pharmacy/comparison.preview", {
-        patient: patientId, lines, ...(exclude ? {exclude} : {})}, hc.csrf);
+        patient: patientId, lines, ...(exclude ? {exclude} : {}),
+        institution, department: rxInput(form, "department")?.value.trim() || "",
+        issued_on: rxInput(form, "issued_on")?.value || ""}, hc.csrf);
       if (turn !== token || !form.isConnected) return;
       if (!ok || !data) throw new Error("bad_response");
       const parts = [];
       if (data.basis) {
         const at = [data.basis.institution, data.basis.department].filter(Boolean).join("・");
-        parts.push(el("p", `比べている相手　${dayLabel(data.basis.issued_on)}${at ? " " + at : ""}`, "hc-quiet rx-diff-basis"));
+        parts.push(el("p", `前回の処方　${dayLabel(data.basis.issued_on)}${at ? " " + at : ""}`, "hc-quiet rx-diff-basis"));
       } else {
         parts.push(el("p", "比べられる前回の処方はありません。", "hc-quiet rx-diff-basis"));
       }
@@ -284,7 +296,8 @@ function rxRailDiff(patientId, form, exclude = null) {
     }, 700);
   };
   form.addEventListener("input", event => {
-    if (event.target?.closest?.(".rx-medicines")) schedule();
+    // The pairing follows the entered source: a new institution means a different comparison partner.
+    if (event.target?.closest?.(".rx-medicines") || ["institution", "department", "issued_on"].includes(event.target?.name)) schedule();
   });
   render();
   return box;

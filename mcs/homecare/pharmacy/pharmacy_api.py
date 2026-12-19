@@ -631,7 +631,16 @@ def _comparison_preview(db, body, op, ctx):
             raise ValueError("not_found")
         basis = copying.select_comparison(db, current)["previous"]
     else:
-        basis = copying.newest_comparable(db, patient_id)
+        institution = body.get("institution") or ""
+        if not isinstance(institution, str) or len(institution) > 100:
+            raise InvalidFields(["institution"])
+        department = body.get("department") or ""
+        if not isinstance(department, str) or len(department) > 60:
+            raise InvalidFields(["department"])
+        issued = body.get("issued_on") or None
+        if issued is not None and not calendar_date(issued):
+            raise InvalidFields(["issued_on"])
+        basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
     rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
     return {"rows": rows, "basis": copying.reference(basis)}
 

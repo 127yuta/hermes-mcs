@@ -1,10 +1,9 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
 // New prescriptions are registered from a wide screen: a full prescription is multi-line entry where a mistake
-// reaches the patient. Narrow screens keep reading and correction. Lightweight entries hide by CSS, which reacts
-// to rotation live; a heavy draft form is not built at all while the screen is narrow.
-const rxNarrowScreen = () => globalThis.matchMedia?.("(max-width: 699px)")?.matches;
-const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と訂正はこの画面で行えます。";
+// reaches the patient. Narrow screens keep reading and correction. Every create path carries the
+// `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
+const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 function rxTable(lines) {
   // One 服用期間 column holds both dates, so the headings match the cells.
   const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間", "区分"];
@@ -386,8 +385,14 @@ function rxEntry(rx, reload) {
     if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
     if (!rx.voided_at) panels.set("edit", ["編集", () => rxForm(rx.patient_id, rx, reload)]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
+    // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
+    // screens and back when the tablet rotates — a one-time script decision could not do both.
     panels.set("draft", [rx.void_kind === "wrong_patient" ? "患者を選び直す" : "下書き",
-      () => rxNarrowScreen() ? el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet") : rxDraftFrom(rx, reload)]);
+      () => {
+        const draft = rxDraftFrom(rx, reload);
+        draft.className += " rx-create-entry";
+        return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
+      }]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
     else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, "read", reload);

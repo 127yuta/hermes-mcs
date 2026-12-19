@@ -274,3 +274,40 @@ def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):
         supply.adjust(db, {"patient_id": other_pid, "kind": "next", "adjusted_on": "2026-01-20",
                            "reason": "合成", "basis_prescription_id": rx["prescription_id"]},
                       actor=actor, registry=REGISTRY)
+
+
+def test_the_api_route_maps_the_body_and_holds_the_same_rules(world):
+    """supply.adjust / supply.clear は API 経路でも同じ規則: 薬剤師のみ・理由必須・監査が残る。
+    body のキー（date・basis_prescription）が内部の名前へ正しく写ることを固定する。"""
+    import pharmacy_api
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                                   "lines": [_line("合成薬", 14, "2026-01-01")]}, actor=actor)
+    written = pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "next", "date": "2026-01-20",
+                                                       "reason": "合成の事情", "basis_prescription": str(rx["prescription_id"])},
+                                 actor=actor, registry=REGISTRY)
+    record = written["record"]
+    assert record["adjusted_on"] == "2026-01-20" and record["basis_prescription_id"] == rx["prescription_id"]
+    assert expected.expected_with_width(db, pid)["expected"] == "2026-01-20"
+    # パディングのない日付は CHECK 制約の IntegrityError ではなく InvalidFields として拒否される
+    with pytest.raises(homecare_records.InvalidFields):
+        pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-1-5",
+                                                 "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
+                           actor=actor, registry=REGISTRY)
+    pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "runout", "date": "2026-01-05",
+                                             "reason": "合成", "basis_prescription": str(rx["prescription_id"])},
+                       actor=actor, registry=REGISTRY)
+    # 薬剤師でなければ API 経路でも拒否される
+    office = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
+                                     actor=actor, registry=REGISTRY)["staff_id"]
+    other = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-02-01", "institution": "合成医院",
+                                      "lines": [_line("合成薬", 14, "2026-02-01")]}, actor=actor)
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        pharmacy_api.write(db, "supply.adjust", {"patient": str(pid), "kind": "next", "date": "2026-02-20",
+                                                 "reason": "合成", "basis_prescription": str(other["prescription_id"])},
+                           actor=office, registry=REGISTRY)
+    # 取消しも API 経路で行に残る
+    cleared = pharmacy_api.write(db, "supply.clear", {"id": str(record["adjustment_id"])}, actor=actor, registry=REGISTRY)
+    assert cleared["record"]["cancelled_at"] is not None
+    kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
+    assert kinds == ["pharmacy.supply.adjust", "pharmacy.supply.adjust", "pharmacy.supply.clear"]

@@ -1262,7 +1262,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-form :is(input:not([type=checkbox]), textarea, select) { font-size: var(--fs); min-height: 44px; min-width: 0; margin: 0; width: 100%; }
 /* Prescription entry: the reading order follows the work — receive, enter the lines, check the periods, save. */
 .rx-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15em, 19em); gap: 16px 20px; align-items: start; }
-.rx-form-main { min-width: 0; }
+.rx-form-main { min-width: 0; container: rxmain / inline-size; }
 .rx-rail { display: grid; gap: 10px; min-width: 0; position: sticky; top: 8px; }
 .rx-rail-block { margin: 0; padding: 8px 10px; background: var(--bg-soft, var(--accent-soft)); border-radius: var(--radius-sm); }
 .rx-rail-block h4 { margin: 0 0 4px; font-size: var(--fs-sm); }
@@ -1284,6 +1284,8 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-person { font-weight: 650; margin: 0 0 6px; color: var(--accent-ink); }
 .rx-kind-field { grid-column: span 2; display: grid; gap: 5px; align-content: start; font-size: var(--fs-sm); color: var(--ink-2); }
 .rx-kind-switch { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; width: fit-content; }
+.rx-kind-note { margin: 4px 0 0; font-size: var(--fs-sm); }
+.rx-kind-note:empty { display: none; }
 .rx-kind { border: 0; background: var(--bg); color: var(--ink); padding: 0 18px; min-height: 44px; font-size: var(--fs); cursor: pointer; }
 .rx-kind + .rx-kind { border-inline-start: 1px solid var(--line-strong); }
 .rx-kind[aria-pressed="true"] { background: var(--accent); color: var(--accent-on, #fff); font-weight: 650; }
@@ -1294,7 +1296,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-medicines > h4 { margin: 0; }
 .rx-line-heads, .rx-line-main {
   display: grid; gap: 4px 8px; align-items: end;
-  grid-template-columns: minmax(11em, 1.9fr) minmax(4.2em, 0.75fr) minmax(6.5em, 1.15fr) minmax(5.6em, 0.95fr) minmax(3.4em, 0.5fr) minmax(8.2em, 1fr) minmax(8.2em, 1fr) auto;
+  grid-template-columns: minmax(9em, 2fr) minmax(3.8em, 0.7fr) minmax(5.2em, 1.1fr) minmax(4.6em, 0.9fr) minmax(3em, 0.5fr) minmax(7em, 1fr) minmax(7em, 1fr) auto;
 }
 .rx-line-heads { font-size: var(--fs-sm); color: var(--ink-2); padding-inline: 10px; }
 .rx-line-heads span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1307,7 +1309,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-cell { min-width: 0; display: grid; gap: 2px; align-content: end; }
 .rx-cell .hc-field { display: grid; gap: 2px; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .rx-cell .hc-field > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.rx-form .rx-cell :is(input:not([type=checkbox]), select) { min-height: 40px; padding-block: 4px; }
+.rx-form .rx-cell :is(input:not([type=checkbox]), select) { min-height: 40px; padding-block: 4px; width: 100%; min-width: 0; box-sizing: border-box; }
 .rx-cell-days input { text-align: end; }
 .rx-cell-end { position: relative; }
 .rx-auto-end { position: absolute; inset-inline-end: 6px; top: -8px; font-size: 11px; padding: 0 5px; background: var(--info-soft, var(--accent-soft)); color: var(--ink-2); border-radius: 999px; border: 1px solid var(--line); }
@@ -1360,13 +1362,14 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-line-detail .rx-instructions { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
   .rx-line-detail .rx-instructions .hc-field { grid-column: 1 / -1; }
 }
-@container rxform (max-width: 759px) {
+@container rxmain (max-width: 779px) {
   .rx-line-heads { display: none; }
   .rx-line-main { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; padding-top: 2px; }
   .rx-cell .hc-field > span {
     position: static; width: auto; height: auto; overflow: visible; clip: auto; white-space: normal;
   }
   .rx-cell-drug, .rx-cell-usage, .rx-cell-end { grid-column: 1 / -1; }
+  .rx-cell-drug .rx-search > .text-button { position: static; grid-column: 1 / -1; justify-self: start; min-height: 32px; }
   .rx-cell-tools { grid-column: 1 / -1; justify-content: end; padding-bottom: 0; }
   .rx-auto-end { position: static; display: inline-block; margin-inline-start: 6px; vertical-align: middle; }
   .rx-cell-end { grid-template-columns: auto auto; align-items: center; justify-content: start; }
