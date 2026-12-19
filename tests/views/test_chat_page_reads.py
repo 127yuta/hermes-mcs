@@ -83,8 +83,14 @@ class ChatPageReadsTest(unittest.TestCase):
                     single = chat.read(self.view, {11, 22}, "evidence", row["project_id"],
                                        message_id=row["message_id"])["message"]
                     # A single post read also names its unit (the saved posts' comparison); the rest is the same.
-                    self.assertEqual(row, {key: value for key, value in single.items() if key not in ("unit_id", "unit_kind")})
-                    self.assertIn("unit_id", single)
+                    unit = ("unit_id", "unit_project_ids", "unit_kind")
+                    self.assertEqual(row, {key: value for key, value in single.items() if key not in unit})
+                    # The unit is the one the room's own column reads now, with the kind of the post's room.
+                    column = chat.chats(self.view, {11, 22}, project=row["project_id"])
+                    kind = next(item["unit_kind"] for item in [*column["items"], *column["replies"]]
+                                if item["project_id"] == row["project_id"])
+                    self.assertEqual({key: single[key] for key in unit},
+                                     {"unit_id": column["project_ids"][0], "unit_project_ids": column["project_ids"], "unit_kind": kind})
 
     def test_feed_rows_across_rooms_match_single_post_reads(self):
         """One page read for every room must not lend a parent, reply or status to another room."""
@@ -95,7 +101,8 @@ class ChatPageReadsTest(unittest.TestCase):
         for row in rows:
             single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
             shown = {key: value for key, value in row.items() if key not in ("patient_name", "unit_id", "unit_kind", "reply_card", "room_kind")}
-            self.assertEqual(shown, {key: value for key, value in single.items() if key not in ("room_kind", "unit_id", "unit_kind")})
+            self.assertEqual(shown, {key: value for key, value in single.items()
+                                     if key not in ("room_kind", "unit_id", "unit_project_ids", "unit_kind")})
             # The post read alone names the same unit as the feed row.
             self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
 
@@ -360,7 +367,8 @@ class ChatFeedReadsTest(unittest.TestCase):
                                            message_id=row["message_id"])["message"]
                         self.assertEqual({key: value for key, value in row.items()
                                           if key not in ("patient_name", "unit_id", "unit_kind")},
-                                         {key: value for key, value in single.items() if key not in ("unit_id", "unit_kind")})
+                                         {key: value for key, value in single.items()
+                                          if key not in ("unit_id", "unit_project_ids", "unit_kind")})
                         self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
         for attachments in (False, True):
             one_room, many_rooms = measured[1, attachments], measured[50, attachments]

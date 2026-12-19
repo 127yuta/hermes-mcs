@@ -5366,34 +5366,97 @@ async function checkChatA2MergeKeepsState() {
   }
 }
 
-// A2-1 (#1061), a failed column: room 11's column read once, then failed. When room 22's answer names
-// the same unit, the failed column gives way to the one that has just read.
+// A2-1 (#1061), a failed column: a column whose first read failed holds nothing, and gives way to the
+// column of room 22 whose answer names the same unit. A column that holds a read window keeps it when
+// a later read (a refresh, a next page) failed: the window is what the reader was reading.
 async function checkChatA2FailedColumnYields() {
   const saved = a1Saved();
   const asked = [], paired = {on: false};
   const pair = a2PairApi(asked, paired);
   let fail = false;
-  try {
+  const open = async () => {
     a2ForgetUnits();
     await a1Open(async (kind, values) => {
       if (fail && kind === "chats" && values?.project === 11) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
       return pair(kind, values);
     });
     a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+  };
+  try {
+    // The first read fails: nothing to keep.
+    fail = true;
+    await open();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && !chatColumnState.get("p11").items.length'), "room 11's first read failed");
+    paired.on = true;
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "one column for the patient");
+    assert.equal(a1Run('chatColumnState.get("p11").error'), null, "the column whose first read failed gave way");
+    assert.equal(a1Run('chatColumnState.get("p11").items.some(row => row.project_id === 22)'), true,
+      "the kept column is the one that read both rooms");
+
+    // A read window, then a failed refresh: the window stays.
+    await a2Close(saved);
+    fail = false;
+    paired.on = false;
+    await open();
     await a1Run("openOrFocusChatColumn(11)");
     await a1Flush();
     fail = true;
     await a1Run("refreshChatDeck()");
     await a1Flush();
-    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error)'), "room 11's column failed to read again");
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && chatColumnState.get("p11").items.length > 0'),
+      "room 11's column holds a window and its refresh failed");
+    a1Run('globalThis.a2Kept = chatColumnState.get("p11")');
     paired.on = true;
     await a1Run("openOrFocusChatColumn(22)");
     await a1Flush();
     assert.equal(a2Columns(), "feed,p11", "one column for the patient");
-    assert.equal(a1Run('chatColumnState.get("p11").error'), null, "the failed column gave way");
-    assert.equal(a1Run('chatColumnState.get("p11").items.some(row => row.project_id === 22)'), true,
-      "the kept column is the one that read both rooms");
-  } finally {await a2Close(saved);}
+    assert.equal(a1Run('chatColumnState.get("p11") === a2Kept'), true, "the column with a read window is kept");
+  } finally {
+    a1Run("globalThis.a2Kept = null");
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), closing a stale column: rooms 11 and 22 open apart, then a new generation pairs them.
+// Room 11's column reads the pair; room 22's column is hidden and has not read again. Its close button
+// closes that column, never room 11's, and the visit flow on room 11 goes on with its saved post.
+async function checkChatA2CloseStaleColumn() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [], paired = {on: false};
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a21c-1"; pendingSnapshot(null)');
+    await a1Open(a2PairApi(asked, paired));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "the rooms open apart while the server reads them apart");
+    a1Col("p11").querySelector(".chat-save").onclick();
+    a1Run('setActiveChatColumn("p11")');
+    ioFire(a1Col("p22"), false);
+    await a1Flush();
+    paired.on = true;
+    a1Run('pendingSnapshot({generation_id: "g-a21c-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "room 11's column read the pair");
+    assert.equal(a1Run('chatColumnState.get("p22").stale'), true, "room 22's column waits, stale");
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 11, name: "合成 花子", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    a1Col("p22").querySelector(".chat-col-close").onclick();
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the close button closes its own column");
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "room 11's saved post stays");
+    assert.notEqual(a1Run("chatFlow"), null, "the visit flow on room 11 goes on");
+  } finally {
+    a1Run("chatFlow = null; pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
 }
 
 // A2-1 (#1061), a column's unit is the answer of its own generation: room 11's column read 11 and 22
@@ -5725,8 +5788,11 @@ async function checkChatA2PatientRangeNote() {
 // in. The list is searched for another name, so only the server can say it. A shared room, another
 // person, a unit with a room the ledger links as a facility's shared room, and a room of unknown kind
 // never compare; nor do two posts whose rooms were separated after saving, or any pair while the
-// ledger's links cannot be read. mode "base" runs the plain pairs, "ledger" the ledger's links,
-// "separated" a separation after saving, so that each shows its own failure.
+// ledger's links cannot be read. Each post read again names its unit's rooms (unit_project_ids) as the
+// server pairs them at that read, and each must hold the other's room. mode "base" runs the plain pairs,
+// "ledger" the ledger's links, "separated" a separation after saving, "split" a separation between the
+// two reads, "nounit" reads that name no unit, "mixed" a reference saved without a unit beside one with,
+// so that each shows its own failure.
 async function checkChatA2CompareByUnit(mode = "base") {
   const saved = a1Saved();
   const rows = [
@@ -5734,7 +5800,13 @@ async function checkChatA2CompareByUnit(mode = "base") {
     a2Post(8, 308, {unit_id: 305, unit_kind: null, patient_name: "合成 種別不明"}), a2Post(7, 307, {unit_id: 306, patient_name: "合成 入居者"}),
     a2Post(6, 306, {patient_name: "合成 入居者"}), a2Post(5, 305, {unit_kind: null, patient_name: "合成 種別不明"}),
     a2Post(4, 304, {unit_kind: "shared", patient_name: "合成 施設"}), a2Post(3, 303, {patient_name: "合成 さくら"}),
-    a2Post(2, 302, {unit_id: 301, patient_name: "合成 さくら"}), a2Post(1, 301, {patient_name: "合成 さくら"})];
+    a2Post(2, 302, {unit_id: 301, patient_name: "合成 さくら"}), a2Post(1, 301, {patient_name: "合成 さくら"}),
+    // A row as an older server sent it: no unit.
+    a1Post(10, {project_id: 301, patient_name: "合成 さくら"})];
+  // How the server pairs the rooms now (unit -> its rooms, in unit order) and each unit's kind.
+  const unitRooms = {301: [301, 302], 303: [303], 304: [304], 305: [305, 308], 306: [306, 307]};
+  const unitOf = room => Number(Object.keys(unitRooms).find(unit => unitRooms[unit].includes(room)));
+  const unitKinds = {304: "shared", 305: null};
   const evidence = [];
   let separated = false, peopleFail = false;
   const tray = () => document.getElementById("chat-tray");
@@ -5756,14 +5828,21 @@ async function checkChatA2CompareByUnit(mode = "base") {
     await a1Open(async (kind, values) => {
       if (kind === "people") {
         if (peopleFail) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
-        // The ledger links room 307, the second room of unit 306, as a facility's shared room.
-        return {items: [{patient_id: 9, project_id: 307, mcs_state: "in_scope", link_kind: "facility_group"}]};
+        // The ledger links unit 306 as a facility's shared room; the server names a unit by its first room.
+        return {items: [{patient_id: 9, project_id: 306, mcs_state: "in_scope", link_kind: "facility_group"}]};
       }
       if (kind === "evidence") {
         evidence.push(`${values.project}:${values.message}`);
         const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
-        // A post read again names its unit as the server pairs the rooms now: separated, room 302 is its own.
-        return {message: {...row, ...(separated && row.project_id === 302 ? {unit_id: 302} : {})}};
+        const {unit_id, unit_kind, ...plain} = row;
+        if (mode === "nounit") return {message: plain};
+        // A post read again names its unit as the server pairs the rooms at that read.
+        let unit = unitOf(row.project_id), rooms = unitRooms[unit];
+        // Separated after saving: room 302 is its own.
+        if (separated && row.project_id === 302) {unit = 302; rooms = [302];}
+        // Separated between the two reads: 302 was read paired, 301 alone. Both name unit 301.
+        if (mode === "split" && row.project_id === 301) rooms = [301];
+        return {message: {...plain, unit_id: unit, unit_project_ids: rooms, unit_kind: unit in unitKinds ? unitKinds[unit] : "patient"}};
       }
       return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
     });
@@ -5771,7 +5850,7 @@ async function checkChatA2CompareByUnit(mode = "base") {
     a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
     await a1Flush();
     for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
-    assert.equal(a1Run("chatSavedPosts.size"), 9, "every post is saved");
+    assert.equal(a1Run("chatSavedPosts.size"), 10, "every post is saved");
     if (mode === "separated") {
       // After saving, the ledger separated rooms 301 and 302: the posts read again name two units.
       separated = true;
@@ -5784,6 +5863,20 @@ async function checkChatA2CompareByUnit(mode = "base") {
       await a1Flush();
       assert.equal(document.getElementById("chat-compare").querySelectorAll(".chat-compare-card").length, 0,
         "the comparison does not show them side by side either");
+      return;
+    }
+    if (["split", "nounit", "mixed"].includes(mode)) {
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      if (mode === "mixed") {
+        pair("301:10", "302:2");
+        assert.equal(compare().disabled, true, "a reference saved without a unit never compares with one saved with a unit");
+        return;
+      }
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, mode === "split" ? "a pair separated between the two reads never compares"
+        : "posts read again without a unit never compare");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
       return;
     }
     if (mode === "ledger") {
@@ -5801,7 +5894,7 @@ async function checkChatA2CompareByUnit(mode = "base") {
     }
     a1Col("feed").querySelector(".chat-saved-open").onclick();
     await a1Flush();
-    assert.equal(evidence.length, 9, "the tray reads every saved post again");
+    assert.equal(evidence.length, 10, "the tray reads every saved post again");
     pair("301:1", "302:2");
     assert.equal(compare().disabled, false, "two posts of one patient's unit compare while the list is searched elsewhere");
     compare().onclick();
@@ -14927,7 +15020,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatReviewedMarker();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
-  await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated"));
+  await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
