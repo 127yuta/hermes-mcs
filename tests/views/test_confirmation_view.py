@@ -85,3 +85,25 @@ def test_confirmation_states_separate_unfetched_from_absent_records(led):
     assert states[200]["confirmations"] == [] and states[200]["indeterminate"] is False
     assert states[201]["confirmations"] == [] and states[201]["indeterminate"] is True
     assert states[201]["stamp_observation"] == "not_fetched"
+
+
+def test_stamp_observation_states_reads_all_posts_in_one_batch(led, monkeypatch):
+    import stamp_read
+    _patient(led)
+    for mid in (300, 301, 302):
+        _msg(led, mid, ts=NOW - 100)
+    led.db.execute(
+        "INSERT INTO message_reaction_actor_fetch(message_id,complete_at,checked_at,last_error) VALUES(300,?,?,NULL)",
+        (NOW, NOW))
+    led.db.commit()
+    calls = []
+    batch = stamp_read.reaction_actor_summaries
+
+    def counted(db, ids, *, now=None):
+        calls.append(list(ids))
+        return batch(db, ids, now=now)
+
+    monkeypatch.setattr(stamp_read, "reaction_actor_summaries", counted)
+    states = confirmation_view.stamp_observation_states(led.db, [300, 301, 302], now=NOW)
+    assert states == {300: "complete", 301: "not_fetched", 302: "not_fetched"}
+    assert calls == [[300, 301, 302]]
