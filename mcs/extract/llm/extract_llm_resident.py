@@ -603,8 +603,12 @@ def _open_resident_ledger(deadline):
         if led is _RESIDENT_FENCE_LOST:
             return None
         if led is not None:
-            print(json.dumps({"event": "extractor_ledger_opened", "pid": os.getpid()}),
-                  file=sys.stderr, flush=True)
+            with ExitStack() as opened:
+                # Closed here until handed to the caller, which registers its own cleanup.
+                opened.callback(led.close)
+                print(json.dumps({"event": "extractor_ledger_opened", "pid": os.getpid()}),
+                      file=sys.stderr, flush=True)
+                opened.pop_all()
             return led
         if not _writer_current_diagnostic(full=True):
             return None

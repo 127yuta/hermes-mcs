@@ -410,3 +410,19 @@ def test_waiter_continues_after_lock_owner_process_exits(tmp_path, monkeypatch):
             owner.stdout.close()
         if worker is not None:
             worker.join(5)
+
+
+def test_resident_ledger_is_closed_when_its_opened_event_cannot_be_written(monkeypatch):
+    closed = []
+    ledger = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(extract_llm_resident, "_resident_source_state", lambda: ())
+    monkeypatch.setattr(extract_llm_resident, "_writer_current_diagnostic", lambda **_: True)
+    monkeypatch.setattr(extract_llm_resident, "_open_current_ledger", lambda **_: ledger)
+
+    def broken_print(*_args, **_kwargs):
+        raise BrokenPipeError("stderr closed")
+
+    monkeypatch.setattr(extract_llm_resident, "print", broken_print, raising=False)
+    with pytest.raises(BrokenPipeError):
+        extract_llm_resident._open_resident_ledger(time.monotonic() + 5)
+    assert closed == [True]
