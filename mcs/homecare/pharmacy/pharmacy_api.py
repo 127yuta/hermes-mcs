@@ -133,7 +133,7 @@ def _read_visit_records(db, params, ctx):
 
 
 def _read_visit_record_revisions(db, params, ctx):
-    return {"revisions": records_reports.revisions(db, int(params.get("id") or 0))}
+    return {"revisions": records_reports.revisions(db, _id(params.get("id")))}
 
 
 def _read_reports(db, params, ctx):

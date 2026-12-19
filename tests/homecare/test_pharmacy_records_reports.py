@@ -332,3 +332,13 @@ def test_record_writes_take_only_an_integer_version(world):
                                            expected_version=version, actor=clerical)
     assert records_reports.revisions(db, rec["record_id"]) == []
     assert records_reports.of_patient(db, pid)[0]["version"] == confirmed["version"]
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "-1", "abc"])
+def test_visit_record_revisions_reject_an_id_that_names_no_record(world, value):
+    import pharmacy_api
+    db = world[0]
+    params = {} if value is None else {"id": value}
+    with pytest.raises(ValueError) as exc:
+        pharmacy_api.read(db, "visit-record-revisions", params, registry=REGISTRY)
+    assert str(exc.value) == "bad_request"

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "薬歴の訂正履歴の取得で記録を指さない ID を入力エラーにする",
+  "summary": "在宅記録 API の薬歴の訂正履歴（api/hc/pharmacy/visit-record-revisions）で、id が無い・0・負の数のときに空の履歴を返していたのを、ほかの ID の読取りと同じ入力エラー（400 bad_request）で返すようにしました。ケアボードの画面は常に記録の ID を付けて呼ぶため、画面の表示は変わりません。",
+  "upgrade": "設定変更や追加操作は不要です。既定値は変わりません。",
+  "details": [
+    "数字でない id は従来も 400 bad_request でした。",
+    "ID の読み取りは同じ API のほかの経路と同じ homecare_records.record_id を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py"
+  ]
+}
