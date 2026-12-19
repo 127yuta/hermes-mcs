@@ -338,6 +338,27 @@ def _settle_retained_pass(ledger, carry, *, per_write_lock, write_wait_s, deadli
             'llm_calls': None}
 
 
+def _probe_observation(probe_err: dict) -> str | None:
+    """Endpoint observation a warm format probe reports, or None when it proves nothing.
+
+    Only a completed answer or a pure format-rejection streak proves the endpoint alive;
+    5xx, unusable 200s and transport/protocol deaths are endpoint trouble; a cached
+    verdict or an unsent probe stays silent."""
+    kind = probe_err.get("kind")
+    if kind == "unreachable":
+        return "unreachable"
+    if probe_err.get("status") == 503:
+        return "unavailable"
+    if kind in ("transport", "protocol"):
+        return "transport"
+    if probe_err.get("answered"):
+        return "answered"
+    if probe_err.get("sent"):
+        sts = probe_err.get("statuses") or []
+        return "answered" if sts and all(s in (400, 404, 422) for s in sts) else "transport"
+    return None
+
+
 class _ExtractPass:
     """One bounded run_pending pass without carry: options, counters and worker plumbing as state.
 
@@ -1630,26 +1651,10 @@ class _ExtractPass:
             self.pre_probes = int(bool(probe_err.get("sent")))
             # the warm probe is a real inference run on this thread —
             # feed its endpoint observation like a body call. Format
-            # selection stays separate from endpoint health: only a
-            # completed answer or a pure format-rejection streak
-            # proves the endpoint alive, while 5xx, unusable 200s and
-            # transport/protocol deaths are endpoint trouble; a cached
-            # verdict or unsent probe stays silent
-            kind = probe_err.get("kind")
-            if kind == "unreachable":
-                self._observe("unreachable", time.monotonic())
-            elif probe_err.get("status") == 503:
-                self._observe("unavailable", time.monotonic())
-            elif kind in ("transport", "protocol"):
-                self._observe("transport", time.monotonic())
-            elif probe_err.get("answered"):
-                self._observe("answered", time.monotonic())
-            elif probe_err.get("sent"):
-                sts = probe_err.get("statuses") or []
-                if sts and all(s in (400, 404, 422) for s in sts):
-                    self._observe("answered", time.monotonic())
-                else:
-                    self._observe("transport", time.monotonic())
+            # selection stays separate from endpoint health
+            observed = _probe_observation(probe_err)
+            if observed is not None:
+                self._observe(observed, time.monotonic())
 
     def _run_parallel(self, units):
         """Fan units out to the pool; persist each finished item at once and refill freed slots."""
