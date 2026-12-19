@@ -80,6 +80,35 @@ def test_incomplete_relisting_cannot_revive_a_deleted_posts_attachment(tmp_path,
         db.close()
 
 
+def test_mixed_relisting_checks_paths_once_and_keeps_duplicate_order(tmp_path):
+    db, m, _, path = _stored_attachment(tmp_path)
+    try:
+        with db.db:
+            db.db.execute(
+                "INSERT INTO attachments(message_id,file_id,state,local_path,attempts) "
+                "VALUES(1,'missing','withdrawn',?,3)", (str(path) + '-missing',))
+        m.attachments.extend([
+            Attachment('missing', 'second.pdf', 'https://synthetic.invalid/missing'),
+            Attachment('synthetic-file', 'updated.pdf', 'https://synthetic.invalid/new'),
+            Attachment('new', 'third.pdf', 'https://synthetic.invalid/third')])
+        statements = []
+        db.db.set_trace_callback(statements.append)
+        try:
+            db.save_messages([m])
+        finally:
+            db.db.set_trace_callback(None)
+        reads = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT')
+                 and 'local_path' in sql and 'withdrawn' in sql]
+        assert len(reads) == 1
+        assert [tuple(row) for row in db.db.execute(
+            "SELECT file_id,name,state,attempts FROM attachments ORDER BY attachment_id")] == [
+            ('synthetic-file', 'updated.pdf', 'downloaded', 0),
+            ('missing', 'second.pdf', 'pending', 0),
+            ('new', 'third.pdf', 'pending', 0)]
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize('state', ['pruned', 'withheld'])
 def test_relist_does_not_revive_retention_or_withheld_state(tmp_path, state):
     db, m, _, path = _stored_attachment(tmp_path)

@@ -312,7 +312,8 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
             if trimmed is None:
                 raise semantic_send_gate.StaleSend("periodic_summary_archived")
             fixed = json.dumps(trimmed, ensure_ascii=False)
-            ledger.outbox_set_payload(ev["event_id"], fixed)
+            if not ledger.outbox_set_payload(ev["event_id"], fixed, expected=ev):
+                raise notify_flush._SemanticSnapshotChanged()
             if isinstance(ev, dict):
                 ev["payload"] = fixed        # the flush's own snapshot follows the fixed payload
             return trimmed["text"], []

@@ -12,7 +12,7 @@ import sys
 from mcs_util import CONFIG_MAX_BYTES, _provider_artifact_present, _weak_warned
 
 from provider_settings_model import ALIAS_CONFIG_MAX_BYTES, CHANGE_RECORD, CHANGE_RECORDS_MAX, CLOUD_PROVIDERS, PROVIDERS, SINGLE_FILE_AUTHORITY_VERSION, _CHANGE_RECORD_MAX_BYTES, _CLOUD_KEYS, _FILES, _JEV_KEYS, _STAGE_NAME, _authority_state, _budget, _checked_record, _config_limit, _jev_values, _json_bytes, _owner, _profiles, _state_ok, common_policy_digest
-from provider_settings_files import _RootHandle, _config_presence, _directory, _directory_anchor, _document, _identity, _must_be_absent, _provider_namespace, _read_file, _verify_lock
+from provider_settings_files import _RootHandle, _config_presence, _directory, _directory_anchor, _optional_directory, _document, _identity, _must_be_absent, _provider_namespace, _read_file, _verify_lock
 
 
 def probe(root):
@@ -29,18 +29,12 @@ def probe(root):
     try:
         root_identity = _owned_root_anchor(root_fd)
         config = _config_presence(root_fd)
-        try:
-            data_fd = _directory(root_fd, "data")
-        except FileNotFoundError:
-            pass
+        data_fd = _optional_directory(root_fd, "data")
         state = "legacy_unverified" if config is not None else "uninitialized_or_legacy_unverified"
         if data_fd is not None:
             data_identity = _directory_anchor(os.fstat(data_fd))
             data_namespace = _provider_namespace(data_fd)
-            try:
-                settings_fd = _directory(data_fd, "provider_settings", private=True)
-            except FileNotFoundError:
-                pass
+            settings_fd = _optional_directory(data_fd, "provider_settings", private=True)
             settings_identity = _identity(os.fstat(settings_fd)) if settings_fd is not None else None
             _, pending = _read_file(data_fd, ".provider-settings-pending.json")
             _, authority = _read_file(data_fd, ".provider-settings-authority.json")
@@ -279,10 +273,7 @@ def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
     data_fd = settings_fd = None
     try:
         root_identity = _owned_root_anchor(root_fd)
-        try:
-            data_fd = _directory(root_fd, "data")
-        except FileNotFoundError:
-            data_fd = None
+        data_fd = _optional_directory(root_fd, "data")
         pending_snapshot = None
         if data_fd is not None:
             _, pending_snapshot = _read_file(data_fd, ".provider-settings-pending.json")
@@ -292,10 +283,7 @@ def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
         snapshots = {"config": common_snapshot, **{name: None for name in PROVIDERS}}
         providers = {name: {} for name in PROVIDERS}
         if data_fd is not None:
-            try:
-                settings_fd = _directory(data_fd, "provider_settings", private=True)
-            except FileNotFoundError:
-                settings_fd = None
+            settings_fd = _optional_directory(data_fd, "provider_settings", private=True)
         data_identity = _directory_anchor(os.fstat(data_fd)) if data_fd is not None else None
         data_namespace = _provider_namespace(data_fd) if data_fd is not None else None
         settings_identity = _identity(os.fstat(settings_fd)) if settings_fd is not None else None
@@ -379,10 +367,7 @@ def committed_pending(root, lock_fd) -> str:
             if (not isinstance(providers, dict) or providers.keys() != set(PROVIDERS)
                     or common_policy_digest(common) != authority.get("common_policy_sha256")):
                 raise ValueError("provider_pending_not_committed")
-            try:
-                settings_fd = _directory(data_fd, "provider_settings", private=True)
-            except FileNotFoundError:
-                pass
+            settings_fd = _optional_directory(data_fd, "provider_settings", private=True)
             for name in PROVIDERS:
                 if settings_fd is not None:
                     _must_be_absent(settings_fd, name + ".json")

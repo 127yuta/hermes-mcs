@@ -1,5 +1,6 @@
 """患者ロールアップが現在の推論世代・設定・元データを網羅しているかを確かめる。"""
 import copy
+import hashlib
 import json
 import math
 import sqlite3
@@ -80,6 +81,11 @@ def _content_identity(content):
     normalized.pop('generated_at', None)
     # JSON strings distinguish boolean/integer/float values and reject NaN.
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def content_fingerprint(content):
+    """The stored ``content_fingerprint``: SHA-256 of the content identity."""
+    return hashlib.sha256(_content_identity(content).encode()).hexdigest()
 
 
 def completion_coverage(db, project_id: int, cfg) -> dict:

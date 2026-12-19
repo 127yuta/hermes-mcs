@@ -56,7 +56,6 @@ ERASED_KINDS = (
     state.QUALITY_REPAIR_CANDIDATE, state.QUALITY_RETRY, state.QUALITY_SKIP,
     state.SOURCE_REPAIR, state.SOURCE_REPAIR_CANDIDATE, *_SOURCE_QUALITY,
 )
-_RID = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.reservation_id') END"
 _ROUTE = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END"
 _ROW = "artifact_id,kind,project_id,message_id,model,meta,created_at"
 REFUSALS = frozenset({

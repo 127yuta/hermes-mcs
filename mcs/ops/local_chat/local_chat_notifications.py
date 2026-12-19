@@ -8,7 +8,7 @@ import homecare_notifications
 import homecare_store
 import notification_cancel
 import request_build
-from local_chat_requests import fixed_code, _actor, _gate
+from local_chat_requests import fixed_code, _gate, staff_actor
 from maintenance_errors import MaintenanceError
 from mcs_util import payload_hash, positive, valid_text, valid_uuid
 from operation_contract import DISMISS_REASON_CODES, EXTRACT_FEEDBACK_FIELDS
@@ -188,7 +188,7 @@ def confirm(handler, body):
     if not handler._audit("command", kind, outcome="submit"):
         handler._error(503, "access_log_unavailable")
         return
-    request = {"command_id": body["command_id"], "actor": _actor(handler), "reason": body["reason"],
+    request = {"command_id": body["command_id"], "actor": staff_actor(handler), "reason": body["reason"],
                "human_confirmed": True, "plan": body["plan"]}
     try:
         receipt = notification_cancel.apply(root, request, wait_seconds=10)
@@ -288,7 +288,7 @@ def _feedback_payload(handler, db, body, project_id, message_id):
         ref = _extract_ref(db, project_id, message_id)
         if ref is None:
             raise ValueError("extraction_changed")
-        payload = request_build.command_base(_actor(handler), fields, project_id, "ops.extract_feedback")
+        payload = request_build.command_base(staff_actor(handler), fields, project_id, "ops.extract_feedback")
         payload.update(message_id=ref["message_id"], artifact_id=ref["artifact_id"], field=body["field"],
                        reason=body["reason"])
     elif operation == "dismiss":
@@ -303,7 +303,7 @@ def _feedback_payload(handler, db, body, project_id, message_id):
         signal = _open_signals(db, project_id, message_id).get(signal_key)
         if signal is None:
             raise ValueError("signal_not_open")
-        payload = request_build.command_base(_actor(handler), fields, project_id, "ops.signal_dismiss")
+        payload = request_build.command_base(staff_actor(handler), fields, project_id, "ops.signal_dismiss")
         # The card gate (notify_cmds._human_cmd_check): a reason and the pinned signal generation are mandatory.
         payload.update(signal_key=body["signal_key"], reason=body["reason"], reason_code=body["reason_code"],
                        expected_signal_artifact_id=signal["artifact_id"])

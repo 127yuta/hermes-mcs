@@ -16,7 +16,10 @@ from __future__ import annotations
 import hashlib
 import re
 
-from .envelopes import canonical
+from . import card_budget
+from .card_budget import MAX_PARTS as MAX_PARTS, MAX_TOTAL_TEXT as MAX_TOTAL_TEXT
+from .envelopes import canonical as canonical, payload_hash
+from .provider_spec import validate_provider_states
 
 SCHEMA = "mcs-card-render/v1"
 OPS = ("create", "update", "revoke", "notice")
@@ -26,7 +29,6 @@ KINDS = ("thread", "signal", "digest", "patient_history")
 # enforced limits) — a spec over budget is rejected whole, never
 # truncated into a misleading card.
 MAX_COMPONENTS = 40           # LayoutView counts rows and their buttons
-MAX_TOTAL_TEXT = 4000         # summed across all TextDisplay items
 MAX_TEXT = 4000               # single TextDisplay content limit
 MAX_ROWS = 5                  # ActionRow per view
 MAX_BUTTONS = 5               # buttons per ActionRow
@@ -34,9 +36,6 @@ MAX_TASK_BUTTONS = MAX_ROWS * MAX_BUTTONS   # task transitions in one Discord vi
 MAX_LABEL = 80
 MAX_URL = 512
 MAX_THREAD_NAME = 100
-MAX_PARTS = 256                # declared bound — the runner adds a
-                               # visible marker part rather than
-                               # exceeding it silently
 MAX_PART_ID = 64
 MAX_PART_NAME = 200
 MAX_ATTACH_PATH = 512
@@ -213,19 +212,12 @@ def _containers_cost(containers) -> tuple[int, int]:
         if c["type"] in ("heading", "text", "quote"):
             if not _text(c.get("text"), MAX_TEXT):
                 _err("container_too_long")
-            if c["type"] == "quote":
-                # The merged card prefixes EVERY quote line with "> ".
-                # Reserve its joining newline too, as for other containers.
-                text += sum(len(line) + 3
-                            for line in c["text"].splitlines())
-            else:
-                text += len(c["text"]) + 4
         elif c["type"] == "field":
             if not _text(c.get("name"), 256) \
                     or not _text(c.get("value"), MAX_TEXT):
                 _err("field_too_long")
-            text += len(c["name"]) + len(c["value"]) + 6
         if c["type"] != "meta":
+            text += card_budget.block_cost(c)
             slots += 1
     return slots, text
 
@@ -242,9 +234,7 @@ def _footer_cost(footer) -> tuple[int, int]:
         if c["type"] == "text":
             if not _text(c.get("text"), MAX_TEXT):
                 _err("footer_too_long")
-            # the renderer prefixes EVERY line with "-# " and joins
-            # lines with a newline — one item may hold several lines
-            text += sum(len(ln) + 4 for ln in c["text"].splitlines())
+            text += card_budget.footer_item_cost(c)
             slots += 1
     return slots, text
 
@@ -375,14 +365,8 @@ def _transport_parts_cost(spec, parts) -> int:
     return slots
 
 
-def validate(spec) -> dict:
-    """Shape + budget check. Returns the spec or raises ValueError with
-    a stable reason (surfaced to receipts/logs — no PHI in the reason)."""
-    if not isinstance(spec, dict):
-        _err("bad_spec")
-    _validate_head(spec)
-    _known_keys(spec, SPEC_KEYS, "spec")
-    _known_keys(_validate_delivery(spec), DELIVERY_KEYS, "delivery")
+def _validate_parts(spec):
+    """Check shape and version gates before using any structured content."""
     parts = spec.get("parts")
     if not isinstance(parts, dict):
         _err("bad_parts")
@@ -427,154 +411,13 @@ def validate(spec) -> dict:
             or spec.get("kind") != "thread"
             or spec.get("delivery", {}).get("transport", "discord") != "slack"):
         _err("bad_slack_thread_policy")
-    states = [c for c in containers if isinstance(c, dict) and "provider_states" in c]
-    scoped = [c for c in containers if isinstance(c, dict) and "provider_scope" in c]
-    visible = [c for c in containers if isinstance(c, dict) and "visible_providers" in c]
-    progress = [c for c in containers if isinstance(c, dict) and
-                ("processing_status" in c or "provider_sequence" in c)]
-    context_progress = [c for c in containers if isinstance(c, dict) and 'context_progress' in c]
-    extraction_progress = [c for c in containers if isinstance(c, dict) and 'extraction_progress' in c]
-    if context_progress and parts.get('processing_display_version') not in (3, 4, 5):
-        _err('bad_context_progress')
-    if extraction_progress and parts.get('processing_display_version') != 5:
-        _err('bad_extraction_progress')
-    footer = parts.get("footer")
-    if isinstance(footer, list) and any(isinstance(c, dict) and
-                                       any(k in c for k in ("provider_scope", "visible_providers",
-                                                            "processing_status", "provider_sequence", "context_progress",
-                                                            "extraction_progress"))
-                                       for c in footer):
-        _err("bad_provider_states")
-    if states or scoped or visible or progress or "provider_states_version" in parts:
-        version = parts.get("provider_states_version")
-        if (spec.get("kind") != "thread" or type(version) is not int
-                or version not in (1, 2, 3, 4) or not states):
-            _err("bad_provider_states")
-        from processing_route import (PROVIDERS as DISPLAY_PROVIDERS, PROVIDER_NAMES, STATE_LABELS,
-                                      provider_text, validate_provider_sequence, validate_visible_providers)
-        label_keys = ("done", "partial", "skipped", "unused", "pending", "failed", "unknown")
-        labels = {key: STATE_LABELS[key] for key in label_keys}
-        if parts.get("processing_display_version") in (2, 3, 4, 5):
-            labels.update((key, STATE_LABELS[key]) for key in ("incomplete", "attention", "unverified"))
-        providers = tuple((key, PROVIDER_NAMES[key]) for key in DISPLAY_PROVIDERS)
+    validate_provider_states(spec, parts)
+    return parts
 
-        def checked_values(container, allowed):
-            values = container.get("provider_states")
-            if (not isinstance(values, dict) or set(values) != {key for key, _ in providers}
-                    or any(not isinstance(value, str) or value not in allowed for value in values.values())):
-                _err("bad_provider_states")
-            return values
 
-        if version == 1:
-            if scoped or visible or progress:
-                _err("bad_provider_states")
-            for container in states:
-                values = checked_values(container, labels)
-                if container.get("type") != "text" or container.get("rule") is not True:
-                    _err("bad_provider_states")
-                fallback = provider_text(values)
-                if not isinstance(container.get("text"), str) or not container["text"].endswith("\n" + fallback):
-                    _err("bad_provider_states")
-        else:
-            if len(scoped) != 1:
-                _err("bad_provider_states")
-            header = scoped[0]
-            if (header.get("provider_scope") != "header" or header.get("type") != "text"
-                    or "rule" in header or "provider_states" not in header):
-                _err("bad_provider_states")
-            if version in (3, 4):
-                selected = header.get("visible_providers")
-                if len(visible) != 1 or visible[0] is not header:
-                    _err("bad_provider_states")
-                validate_visible_providers(selected)
-            elif visible:
-                _err("bad_provider_states")
-            else:
-                selected = [key for key, _ in providers]
-            status_labels = {"pending": "解析待ち", "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
-                             "attention": "解析未完了・要確認", "unknown": "状況不明"}
-            if version == 4:
-                status = header.get("processing_status")
-                sequence = header.get("provider_sequence")
-                allowed_status = (status_labels if parts.get('processing_display_version') == 5 else
-                                  {key: value for key, value in status_labels.items()
-                                   if key != 'pending'})
-                if (len(progress) != 1 or progress[0] is not header
-                        or not isinstance(status, str) or status not in allowed_status
-                        or "provider_sequence" not in header):
-                    _err("bad_provider_states")
-                validate_provider_sequence(selected, sequence)
-                if (parts.get('processing_display_version') == 3
-                        or (parts.get('processing_display_version') in (4, 5) and context_progress)):
-                    from processing_route import valid_context_progress
-                    if (context_progress != [header] or selected != ['jev', 'local']
-                            or sequence is not None or not valid_context_progress(header.get('context_progress'))):
-                        _err('bad_context_progress')
-                if parts.get('processing_display_version') == 5 and not context_progress:
-                    _err('bad_context_progress')
-                if parts.get('processing_display_version') == 5:
-                    from processing_route import valid_extraction_progress
-                    if (extraction_progress != [header]
-                            or not valid_extraction_progress(header.get('extraction_progress'))):
-                        _err('bad_extraction_progress')
-            elif progress:
-                _err("bad_provider_states")
-            header_index = next(i for i, container in enumerate(containers) if container is header)
-            if (header_index != 1 or not isinstance(containers[0], dict)
-                    or containers[0].get("type") != "heading"):
-                _err("bad_provider_states")
-            posts = []
-            for index, container in enumerate(containers):
-                if not isinstance(container, dict) or container is header:
-                    continue
-                is_post = container.get("type") == "text" and container.get("rule") is True
-                if "provider_scope" in container or ("provider_states" in container and not is_post):
-                    _err("bad_provider_states")
-                if is_post:
-                    if index <= header_index:
-                        _err("bad_provider_states")
-                    posts.append(checked_values(container, labels) if "provider_states" in container
-                                 else {key: "unknown" for key, _ in providers})
-            header_labels = {**labels, "used": STATE_LABELS["used"]}
-            values = checked_values(header, header_labels)
-            if len(posts) == 1:
-                aggregate = posts[0]
-            else:
-                aggregate = {key: ("used" if any(post[key] in ("done", "partial") for post in posts)
-                                  else "unknown") for key, _ in providers}
-            if parts.get("processing_display_version") in (2, 3, 4, 5):
-                from processing_route import aggregate_provider_states
-                aggregate = aggregate_provider_states(posts, followup=True)
-            if values != aggregate:
-                _err("bad_provider_states")
-            names = dict(providers)
-            fallback = provider_text(values, selected, sequence if version == 4 else None)
-            provider_fallback = fallback
-            fallbacks = [fallback]
-            if version == 4:
-                order = " → ".join(names[key] for key in sequence) if sequence else "不明"
-                if (parts.get('processing_display_version') in (3, 4, 5)
-                        and 'context_progress' in header):
-                    from processing_route import context_progress_texts, extraction_progress_text
-                    if parts.get('processing_display_version') == 5:
-                        extraction_text = extraction_progress_text(header['extraction_progress'])
-                        fallbacks = [' · '.join(value for value in (
-                            extraction_text, progress_text, provider_fallback) if value)
-                                     for progress_text in context_progress_texts(
-                                         header['context_progress'], parts['processing_display_version'])]
-                    else:
-                        fallbacks = [' · '.join(value for value in (status_labels[status], progress_text,
-                                                                    provider_fallback) if value)
-                                     for progress_text in context_progress_texts(
-                                         header['context_progress'], parts['processing_display_version'])]
-                else:
-                    fallbacks = [status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback]
-            text = header.get("text")
-            if (not isinstance(text, str) or len(text.splitlines()) != 1
-                    or all(text != candidate and not (text.endswith(" · " + candidate)
-                                                  and len(text) > len(candidate) + 3)
-                           for candidate in fallbacks)):
-                _err("bad_provider_states")
+def _validate_budget(spec, parts):
+    """Validate visible content and controls in their established rejection order."""
+    containers = parts["containers"]
     budget = MAX_COMPONENTS
     text_budget = MAX_TOTAL_TEXT
     slots, text = _containers_cost(containers)
@@ -583,7 +426,7 @@ def validate(spec) -> dict:
     if (parts.get("section_divider_version") == 1
             and spec["delivery"].get("transport", "discord") == "discord"):
         # The compact Discord fallback retains each rule as text.
-        text_budget -= 14 * sum(bool(c.get("rule")) and c.get("type") != "meta" for c in containers)
+        text_budget -= card_budget.divider_cost(containers)
     slots, text = _footer_cost(parts.get("footer") or [])
     budget -= slots
     text_budget -= text
@@ -591,10 +434,10 @@ def validate(spec) -> dict:
     # originals as a marker plus "> "-quoted lines on the card
     own = parts.get("discord")
     if isinstance(own, dict) and isinstance(own.get("face_posts"), list):
-        text_budget -= sum(len(ln) + 4 for p in own["face_posts"] if isinstance(p, dict)
+        text_budget -= sum(card_budget.subtext_cost(ln) for p in own["face_posts"] if isinstance(p, dict)
                            and isinstance(p.get("stamps"), list)
                            for ln in p["stamps"] if isinstance(ln, str))
-        text_budget -= sum(9 + len(p["original"]) + 3 * p["original"].count("\n")
+        text_budget -= sum(card_budget.original_cost(p["original"])
                            for p in own["face_posts"] if isinstance(p, dict)
                            and isinstance(p.get("original"), str))
     if text_budget < 0:
@@ -614,6 +457,10 @@ def validate(spec) -> dict:
                     budget -= 2 * len(members) + (len(members) + 9) // 10
     if budget < 0:
         _err("component_budget")
+
+
+def _validate_delivery_plan(spec, parts):
+    """Validate the sealed part list and which actions this delivery may carry."""
     name = parts.get("thread_name")
     if name is not None and not _text(name, MAX_THREAD_NAME):
         _err("bad_thread_name")
@@ -647,6 +494,19 @@ def validate(spec) -> dict:
             or not parts.get("manifest") or not parts.get("thread_body_parts")
             or not any(p["kind"] == "thread" for p in parts["manifest"])):
         _err("bad_thread_drug_actions")
+
+
+def validate(spec) -> dict:
+    """Shape + budget check. Returns the spec or raises ValueError with
+    a stable reason (surfaced to receipts/logs — no PHI in the reason)."""
+    if not isinstance(spec, dict):
+        _err("bad_spec")
+    _validate_head(spec)
+    _known_keys(spec, SPEC_KEYS, "spec")
+    _known_keys(_validate_delivery(spec), DELIVERY_KEYS, "delivery")
+    parts = _validate_parts(spec)
+    _validate_budget(spec, parts)
+    _validate_delivery_plan(spec, parts)
     return spec
 
 
@@ -680,18 +540,22 @@ _LEGACY_STAGE_KEYS = (
     "prior_remote_id", "operator_verified")
 
 
-def _file_group_identity(spec, keys):
-    parts = spec.get("parts", {})
-    stages = [{key: p.get(key) for key in keys}
-              for p in parts.get("manifest", []) if p.get("kind") == "attachment_part"
-              and p.get("unavailable") is not True]
+def _file_group_identity(spec, members, keys):
+    """Bind ordered member identities to the card, source post and destination."""
     return {"card_key": spec.get("card_key"), "delivery": spec.get("delivery"),
-            "post_source_id": parts.get("post_source_id"), "stages": stages}
+            "post_source_id": spec.get("parts", {}).get("post_source_id"),
+            "stages": [{key: member.get(key) for key in keys} for member in members]}
+
+
+def _slack_file_group_hash(spec, keys):
+    members = (part for part in spec.get("parts", {}).get("manifest", [])
+               if part.get("kind") == "attachment_part" and part.get("unavailable") is not True)
+    return payload_hash(_file_group_identity(spec, members, keys))
 
 
 def file_group_sha256(spec):
     """Bind the ordered private stages to this sealed card, source and route."""
-    return hashlib.sha256(canonical(_file_group_identity(spec, _STAGE_KEYS))).hexdigest()
+    return _slack_file_group_hash(spec, _STAGE_KEYS)
 
 
 def file_group_sha256_matches(spec, sealed) -> bool:
@@ -709,8 +573,110 @@ def file_group_sha256_matches(spec, sealed) -> bool:
             "prior_remote_file_id" in p or "face_at" in p
             for p in manifest if isinstance(p, dict))):
         return False
-    return sealed == hashlib.sha256(
-        canonical(_file_group_identity(spec, _LEGACY_STAGE_KEYS))).hexdigest()
+    return sealed == _slack_file_group_hash(spec, _LEGACY_STAGE_KEYS)
+
+
+def _validate_file_fields(spec, manifest, i, p):
+    """Discord file targets and Slack private-stage group seals."""
+    kind = p["kind"]
+    if "prior_remote_file_id" in p or "face_at" in p:
+        if (kind != "attachment_part" or spec is None
+                or spec["delivery"].get("transport", "discord") != "discord"):
+            _err("bad_discord_file_identity")
+        if "prior_remote_file_id" in p and (
+                not _text(p["prior_remote_file_id"], 128) or not p.get("prior_remote_id")):
+            _err("bad_discord_file_identity")
+        if "face_at" in p and (type(p["face_at"]) is not int or p["face_at"] < 0):
+            _err("bad_discord_file_identity")
+    if kind != "file_group":
+        if "surface" in p or "members" in p:
+            _err("bad_part_keys")
+        return
+    if spec is not None and spec.get("delivery", {}).get("transport", "discord") == "discord":
+        return  # Cross-part rules run in _validate_discord_file_groups.
+    if (spec is None or spec.get("delivery", {}).get("transport") != "slack"
+            or spec.get("kind") != "thread"
+            or spec.get("op") not in ("create", "update")
+            or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True
+            or p["part_id"] != "file_group" or i != len(manifest) - 1
+            or set(p) != {"part_id", "kind", "index", "sha256"}
+            or not file_group_sha256_matches(spec, p.get("sha256"))):
+        _err("bad_slack_file_group")
+
+
+def _validate_post_target(spec, p):
+    """Check whether this part may announce, reuse or edit an exact previous post."""
+    kind = p["kind"]
+    if "broadcast" in p:
+        if (type(p["broadcast"]) is not bool or kind != "body_part"
+                or spec is None or spec.get("kind") != "thread"
+                or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
+                or (p["broadcast"] and (spec.get("op") != "update"
+                    or not spec["delivery"].get("intent_event_ids")
+                    or p.get("prior_remote_id") or p.get("edit_only")))):
+            _err("bad_broadcast")
+    if "operator_verified" in p:
+        if (p["operator_verified"] is not True or kind != "attachment_part"
+                or not p.get("prior_remote_id") or p.get("unavailable")
+                or spec is None or spec.get("delivery", {}).get("transport") != "slack"
+                or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True):
+            _err("bad_operator_verified")
+    if "edit_only" in p:
+        if (type(p["edit_only"]) is not bool or kind not in ("body_part", "attachment_part")
+                or not p.get("prior_remote_id") or spec is None or spec.get("op") != "update"
+                or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
+                or not spec.get("delivery", {}).get("thread_id")
+                or (kind == "attachment_part" and not p.get("caption"))):
+            _err("bad_edit_only")
+    if "prior_owner_message_id" in p:
+        delivery = spec.get("delivery", {}) if spec else {}
+        parts = spec.get("parts", {}) if spec else {}
+        if (kind != "attachment_part" or not p.get("prior_remote_id")
+                or p.get("unavailable") or p.get("edit_only")
+                or spec is None or spec.get("op") not in ("create", "update")
+                or spec.get("kind") != "thread" or not reply_card_key(spec.get("card_key"))
+                or delivery.get("transport") != "slack" or parts.get("source_thread") is not True
+                or not isinstance(p["prior_owner_message_id"], str)
+                or not re.fullmatch(r"[0-9]+\.[0-9]{6}", p["prior_owner_message_id"])
+                or p["prior_owner_message_id"] != delivery.get("thread_id")):
+            _err("bad_prior_owner_message_id")
+    if "prior_remote_id" in p and (
+            (kind not in ("body_part", "attachment_part")
+             and not (kind == "card" and spec is not None
+                      and spec.get("op") == "update"
+                      and spec.get("delivery", {}).get("transport") == "lineworks"
+                      and p["prior_remote_id"] == spec["delivery"].get("message_id")))
+            or not _text(p["prior_remote_id"], 64)):
+        # LINE WORKS can also name the unchanged card itself.
+        _err("bad_prior_remote_id")
+    if "caption" in p and (kind != "attachment_part"
+                           or not _text(p["caption"], MAX_CAPTION)):
+        # an attachment's visible line: 📎 name — patient/post
+        _err("bad_part_caption")
+
+
+def _validate_part_content(i, p):
+    kind = p["kind"]
+    if kind == "card" and i != 0:
+        _err("bad_card_part")
+    if kind == "thread":
+        if not _text(p.get("name"), MAX_PART_NAME) \
+                or p.get("sha256") != _sha_bytes(p["name"]):
+            _err("bad_thread_part")
+    elif kind == "attachment_part":
+        if type(p.get("attachment_id")) is not int \
+                or p["attachment_id"] < 1:
+            _err("bad_attachment_id")
+        if not _text(p.get("name"), MAX_PART_NAME):
+            _err("bad_attachment_name")
+        if p.get("unavailable") is True:
+            return
+        if not _text(p.get("path"), MAX_ATTACH_PATH):
+            _err("bad_attachment_path")
+        if not _HEX64.fullmatch(str(p.get("sha256") or "")):
+            _err("bad_attachment_sha256")
+        if type(p.get("bytes")) is not int or p["bytes"] < 0:
+            _err("bad_attachment_bytes")
 
 
 def _validate_manifest(manifest, *, spec=None) -> None:
@@ -735,98 +701,9 @@ def _validate_manifest(manifest, *, spec=None) -> None:
         if p.get("sha256") is not None \
                 and not _HEX64.fullmatch(str(p["sha256"])):
             _err("bad_part_sha256")
-        kind = p["kind"]
-        if "prior_remote_file_id" in p or "face_at" in p:
-            if (kind != "attachment_part" or spec is None
-                    or spec["delivery"].get("transport", "discord") != "discord"):
-                _err("bad_discord_file_identity")
-            if "prior_remote_file_id" in p and (
-                    not _text(p["prior_remote_file_id"], 128) or not p.get("prior_remote_id")):
-                _err("bad_discord_file_identity")
-            if "face_at" in p and (type(p["face_at"]) is not int or p["face_at"] < 0):
-                _err("bad_discord_file_identity")
-        if "surface" in p or "members" in p:
-            if kind != "file_group":
-                _err("bad_part_keys")
-        if kind == "file_group":
-            if spec is not None \
-                    and spec.get("delivery", {}).get("transport", "discord") == "discord":
-                pass    # cross-part rules run in _validate_discord_file_groups
-            elif (spec is None or spec.get("delivery", {}).get("transport") != "slack"
-                    or spec.get("kind") != "thread"
-                    or spec.get("op") not in ("create", "update")
-                    or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True
-                    or p["part_id"] != "file_group" or i != len(manifest) - 1
-                    or set(p) != {"part_id", "kind", "index", "sha256"}
-                    or not file_group_sha256_matches(spec, p.get("sha256"))):
-                _err("bad_slack_file_group")
-        if "broadcast" in p:
-            if (type(p["broadcast"]) is not bool or kind != "body_part"
-                    or spec is None or spec.get("kind") != "thread"
-                    or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
-                    or (p["broadcast"] and (spec.get("op") != "update"
-                        or not spec["delivery"].get("intent_event_ids")
-                        or p.get("prior_remote_id") or p.get("edit_only")))):
-                _err("bad_broadcast")
-        if "operator_verified" in p:
-            if (p["operator_verified"] is not True or kind != "attachment_part"
-                    or not p.get("prior_remote_id") or p.get("unavailable")
-                    or spec is None or spec.get("delivery", {}).get("transport") != "slack"
-                    or (spec.get("parts", {}).get("slack") or {}).get("file_group") is not True):
-                _err("bad_operator_verified")
-        if "edit_only" in p:
-            if (type(p["edit_only"]) is not bool or kind not in ("body_part", "attachment_part")
-                    or not p.get("prior_remote_id") or spec is None or spec.get("op") != "update"
-                    or spec.get("delivery", {}).get("transport", "discord") not in ("slack", "discord")
-                    or not spec.get("delivery", {}).get("thread_id")
-                    or (kind == "attachment_part" and not p.get("caption"))):
-                _err("bad_edit_only")
-        if "prior_owner_message_id" in p:
-            delivery = spec.get("delivery", {}) if spec else {}
-            parts = spec.get("parts", {}) if spec else {}
-            if (kind != "attachment_part" or not p.get("prior_remote_id")
-                    or p.get("unavailable") or p.get("edit_only")
-                    or spec is None or spec.get("op") not in ("create", "update")
-                    or spec.get("kind") != "thread" or not reply_card_key(spec.get("card_key"))
-                    or delivery.get("transport") != "slack" or parts.get("source_thread") is not True
-                    or not isinstance(p["prior_owner_message_id"], str)
-                    or not re.fullmatch(r"[0-9]+\.[0-9]{6}", p["prior_owner_message_id"])
-                    or p["prior_owner_message_id"] != delivery.get("thread_id")):
-                _err("bad_prior_owner_message_id")
-        if "prior_remote_id" in p and (
-                (kind not in ("body_part", "attachment_part")
-                 and not (kind == "card" and spec is not None
-                          and spec.get("op") == "update"
-                          and spec.get("delivery", {}).get("transport") == "lineworks"
-                          and p["prior_remote_id"] == spec["delivery"].get("message_id")))
-                or not _text(p["prior_remote_id"], 64)):
-            # only a body chunk (rewritten in place) or an unchanged
-            # attachment (reused) names its earlier post, by transport id
-            _err("bad_prior_remote_id")
-        if "caption" in p and (kind != "attachment_part"
-                               or not _text(p["caption"], MAX_CAPTION)):
-            # an attachment's visible line: 📎 name — patient/post
-            _err("bad_part_caption")
-        if kind == "card" and i != 0:
-            _err("bad_card_part")
-        if kind == "thread":
-            if not _text(p.get("name"), MAX_PART_NAME) \
-                    or p.get("sha256") != _sha_bytes(p["name"]):
-                _err("bad_thread_part")
-        elif kind == "attachment_part":
-            if type(p.get("attachment_id")) is not int \
-                    or p["attachment_id"] < 1:
-                _err("bad_attachment_id")
-            if not _text(p.get("name"), MAX_PART_NAME):
-                _err("bad_attachment_name")
-            if p.get("unavailable") is True:
-                continue
-            if not _text(p.get("path"), MAX_ATTACH_PATH):
-                _err("bad_attachment_path")
-            if not _HEX64.fullmatch(str(p.get("sha256") or "")):
-                _err("bad_attachment_sha256")
-            if type(p.get("bytes")) is not int or p["bytes"] < 0:
-                _err("bad_attachment_bytes")
+        _validate_file_fields(spec, manifest, i, p)
+        _validate_post_target(spec, p)
+        _validate_part_content(i, p)
     _validate_discord_file_groups(spec, manifest)
 
 
@@ -841,6 +718,12 @@ DISCORD_GROUP_MAX_MEMBERS = 10
 DISCORD_GROUP_MAX_FILE_BYTES = 20 * 1024 * 1024
 DISCORD_GROUP_MAX_REQUEST_BYTES = 25 * 1024 * 1024
 DISCORD_GROUP_REQUEST_OVERHEAD = 64 * 1024
+DISCORD_GROUP_PAYLOAD_BYTES = DISCORD_GROUP_MAX_REQUEST_BYTES - DISCORD_GROUP_REQUEST_OVERHEAD
+
+
+def discord_file_bytes_valid(size) -> bool:
+    """Reject non-integer byte counts on both an upload and its receipt."""
+    return type(size) is int and 0 <= size <= DISCORD_GROUP_MAX_FILE_BYTES
 
 
 def discord_file_name(member):
@@ -857,15 +740,9 @@ def discord_file_name(member):
 def discord_file_group_sha256(spec, surface, members):
     """Bind one surface's ordered member files to this sealed card,
     source and route — the discord counterpart of file_group_sha256."""
-    parts = spec.get("parts", {})
-    stages = [{key: m.get(key) for key in (
-        "part_id", "index", "attachment_id", "sha256", "bytes", "name",
-        "prior_remote_id", "prior_remote_file_id", "face_at", "operator_verified")}
-        for m in members]
-    identity = {"card_key": spec.get("card_key"), "delivery": spec.get("delivery"),
-                "post_source_id": parts.get("post_source_id"),
-                "surface": surface, "stages": stages}
-    return hashlib.sha256(canonical(identity)).hexdigest()
+    identity = _file_group_identity(spec, members, _STAGE_KEYS)
+    identity["surface"] = surface
+    return payload_hash(identity)
 
 
 def _validate_discord_file_groups(spec, manifest) -> None:
@@ -912,8 +789,7 @@ def _validate_discord_file_groups(spec, manifest) -> None:
                     or m[1].get("unavailable") is True
                     or mid in used_members):
                 _err("bad_discord_file_group")
-            if (type(m[1].get("bytes")) is not int
-                    or m[1]["bytes"] > DISCORD_GROUP_MAX_FILE_BYTES):
+            if not discord_file_bytes_valid(m[1].get("bytes")):
                 _err("bad_discord_file_group")
             face_at = m[1].get("face_at")
             if surface == "card":
@@ -925,7 +801,7 @@ def _validate_discord_file_groups(spec, manifest) -> None:
             total += m[1]["bytes"]
             used_members.add(mid)
             resolved.append(m[1])
-        if total > DISCORD_GROUP_MAX_REQUEST_BYTES - DISCORD_GROUP_REQUEST_OVERHEAD:
+        if total > DISCORD_GROUP_PAYLOAD_BYTES:
             _err("bad_discord_file_group")
         if i != max(by_id[mid][0] for mid in members) + 1:
             _err("bad_discord_file_group")
@@ -955,7 +831,7 @@ def _check_part_payloads(parts: dict, manifest: list, chunks) -> None:
     if "footer" not in parts or "action_rows" not in parts:
         _err("bad_card_payload")
     card_payload = card_part_payload(parts)
-    card_sha = hashlib.sha256(canonical(card_payload)).hexdigest()
+    card_sha = payload_hash(card_payload)
     if card.get("sha256") != card_sha:
         _err("card_part_sha256")
     body_parts = [p for p in manifest if p["kind"] == "body_part"]

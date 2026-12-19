@@ -293,41 +293,31 @@ def _timed_llm(fn):
     signature the same way). ``dispatched`` records, apart from the
     measured time, that a call was made that may have run a model."""
     acc = {"s": 0.0, "dispatched": False}
-    accepts_max_tokens = runtime.accepts_keyword(fn, "max_tokens")
-    if runtime.accepts_timeout(fn) and accepts_max_tokens:
+    accepted = runtime.accepted_keywords(fn, ("timeout", "max_tokens"))
+
+    def dispatch(prompt, **kwargs):
+        started = time.perf_counter()
+        try:
+            # Preserve a model's token default when no cap was requested.
+            if kwargs.get("max_tokens") is None:
+                kwargs.pop("max_tokens", None)
+            return fn(prompt, **kwargs)
+        finally:
+            acc["s"] += time.perf_counter() - started
+            acc["dispatched"] = True
+
+    # Keep the callable signature visible to runtime.llm_call, including
+    # the meaning of a second positional argument on token-only models.
+    if "timeout" in accepted and "max_tokens" in accepted:
         def timed(prompt, timeout=None, max_tokens=None):
-            started = time.perf_counter()
-            try:
-                kwargs = {"timeout": timeout}
-                if max_tokens is not None:
-                    kwargs["max_tokens"] = max_tokens
-                return fn(prompt, **kwargs)
-            finally:
-                acc["s"] += time.perf_counter() - started
-                acc["dispatched"] = True
-    elif runtime.accepts_timeout(fn):
+            return dispatch(prompt, timeout=timeout, max_tokens=max_tokens)
+    elif "timeout" in accepted:
         def timed(prompt, timeout=None):
-            started = time.perf_counter()
-            try:
-                return fn(prompt, timeout=timeout)
-            finally:
-                acc["s"] += time.perf_counter() - started
-                acc["dispatched"] = True
-    elif accepts_max_tokens:
+            return dispatch(prompt, timeout=timeout)
+    elif "max_tokens" in accepted:
         def timed(prompt, max_tokens=None):
-            started = time.perf_counter()
-            try:
-                kwargs = {"max_tokens": max_tokens} if max_tokens is not None else {}
-                return fn(prompt, **kwargs)
-            finally:
-                acc["s"] += time.perf_counter() - started
-                acc["dispatched"] = True
+            return dispatch(prompt, max_tokens=max_tokens)
     else:
         def timed(prompt):
-            started = time.perf_counter()
-            try:
-                return fn(prompt)
-            finally:
-                acc["s"] += time.perf_counter() - started
-                acc["dispatched"] = True
+            return dispatch(prompt)
     return timed, acc

@@ -780,9 +780,7 @@ class Actions:
                 continue
             result = await self._offload(
                 paths.read_result, self._dirs["cmd_results"], cid)
-            if result is None or (rec.get("request_id") is not None
-                                  and result.get("request_id") != rec["request_id"]) \
-                    or text.followup_waiting(result):
+            if not text.followup_ready(rec, result):
                 continue
             # membership is looked up once the answer is ready to send,
             # not on every sweep tick while the result is pending

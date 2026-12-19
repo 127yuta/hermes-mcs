@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "ケアボードの1日締めで送り先の受付フォルダーがないときは操作を受け付けない",
+  "summary": "ケアボードの「今日を締める」の確認と確定は、締めの依頼を実際に入れる受付フォルダー（data/cmd、--command-inbox）があるときだけ受け付けます。--cmd-int だけを指定して起動した場合、これまでは確認画面まで進み、確定で存在しない送り先へ入れようとしていましたが、今後は最初から操作できない（403）と返します。",
+  "upgrade": "追加操作は不要です。標準の起動手順は --cmd-int と --command-inbox を両方指定するため、動作は変わりません。",
+  "details": [
+    "締めの依頼（ops.daily_close）は data/cmd の処理でだけ実行され、data/cmd_int の処理は受け付けません。締めの確認・確定の事前検査を、依頼の受付と通知の取消と同じ data/cmd の検査にそろえました。",
+    "巡回の確認記録の送り先（data/cmd_int があればそこ、なければ data/cmd）と、締めの履歴・前日の持ち越しの読取りの検査は変わりません。"
+  ],
+  "refs": ["mcs/ops/local_chat/local_chat_closing.py", "mcs/ops/local_chat/local_chat_rounds.py"]
+}

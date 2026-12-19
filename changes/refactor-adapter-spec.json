@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "通知の送信前チェックを整理",
+  "summary": "通知の表示内容、送信条件、上限は変わりません。以前に作成した通知を含め、解析状況の表示と各投稿の記録が一致するかを確認する処理をまとめました。",
+  "upgrade": "設定変更は不要です。",
+  "details": [
+    "入力形式、解析状況、表示できる分量、投稿ごとの送信計画を順に検証します。",
+    "通知を作る側と受け取る側で解析状況の集計と表示名をそろえ、旧版の表記も作成時の条件で検証します。",
+    "カードをページに分ける処理と送信前の検証で、引用、区切り線、原文、注記の文字数を同じ方法で数えます。",
+    "SlackとDiscordで添付の識別情報を照合する項目を共通化し、Slackの旧形式の検証も残しました。Discordの受領記録は送信時と同じファイル数と1ファイルあたりの容量の上限で検証します。"
+  ],
+  "refs": [
+    "adapters/common/spec.py", "adapters/common/provider_spec.py", "adapters/common/card_budget.py",
+    "adapters/discord/cards.py", "mcs/notify/processing_route.py", "mcs/notify/notify_render.py",
+    "mcs/notify/notify_render_layout.py", "mcs/notify/presentation/present_discord.py",
+    "mcs/notify/notify_parts.py", "mcs/notify/notify_part_order.py", "mcs/notify/notify_transport_settle.py"
+  ]
+}

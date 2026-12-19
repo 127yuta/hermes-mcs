@@ -1618,6 +1618,44 @@ def test_drain_repairs_at_most_one_root_per_pass(store, monkeypatch):
     assert 'stage_errors' not in _stage_error_reasons(store, result['errors'])
 
 
+def test_replaced_stale_row_leaves_the_repair_slot_for_another_job(store, monkeypatch):
+    from semantic_testkit import _FakeJev
+    _save(store, 1)
+    _save(store, 2)
+    _wait_bulk(store)
+    job_ids = {_stale_contract(store, mid) for mid in (1, 2)}
+    original_lock = drain._job_lock
+    replaced, processed = [], []
+
+    @contextmanager
+    def replace_first(ledger, job_id):
+        with original_lock(ledger, job_id) as held:
+            if held and not replaced:
+                with ledger.db:
+                    ledger.db.execute("UPDATE fetch_jobs SET payload=payload || ' ' WHERE job_id=?",
+                                      (job_id,))
+                replaced.append(job_id)
+            yield held
+
+    def process(ledger, scfg, job, *args, **kwargs):
+        processed.append(job["job_id"])
+        assert runtime.parse_payload(job)["execution_generation"] == _current_execution()
+        assert runtime.transition(ledger, runtime.JobToken.from_row(job), "done")
+        return "done"
+
+    monkeypatch.setattr(drain, "_job_lock", replace_first)
+    monkeypatch.setattr(drain, "_process_job", process)
+    result = {"errors": []}
+    out = drain.run_due(store, _cfg(loop_mode="off"), result, time.monotonic() + 300,
+                        jev_client=_FakeJev(), llm_fn=lambda *a, **kw: None)
+    assert len(replaced) == len(processed) == 1 and set(replaced + processed) == job_ids
+    assert out["done"] == out["payload_hold_count"] == 1
+    assert out["hold_reasons"] == ["semantic_repair_deferred"]
+    held = store.db.execute("SELECT * FROM fetch_jobs WHERE job_id=?", replaced).fetchone()
+    assert held["state"] == "pending" and held["attempts"] == 0
+    assert runtime.parse_payload(held)["execution_generation"] == "f" * 64
+
+
 def test_drain_holds_unverified_repair_candidate(store, monkeypatch):
     from semantic_testkit import _FakeJev
     _save(store)

@@ -58,6 +58,29 @@ def test_karte_id_persisted_by_both_upserts_and_never_cleared(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize("method", ["upsert_patient_info", "save_patient"])
+def test_karte_change_rolls_back_when_recording_old_dependencies_fails(tmp_path, monkeypatch, method):
+    import inference_dependency_loss as dependency_loss
+
+    with closing(_ledger(tmp_path)) as store:
+        store.upsert_patient_info(_karte_patient(1, 10))
+        store.karte_summary_store(1, 10, _summary())
+        old = store.artifacts("karte_summary", project_id=1)[0]
+        before = tuple(store.db.execute("SELECT * FROM patients WHERE project_id=1").fetchone())
+
+        def fail(db, snapshot):
+            assert db.in_transaction and store.karte_id(1) == 20
+            assert snapshot["source_key"] == f"karte:{old['artifact_id']}"
+            raise RuntimeError("synthetic dependency failure")
+
+        monkeypatch.setattr(dependency_loss, "record_tx", fail)
+        with pytest.raises(RuntimeError, match="synthetic dependency failure"):
+            getattr(store, method)(_karte_patient(1, 20))
+        assert not store.db.in_transaction
+        assert tuple(store.db.execute("SELECT * FROM patients WHERE project_id=1").fetchone()) == before
+        assert store.karte_summary_current(1)["comment"] == "合成サマリー"
+
+
 def test_karte_summary_store_dedups_by_sha_and_keeps_history(tmp_path):
     db = _ledger(tmp_path)
     db.upsert_patient_info(_karte_patient(1, 10))

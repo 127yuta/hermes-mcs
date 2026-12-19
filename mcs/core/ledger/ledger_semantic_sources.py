@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass
 
 from mcs_util import loads_dict
 
@@ -47,6 +48,70 @@ def bump_semantic_job_state_epoch_tx(db):
     _bump_inference_epoch_tx(db, 'job_state_epoch')
 
 
+@dataclass(frozen=True)
+class _SeedIntent:
+    """Arrival and replay policy shared by every thread in one intake."""
+
+    project_id: int
+    origin: dict
+    reasons: list[str] | None
+    now: float
+    eligible: bool
+    notification_free: bool
+    execution: str | None
+
+    @classmethod
+    def from_origin(cls, project_id, origin, reasons):
+        fields = origin if isinstance(origin, dict) else {}
+        return cls(project_id, origin, reasons, time.time(),
+                   eligible=fields.get("event_id") is not None,
+                   notification_free=fields.get("notification_free") is True,
+                   execution=(fields.get("inference_generation")
+                              if fields.get("source") == "inference_reprocess" else None))
+
+    def apply_replay(self, payload, *, previous=None, preserve_live=False):
+        """Keep reasons across slices of one input, never across a reset."""
+        if self.execution is None:
+            if previous is None:
+                payload.pop("reprocess_reasons", None)
+            return
+        payload["execution_generation"] = self.execution
+        payload["execution_contract"] = 1
+        if self.reasons is not None:
+            prior = previous.get("reprocess_reasons") if previous is not None else None
+            reasons = [r for r in prior if type(r) is str] if isinstance(prior, list) else []
+            payload["reprocess_reasons"] = list(dict.fromkeys([*reasons, *self.reasons]))
+        if not preserve_live:
+            payload["reprocess_only"] = True
+
+
+@dataclass(frozen=True)
+class _SeedChange:
+    """Which input or target changes warrant a new retry budget."""
+
+    source_changed: bool
+    input_changed: bool
+    target_growth: bool
+    reset_auto_retry: bool
+
+    @classmethod
+    def compare(cls, old, state, source_generation, execution, *, added_targets):
+        from inference_version import is_current
+        # A pending replay enumerates a thread across multiple slices. New
+        # targets of the same input keep its current attempts and backoff.
+        same_source = old.get("source_generation") == source_generation
+        growth = execution is not None and same_source and state == "pending" and added_targets
+        source_changed = not same_source or (added_targets and not growth)
+        # Bind an old terminal assessment to a replay generation only once.
+        unbound_done = (state == "done" and "execution_contract" not in old
+                        and "execution_generation" not in old)
+        rebound = (execution is not None and (unbound_done or (
+            old.get("execution_contract") == 1 and old.get("execution_generation") != execution)))
+        reset_auto = source_changed or not is_current(old)
+        return cls(source_changed=source_changed, input_changed=reset_auto or rebound,
+                   target_growth=growth, reset_auto_retry=reset_auto)
+
+
 class LedgerSemanticSourcesMixin:
     """Maintain derivation input witnesses and jobs using the caller's existing connection."""
 
@@ -60,105 +125,52 @@ class LedgerSemanticSourcesMixin:
             affected.add(message_id)
         return affected
 
-    def _begin_semantic_generation_snapshot(self, messages, *,
-                                            semantic: bool) -> dict:
-        """Reserve the writer before checking tracking state in the intake transaction."""
+    def _semantic_generation_snapshot(self, messages, *, semantic=True) -> dict:
+        """Capture each original and its affected threads before saving a batch."""
         if not isinstance(messages, (list, tuple)):
             messages = list(messages)
         if not messages:
             return {}
+        # Reserve before checking tracking state or reading membership. A
+        # deferred transaction alone cannot exclude a concurrent projection.
         self._reserve_message_writer()
         if not (semantic or self._needs_semantic_source_tracking()):
             return {}
-        return self._semantic_generation_snapshot(messages)
 
-    def _semantic_generation_snapshot(self, messages) -> dict:
-        """Capture touched rows and their thread generation before a batch."""
-        if not isinstance(messages, (list, tuple)):
-            messages = list(messages)
-        if not messages:
-            return {}
-        # Reserve the writer before reading either membership or generation.
-        # The enclosing intake transaction owns rollback and commit.
-        self._reserve_message_writer()
-        flat = []
+        observed = {}
         for message in messages:
             for row in [message, *(getattr(message, "replies", None) or [])]:
                 project_id = getattr(row, "project_id", None)
                 message_id = getattr(row, "message_id", None)
                 if project_id is not None and message_id is not None:
-                    flat.append((row, project_id, message_id))
-        if not flat:
-            return {}
-        by_pid = {}
-        for _, project_id, message_id in flat:
-            by_pid.setdefault(project_id, set()).add(message_id)
-        # Membership, stored parents and fingerprints used to be per-message
-        # queries (~3 per row); batch them per project so a large intake does
-        # not spend its write transaction in thousands of point SELECTs.
-        stored_root = {}
-        has_children = {}
-        fingerprint_row = {}
-        attachments = {}
-        for project_id, mids in by_pid.items():
-            q = ",".join("?" * len(mids))
-            for r in self.db.execute(
-                    "SELECT message_id,COALESCE(parent_id,message_id) FROM messages "
-                    f"WHERE project_id=? AND message_id IN ({q})",
-                    (project_id, *mids)):
-                stored_root[(project_id, r[0])] = r[1]
-            for r in self.db.execute(
-                    "SELECT DISTINCT parent_id FROM messages "
-                    f"WHERE project_id=? AND parent_id IN ({q})",
-                    (project_id, *mids)):
-                has_children.setdefault(project_id, set()).add(r[0])
-            for r in self.db.execute(
-                    "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-                    "reply_count,sender_id,sender_name,sender_type,profession,"
-                    "organization,posted_at,(SELECT COALESCE(MAX(r.seq),1) FROM "
-                    "message_revisions r WHERE r.message_id=messages.message_id) "
-                    "AS source_occurrence FROM messages "
-                    f"WHERE project_id=? AND message_id IN ({q})",
-                    (project_id, *mids)):
-                fingerprint_row[(project_id, r["message_id"])] = r
-            for r in self.db.execute(
-                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    f"FROM attachments WHERE message_id IN ({q}) "
-                    "AND state != 'withdrawn' ORDER BY attachment_id",
-                    tuple(mids)):
-                item = dict(r)
-                attachments.setdefault(item.pop("message_id"), []).append(item)
-        keys = {}
-        for row, project_id, message_id in flat:
-            stored = stored_root.get((project_id, message_id))
-            old_root = stored if stored is not None else message_id
-            parent_id = getattr(row, "parent_id", None)
-            # The writer retains a stored parent when the capture omits it.
-            new_root = old_root if parent_id is None else parent_id
-            affected = {root for root in
-                        (new_root, stored if stored is not None else None)
-                        if root is not None}
-            if (message_id not in affected
-                    and message_id in has_children.get(project_id, ())):
-                affected.add(message_id)
-            keys.setdefault((project_id, message_id), set()).update(affected)
-        needed_roots = {}
-        for (project_id, _), roots in keys.items():
-            needed_roots.setdefault(project_id, set()).update(roots)
-        generations = {}
-        for project_id, roots in needed_roots.items():
-            for root, generation in self._semantic_source_generations(
-                    project_id, roots).items():
-                generations[(project_id, root)] = generation
+                    parents = observed.setdefault(project_id, {}).setdefault(message_id, set())
+                    parents.add(getattr(row, "parent_id", None))
+
         snapshot = {}
-        for (project_id, message_id), roots in keys.items():
-            frow = fingerprint_row.get((project_id, message_id))
-            snapshot[(project_id, message_id)] = (
-                {root: generations[(project_id, root)] for root in roots},
-                self._semantic_digest(self._semantic_member(
-                    frow, attachments.get(message_id, [])))
-                if frow is not None else None,
-            )
+        for project_id, parents_by_id in observed.items():
+            members = self._semantic_members(project_id, parents_by_id)
+            has_children = {r[0] for r in self.db.execute(
+                "SELECT DISTINCT parent_id FROM json_each(?) ids CROSS JOIN messages "
+                "ON parent_id=ids.value WHERE project_id=?", (json.dumps(list(parents_by_id)), project_id))}
+            roots_by_id = {}
+            for mid, parents in parents_by_id.items():
+                member = members.get(mid)
+                roots = parents - {None}
+                # An omitted parent retains the stored root. An entirely new
+                # reply has no previous root, but may already have children.
+                if member is not None or None in parents:
+                    parent = member["parent_id"] if member is not None else None
+                    roots.add(parent if parent is not None else mid)
+                if mid in has_children:
+                    roots.add(mid)
+                roots_by_id[mid] = roots
+
+            generations = self._semantic_source_generations(
+                project_id, {root for roots in roots_by_id.values() for root in roots})
+            for mid, roots in roots_by_id.items():
+                snapshot[(project_id, mid)] = (
+                    {root: generations[root] for root in roots},
+                    self._semantic_digest(members[mid]) if mid in members else None)
         return snapshot
 
     def _needs_semantic_source_tracking(self) -> bool:
@@ -211,46 +223,80 @@ class LedgerSemanticSourcesMixin:
 
     def _semantic_changed_ids(self, before: dict, *,
                               invalidated_roots: set | None = None) -> dict[int, list[int]]:
-        """Return touched message IDs whose thread input actually changed."""
-        changed: dict[int, list[int]] = {}
+        """Invalidate changed threads and return only touched, changed members."""
         invalidated_roots = set() if invalidated_roots is None else invalidated_roots
-        generations = {}
-        for (project_id, message_id), (roots, row_before) in before.items():
-            row_after = self._semantic_message_fingerprint(project_id, message_id)
-            if row_after == row_before:
+        by_project = {}
+        for (project_id, mid), snapshot in before.items():
+            by_project.setdefault(project_id, {})[mid] = snapshot
+
+        changed = {}
+        for project_id, snapshots in by_project.items():
+            members = self._semantic_members(project_id, snapshots)
+            touched = {}
+            for mid, (roots, previous) in snapshots.items():
+                current = self._semantic_digest(members[mid]) if mid in members else None
+                if current != previous:
+                    touched[mid] = roots
+            if not touched:
                 continue
-            touched = False
-            for root, previous in roots.items():
-                thread_key = (project_id, root)
-                if thread_key not in generations:
-                    generations[thread_key] = self._semantic_source_generation(project_id, root)
-                if generations[thread_key] != previous:
-                    touched = True
-                    self._invalidate_thread_projections(
-                        project_id, root, invalidated_roots=invalidated_roots)
-            if touched:
-                changed.setdefault(project_id, []).append(message_id)
-        for ids in changed.values():
-            ids.sort()
+            generations = self._semantic_source_generations(
+                project_id, {root for roots in touched.values() for root in roots})
+            affected = set()
+            for mid, roots in touched.items():
+                for root, previous in roots.items():
+                    if generations[root] != previous:
+                        affected.add(mid)
+                        self._invalidate_thread_projections(
+                            project_id, root, invalidated_roots=invalidated_roots)
+            if affected:
+                changed[project_id] = sorted(affected)
         return changed
 
-    def _semantic_attachments(self, message_id: int) -> list:
-        return [dict(row) for row in self.db.execute(
-            "SELECT attachment_id,file_id,name,bytes,sha256,state FROM attachments "
-            "WHERE message_id=? AND state != 'withdrawn' "
-            "ORDER BY attachment_id", (message_id,))]
+    def _semantic_members(self, project_id, message_ids, *, include_replies=False):
+        """Read current inputs in thread order, including revisions and active files.
 
-    def _semantic_member(self, row, attachments=None) -> dict:
-        """Canonical member dict of the thread-input digest contract —
-        one shape shared by the per-thread and per-message fingerprints."""
-        body = row["body_text"] or ""
+        Drive point lookups with the captured IDs, even on databases without
+        ANALYZE statistics. A reply can itself be a requested root, so include
+        the union of requested IDs and direct children exactly once.
+        """
+        if not message_ids:
+            return {}
+        replies = ("UNION SELECT m.message_id FROM requested CROSS JOIN messages m "
+                   "ON m.parent_id=requested.mid" if include_replies else "")
+        # Only a thread digest depends on chronology. A point lookup by
+        # member ID does not need a temporary sort of all captured bodies.
+        order = "ORDER BY posted_at_ts,message_id" if include_replies else ""
+        rows = self.db.execute(f"""
+            WITH requested(mid) AS (SELECT value FROM json_each(?)),
+                 members(mid) AS (SELECT mid FROM requested {replies})
+            SELECT message_id,parent_id,content_hash,body_state,body_text,
+                   reply_count,sender_id,sender_name,sender_type,profession,
+                   organization,posted_at,
+                   (SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r
+                    WHERE r.message_id=messages.message_id) AS source_occurrence
+            FROM members CROSS JOIN messages ON message_id=members.mid
+            WHERE project_id=? {order}
+        """, (json.dumps(list(message_ids)), project_id))
+        members = {row["message_id"]: self._semantic_member(row) for row in rows}
+        if members:
+            for row in self.db.execute(
+                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
+                    "FROM attachments WHERE message_id IN (SELECT value FROM json_each(?)) "
+                    "AND state != 'withdrawn' ORDER BY attachment_id", (json.dumps(list(members)),)):
+                item = dict(row)
+                members[item.pop("message_id")]["attachments"].append(item)
+        return members
+
+    @staticmethod
+    def _semantic_member(row) -> dict:
+        """Canonical member shared by per-thread and per-message fingerprints."""
+        body_digest = hashlib.sha256((row["body_text"] or "").encode()).hexdigest()
         return {
             "message_id": row["message_id"],
             "parent_id": row["parent_id"],
-            "revision": row["content_hash"]
-                        or hashlib.sha256(body.encode()).hexdigest(),
-            "body_digest": hashlib.sha256(body.encode()).hexdigest(),
-            "source_occurrence": row["source_occurrence"] if "source_occurrence" in row.keys() else 1,
+            "revision": row["content_hash"] or body_digest,
+            "body_digest": body_digest,
+            "source_occurrence": row["source_occurrence"],
             "body_state": row["body_state"] or "unknown",
             "reply_count": row["reply_count"] or 0,
             "sender_id": row["sender_id"],
@@ -259,8 +305,7 @@ class LedgerSemanticSourcesMixin:
             "profession": row["profession"] or "",
             "organization": row["organization"] or "",
             "posted_at": row["posted_at"] or "",
-            "attachments": (self._semantic_attachments(row["message_id"])
-                            if attachments is None else attachments),
+            "attachments": [],
         }
 
     @staticmethod
@@ -282,62 +327,28 @@ class LedgerSemanticSourcesMixin:
     def _semantic_source_generations(self, project_id: int, roots) -> dict:
         """Batch equivalent of _semantic_source_generation for many roots.
 
-        A row belongs to a thread root when message_id=root or parent_id=root;
-        one range scan per project replaces the per-root point scans so a large
-        intake does not spend its write transaction in repeated thread reads.
+        A row belongs to a thread root when message_id=root or parent_id=root.
+        Look up the union of the requested IDs and their direct replies once.
+        A reply may itself be a requested root, so COALESCE cannot replace it.
         """
         roots = set(roots)
         if not roots:
             return {}
-        q = ",".join("?" * len(roots))
-        thread_rows = {root: [] for root in roots}
-        for row in self.db.execute(
-                "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-                "reply_count,sender_id,sender_name,sender_type,profession,"
-                "organization,posted_at FROM messages WHERE project_id=? "
-                f"AND (message_id IN ({q}) OR parent_id IN ({q})) "
-                "ORDER BY posted_at_ts,message_id",
-                (project_id, *roots, *roots)):
-            message_id, parent_id = row["message_id"], row["parent_id"]
-            if message_id in roots:
-                thread_rows[message_id].append(row)
-            if parent_id in roots and parent_id != message_id:
-                thread_rows[parent_id].append(row)
-        mids = {row["message_id"] for rows in thread_rows.values() for row in rows}
-        attachments = {}
-        occurrences = {}
-        if mids:
-            mq = ",".join("?" * len(mids))
-            for row in self.db.execute(
-                    "SELECT message_id,attachment_id,file_id,name,bytes,sha256,state "
-                    f"FROM attachments WHERE message_id IN ({mq}) "
-                    "AND state != 'withdrawn' ORDER BY attachment_id", tuple(mids)):
-                item = dict(row)
-                attachments.setdefault(item.pop("message_id"), []).append(item)
-            occurrences = {row[0]: row[1] for row in self.db.execute(
-                    "SELECT message_id,MAX(seq) FROM message_revisions "
-                    f"WHERE message_id IN ({mq}) GROUP BY message_id", tuple(mids))}
-        return {root: self._semantic_digest([
-                    self._semantic_member(
-                        {**dict(row),
-                         "source_occurrence": occurrences.get(row["message_id"], 1)},
-                        attachments.get(row["message_id"], []))
-                    for row in rows])
-                for root, rows in thread_rows.items()}
+        members = self._semantic_members(project_id, roots, include_replies=True)
+        threads = {root: [] for root in roots}
+        for mid, member in members.items():
+            parent_id = member["parent_id"]
+            if mid in roots:
+                threads[mid].append(member)
+            if parent_id in roots and parent_id != mid:
+                threads[parent_id].append(member)
+        return {root: self._semantic_digest(rows) for root, rows in threads.items()}
 
     def _semantic_message_fingerprint(self, project_id: int,
                                       message_id: int) -> str | None:
         """Digest one touched row using the thread input fields."""
-        row = self.db.execute(
-            "SELECT message_id,parent_id,content_hash,body_state,body_text,"
-            "reply_count,sender_id,sender_name,sender_type,profession,"
-            "organization,posted_at,(SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r "
-            "WHERE r.message_id=messages.message_id) AS source_occurrence FROM messages "
-            "WHERE project_id=? AND message_id=?",
-            (project_id, message_id)).fetchone()
-        if row is None:
-            return None
-        return self._semantic_digest(self._semantic_member(row))
+        members = self._semantic_members(project_id, [message_id])
+        return self._semantic_digest(members[message_id]) if message_id in members else None
 
     def semantic_seed_tx(self, project_id: int, message_ids: list,
                           origin: dict, *, invalidated_roots: set | None = None,
@@ -351,9 +362,7 @@ class LedgerSemanticSourcesMixin:
         method has no config and does not decide whether semantic results are
         consumed. Jobs are keyed by thread root so one job covers a post plus
         its replies; a new arrival on an evaluated thread revives the job."""
-        from inference_version import CURRENT_VERSION, VERSION_KEY, is_current
         import semantic_intake_hold
-        import semantic_notice
         # Pause holds execution, not durable intake; callers with no result
         # reader (semantic_policy.primary_verdicts_consumed) do not seed.
         if not message_ids:
@@ -363,20 +372,23 @@ class LedgerSemanticSourcesMixin:
                            "AND lower(name) IN ('fetch_jobs','artifacts','notify_outbox') LIMIT 1").fetchone():
             raise sqlite3.DatabaseError('semantic_seed_temp_shadow')
         q = ("SELECT message_id,COALESCE(parent_id,message_id) r "
-             "FROM messages WHERE project_id=? AND message_id IN ("
-             + ",".join("?" * len(message_ids)) + ")")
+             "FROM json_each(?) ids CROSS JOIN messages ON message_id=ids.value "
+             "WHERE project_id=? ORDER BY r,posted_at_ts,message_id")
         roots: dict[int, list] = {}
-        for r in self.db.execute(q, [project_id, *message_ids]):
+        for r in self.db.execute(q, (json.dumps(list(dict.fromkeys(message_ids))), project_id)):
             roots.setdefault(r["r"], []).append(r["message_id"])
-        now = time.time()
+        intent = _SeedIntent.from_origin(project_id, origin, _reprocess_reasons)
+        # Standalone seeds can reach this point before the first write
+        # opens a transaction. Never share schema checks across snapshots.
+        reader = semantic_intake_hold.SeedReader(self.db) if self.db.in_transaction else None
         for root, ids in roots.items():
+            guard = reader or semantic_intake_hold.SeedReader(self.db)
             existing = self.db.execute("""
               SELECT job_id,state,attempts,typeof(payload) AS payload_type FROM fetch_jobs
               WHERE kind='semantic' AND project_id=? AND message_id=?
             """, (project_id, root)).fetchone()
-            if ((existing is not None and not semantic_intake_hold.supported_job(
-                    self.db, existing, project_id, root))
-                    or semantic_intake_hold.has_held_root(self.db, project_id, root)):
+            previous = guard.validated_job(existing, project_id, root) if existing is not None else None
+            if ((existing is not None and previous is None) or guard.has_held_root(project_id, root)):
                 self._intake_hold_touched = True
                 try:
                     semantic_intake_hold.hold_tx(
@@ -389,229 +401,147 @@ class LedgerSemanticSourcesMixin:
                     exc.semantic_intake_hold_write_failed = True
                     raise
                 continue
-            eligible = isinstance(origin, dict) \
-                and origin.get("event_id") is not None
-            notification_free = isinstance(origin, dict) \
-                and origin.get("notification_free") is True
-            execution = (origin.get('inference_generation')
-                         if isinstance(origin, dict)
-                         and origin.get('source') == 'inference_reprocess' else None)
             source_generation = (_source_generation if _source_generation is not None
                                  else self._semantic_source_generation(project_id, root))
-            if existing is not None:
-                existing = self.db.execute(
-                    'SELECT job_id,state,attempts,next_try,payload FROM fetch_jobs WHERE job_id=?',
-                    (existing['job_id'],)).fetchone()
-                old_pl = loads_dict(existing["payload"] or "{}") or {}
-                stored_targets = old_pl.get("targets")
-                old_targets = ({x for x in stored_targets if type(x) is int}
-                               if isinstance(stored_targets, list) else set())
-                old_origin = old_pl.get("origin")
-                old_eligible = bool(old_pl.get("eligible"))
-                old_notification_free = bool(old_pl.get(
-                    "notification_free"))
-                arrival = origin.get('arrival_event_id') if isinstance(origin, dict) else None
-                preserve_live = (execution is not None
-                                 and existing['state'] == 'pending'
-                                 and old_eligible and not old_notification_free
-                                 and type(arrival) is int and self.db.execute(
-                                     "SELECT 1 FROM notify_outbox WHERE event_id=? AND project_id=? "
-                                     "AND kind='new_messages' AND state!='suppressed'",
-                                     (arrival, project_id)).fetchone() is not None)
-                # An initial-history edit only adds its own target to a job that
-                # already carries a live arrival; per-target notice eligibility
-                # (origin_event_id) keeps the history target silent, so the job
-                # itself must not be quieted for the live sibling.
-                old_event = old_origin.get("event_id") if isinstance(old_origin, dict) else None
-                if (execution is None and isinstance(origin, dict)
-                        and origin.get("source") == "initial_history"
-                        and old_eligible and not old_notification_free
-                        and type(old_event) is int and self.db.execute(
-                            "SELECT 1 FROM notify_outbox WHERE event_id=? AND project_id=? "
-                            "AND kind='new_messages' AND state!='suppressed'",
-                            (old_event, project_id)).fetchone() is not None):
-                    preserve_live = True
-                if isinstance(old_pl.get('intake_notification_targets'), dict) and not old_notification_free:
-                    preserve_live |= any(semantic_intake_hold.notification_allowed(self, old_pl, project_id, mid)
-                                         for mid in old_targets)
-                if (notification_free and execution is None
-                        and origin.get('source') == "initial_history"
-                        and existing['state'] == 'pending'
-                        and old_eligible and not old_notification_free):
-                    # A past-post edit seeded with the quiet history
-                    # marker must not silence a live job that still
-                    # holds a verified, unconsumed arrival origin for
-                    # its other targets (the stored new_messages event
-                    # is the eligibility proof, not the `eligible`
-                    # ordering flag). The edited history target itself
-                    # stays silent through the per-target
-                    # origin_event_id gate in semantic_notice.
-                    preserve_live |= (semantic_notice.origin_event_id(
-                        self.db, project_id, sorted(old_targets))
-                        is not None)
-                pl = dict(old_pl)
-                # A terminal-pass review mark describes the old terminal row,
-                # never the re-seeded job it is now being merged into.
-                pl.pop('priority_review', None)
-                pl["targets"] = sorted(old_targets | set(ids))
-                # once a job descends from a notify intent it keeps that
-                # provenance — a later history/replay merge must not
-                # demote its drain priority nor erase which arrival
-                # event seeded it (INV-20 keeps eligibility derived
-                # from the stored event; 'eligible' is ordering
-                # metadata only)
-                if eligible or not (
-                        isinstance(pl.get("origin"), dict)
-                        and pl["origin"].get("event_id") is not None):
-                    pl["origin"] = origin
-                if eligible:
-                    pl["eligible"] = True
-                    if isinstance(pl.get('intake_notification_targets'), dict):
-                        arrival_ids = semantic_intake_hold._arrival_targets(
-                            self.db, project_id, origin['event_id'], strict=True)
-                        pl['intake_notification_targets'].update({
-                            str(mid): self._semantic_message_fingerprint(project_id, mid)
-                            for mid in ids if mid in arrival_ids})
-                    # An actual arrival event is the explicit opt-in for a
-                    # notification.  It supersedes a replay's suppression
-                    # marker, even when the old origin is being replaced.
-                    pl.pop("notification_free", None)
-                    pl.pop('reprocess_only', None)
-                    pl.pop('reprocess_reasons', None)
-                    pl.pop('execution_generation', None)
-                    pl.pop('execution_contract', None)
-                elif notification_free and not preserve_live:
-                    # Keep this marker at the payload level as well as in
-                    # the incoming origin: a prior eligible origin may be
-                    # retained for provenance, but this seed must still be
-                    # ineligible for notification generation.
-                    pl["notification_free"] = True
-                same_source = pl.get('source_generation') == source_generation
-                # The reprocess walk enumerates messages, so one thread's
-                # targets arrive across several slices. Adding a target of
-                # an unchanged thread to its pending replay is the same input:
-                # it keeps the job's attempts and backoff instead of minting a
-                # fresh budget on every slice.
-                target_growth = (execution is not None and same_source
-                                 and existing['state'] == 'pending'
-                                 and old_targets < set(pl['targets']))
-                source_changed = ((old_targets != set(pl['targets']) and not target_growth)
-                                  or not same_source)
-                # A done job without an execution marker (arrival and history
-                # seeds write none) was never bound to a generation. The
-                # reprocess pass replays one only when its assessment predates
-                # the registry (or its source changed); it binds it once, as a
-                # new budget.
-                unbound_done = (existing['state'] == 'done'
-                                and 'execution_contract' not in old_pl
-                                and 'execution_generation' not in old_pl)
-                input_changed = (not is_current(old_pl)
-                                 or (execution is not None
-                                     and (unbound_done
-                                          or (old_pl.get('execution_contract') == 1
-                                              and old_pl.get('execution_generation') != execution)))
-                                 or source_changed)
-                if execution is not None and existing['state'] == 'done' and not input_changed:
-                    # Enumeration is not a request to obtain a different
-                    # answer from this already evaluated input generation.
-                    continue
-                if input_changed and execution is None:
-                    pl.pop('reprocess_reasons', None)
-                pl[VERSION_KEY] = CURRENT_VERSION
-                if execution is not None:
-                    pl['execution_generation'] = execution
-                    pl['execution_contract'] = 1
-                    incoming_reasons = _reprocess_reasons
-                    if incoming_reasons is not None:
-                        old_reasons = old_pl.get('reprocess_reasons')
-                        if input_changed or not isinstance(old_reasons, list):
-                            pl['reprocess_reasons'] = list(dict.fromkeys(incoming_reasons))
-                        else:
-                            pl['reprocess_reasons'] = list(dict.fromkeys(
-                                [reason for reason in old_reasons if type(reason) is str]
-                                + incoming_reasons))
-                    if not preserve_live:
-                        pl['reprocess_only'] = True
-                # A grown target set still fences a worker holding the old one.
-                payload_changed = (input_changed or target_growth
-                                   or old_origin != pl.get("origin")
-                                   or old_eligible != bool(pl.get("eligible"))
-                                   or old_notification_free
-                                   != bool(pl.get("notification_free")))
-                # A missing generation is a legacy row.  Add one before any
-                # worker can observe it, so old and new payloads are never
-                # confused by an ID-only check.
-                if payload_changed or existing["state"] != "pending" \
-                        or not isinstance(pl.get("generation"), str):
-                    pl["generation"] = uuid.uuid4().hex
-                pl["source_generation"] = source_generation
-                attempts = (0 if input_changed
-                             else int(existing["attempts"] or 0))
-                next_try = now
-                if target_growth and not input_changed and type(existing['next_try']) in (int, float):
-                    next_try = max(now, existing['next_try'])
-                if input_changed:
-                    self._invalidate_thread_projections(
-                        project_id, root, invalidated_roots=invalidated_roots,
-                        source_changed=source_changed and execution is None)
-                    # A source edit is a new budget and may not inherit a
-                    # human retry extension or the command token that
-                    # invalidated the prior worker.
-                    pl.pop("manual_attempt_limit", None)
-                    pl.pop("retry_command_id", None)
-                    if source_changed or not is_current(old_pl):
-                        # revive_failed caps automatic revivals per source
-                        # input: a new source (or payload version) starts a
-                        # fresh count. A reprocess re-bind to a new execution
-                        # generation keeps it, so a capped job gets only the
-                        # one revival per generation change revive_failed grants.
-                        pl.pop("auto_retry", None)
-                        pl.pop("auto_retry_execution", None)
-                    state = "pending"
-                else:
-                    from semantic_runtime import attempt_limit
-                    state = "pending"
-                    if (existing["state"] in {"failed", "pending"}
-                            and attempts >= attempt_limit(pl)):
-                        # Re-seeding the same exhausted input must not revive
-                        # a job that only an explicit human retry may extend.
-                        state = "failed"
-                # A re-seed that makes the job pending again clears a retry
-                # cause. Target growth over the same input keeps both the
-                # wait (next_try above) and its cause, so a job waiting for
-                # the resident worker stays selectable before its next_try.
-                keep_reason = state == "failed" or (target_growth and not input_changed)
-                self.db.execute(
-                    "UPDATE fetch_jobs SET state=?,payload=?,"
-                    "attempts=?,next_try=?,updated_at=?,"
-                    "reason_code=CASE WHEN ? THEN reason_code END "
-                    "WHERE job_id=?",
-                    (state, json.dumps(pl, ensure_ascii=False, sort_keys=True),
-                     attempts, next_try, now, int(keep_reason), existing["job_id"]))
+            if existing is None:
+                self._insert_semantic_job_tx(intent, root, ids, source_generation)
             else:
-                payload = {"targets": sorted(set(ids)),
-                           VERSION_KEY: CURRENT_VERSION,
-                           "origin": origin,
-                           "generation": uuid.uuid4().hex,
-                           "source_generation": source_generation}
-                if execution is not None:
-                    payload['execution_generation'] = execution
-                    payload['execution_contract'] = 1
-                    payload['reprocess_only'] = True
-                    reasons = _reprocess_reasons
-                    if reasons is not None:
-                        payload['reprocess_reasons'] = list(dict.fromkeys(reasons))
-                if eligible:
-                    payload["eligible"] = True
-                elif notification_free:
-                    payload["notification_free"] = True
-                self.db.execute("""
-                  INSERT INTO fetch_jobs(kind,project_id,message_id,parent_id,
-                    payload,state,next_try,created_at,updated_at)
-                  VALUES(?,?,?,?,?,'pending',?,?,?)
-                """, ("semantic", project_id, root, None,
-                      json.dumps(payload, ensure_ascii=False, sort_keys=True),
-                      now, now, now))
+                self._reseed_semantic_job_tx(intent, root, ids, source_generation, existing["job_id"], previous,
+                                             invalidated_roots=invalidated_roots)
+
+    def _preserve_live_arrival(self, intent, state, old, targets):
+        """Keep a verified live sibling eligible when a quiet seed joins its thread."""
+        import semantic_intake_hold
+        import semantic_notice
+        if old.get("notification_free"):
+            return False
+        pending = state == "pending"
+        initial_history = (isinstance(intent.origin, dict)
+                           and intent.origin.get("source") == "initial_history")
+        # Priority alone never grants permission to notify. Check the event
+        # stored for this project, or the verified per-target recovery record.
+        event = None
+        if old.get("eligible"):
+            if intent.execution is not None and pending:
+                event = intent.origin.get("arrival_event_id")
+            elif initial_history and isinstance(old.get("origin"), dict):
+                event = old["origin"].get("event_id")
+        preserve = type(event) is int and self.db.execute(
+            "SELECT 1 FROM notify_outbox WHERE event_id=? AND project_id=? "
+            "AND kind='new_messages' AND state!='suppressed'",
+            (event, intent.project_id)).fetchone() is not None
+        if isinstance(old.get("intake_notification_targets"), dict):
+            preserve |= any(semantic_intake_hold.notification_allowed(self, old, intent.project_id, mid)
+                            for mid in targets)
+        if initial_history and intent.notification_free and pending and old.get("eligible"):
+            # A history correction must not silence an unconsumed sibling
+            # arrival. The normal per-target gate still excludes the edit.
+            preserve |= semantic_notice.origin_event_id(self.db, intent.project_id, sorted(targets)) is not None
+        return preserve
+
+    def _merge_seed_origin(self, payload, intent, ids, preserve_live):
+        """Retain recorded provenance unless superseded by a real arrival (INV-20)."""
+        import semantic_intake_hold
+        old_origin = payload.get("origin")
+        if intent.eligible or not (isinstance(old_origin, dict) and old_origin.get("event_id") is not None):
+            payload["origin"] = intent.origin
+        if intent.eligible:
+            payload["eligible"] = True
+            if isinstance(payload.get("intake_notification_targets"), dict):
+                arrival_ids = semantic_intake_hold._arrival_targets(
+                    self.db, intent.project_id, intent.origin["event_id"], strict=True)
+                payload["intake_notification_targets"].update({
+                    str(mid): self._semantic_message_fingerprint(intent.project_id, mid)
+                    for mid in ids if mid in arrival_ids})
+            # A new arrival supersedes suppression from an earlier replay.
+            for name in ("notification_free", "reprocess_only", "reprocess_reasons",
+                         "execution_generation", "execution_contract"):
+                payload.pop(name, None)
+        elif intent.notification_free and not preserve_live:
+            payload["notification_free"] = True
+
+    def _insert_semantic_job_tx(self, intent, root, ids, source_generation):
+        from inference_version import CURRENT_VERSION, VERSION_KEY
+        payload = {"targets": sorted(set(ids)), VERSION_KEY: CURRENT_VERSION,
+                   "origin": intent.origin, "generation": uuid.uuid4().hex,
+                   "source_generation": source_generation}
+        intent.apply_replay(payload)
+        if intent.eligible:
+            payload["eligible"] = True
+        elif intent.notification_free:
+            payload["notification_free"] = True
+        self.db.execute("""
+          INSERT INTO fetch_jobs(kind,project_id,message_id,parent_id,
+            payload,state,next_try,created_at,updated_at)
+          VALUES(?,?,?,?,?,'pending',?,?,?)
+        """, ("semantic", intent.project_id, root, None,
+              json.dumps(payload, ensure_ascii=False, sort_keys=True), intent.now, intent.now, intent.now))
+
+    def _reseed_semantic_job_tx(self, intent, root, ids, source_generation, job_id, old,
+                                *, invalidated_roots):
+        """Merge into an already validated job without widening its retry budget."""
+        from inference_version import CURRENT_VERSION, VERSION_KEY
+        # A held job can have unreadable timing data. Consult it only
+        # after validation so the new arrival can still be preserved.
+        existing = self.db.execute(
+            "SELECT job_id,state,attempts,next_try FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
+        stored = old.get("targets")
+        targets = {mid for mid in stored if type(mid) is int} if isinstance(stored, list) else set()
+        preserve_live = self._preserve_live_arrival(intent, existing["state"], old, targets)
+        payload = dict(old)
+        payload.pop("priority_review", None)  # A review mark is scoped to the old terminal row.
+        payload["targets"] = sorted(targets.union(ids))
+        self._merge_seed_origin(payload, intent, ids, preserve_live)
+
+        change = _SeedChange.compare(
+            old, existing["state"], source_generation, intent.execution,
+            added_targets=len(payload["targets"]) > len(targets))
+        if intent.execution is not None and existing["state"] == "done" and not change.input_changed:
+            return  # Enumeration alone cannot restart a completed replay.
+        payload[VERSION_KEY] = CURRENT_VERSION
+        intent.apply_replay(payload, previous=None if change.input_changed else old, preserve_live=preserve_live)
+
+        # Fence a worker holding the old target set or origin even when
+        # the new job retains its attempts and backoff.
+        if (change.input_changed or change.target_growth or existing["state"] != "pending"
+                or not isinstance(payload.get("generation"), str)
+                or old.get("origin") != payload.get("origin")
+                or bool(old.get("eligible")) != bool(payload.get("eligible"))
+                or bool(old.get("notification_free")) != bool(payload.get("notification_free"))):
+            payload["generation"] = uuid.uuid4().hex
+        payload["source_generation"] = source_generation
+        if change.input_changed:
+            self._invalidate_thread_projections(
+                intent.project_id, root, invalidated_roots=invalidated_roots,
+                source_changed=change.source_changed and intent.execution is None)
+        self._write_reseed_tx(intent.now, existing, payload, change)
+
+    def _write_reseed_tx(self, now, existing, payload, change):
+        """Reset attempts for new inputs and retain a capped retry on identical inputs."""
+        state = "pending"
+        attempts = 0
+        if change.input_changed:
+            # Manual extensions never cross an input boundary. A replay
+            # re-bind alone keeps the per-source automatic revival counter.
+            payload.pop("manual_attempt_limit", None)
+            payload.pop("retry_command_id", None)
+            if change.reset_auto_retry:
+                payload.pop("auto_retry", None)
+                payload.pop("auto_retry_execution", None)
+        else:
+            from semantic_runtime import attempt_limit
+            attempts = int(existing["attempts"] or 0)
+            if existing["state"] in {"failed", "pending"} and attempts >= attempt_limit(payload):
+                state = "failed"
+        keep_backoff = change.target_growth and not change.input_changed
+        next_try = now
+        if keep_backoff and type(existing["next_try"]) in (int, float):
+            next_try = max(now, existing["next_try"])
+        self.db.execute(
+            "UPDATE fetch_jobs SET state=?,payload=?,attempts=?,next_try=?,updated_at=?,"
+            "reason_code=CASE WHEN ? THEN reason_code END WHERE job_id=?",
+            (state, json.dumps(payload, ensure_ascii=False, sort_keys=True),
+             attempts, next_try, now, int(state == "failed" or keep_backoff), existing["job_id"]))
 
     def semantic_seed(self, project_id: int, message_ids: list,
                       origin: dict):

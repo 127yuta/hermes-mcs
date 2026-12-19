@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from health_policy import HUMAN_WAIT_S
 from notify_card_state import PARTS_IN_FLIGHT_SQL
-from notify_values import finite_time
+from notify_values import age_seconds, finite_time
 from mcs_util import valid_hash
 from notify_scope import SUPPORTED_TRANSPORTS, retired_transports, scope_fields, stored_scope
 from notify_body_coverage import _LENGTH_ERRORS, _body_delivery_coverage, _discord_group_covered
@@ -571,8 +570,7 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
             "ORDER BY p.updated_at LIMIT 20"):
         item = dict(row)
         at = item.pop('observed_at')
-        item['age_s'] = (round(max(0, now - at), 1)
-                         if type(at) in (int, float) and math.isfinite(at) and 0 <= at <= now else None)
+        item['age_s'] = age_seconds(at, now)
         item['recovery'] = recovery_guidance(item['kind'], item['transport'],
                                               item['error_code'], item['attempt_id'])
         item['error_code'] = item['recovery'].pop('error_code')

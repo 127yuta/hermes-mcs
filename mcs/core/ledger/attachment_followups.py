@@ -24,6 +24,28 @@ def enqueue_attachment_followup_tx(db, attachment_id, project_id, message_id, no
     return True
 
 
+def _enqueue_rows(db, rows, now):
+    return sum(enqueue_attachment_followup_tx(
+        db, row["attachment_id"], row["project_id"], row["message_id"], now)
+        for row in rows)
+
+
+def enqueue_failed_thread_followups_tx(db, delivery_id, now) -> int:
+    """Queue text followups for a failed thread's held, undelivered files."""
+    rows = db.execute("""
+        SELECT p.attachment_id,m.project_id,m.message_id
+        FROM notification_render_parts p
+        JOIN attachments a ON a.attachment_id=p.attachment_id
+        JOIN messages m ON m.message_id=a.message_id
+        WHERE p.delivery_id=? AND p.kind='attachment_part'
+          AND p.state='held' AND p.error_code IS NOT 'card_revoked'
+          AND NOT EXISTS(SELECT 1 FROM notification_render_parts d
+                         WHERE d.attachment_id=p.attachment_id
+                           AND d.kind='attachment_part' AND d.state='delivered')
+    """, (delivery_id,)).fetchall()
+    return _enqueue_rows(db, rows, now)
+
+
 def enqueue_ready_attachment_followups_tx(db, event_id, now) -> int:
     """Queue downloaded files covered by accepted cards in this transaction."""
     rows = db.execute("""
@@ -47,9 +69,7 @@ def enqueue_ready_attachment_followups_tx(db, event_id, now) -> int:
                            AND rp.state IN ('pending','delivered',
                                             'held','unknown'))
     """, (event_id,)).fetchall()
-    return sum(enqueue_attachment_followup_tx(
-        db, row["attachment_id"], row["project_id"], row["message_id"], now)
-        for row in rows)
+    return _enqueue_rows(db, rows, now)
 
 
 def enqueue_downloaded_attachment_followup_tx(db, attachment_id: int, project_id: int,

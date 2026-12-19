@@ -5,7 +5,7 @@ import drug_timeline
 from mcs_queries import incomplete_reply_roots
 
 MAX_IDENTITIES = 1000
-MAX_NAME = 120
+MAX_NAME = drug_timeline.MAX_NAME
 
 
 def _latest(found, row, med, change, source):
@@ -24,6 +24,45 @@ def _latest(found, row, med, change, source):
 def _strings(values, *, max_len=None):
     return (isinstance(values, (set, frozenset, list, tuple)) and len(values) <= MAX_IDENTITIES
             and all(isinstance(v, str) and v and (max_len is None or len(v) <= max_len) for v in values))
+
+
+def _scan_patient(view, patient, *, dictionary, progress, active, exact, codes, cfg, totals):
+    """Matching mentions in one patient's stored posts and OCR pages; adds its coverage to totals."""
+    pid = patient["project_id"]
+    rows = [dict(r) for r in view.db.execute(
+        "SELECT message_id,project_id,posted_at,posted_at_ts,body_state,content_hash FROM messages "
+        "WHERE project_id=? AND body_state IS NOT 'deleted' ORDER BY message_id", (pid,))]
+    found = {"project_id": pid, "patient_name": patient["patient_name"], "archived": bool(patient["archived"]),
+             "mentions": 0, "posts": set(), "latest": None, "_key": None}
+    seen_sources = set()
+    posts = {r["message_id"]: r for r in rows}
+    for row, source, meds, refs, original in drug_timeline.mention_sources(
+            view, pid, rows, dictionary=dictionary, progress=progress, cfg=cfg):
+        if original is None:
+            seen_sources.add(row["message_id"])
+        else:
+            # An attachment page is dated by its parent post, as in the timeline.
+            parent = posts.get(row["parent_message_id"]) or {}
+            row = {**row, "posted_at": parent.get("posted_at"), "posted_at_ts": parent.get("posted_at_ts")}
+        for i, med in enumerate(meds):
+            ref, known = drug_timeline.mention_candidate(
+                med, refs.get(i) if source[1] == "extract_llm" else None, active)
+            if not known or not drug_timeline.matches(med, ref, names=exact, identities=codes):
+                continue
+            change = drug_timeline.change_details(med, "unknown", ref)
+            found["mentions"] += 1
+            found["posts"].add(row["message_id"] or row.get("parent_message_id"))
+            _latest(found, row, med, change, "attachment_ocr" if original is not None else "post")
+    full = sum(r["body_state"] == "full" for r in rows)
+    missing = full - len(seen_sources)
+    totals["stored_posts"] += len(rows)
+    totals["incomplete_bodies"] += len(rows) - full
+    totals["no_current_extraction"] += missing
+    totals["patients_with_unextracted_posts"] += missing > 0
+    totals["patients_history_incomplete"] += patient["history_floor"] != -1
+    totals["patients_fetch_failed"] += patient["fetch_state"] == "failed"
+    totals["incomplete_reply_roots"] += incomplete_reply_roots(view.db, pid)
+    return found
 
 
 def find(view, *, name=None, identities=None, names=(), cfg=None, limit=50, include_archived=False):
@@ -52,46 +91,17 @@ def find(view, *, name=None, identities=None, names=(), cfg=None, limit=50, incl
     totals = {"stored_posts": 0, "incomplete_bodies": 0, "no_current_extraction": 0,
               "patients_with_unextracted_posts": 0, "patients_history_incomplete": 0,
               "patients_fetch_failed": 0, "incomplete_reply_roots": 0, "failed_fetch_jobs": 0}
+    # One grouped read instead of one count per scanned patient.
+    failed_jobs = dict(view.db.execute(
+        f"SELECT project_id,count(*) FROM fetch_jobs WHERE {drug_timeline.FETCH_FAILED} "
+        "GROUP BY project_id").fetchall())
     for patient in patients:
         if patient["archived"] and not include_archived:
             archived_skipped += 1
             continue
-        pid = patient["project_id"]
-        rows = [dict(r) for r in view.db.execute(
-            "SELECT message_id,project_id,posted_at,posted_at_ts,body_state,content_hash FROM messages "
-            "WHERE project_id=? AND body_state IS NOT 'deleted' ORDER BY message_id", (pid,))]
-        found = {"project_id": pid, "patient_name": patient["patient_name"], "archived": bool(patient["archived"]),
-                 "mentions": 0, "posts": set(), "latest": None, "_key": None}
-        seen_sources = set()
-        posts = {r["message_id"]: r for r in rows}
-        for row, source, meds, refs, original in drug_timeline.mention_sources(
-                view, pid, rows, dictionary=dictionary, progress=progress, cfg=cfg):
-            if original is None:
-                seen_sources.add(row["message_id"])
-            else:
-                # An attachment page is dated by its parent post, as in the timeline.
-                parent = posts.get(row["parent_message_id"]) or {}
-                row = {**row, "posted_at": parent.get("posted_at"), "posted_at_ts": parent.get("posted_at_ts")}
-            for i, med in enumerate(meds):
-                ref, known = drug_timeline.mention_candidate(
-                    med, refs.get(i) if source[1] == "extract_llm" else None, active)
-                if not known or not drug_timeline.matches(med, ref, names=exact, identities=codes):
-                    continue
-                change = drug_timeline.change_details(med, "unknown", ref)
-                found["mentions"] += 1
-                found["posts"].add(row["message_id"] or row.get("parent_message_id"))
-                _latest(found, row, med, change, "attachment_ocr" if original is not None else "post")
-        full = sum(r["body_state"] == "full" for r in rows)
-        missing = full - len(seen_sources)
-        totals["stored_posts"] += len(rows)
-        totals["incomplete_bodies"] += len(rows) - full
-        totals["no_current_extraction"] += missing
-        totals["patients_with_unextracted_posts"] += missing > 0
-        totals["patients_history_incomplete"] += patient["history_floor"] != -1
-        totals["patients_fetch_failed"] += patient["fetch_state"] == "failed"
-        totals["incomplete_reply_roots"] += incomplete_reply_roots(view.db, pid)
-        totals["failed_fetch_jobs"] += view.db.execute(
-            f"SELECT count(*) FROM fetch_jobs WHERE project_id=? AND {drug_timeline.FETCH_FAILED}", (pid,)).fetchone()[0]
+        found = _scan_patient(view, patient, dictionary=dictionary, progress=progress, active=active,
+                              exact=exact, codes=codes, cfg=cfg, totals=totals)
+        totals["failed_fetch_jobs"] += failed_jobs.get(patient["project_id"], 0)
         if found["mentions"]:
             found["posts"] = len(found["posts"])
             del found["_key"]

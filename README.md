@@ -191,7 +191,7 @@ sh scripts/mcs install --mode standalone
 3. 固定URLを使う場合は、配信元のMacでTailscaleに接続し、公開される端末名などを確認して固定URLを有効にします。最初のテナント管理者が個人端末で氏名とパスキーを登録します。中断したら `mcs setup accounts` で続けられます。登録後に `mcs setup remote --url` で表示した固定URLをブックマークします。
 4. `mcs setup postinstall` で導入後の状態を確認します。
 
-外部通知を追加する場合の推奨はSlackです。通知先と操作を許可する範囲は `mcs setup` で設定します。更新時は既存の接続方法と通知設定を引き継ぎます。
+外部通知を追加する場合の推奨はSlackです。Discord・LINE WORKSは非推奨です（既存の接続は引き続き使えます）。通知先と操作を許可する範囲は `mcs setup` で設定します。更新時は既存の接続方法と通知設定を引き継ぎます。
 
 詳しい手順は[初めての導入・更新](docs/guides/EASY_SETUP.md)と[導入ガイド](docs/guides/INSTALLATION.md)へ。Hermesを使わない構成は[スタンドアローン](docs/guides/STANDALONE.md)、LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)、更新・復旧は[UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md)を参照してください。AIエージェントに任せる場合は[AGENT_START](docs/guides/AGENT_START.md)を最初に読ませてください。
 

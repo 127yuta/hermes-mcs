@@ -5,7 +5,8 @@
 import time
 
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
+from mcs_util import positive
 
 KINDS = {"medical": "医療機関", "nursing": "訪問看護", "caremanager": "居宅介護支援", "pharmacy": "薬局", "other": "その他"}
 RELATIONS = {"physician": "主治医", "nursing": "訪問看護", "caremanager": "ケアマネジャー", "other": "その他"}
@@ -149,7 +150,7 @@ def add_contact_tx(db, values, *, actor):
     records.require_actor(db, actor)
     row, bad = _clean_contact(values, allowed_fields=("organization_id", "name", "role", "phone", "hours", "note"))
     organization_id = values.get("organization_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
@@ -203,15 +204,15 @@ def link_tx(db, values, *, actor):
         raise records.InvalidFields(["values"])
     bad = []
     patient_id, organization_id = values.get("patient_id"), values.get("organization_id")
-    if type(patient_id) is not int:
+    if not positive(patient_id):
         bad.append("patient_id")
-    if type(organization_id) is not int:
+    if not positive(organization_id):
         bad.append("organization_id")
     relation = values.get("relation")
     if relation not in RELATIONS:
         bad.append("relation")
     contact_id = values.get("contact_id") or None
-    if contact_id is not None and type(contact_id) is not int:
+    if contact_id is not None and not positive(contact_id):
         bad.append("contact_id")
     started_on = values.get("started_on")
     if not records.calendar_date(started_on):
@@ -270,18 +271,23 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
 
 def of_patient(db, patient_id):
     """All of one patient's relations, including scheduled starts and ended periods."""
-    rows = []
-    for row in db.execute(
-            "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
-            "FROM patient_organizations l JOIN organizations o USING(organization_id) "
-            "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,)):
-        row = dict(row)
+    rows = [dict(row) for row in db.execute(
+        "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
+        "FROM patient_organizations l JOIN organizations o USING(organization_id) "
+        "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,))]
+    contact_ids = sorted({row["contact_id"] for row in rows if row.get("contact_id")})
+    contacts = {}
+    if contact_ids:
+        # The named contacts of every relation in one read.
+        marks, args = in_values(contact_ids)
+        contacts = {row["contact_id"]: dict(row) for row in db.execute(
+            f"SELECT * FROM organization_contacts WHERE contact_id IN ({marks})", args)}
+    for row in rows:
         row["relation_label"] = RELATIONS.get(row["relation"], row["relation"])
         if row.get("contact_id"):
-            contact = db.execute("SELECT * FROM organization_contacts WHERE contact_id=?",
-                                 (row["contact_id"],)).fetchone()
-            row["contact"] = dict(contact) if contact else None
-        rows.append(row)
+            # Each relation gets its own copy, so changing one row's contact never changes another's.
+            contact = contacts.get(row["contact_id"])
+            row["contact"] = None if contact is None else dict(contact)
     return rows
 
 

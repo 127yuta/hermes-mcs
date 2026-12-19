@@ -74,11 +74,7 @@ def current_candidate(db, project_id: int, artifact_id: int,
     if not positive(project_id) or not positive(artifact_id) \
             or not positive(source_message_id):
         raise ValueError("loop_identity_invalid")
-    row = db.execute(
-        "SELECT artifact_id,project_id,message_id,content,meta "
-        "FROM artifacts WHERE artifact_id=? AND kind='loop_candidate'",
-        (artifact_id,),
-    ).fetchone()
+    row = loop_candidate_row(db, artifact_id)
     if row is None or row["project_id"] != project_id \
             or row["message_id"] != source_message_id:
         raise ValueError("loop_candidate_mismatch")
@@ -338,11 +334,16 @@ def _effective_loop_state(db, r, state, policy, relation_limit,
     return cand
 
 
-def current_eligible_loop(db, project_id: int, artifact_id: int):
-    """The candidate only while the same source/policy generation is live and adoption-eligible."""
-    row = db.execute(
+def loop_candidate_row(db, artifact_id):
+    """The stored loop_candidate artifact ``artifact_id`` (id, project, message, content, meta), or None."""
+    return db.execute(
         "SELECT artifact_id,project_id,message_id,content,meta FROM artifacts "
         "WHERE artifact_id=? AND kind='loop_candidate'", (artifact_id,)).fetchone()
+
+
+def current_eligible_loop(db, project_id: int, artifact_id: int):
+    """The candidate only while the same source/policy generation is live and adoption-eligible."""
+    row = loop_candidate_row(db, artifact_id)
     if row is None or row["project_id"] != project_id:
         return None
     state = effective_loop_state(db, row)

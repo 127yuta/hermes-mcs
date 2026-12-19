@@ -19,6 +19,11 @@ KEYS = (("TYPESAFE_API_KEY", "Jev"), ("MCS_ANTHROPIC_API_KEY", "Anthropic"),
         ("MCS_OPENAI_API_KEY", "OpenAI"))
 
 
+def malformed_key(value: str) -> bool:
+    """Whether an API key carries whitespace or a control character, which the env file cannot hold."""
+    return any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)
+
+
 def _identity(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
@@ -165,7 +170,7 @@ def run(root=None, *, admission=None):
                     with warnings.catch_warnings():
                         warnings.simplefilter('error', getpass.GetPassWarning)
                         value = getpass.getpass(f'{label}のAPIキー（非表示、Ctrl+Cで中止）: ')
-                    if value and not any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value):
+                    if value and not malformed_key(value):
                         updates[key] = value
                         break
                     print('空欄や空白・制御文字は使えません。もう一度入力してください。')

@@ -147,7 +147,7 @@ def get_response_observation_list(
     params = []
     if scope is not None:
         import scope_temp
-        sql += " AND m.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, sorted(scope)) + ")"
+        sql += scope_temp.project_filter(db, sorted(scope), "m.project_id")
     if key is not None:
         sql += " AND m.message_id<?"
         params.append(key)

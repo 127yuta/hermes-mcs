@@ -246,9 +246,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         valid = extract_validation.validate(document, r["body_text"], references=_frame_refs(r)) if isinstance(document, dict) else None
         review = (yield (("review_material" if material else "review"), r["project_id"], r["message_id"])) \
             if adverse_review or not material else False
-        if (bound and (adverse_review or not material) and (review or any(
-                isinstance(meta.get(key), dict) and meta[key].get("applied") is False
-                for key in ("qc_fix", "human_fix")))):
+        if (bound and (adverse_review or not material) and (review or _fix_failed(meta))):
             return out
         integrity = meta.get("integrity") if isinstance(meta, dict) else None
         validation = integrity.get("validation") if isinstance(integrity, dict) else None
@@ -266,8 +264,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             if (valid is not None and not valid.get("_items_dropped")
                     and not valid.get("_evidence_dropped")
                     and extract_quality.completeness_hint_candidates(meta)
-                    and not any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
-                                for key in ("qc_fix", "human_fix"))):
+                    and not _fix_failed(meta)):
                 out["attention_reason"] = "completeness_unconfirmed"
             return out
         if bound and authentic_only and leaf_claims is None:
@@ -323,8 +320,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         if required_contract is not None and bound and not meta.get("error") and valid is not None:
             out["execution_verified"] = True
         quality_clean = (not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
-                         and not any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
-                                     for key in ("qc_fix", "human_fix"))) if valid is not None else False
+                         and not _fix_failed(meta)) if valid is not None else False
         if (bound and not meta.get("error") and valid is not None
                 and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
             out.update(state="complete", completed=out["total"])
@@ -357,27 +353,36 @@ def _material_retired_binding(r, context, recorded):
                for _gen_id, head, schema in retired) == 1
 
 
+def _fix_failed(meta) -> bool:
+    """True when a recorded QC or human fix of the final was not applied."""
+    return any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
+               for key in ("qc_fix", "human_fix"))
+
+
+def _probe_condition(db, kind) -> str:
+    """The per-message predicate of a queued or review probe, shared by single and batch reads."""
+    if kind == "queued":
+        return f"({pending_pred(db)}) AND ({_retry_budget_sql()})"
+    if kind == "review":
+        return f"({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()})"
+    return f"({_qc_flagged_sql()}) OR ({_human_flagged_sql()})"
+
 def _progress_probe(db, probe):
     """Evaluate one original predicate without changing its query boundary."""
     kind, project_id, message_id = probe
     if kind == "binding":
         return inference_dependency_loss.source_binding(db, project_id, message_id)
     if kind == "queued":
-        row = db.execute(f"SELECT 1 FROM messages m WHERE m.message_id=? AND m.project_id=? "
-                         f"AND ({pending_pred(db)}) AND ({_retry_budget_sql()})",
+        row = db.execute("SELECT 1 FROM messages m WHERE m.message_id=? AND m.project_id=? "
+                         "AND " + _probe_condition(db, kind),
                          (message_id, project_id)).fetchone()
         return bool(row)
     if kind == "held":
         row = db.execute(f"SELECT 1 FROM messages m WHERE m.message_id=? AND EXISTS ({_hold_sql()})",
                          (message_id,)).fetchone()
         return bool(row)
-    if kind == "review":
-        row = db.execute(f"SELECT ({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()}) "
-                         "FROM messages m WHERE m.message_id=? AND m.project_id=?",
-                         (message_id, project_id)).fetchone()
-        return bool(row and row[0])
-    if kind == "review_material":
-        row = db.execute(f"SELECT ({_qc_flagged_sql()}) OR ({_human_flagged_sql()}) "
+    if kind in ("review", "review_material"):
+        row = db.execute("SELECT " + _probe_condition(db, kind) + " "
                          "FROM messages m WHERE m.message_id=? AND m.project_id=?",
                          (message_id, project_id)).fetchone()
         return bool(row and row[0])
@@ -428,26 +433,16 @@ def _batch_progress_probes(db, probes):
     requested = json.dumps(pairs, separators=(",", ":"))
     join = ("JOIN json_each(?) j ON m.project_id=json_extract(j.value,'$[0]') "
             "AND m.message_id=json_extract(j.value,'$[1]') ")
-    if kind == "queued":
-        condition = f"({pending_pred(db)}) AND ({_retry_budget_sql()})"
-        matches = {(row[0], row[1]) for row in db.execute(
-            "SELECT m.project_id,m.message_id FROM messages m " + join + "WHERE " + condition, (requested,))}
-        return [(project_id, message_id) in matches for _, project_id, message_id in probes]
     if kind == "held":
         mids = json.dumps(sorted({message_id for _, _, message_id in probes}), separators=(",", ":"))
         matches = {row[0] for row in db.execute(
             "SELECT m.message_id FROM messages m JOIN json_each(?) j ON m.message_id=j.value "
             f"WHERE EXISTS ({_hold_sql()})", (mids,))}
         return [message_id in matches for _, _, message_id in probes]
-    if kind == "review":
-        condition = f"({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()})"
+    if kind in ("queued", "review", "review_material"):
         matches = {(row[0], row[1]) for row in db.execute(
-            "SELECT m.project_id,m.message_id FROM messages m " + join + "WHERE " + condition, (requested,))}
-        return [(project_id, message_id) in matches for _, project_id, message_id in probes]
-    if kind == "review_material":
-        condition = f"({_qc_flagged_sql()}) OR ({_human_flagged_sql()})"
-        matches = {(row[0], row[1]) for row in db.execute(
-            "SELECT m.project_id,m.message_id FROM messages m " + join + "WHERE " + condition, (requested,))}
+            "SELECT m.project_id,m.message_id FROM messages m " + join + "WHERE " + _probe_condition(db, kind),
+            (requested,))}
         return [(project_id, message_id) in matches for _, project_id, message_id in probes]
     raise ValueError("invalid_progress_probe")
 

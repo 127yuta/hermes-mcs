@@ -209,7 +209,8 @@ def _part_receipt(led, render, part_id, **fields):
     return notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)
 
 
-def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):
+@pytest.mark.parametrize("initial_hold", [False, True])
+def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path, initial_hold):
     _seed_thread(led)
     # a long body overflows the face -> the file binds a thread body_part
     # surface, so a failed thread still holds it for the text followup
@@ -219,6 +220,11 @@ def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):
     render = _latest_render(led)
     grant = _begin(led, render)
     _receipt(led, render, grant["attempt_id"], message_id="m-9")
+    if initial_hold:
+        held = _part_receipt(led, render, "thread", result="not_sent",
+                             error_code="channel_external_shared")
+        assert held["applied"] and held["part_state"] == "held"
+        assert _followups(led) == []
     out = _part_receipt(led, render, "thread", result="not_sent",
                         error_code="http_403")
     assert out["applied"] is True

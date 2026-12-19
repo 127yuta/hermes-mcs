@@ -54,13 +54,20 @@ JSON_OBJECT_SQL = "CASE WHEN je.type='object' THEN je.value ELSE '{}' END"
 # SQL twin of ``not item_unverified(item)``: missing or JSON false only.
 ITEM_CONFIRMED_SQL = (f"COALESCE(json_type({JSON_OBJECT_SQL},'$.unverified'),"
                       "'false')='false'")
+
+
+def patient_med_mention_sql() -> str:
+    """Confirmed, non-historical mentions for the patient, including non-use."""
+    return (f"{ITEM_CONFIRMED_SQL} "
+            f"AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.subject'),"
+            "'patient')='patient' "
+            f"AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.status'),"
+            "'current')!='past'")
+
+
 MED_PATIENT_CURRENT_SQL = (
     f"json_extract({JSON_OBJECT_SQL},'$.negated') IS NOT 1 "
-    f"AND {ITEM_CONFIRMED_SQL} "
-    f"AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.subject'),"
-    "'patient')='patient' "
-    f"AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.status'),"
-    "'current')!='past'")
+    f"AND {patient_med_mention_sql()}")
 
 # Evidence spans reading as capability/feasibility statements rather
 # than actual prescription events — the LLM sometimes maps

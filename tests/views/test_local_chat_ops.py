@@ -666,6 +666,21 @@ def test_closing_preview_confirm_and_history_are_resident_operations(env):
     assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
 
 
+def test_closing_write_gate_checks_the_inbox_it_queues_to(env):
+    """The closing command goes to command_inbox (the cmd_int drain does not take it): a launch
+    with only cmd_int wired must refuse closing writes instead of queueing to a missing inbox."""
+    status, raw = call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)
+    assert status == 200
+    answer = json.loads(raw)
+    env.server.command_inbox = None
+    assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)[0] == 403
+    status, _ = call(env.server, "POST", "/api/ops/closing.confirm",
+                     {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 403
+    assert not list(env.cmd_int.iterdir()) and not list(env.inbox.iterdir())
+    # the closing reads keep the shared resident gate, which accepts the wired cmd_int
+    assert call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)[0] == 200
+
 def test_closing_preview_and_confirm_refuse_future_and_old_dates(env):
     from datetime import datetime, timedelta
     import closing_view

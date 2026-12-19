@@ -778,6 +778,55 @@ def test_snapshot_worker_uses_independent_deadline_and_clears_dirty_only_on_publ
         assert "snapshot_retry_reason" not in result
 
 
+@pytest.mark.parametrize("mode", ["consent", "commands", "snapshot"])
+def test_limited_mode_interrupted_while_opening_releases_lock(tmp_path, monkeypatch, mode):
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_command_modes, "Ledger", interrupted)
+    monkeypatch.setattr(run_command_modes, "_consent_store", interrupted)
+    fd = os.open(tmp_path / "synthetic.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with pytest.raises(KeyboardInterrupt):
+        if mode == "consent":
+            run_command_modes._consent_only(fd)
+        elif mode == "commands":
+            run_command_modes._commands_only(fd, time.monotonic() + 60, 42)
+        else:
+            run_command_modes._snapshot_only(fd, time.monotonic() + 60)
+    with pytest.raises(OSError):
+        os.fstat(fd)
+
+
+@pytest.mark.parametrize("interruption", ["output", "lock_lost"])
+def test_consent_interruption_closes_store_before_lock(tmp_path, monkeypatch, interruption):
+    import notify_spool
+
+    closed = []
+
+    def close_store():
+        os.fstat(fd)
+        closed.append("store")
+
+    def drain(ledger, result, *, consent_only):
+        assert consent_only
+        if interruption == "lock_lost":
+            raise writer_lock.RunLockLost(False)
+
+    def broken_output(*args):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(run_command_modes, "_consent_store", lambda: SimpleNamespace(close=close_store))
+    monkeypatch.setattr(command_drain, "drain_commands", drain)
+    monkeypatch.setattr(notify_spool, "restore_awaiting_consent", lambda root: None)
+    monkeypatch.setattr(run_command_modes, "print", broken_output, raising=False)
+    fd = os.open(tmp_path / "synthetic.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with pytest.raises(BrokenPipeError if interruption == "output" else writer_lock.RunLockLost):
+        run_command_modes._consent_only(fd)
+    assert closed == ["store"]
+    with pytest.raises(OSError):
+        os.fstat(fd)
+
+
 def test_commands_housekeeping_yields_run_lock_to_queued_tick(
         tmp_path, monkeypatch, capsys):
     """After the command drains the run lock is released once and

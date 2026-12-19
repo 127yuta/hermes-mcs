@@ -32,7 +32,8 @@ from semantic_reprocess import (
 from semantic_scheduler_state import (
     _bounded_job_payload,
     _held_cursor_valid,
-    _reservation_sched,
+    _reload_job,
+    _scheduler_transaction,
     _sched_state,
     _sched_update,
     _sched_write,
@@ -220,25 +221,31 @@ def _known_long_defer_generation(raw):
         return None
 
 
+def _checked_intake_hold(db, project_id, message_id):
+    """Read hold evidence only with verified indexes in the caller's transaction."""
+    import semantic_intake_hold
+    try:
+        semantic_intake_hold.validate_indexes(db)
+        return semantic_intake_hold.has_held_root(db, project_id, message_id)
+    except sqlite3.Error:
+        raise ValueError('semantic_intake_hold_unverified') from None
+
+
+def _defer_input(db, token):
+    """Read one exact job's metadata and size-bounded payload, without SELECT *."""
+    row = db.execute(
+        'SELECT state,attempts FROM fetch_jobs '
+        'WHERE job_id=? AND kind=? AND project_id=? AND message_id=?',
+        (token.job_id, token.kind, token.project_id, token.message_id)).fetchone()
+    raw = _bounded_job_payload(db, token.job_id, _REPROCESS_JOB_MAX_BYTES) if row else None
+    return row, raw
+
+
 def _reserve_long_defer(ledger, token):
-    if ledger.db.in_transaction:
-        raise ValueError('semantic_scheduler_transaction_active')
-    ledger.db.execute('BEGIN IMMEDIATE')
-    with ledger.db:
-        sched, entries = _reservation_sched(ledger)
-        import semantic_intake_hold
-        try:
-            semantic_intake_hold.validate_indexes(ledger.db)
-            held = semantic_intake_hold.has_held_root(ledger.db, token.project_id, token.message_id)
-        except sqlite3.Error:
-            raise ValueError('semantic_intake_hold_unverified') from None
-        if held:
+    with _scheduler_transaction(ledger) as (sched, entries):
+        if _checked_intake_hold(ledger.db, token.project_id, token.message_id):
             raise ValueError('semantic_intake_held')
-        row = ledger.db.execute(
-            'SELECT state,attempts FROM fetch_jobs '
-            'WHERE job_id=? AND kind=? AND project_id=? AND message_id=?',
-            (token.job_id, token.kind, token.project_id, token.message_id)).fetchone()
-        raw = _bounded_job_payload(ledger.db, token.job_id, _REPROCESS_JOB_MAX_BYTES) if row else None
+        row, raw = _defer_input(ledger.db, token)
         if row is None or row['state'] != token.state or int(row['attempts'] or 0) != token.attempts:
             return None
         generation = _known_long_defer_generation(raw)
@@ -265,24 +272,13 @@ def _reserve_long_defer(ledger, token):
 
 
 def _refund_long_defer(ledger, token, reservation):
-    if ledger.db.in_transaction:
-        raise ValueError('semantic_scheduler_transaction_active')
-    ledger.db.execute('BEGIN IMMEDIATE')
-    with ledger.db:
-        sched, entries = _reservation_sched(ledger)
-        import semantic_intake_hold
-        try:
-            semantic_intake_hold.validate_indexes(ledger.db)
-            held = semantic_intake_hold.has_held_root(ledger.db, token.project_id, token.message_id)
-        except sqlite3.Error:
-            raise ValueError('semantic_intake_hold_unverified') from None
-        if held:
+    with _scheduler_transaction(ledger) as (sched, entries):
+        if _checked_intake_hold(ledger.db, token.project_id, token.message_id):
             return
         key = str(token.job_id)
-        row = ledger.db.execute(
-            'SELECT job_id FROM fetch_jobs WHERE job_id=? AND kind=? AND project_id=? AND message_id=?',
-            (token.job_id, token.kind, token.project_id, token.message_id)).fetchone()
-        raw = _bounded_job_payload(ledger.db, token.job_id, _REPROCESS_JOB_MAX_BYTES) if row else None
+        # The served job may already have changed state or spent an attempt.
+        # Only the input generation and the exact reservation must still match.
+        row, raw = _defer_input(ledger.db, token)
         if (row is None or raw != token.payload_raw
                 or _known_long_defer_generation(raw) != token.generation
                 or entries.get(key) != reservation[1]):
@@ -460,14 +456,8 @@ def _adopt_pending_arrival(ledger, job):
         raise ValueError('semantic_arrival_adoption_transaction_active')
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        current = ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?', (job['job_id'],)).fetchone()
-        import semantic_intake_hold
-        try:
-            semantic_intake_hold.validate_indexes(ledger.db)
-            held = semantic_intake_hold.has_held_root(ledger.db, job['project_id'], job['message_id'])
-        except sqlite3.Error:
-            raise ValueError('semantic_intake_hold_unverified') from None
-        if held:
+        current = _reload_job(ledger, job['job_id'])
+        if _checked_intake_hold(ledger.db, job['project_id'], job['message_id']):
             return None
         if (current is None or current['payload'] != job['payload'] or current['state'] != 'pending'
                 or ledger.db.execute('PRAGMA data_version').fetchone()[0] != version):
@@ -478,7 +468,7 @@ def _adopt_pending_arrival(ledger, job):
             return None
         ledger.semantic_seed_tx(job['project_id'], targets,
             {'source': 'unread', 'event_id': origin}, _source_generation=source)
-    return ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?', (job['job_id'],)).fetchone()
+    return _reload_job(ledger, job['job_id'])
 
 
 def _due_lanes(ledger, kinds: tuple, max_jobs: int,

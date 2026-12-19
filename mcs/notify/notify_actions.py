@@ -417,14 +417,20 @@ def _act_page(db, base, card, tok, tok_params, cfg, now, specs) -> dict:
             "page": page, "delivery_id": new_render}
 
 
-def _act_body(db, base, card, tok, *, cfg=None, params=None, now=None) -> dict:
-    # view-only: answer with the untruncated text of the shown set
-    # the click's manifest froze — no state change, no re-render
+def _live_manifest(db, tok, card):
+    """The token's view manifest on this card, or None when missing or invalidated."""
     man = db.execute(
         "SELECT * FROM notification_view_manifests "
         "WHERE manifest_id=? AND card_id=?",
         (tok["need_manifest_id"], card["card_id"])).fetchone()
-    if man is None or man["invalidated"]:
+    return None if man is None or man["invalidated"] else man
+
+
+def _act_body(db, base, card, tok, *, cfg=None, params=None, now=None) -> dict:
+    # view-only: answer with the untruncated text of the shown set
+    # the click's manifest froze — no state change, no re-render
+    man = _live_manifest(db, tok, card)
+    if man is None:
         return {**base, "outcome": "rejected",
                 "error": "manifest_invalid"}
     params = params or {}
@@ -545,11 +551,8 @@ def _act_task_status(db, base, card, tok, tok_params, cfg, now,
 
 def _act_ack(db, base, req, card, tok, cfg, now, specs) -> dict:
     mid = tok["need_manifest_id"]
-    man = db.execute(
-        "SELECT * FROM notification_view_manifests "
-        "WHERE manifest_id=? AND card_id=?",
-        (mid, card["card_id"])).fetchone()
-    if man is None or man["invalidated"]:
+    man = _live_manifest(db, tok, card)
+    if man is None:
         return {**base, "outcome": "rejected",
                 "error": "manifest_invalid"}
     # toggle: an actor whose ack already covers this content (same
@@ -640,10 +643,8 @@ def _thread_tasks(db, card, tok, now):
     from notify_card_identity import batch_message_ids
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
-        from notify_card_identity import batch_pairs
-        pairs = batch_pairs(card, batch_ids)
-        marks = ",".join("(?,?)" for _ in pairs)
-        args = [v for pair in pairs for v in pair]
+        from notify_card_identity import batch_values
+        marks, args = batch_values(card, batch_ids)
         rows = db.execute(
             """SELECT request_id,title,status,assignee,due_date,revision,
                       COUNT(*) OVER () AS total

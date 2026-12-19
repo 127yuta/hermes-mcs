@@ -63,6 +63,7 @@ from extract_llm_proofs import (
     _extract_inline_proof,
     _replay_repair_leaf,
     _saved_chunk_state,
+    _artifact_witness,
     _verify_atomic_witness,
     _verify_completeness_claim,
     _verify_inline_extract_proof,
@@ -88,7 +89,6 @@ from extract_llm_qc import (
     _protected_prior_current,
     _rerender_cards,
     _upgrade_contract,
-    _verify_created_artifact_tx,
     source_revision_sql,
 )
 from extract_llm_source_contract import (
@@ -169,9 +169,7 @@ def _record_hold_tx(ledger, r, prior, reason, *, lost=None, lost_class=None, fee
             (UPGRADE_KIND, r['project_id'], r['message_id'], raw, '', meta_json, created_at))
         if cur.rowcount != 1:
             raise RuntimeError('extract_hold_unverified')
-        receipt_witness = {'artifact_id': cur.lastrowid, 'kind': UPGRADE_KIND,
-            'project_id': r['project_id'], 'message_id': r['message_id'], 'content': raw,
-            'model': '', 'meta': meta_json, 'created_at': created_at}
+        receipt_witness = _artifact_witness(cur.lastrowid, UPGRADE_KIND, r, raw, '', meta_json, created_at)
     else:
         receipt_witness = dict(saved)
     witnesses = [prior_witness, receipt_witness]
@@ -354,6 +352,14 @@ def _end_withdrawn_cloud_attempts(ledger, lock, per_write_lock: bool, *, deadlin
     return closed
 
 
+def _mark_history_and_verify_tx(ledger, r, witness, outcome):
+    """Record a held or written result as a history change, then re-read it in the same transaction."""
+    extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
+    _verify_atomic_witness(ledger.db, r, witness)
+    if outcome == "written":
+        _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+
+
 def _replace_current(ledger, r, content: str, ctx: bool = False,
                      integrity: dict | None = None,
                      qc_fix: dict | None = None,
@@ -385,10 +391,7 @@ def _replace_current(ledger, r, content: str, ctx: bool = False,
                     if source is None:
                         raise RuntimeError("extract_source_changed_during_write")
                     r = {**dict(source), **r}
-                extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
-                _verify_atomic_witness(ledger.db, r, witness)
-                if outcome == "written":
-                    _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+                _mark_history_and_verify_tx(ledger, r, witness, outcome)
     except cloud_inference.CloudObservationIncomplete:
         return False
     except cloud_inference.CloudFallback:
@@ -616,11 +619,8 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             return _commit_rejected(diagnostic_row, "insert_fence")
         # A trigger can change the occurrence even under our writer reservation.
         # Returning normally here would commit the newly inserted stale result.
-        if not _source_writable(ledger.db, r):
-            raise RuntimeError("extract_source_changed_during_write")
-        _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind=KIND,
-                                    project_id=r["project_id"], message_id=r["message_id"],
-                                    content=content, model=actual_model, meta=meta_json, created_at=created_at)
+        _verify_atomic_witness(ledger.db, r, [
+            _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)])
         import inference_dependency_loss as dependency_loss
         replaced_ids = [row[0] for row in ledger.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? "
@@ -663,16 +663,11 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             _cloud_compare_tx(ledger, route="reextract", project_id=r["project_id"],
                 left=set(_comparison_extract(r, loads_dict(content))), right=None,
                 rejected=None, held=None, repairs=None, unit=r["_shadow_unit"], pending=True)
-        if not _source_writable(ledger.db, r):
-            raise RuntimeError("extract_source_changed_during_write")
-        _verify_created_artifact_tx(ledger.db, cur.lastrowid, kind=KIND,
-                                    project_id=r["project_id"], message_id=r["message_id"],
-                                    content=content, model=actual_model, meta=meta_json, created_at=created_at)
+        witness = _artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)
+        _verify_atomic_witness(ledger.db, r, [witness])
         _verify_unique_llm_current(ledger.db, r, cur.lastrowid)
         if result_witness is not None:
-            result_witness.append({'artifact_id': cur.lastrowid, 'kind': KIND,
-                'project_id': r['project_id'], 'message_id': r['message_id'],
-                'content': content, 'model': actual_model, 'meta': meta_json, 'created_at': created_at})
+            result_witness.append(witness)
     if held_prior and result_witness is not None:
         result_witness.extend(hold_witness)
         _verify_atomic_witness(ledger.db, r, result_witness)
@@ -797,10 +792,7 @@ def _commit_extraction_atomic(ledger, r, content, context, integrity, qc_fix, ex
                         raise RuntimeError("extract_proof_readback_failed")
                 _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
             if outcome in ("held", "written"):
-                extraction_refresh.mark_history_change_tx(ledger.db, r["project_id"], r["message_id"])
-                _verify_atomic_witness(ledger.db, r, witness)
-                if outcome == "written":
-                    _verify_unique_llm_current(ledger.db, r, witness[0]['artifact_id'])
+                _mark_history_and_verify_tx(ledger, r, witness, outcome)
     except _CheckpointChanged:
         return _commit_rejected(r, "checkpoint")
     except cloud_inference.CloudObservationIncomplete:

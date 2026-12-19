@@ -160,6 +160,30 @@ def test_unproven_echo_leaves_group_unknown_never_delivered(led, fault):
     assert rows["attach:0001"]["state"] == "delivered"
 
 
+def test_group_validation_reads_the_surface_and_every_member_together(led):
+    render, spec = _body_render(led)
+    group = next(g for g in _groups(spec) if len(g["members"]) > 1)
+    delivery = render["delivery_id"]
+    anchor = _member_rows(led, delivery)[group["part_id"]]
+    req = {"result": "not_sent"}
+    with led.db:
+        led.db.execute(
+            "UPDATE notification_render_parts SET state='delivered',remote_id='synthetic' "
+            "WHERE delivery_id=? AND part_id=?", (delivery, group["surface"]))
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        assert notify_part_receipts._discord_group_part_error(led.db, render, anchor, req) is None
+    finally:
+        led.db.set_trace_callback(None)
+    assert sum("notification_render_parts" in sql for sql in statements) == 1
+    with led.db:
+        led.db.execute("UPDATE notification_render_parts SET bytes=bytes+1 "
+                       "WHERE delivery_id=? AND part_id=?", (delivery, group["members"][-1]))
+    assert notify_part_receipts._discord_group_part_error(
+        led.db, render, anchor, req) == "file_group_dependencies_unverified"
+
+
 def test_group_anchor_operator_resolution_fans_out_members(led):
     """mark_delivered on the anchor settles every member in one tx after
     the surface-identity check; a wrong remote id is rejected."""
@@ -258,6 +282,18 @@ def test_surface_file_echo_passes_command_boundary(led, surface):
                     [{**files[0], "remote_file_id": ""}],
                     [{**files[0], "extra": "unexpected"}]]:
         assert notify_cmds.validate_int({**req, "files": invalid}) == "bad_files_echo"
+
+
+def test_file_echo_checks_member_count_and_individual_file_bytes():
+    maximum = 20 * 1024 * 1024
+    files = [_echo(f"attach:{i:04d}", "synthetic.pdf", maximum if i == 1 else 1, f"F-{i}")
+             for i in range(1, 11)]
+    assert notify_transport_settle.files_echo_error({"files": files}) is None
+    overflow = [*files, _echo("attach:0011", "synthetic.pdf", 1, "F-11")]
+    assert notify_transport_settle.files_echo_error({"files": overflow}) == "bad_files_echo"
+    for size in (maximum + 1, -1, True, 1.0):
+        invalid = [{**files[0], "bytes": size}]
+        assert notify_transport_settle.files_echo_error({"files": invalid}) == "bad_files_echo"
 
 
 def test_file_echo_is_discord_surface_only():

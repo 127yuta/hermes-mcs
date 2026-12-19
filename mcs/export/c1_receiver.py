@@ -23,8 +23,8 @@ from typing import TypedDict
 
 from c1_contract import C1ContractError, C1_FIELDS, canonical_json
 from c1_envelopes import (
-    CONTRACT, RECEIPT_CONTRACT, Record, _hash, encode_envelope, intent_hash, parse_envelope,
-    parse_withdrawal, validate_collection,
+    CONTRACT, RECEIPT_CONTRACT, Record, _hash, _hex, encode_envelope, intent_hash, parse_envelope,
+    parse_withdrawal, record_type_counts, validate_collection,
 )
 from safe_io import atomic_write, fdopen_owned
 
@@ -219,7 +219,7 @@ def _now(value) -> int | float:
 
 
 def _id(value) -> str:
-    if not isinstance(value, str) or re.fullmatch("[0-9a-f]{24}", value) is None:
+    if not _hex(value, 24):
         raise C1ContractError("envelope_id_invalid")
     return value
 
@@ -256,6 +256,12 @@ def _active(entry: Entry, now: int | float) -> bool:
     return entry["status"] == "received" and expires is not None and expires > now
 
 
+def _expiry_due(entry: Entry, now: int | float) -> bool:
+    """A received payload whose retention has ended but which expire() has not yet removed."""
+    expires = entry["expires_at"]
+    return entry["status"] == "received" and expires is not None and expires <= now
+
+
 def _envelope(entry: Entry) -> Record:
     assert entry["header"] is not None
     # A JSON-owned boundary value, independent of the persisted typed capsule.
@@ -274,6 +280,48 @@ def _bundles(records: list[Record]) -> list[tuple[Message, Body | None]]:
             body: Body = json.loads(canonical_json(record))
             bodies[(record["project_id"], record["message_id"])] = body
     return [(m, bodies.get((m["project_id"], m["message_id"]))) for m in messages]
+
+
+def _validate_selection(state: State, key: str, selected: Selection) -> None:
+    if set(selected) != {"evidence", "members", "snapshot_generated_at", "selected_at"}:
+        raise C1ContractError("receiver_state_invalid")
+    evidence = selected["evidence"]
+    validate_collection([], current_set=json.loads(json.dumps(evidence)))
+    members = selected["members"]
+    if (not isinstance(members, list) or len(members) != evidence["count"]
+            or len(set(members)) != len(members)
+            or selected["selected_at"] is None
+            or selected["snapshot_generated_at"] is None
+            or key != _hash([evidence["auth_id"], evidence["snapshot_generation_id"]])):
+        raise C1ContractError("receiver_state_invalid")
+    _now(selected["selected_at"])
+    _now(selected["snapshot_generated_at"])
+    for index, eid in enumerate(members, 1):
+        header = state["envelopes"][eid]["header"]
+        if (header is None or header["auth_id"] != evidence["auth_id"]
+                or header["snapshot_generation_id"] != evidence["snapshot_generation_id"]
+                or header["snapshot_generated_at"] != selected["snapshot_generated_at"]
+                or header.get("part", {}).get("index", 1) != index
+                or _set_id(header) != evidence["set"]):
+            raise C1ContractError("receiver_state_invalid")
+    headers = [state["envelopes"][eid]["header"] for eid in members]
+    if _hash([h["records_sha256"] for h in headers if h is not None]) != evidence["set"]:
+        raise C1ContractError("receiver_state_invalid")
+
+
+def _validate_selected_complete(state: State) -> None:
+    """Every complete received set is the one selected for its cohort."""
+    groups = {}
+    for entry in state["envelopes"].values():
+        header = entry["header"]
+        if header is not None and entry["status"] == "received":
+            groups.setdefault((_cohort(header), _set_id(header)), []).append(_envelope(entry))
+    for (cohort, _), envelopes in groups.items():
+        result = validate_collection(envelopes)
+        if result["status"] == "complete":
+            chosen = state["selected"].get(cohort)
+            if chosen is None or chosen["evidence"] != result["evidence"]:
+                raise C1ContractError("receiver_state_invalid")
 
 
 class ReferenceReceiver:
@@ -358,89 +406,57 @@ class ReferenceReceiver:
                 or len(state["selected"]) > self.max_envelopes):
             raise C1ContractError("receiver_state_invalid")
         for eid, entry in state["envelopes"].items():
-            _id(eid)
-            if (not isinstance(entry, dict) or set(entry) != _ENTRY_FIELDS
-                    or entry["status"] not in ("received", "withdrawn", "expired")
-                    or not isinstance(entry["journal"], list)
-                    or not 1 <= len(entry["journal"]) <= 3):
-                raise C1ContractError("receiver_state_invalid")
-            for event in entry["journal"]:
-                if set(event) != {"status", "at"} or event["status"] not in (
-                        "received", "withdrawn", "expired") or event["at"] is None:
-                    raise C1ContractError("receiver_state_invalid")
-                _now(event["at"])
-            if entry["journal"][-1]["status"] != entry["status"]:
-                raise C1ContractError("receiver_state_invalid")
-            if entry["header"] is None:
-                if (entry["status"] != "withdrawn" or entry["records"] is not None
-                        or entry["received_at"] is not None or entry["expires_at"] is not None
-                        or entry["counts"] or entry["items"]):
-                    raise C1ContractError("receiver_state_invalid")
-                continue
-            header = entry["header"]
-            assert header is not None
-            if (header["envelope_id"] != eid or header["contract"] != CONTRACT
-                    or entry["received_at"] is None
-                    or entry["expires_at"] != _now(entry["received_at"])
-                    + header["retention_days"] * 86400
-                    or set(entry["counts"]) - set(C1_FIELDS)
-                    or any(type(n) is not int or n < 0 for n in entry["counts"].values())
-                    or sum(entry["counts"].values()) != header["record_count"]
-                    or not isinstance(entry["items"], list)
-                    or any(not isinstance(value, str)
-                           or re.fullmatch("[0-9a-f]{64}", value) is None
-                           for value in (entry["wire_sha256"], entry["intent_sha256"]))):
-                raise C1ContractError("receiver_state_invalid")
-            for item in entry["items"]:
-                if set(item) != {"item_id", "revision_id", "payload_sha256"} or any(
-                        not isinstance(v, str) or re.fullmatch("[0-9a-f]{64}", v) is None
-                        for v in item.values()):
-                    raise C1ContractError("receiver_state_invalid")
-            if entry["status"] == "received":
-                envelope = _envelope(entry)
-                # intent_hash validates this same envelope first (validation never mutates it).
-                if (intent_hash(envelope) != entry["intent_sha256"]
-                        or self._items(json.loads(canonical_json(envelope))) != entry["items"]
-                        or Counter(r["type"] for r in (entry["records"] or [])) != entry["counts"]):
-                    raise C1ContractError("receiver_state_invalid")
-            elif entry["records"] is not None:
-                raise C1ContractError("receiver_state_invalid")
+            self._validate_entry(eid, entry)
         for key, selected in state["selected"].items():
-            if set(selected) != {"evidence", "members", "snapshot_generated_at", "selected_at"}:
+            _validate_selection(state, key, selected)
+        _validate_selected_complete(state)
+
+    def _validate_entry(self, eid: str, entry: Entry) -> None:
+        _id(eid)
+        if (not isinstance(entry, dict) or set(entry) != _ENTRY_FIELDS
+                or entry["status"] not in ("received", "withdrawn", "expired")
+                or not isinstance(entry["journal"], list)
+                or not 1 <= len(entry["journal"]) <= 3):
+            raise C1ContractError("receiver_state_invalid")
+        for event in entry["journal"]:
+            if set(event) != {"status", "at"} or event["status"] not in (
+                    "received", "withdrawn", "expired") or event["at"] is None:
                 raise C1ContractError("receiver_state_invalid")
-            evidence = selected["evidence"]
-            validate_collection([], current_set=json.loads(json.dumps(evidence)))
-            members = selected["members"]
-            if (not isinstance(members, list) or len(members) != evidence["count"]
-                    or len(set(members)) != len(members)
-                    or selected["selected_at"] is None
-                    or selected["snapshot_generated_at"] is None
-                    or key != _hash([evidence["auth_id"], evidence["snapshot_generation_id"]])):
+            _now(event["at"])
+        if entry["journal"][-1]["status"] != entry["status"]:
+            raise C1ContractError("receiver_state_invalid")
+        if entry["header"] is None:
+            if (entry["status"] != "withdrawn" or entry["records"] is not None
+                    or entry["received_at"] is not None or entry["expires_at"] is not None
+                    or entry["counts"] or entry["items"]):
                 raise C1ContractError("receiver_state_invalid")
-            _now(selected["selected_at"])
-            _now(selected["snapshot_generated_at"])
-            for index, eid in enumerate(members, 1):
-                header = state["envelopes"][eid]["header"]
-                if (header is None or header["auth_id"] != evidence["auth_id"]
-                        or header["snapshot_generation_id"] != evidence["snapshot_generation_id"]
-                        or header["snapshot_generated_at"] != selected["snapshot_generated_at"]
-                        or header.get("part", {}).get("index", 1) != index
-                        or _set_id(header) != evidence["set"]):
-                    raise C1ContractError("receiver_state_invalid")
-            headers = [state["envelopes"][eid]["header"] for eid in members]
-            if _hash([h["records_sha256"] for h in headers if h is not None]) != evidence["set"]:
+            return
+        header = entry["header"]
+        assert header is not None
+        if (header["envelope_id"] != eid or header["contract"] != CONTRACT
+                or entry["received_at"] is None
+                or entry["expires_at"] != _now(entry["received_at"])
+                + header["retention_days"] * 86400
+                or set(entry["counts"]) - set(C1_FIELDS)
+                or any(type(n) is not int or n < 0 for n in entry["counts"].values())
+                or sum(entry["counts"].values()) != header["record_count"]
+                or not isinstance(entry["items"], list)
+                or any(not _hex(value, 64)
+                       for value in (entry["wire_sha256"], entry["intent_sha256"]))):
+            raise C1ContractError("receiver_state_invalid")
+        for item in entry["items"]:
+            if set(item) != {"item_id", "revision_id", "payload_sha256"} or any(
+                    not _hex(v, 64) for v in item.values()):
                 raise C1ContractError("receiver_state_invalid")
-        groups = {}
-        for entry in state["envelopes"].values():
-            header = entry["header"]
-            if header is not None and entry["status"] == "received":
-                groups.setdefault((_cohort(header), _set_id(header)), []).append(_envelope(entry))
-        for (cohort, _), envelopes in groups.items():
-            result = validate_collection(envelopes)
-            if result["status"] == "complete":
-                chosen = state["selected"].get(cohort)
-                if chosen is None or chosen["evidence"] != result["evidence"]:
-                    raise C1ContractError("receiver_state_invalid")
+        if entry["status"] == "received":
+            envelope = _envelope(entry)
+            # intent_hash validates this same envelope first (validation never mutates it).
+            if (intent_hash(envelope) != entry["intent_sha256"]
+                    or self._items(json.loads(canonical_json(envelope))) != entry["items"]
+                    or Counter(r["type"] for r in (entry["records"] or [])) != entry["counts"]):
+                raise C1ContractError("receiver_state_invalid")
+        elif entry["records"] is not None:
+            raise C1ContractError("receiver_state_invalid")
 
     def _save(self, state: State) -> None:
         text = json.dumps(state, ensure_ascii=False, sort_keys=True,
@@ -502,18 +518,13 @@ class ReferenceReceiver:
             result = validate_collection(
                 candidates, current_set=json.loads(json.dumps(selected["evidence"])) if selected else None)
             header: Header = json.loads(json.dumps({k: v for k, v in envelope.items() if k != "records"}))
-            counts: dict[str, int] = {}
-            for record in envelope["records"]:
-                kind = record["type"]
-                assert isinstance(kind, str)
-                counts[kind] = counts.get(kind, 0) + 1
             entry: Entry = {
                 "status": "received", "header": header,
                 "records": envelope["records"], "received_at": now,
                 "expires_at": now + envelope["retention_days"] * 86400,
                 "wire_sha256": hashlib.sha256(raw).hexdigest(),
                 "intent_sha256": intent,
-                "counts": counts,
+                "counts": record_type_counts(envelope["records"]),
                 "items": self._items(envelope), "journal": [{"status": "received", "at": now}]}
             entries[eid] = entry
             if result["status"] == "complete" and selected is None:
@@ -601,8 +612,7 @@ class ReferenceReceiver:
             state = self._load()
             expired = 0
             for entry in state["envelopes"].values():
-                if (entry["status"] == "received" and entry["expires_at"] is not None
-                        and entry["expires_at"] <= now):
+                if _expiry_due(entry, now):
                     entry.update(status="expired", records=None)
                     entry["journal"].append({"status": "expired", "at": now})
                     expired += 1
@@ -676,6 +686,15 @@ class ReferenceReceiver:
                           evidence=deepcopy(current["evidence"]))
         current_records = [r for eid in current["members"] if _active(entries[eid], now)
                            for r in (entries[eid]["records"] or [])]
+        result["items"] = self._item_views(state, now, certain, current_records)
+        result["signals"] = self._signal_views(state, now, certain, current_records)
+        return result
+
+    def _item_views(self, state: State, now: int | float, certain: bool,
+                    current_records: list[Record]) -> list[ItemView]:
+        """Every selected item with its revision history and its current-or-unknown state."""
+        entries, selected = state["envelopes"], state["selected"]
+        rows: list[ItemView] = []
         current_messages = {(m["project_id"], m["message_id"]): (m, b)
                             for m, b in _bundles(current_records)}
         coverage: dict[int, Coverage] = {}
@@ -730,7 +749,14 @@ class ReferenceReceiver:
                 row.update(state="not_reposted" if verified else "unknown",
                            reason="not_reposted_in_verified_window" if verified
                            else "coverage_unknown_or_outside")
-            result["items"].append(row)
+            rows.append(row)
+        return rows
+
+    def _signal_views(self, state: State, now: int | float, certain: bool,
+                      current_records: list[Record]) -> list[SignalView]:
+        """Signals seen in any selected generation, detected only from a certain current set."""
+        entries, selected = state["envelopes"], state["selected"]
+        rows: list[SignalView] = []
         # Keep each generation's multiplicity. Reauthorization of that same
         # generation does not double its observations or manufacture a new item.
         signal_history: dict[str, list[Record]] = {}
@@ -757,13 +783,13 @@ class ReferenceReceiver:
         truncated = any(r["type"] == "signals_truncated" for r in current_records)
         for key, records in sorted(signal_history.items()):
             current_rows = current_signals.get(key, [])
-            result["signals"].append({
+            rows.append({
                 "signal_id": key, "count": len(current_rows) if certain else None,
                 "state": "detected" if certain and current_rows else
                 "not_detected" if certain and not truncated else "unknown",
                 "records": current_rows if certain and current_rows else [],
                 "last_known": records})
-        return result
+        return rows
 
     def view(self, *, now=None) -> ReceiverView:
         """Return synthetic item data explicitly; use diagnostics() for shareable counts."""
@@ -779,9 +805,7 @@ class ReferenceReceiver:
                 state = self._load()
                 view = self._view(state, now)
                 entries = list(state["envelopes"].values())
-                pending_expiry = sum(e["status"] == "received" and e["expires_at"] is not None
-                                     and e["expires_at"] <= now
-                                     for e in entries)
+                pending_expiry = sum(_expiry_due(e, now) for e in entries)
                 reasons = []
                 if view["collection_state"] != "complete":
                     reasons.append("collection_" + view["collection_state"])

@@ -334,6 +334,11 @@ def cloud_lane_admission(cfg, *, lane, project_id=None) -> CloudLaneAdmission:
     return CloudLaneAdmission(open_, settings, semantic, tuple(errors))
 
 
+def _phase_source_occurrences(occurrences, message_id, phase):
+    """The (member, source_binding) pairs a phase reads: its own member for facts, else the thread."""
+    return [item for item in occurrences if item[0] == message_id] if phase == 'facts' else occurrences
+
+
 @contextmanager
 def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_fallback=None,
                       fallback_current=None):
@@ -467,8 +472,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         occurrences = thread_occurrences()
         if occurrences is None:
             return None
-        selected = ([item for item in occurrences if item[0] == mid]
-                    if target[1] == 'facts' else occurrences)
+        selected = _phase_source_occurrences(occurrences, mid, target[1])
         if not selected:
             return None
         from mcs_util import payload_hash
@@ -587,8 +591,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             occurrences = thread_occurrences()
             if occurrences is None:
                 raise runtime.LLMNotSent('cloud_source_unverified')
-            source_occurrences = ([item for item in occurrences if item[0] == provider.message_id]
-                                  if target[1] == 'facts' else occurrences)
+            source_occurrences = _phase_source_occurrences(occurrences, provider.message_id, target[1])
             if not source_occurrences:
                 raise runtime.LLMNotSent('cloud_target_unverified')
             provider.owner.update(semantic_source=payload_hash(source_occurrences),

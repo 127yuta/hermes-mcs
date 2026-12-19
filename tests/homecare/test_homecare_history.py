@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_history
 import homecare_records
@@ -188,3 +189,17 @@ def test_output_and_device_tabs_pin_the_same_through_boundary(db, world):
             db, tab=tab, limit=2, offset=first["offset"] + len(first["items"]), through=first["through"])
         second_ids = [item[key] for item in second["items"]]
         assert second_ids and not set(first_ids) & set(second_ids), tab
+def test_history_routes_check_the_offset_like_other_lists(db, world):
+    """負の数・数字でない値・空の offset は、他の一覧 API と同じ bad_request になる。"""
+    actor, pid = world
+    vid = _visit(db, actor, pid)["visit_id"]
+    routes = {"history/visit": {"id": str(vid)}, "history/patient": {"patient": str(pid)},
+              "history/day": {"date": "2026-06-01"}}
+    for route, params in routes.items():
+        for offset in ("-1", "abc", "", "1.5", str(10**9 + 1)):
+            with pytest.raises(ValueError, match="^bad_request$"):
+                homecare_api.read(db, route, {**params, "offset": offset}, registry=REGISTRY, mcs_patients=list)
+        first = homecare_api.read(db, route, params, registry=REGISTRY, mcs_patients=list)
+        assert len(first["items"]) == 1 and first["offset"] == 50
+        later = homecare_api.read(db, route, {**params, "offset": "1"}, registry=REGISTRY, mcs_patients=list)
+        assert later["items"] == [] and later["offset"] == 51

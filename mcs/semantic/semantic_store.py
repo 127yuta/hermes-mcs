@@ -170,17 +170,8 @@ def fingerprint_input_matches(db, project_id: int, bundle: dict, fingerprint: st
     if not valid_fingerprint(fingerprint):
         return False
     current = semantic_input_generation_from_members(bundle.get("members"))
-    if current is None:
-        return False
-    key = (project_id, fingerprint)
-    if cache is not None and key in cache:
-        stored = cache[key]
-    else:
-        stored = _stored_bundle_input_generation(db, project_id, fingerprint,
-                                                 root_id=bundle.get("root_id"))
-        if cache is not None:
-            cache[key] = stored
-    return stored == current
+    return stored_input_generation_matches(db, project_id, current, fingerprint,
+                                           root_id=bundle.get("root_id"), cache=cache)
 
 
 def stored_input_generation_matches(db, project_id: int, current_generation: str,
@@ -431,6 +422,13 @@ def _latest_matching(db, kind: str, message_id: int, fp: str, policy=None):
                 policy is None or meta.get("policy_fingerprint") == policy):
             return r, meta
     return None
+
+
+def latest_artifact_row(db, kind: str, project_id, message_id):
+    """The newest raw ``artifact_id,content,meta`` row of ``kind`` for one message, or None."""
+    return db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? "
+                      "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
+                      (kind, project_id, message_id)).fetchone()
 
 
 def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *, include_model=False):

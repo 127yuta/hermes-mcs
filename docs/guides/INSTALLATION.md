@@ -70,7 +70,7 @@ LINE WORKS 通知には Hermes の通知 plugin・gateway は不要です。
 - 空きディスク約 12 GB以上（自動選択されるLLMモデルの容量による。512GB級のUltraでは約250 GB）と、github.com・
   huggingface.co へ接続できるネットワーク
 - MCS のログイン ID とパスワード
-- 通知を使う場合: Slack app（推奨・作り方は付録B）、Discord bot（付録A）、または[LINE WORKS Bot](LINEWORKS.md)
+- 通知を使う場合: Slack app（推奨・作り方は付録B）。Discord bot（付録A）と[LINE WORKS Bot](LINEWORKS.md)は非推奨ですが、既存の接続はそのまま使えます
 
 **手順**:
 
@@ -147,7 +147,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | OS・CPU・メモリ | 新規導入の推奨はmacOS・Apple silicon。資源条件は次節 |
 | 実行方式と定期実行 | 新規導入の推奨・既定はstandalone。既存設定の方式は保持し、Hermes連携は明示選択 |
 | ケアボード | 新規のMacではTailscaleの固定URLと職員認証を設定。外部通知は不要 |
-| Slack・Discord・LINE WORKS | 任意。利用する場合に通知先・許可範囲・資格情報を設定。外部通知の推奨はSlack |
+| Slack・Discord・LINE WORKS | 任意。利用する場合に通知先・許可範囲・資格情報を設定。外部通知の推奨はSlack。Discord・LINE WORKSは非推奨（既存の接続は維持） |
 | 収集・保存・全履歴・検索 | 定期収集は10分間隔。Chrome/CDPとMCSセッションが必要。既読化は取得完了とsnapshot timestampの条件を維持 |
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
 | MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なケアボード）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
@@ -292,7 +292,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 ### A-2. 通知先（Slack / Discord）側の準備
 
 外部チャットで通知を受け取る場合は **Slack を推奨**します（カード操作がコンパクトで、導入も
-`hermes slack` コマンド一発。Discord も同じカード形式で使えます）。
+`hermes slack` コマンド一発）。Discord・LINE WORKSは非推奨ですが、既存の接続は同じカード形式でそのまま使えます。
 
 収集する値:
 

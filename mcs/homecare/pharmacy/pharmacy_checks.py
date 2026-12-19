@@ -11,7 +11,7 @@ import pharmacy_coverages as coverages
 import pharmacy_module
 
 LIMIT_WEEK = 40
-EXCEPTION_WEEK, EXCEPTION_MONTH = 2, 8
+EXCEPTION_WEEK = 2
 
 
 def _days(row):

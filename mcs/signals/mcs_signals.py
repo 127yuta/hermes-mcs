@@ -80,6 +80,134 @@ DETECTORS = (("request_overdue", _request_overdue),
 SCHEDULED_INTERVAL_S = 1800
 
 
+def _request_causes(db, stype, pid, ev, now, th):
+    """Exclusions observed on the stored request row of a request signal."""
+    causes = []
+    row = db.execute(
+        "SELECT status,due_date,created_at FROM requests "
+        "WHERE request_id=? AND project_id=?",
+        (ev.get("request_id"), pid)).fetchone()
+    if row is None:
+        causes.append("request_missing")
+    elif row["status"] not in ("open", "in_progress"):
+        causes.append("request_status_changed")
+    elif stype == "request_overdue" and row["due_date"] != ev.get("due_date"):
+        causes.append("request_due_changed")
+    elif stype == "request_aging" and row["created_at"] > now - th["req_age_days"] * DAY_S:
+        causes.append("request_age_changed")
+    return causes
+
+
+def _message_causes(db, stype, pid, old, now, th, sig_cfg):
+    """Exclusions of a message-evidenced signal: room, evidence, age, responses, condition."""
+    causes = []
+    ev = old["evidence"]
+    patient = db.execute(
+        "SELECT is_archived FROM patients WHERE project_id=?", (pid,)).fetchone()
+    if patient is None:
+        causes.append("project_missing")
+    elif patient[0]:
+        causes.append("project_archived")
+    mids = signal_message_ids(old)
+    # Med episodes may have truncated evidence; do not claim all their
+    # mentions aged out or were answered from a partial evidence list.
+    complete = ev.get("mention_count", len(mids)) == len(mids)
+    messages = [db.execute(
+        "SELECT posted_at_ts,body_state FROM messages "
+        "WHERE message_id=? AND project_id=?", (mid, pid)).fetchone()
+        for mid in mids]
+    if mids and any(m is None for m in messages):
+        causes.append("evidence_missing")
+    elif mids and all(m["body_state"] == "deleted" for m in messages):
+        causes.append("evidence_deleted")
+    horizon = {
+        "med_change_no_followup": th["followup_max_age_d"],
+        "pharmacist_request_unanswered": th["fyi_max_age_d"],
+        "pharmacist_inquiry_unanswered": th["fyi_max_age_d"],
+        "rx_request_visibility": th["fyi_max_age_d"],
+        "adherence_concern": th["fyi_max_age_d"],
+        "symptom_after_med_change": th["fyi_max_age_d"],
+        "discharge_notice": th["transition_lookback_d"],
+        "transition_reconciliation": th["transition_lookback_d"],
+    }.get(stype)
+    anchors = messages
+    if stype == "transition_reconciliation":
+        anchor = db.execute(
+            "SELECT posted_at_ts,body_state FROM messages WHERE message_id=?",
+            (ev.get("discharge_message_id"),)).fetchone()
+        anchors = [anchor]
+    if (horizon is not None and anchors and complete
+            and all(m is not None and m["posted_at_ts"] is not None
+                    and m["posted_at_ts"] < now - horizon * DAY_S
+                    for m in anchors)):
+        causes.append("evidence_aged_out")
+    causes.extend(_response_causes(db, stype, pid, mids, messages, complete, th, sig_cfg))
+    if stype in ("rx_period_expiry", "rx_period_lapsed"):
+        end = datetime.strptime(ev["end"], "%Y-%m-%d").date()
+        age = (datetime.fromtimestamp(now, JST).date() - end).days
+        if age > (0 if stype == "rx_period_expiry" else th["rx_lapsed_days"]):
+            causes.append("evidence_aged_out")
+    if stype == "posting_silence" and not causes:
+        last_seen = ev.get("last_posted_at")
+        newest = db.execute(
+            "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? "
+            "AND posted_at_ts<=? AND body_state IS NOT 'deleted'",
+            (pid, now)).fetchone()[0]
+        if (type(last_seen) in (int, float) and type(newest) in (int, float)
+                and newest > last_seen):
+            causes.append("new_post_observed")
+    if stype == "comm_concentration" and not causes:
+        count = db.execute(
+            "SELECT COUNT(*) FROM messages WHERE project_id=? "
+            "AND posted_at_ts>=? AND posted_at_ts<? "
+            "AND body_state IS NOT 'deleted'",
+            (pid, now - th["conc_window_h"] * 3600, now)).fetchone()[0]
+        threshold, _baseline, _median = concentration_threshold(db, pid, now, th)
+        if count < threshold and len(_profession_expansion(db, pid, now, th)) < 2:
+            causes.append("volume_below_threshold")
+    return causes
+
+
+def _response_causes(db, stype, pid, mids, messages, complete, th, sig_cfg):
+    """Responses observed after a single-message or medication-episode signal."""
+    causes = []
+    engagement_types = (
+        "pharmacist_request_unanswered", "rx_request_visibility",
+        "adherence_concern", "symptom_after_med_change", "discharge_notice")
+    if stype in engagement_types and len(mids) == 1:
+        mid, message = mids[0], messages[0]
+        if request_registered(db, mid):
+            causes.append("request_registered")
+        orgs, profs, _ = self_sets(sig_cfg, db)
+        if (message is not None and message["posted_at_ts"] is not None
+                and _self_post_exists(db, pid, message["posted_at_ts"], profs, orgs)):
+            causes.append("responder_post")
+        if (stype == "pharmacist_request_unanswered"
+                and isinstance(sig_cfg, dict)
+                and sig_cfg.get("self_reaction_response") is True
+                and _self_reaction_response(db, mid)):
+            causes.append("self_reaction_observed")
+    elif stype == "pharmacist_inquiry_unanswered" and len(mids) == 1:
+        orgs, _, _ = self_sets(sig_cfg, db)
+        message = messages[0]
+        if (message is not None and message["posted_at_ts"] is not None
+                and _inquiry_replied(db, pid, mids[0], message["posted_at_ts"], orgs)):
+            causes.append("reply_observed")
+    elif stype == "med_change_no_followup" and mids and complete:
+        if all(request_registered(db, mid) for mid in mids):
+            causes.append("request_registered")
+        if all(m is not None and m["posted_at_ts"] is not None
+               and db.execute(
+                   "SELECT 1 FROM messages WHERE project_id=? "
+                   "AND posted_at_ts>? AND posted_at_ts<=? "
+                   "AND body_state IS NOT 'deleted' LIMIT 1",
+                   (pid, m["posted_at_ts"],
+                    m["posted_at_ts"] + th["followup_days"] * DAY_S)).fetchone()
+               for m in messages):
+            causes.append("followup_record")
+    return causes
+
+
 def _resolution(db, old, now, th, sig_cfg):
     """Observe exclusion gates AFTER the detector has decided to resolve.
 
@@ -88,120 +216,13 @@ def _resolution(db, old, now, th, sig_cfg):
     being labelled care completed or condition cleared. Multiple simultaneous
     exclusions are not assigned a counterfactual causal priority.
     """
-    causes = []
     stype, pid = old["type"], old["project_id"]
     ev = old["evidence"]
     try:
         if stype in ("request_overdue", "request_aging"):
-            row = db.execute(
-                "SELECT status,due_date,created_at FROM requests "
-                "WHERE request_id=? AND project_id=?",
-                (ev.get("request_id"), pid)).fetchone()
-            if row is None:
-                causes.append("request_missing")
-            elif row["status"] not in ("open", "in_progress"):
-                causes.append("request_status_changed")
-            elif stype == "request_overdue" and row["due_date"] != ev.get("due_date"):
-                causes.append("request_due_changed")
-            elif stype == "request_aging" and row["created_at"] > now - th["req_age_days"] * DAY_S:
-                causes.append("request_age_changed")
+            causes = _request_causes(db, stype, pid, ev, now, th)
         else:
-            patient = db.execute(
-                "SELECT is_archived FROM patients WHERE project_id=?", (pid,)).fetchone()
-            if patient is None:
-                causes.append("project_missing")
-            elif patient[0]:
-                causes.append("project_archived")
-            mids = signal_message_ids(old)
-            # Med episodes may have truncated evidence; do not claim all their
-            # mentions aged out or were answered from a partial evidence list.
-            complete = ev.get("mention_count", len(mids)) == len(mids)
-            messages = [db.execute(
-                "SELECT posted_at_ts,body_state FROM messages "
-                "WHERE message_id=? AND project_id=?", (mid, pid)).fetchone()
-                for mid in mids]
-            if mids and any(m is None for m in messages):
-                causes.append("evidence_missing")
-            elif mids and all(m["body_state"] == "deleted" for m in messages):
-                causes.append("evidence_deleted")
-            horizon = {
-                "med_change_no_followup": th["followup_max_age_d"],
-                "pharmacist_request_unanswered": th["fyi_max_age_d"],
-                "pharmacist_inquiry_unanswered": th["fyi_max_age_d"],
-                "rx_request_visibility": th["fyi_max_age_d"],
-                "adherence_concern": th["fyi_max_age_d"],
-                "symptom_after_med_change": th["fyi_max_age_d"],
-                "discharge_notice": th["transition_lookback_d"],
-                "transition_reconciliation": th["transition_lookback_d"],
-            }.get(stype)
-            anchors = messages
-            if stype == "transition_reconciliation":
-                anchor = db.execute(
-                    "SELECT posted_at_ts,body_state FROM messages WHERE message_id=?",
-                    (ev.get("discharge_message_id"),)).fetchone()
-                anchors = [anchor]
-            if (horizon is not None and anchors and complete
-                    and all(m is not None and m["posted_at_ts"] is not None
-                            and m["posted_at_ts"] < now - horizon * DAY_S
-                            for m in anchors)):
-                causes.append("evidence_aged_out")
-            engagement_types = (
-                "pharmacist_request_unanswered", "rx_request_visibility",
-                "adherence_concern", "symptom_after_med_change", "discharge_notice")
-            if stype in engagement_types and len(mids) == 1:
-                mid, message = mids[0], messages[0]
-                if request_registered(db, mid):
-                    causes.append("request_registered")
-                orgs, profs, _ = self_sets(sig_cfg, db)
-                if (message is not None and message["posted_at_ts"] is not None
-                        and _self_post_exists(db, pid, message["posted_at_ts"], profs, orgs)):
-                    causes.append("responder_post")
-                if (stype == "pharmacist_request_unanswered"
-                        and isinstance(sig_cfg, dict)
-                        and sig_cfg.get("self_reaction_response") is True
-                        and _self_reaction_response(db, mid)):
-                    causes.append("self_reaction_observed")
-            elif stype == "pharmacist_inquiry_unanswered" and len(mids) == 1:
-                orgs, _, _ = self_sets(sig_cfg, db)
-                message = messages[0]
-                if (message is not None and message["posted_at_ts"] is not None
-                        and _inquiry_replied(db, pid, mids[0], message["posted_at_ts"], orgs)):
-                    causes.append("reply_observed")
-            elif stype == "med_change_no_followup" and mids and complete:
-                if all(request_registered(db, mid) for mid in mids):
-                    causes.append("request_registered")
-                if all(m is not None and m["posted_at_ts"] is not None
-                       and db.execute(
-                           "SELECT 1 FROM messages WHERE project_id=? "
-                           "AND posted_at_ts>? AND posted_at_ts<=? "
-                           "AND body_state IS NOT 'deleted' LIMIT 1",
-                           (pid, m["posted_at_ts"],
-                            m["posted_at_ts"] + th["followup_days"] * DAY_S)).fetchone()
-                       for m in messages):
-                    causes.append("followup_record")
-            if stype in ("rx_period_expiry", "rx_period_lapsed"):
-                end = datetime.strptime(ev["end"], "%Y-%m-%d").date()
-                age = (datetime.fromtimestamp(now, JST).date() - end).days
-                if age > (0 if stype == "rx_period_expiry" else th["rx_lapsed_days"]):
-                    causes.append("evidence_aged_out")
-            if stype == "posting_silence" and not causes:
-                last_seen = ev.get("last_posted_at")
-                newest = db.execute(
-                    "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? "
-                    "AND posted_at_ts<=? AND body_state IS NOT 'deleted'",
-                    (pid, now)).fetchone()[0]
-                if (type(last_seen) in (int, float) and type(newest) in (int, float)
-                        and newest > last_seen):
-                    causes.append("new_post_observed")
-            if stype == "comm_concentration" and not causes:
-                count = db.execute(
-                    "SELECT COUNT(*) FROM messages WHERE project_id=? "
-                    "AND posted_at_ts>=? AND posted_at_ts<? "
-                    "AND body_state IS NOT 'deleted'",
-                    (pid, now - th["conc_window_h"] * 3600, now)).fetchone()[0]
-                threshold, _baseline, _median = concentration_threshold(db, pid, now, th)
-                if count < threshold and len(_profession_expansion(db, pid, now, th)) < 2:
-                    causes.append("volume_below_threshold")
+            causes = _message_causes(db, stype, pid, old, now, th, sig_cfg)
     except (sqlite3.Error, KeyError, TypeError, ValueError, OverflowError):
         # Measurement cannot veto the already-made lifecycle decision.
         return {"cause": "unclassified", "observed_causes": [],
@@ -362,6 +383,84 @@ def _evaluate_scheduled(ledger, cfg: dict, now: float | None = None,
     return result
 
 
+def _valid_feedback(prev):
+    """Whether a stored suppression-feedback row (v2) can be extended in place."""
+    return (isinstance(prev, dict) and prev.get("v") == 2
+            and isinstance(prev.get("observations"), list)
+            and all(isinstance(o, list) and len(o) == 3
+                    and type(o[0]) in (int, float) and 0 <= o[0] < 1e12
+                    and type(o[1]) is int and type(o[2]) is int
+                    and 0 <= o[2] <= o[1] for o in prev["observations"])
+            and ("overflow" not in prev or (
+                isinstance(prev["overflow"], dict)
+                and type(prev["overflow"].get("at")) in (int, float)
+                and type(prev["overflow"].get("last_at")) in (int, float)
+                and 0 <= prev["overflow"]["at"] <= prev["overflow"]["last_at"] < 1e12
+                and type(prev["overflow"].get("dismissed_candidates")) is int
+                and type(prev["overflow"].get("same_evidence_suppressed")) is int
+                and 0 <= prev["overflow"]["same_evidence_suppressed"]
+                <= prev["overflow"]["dismissed_candidates"]))
+            and type(prev.get("dismissed_candidates")) is int
+            and type(prev.get("same_evidence_suppressed")) is int
+            and 0 <= prev["same_evidence_suppressed"] <= prev["dismissed_candidates"]
+            and type(prev.get("at")) in (int, float)
+            and type(prev.get("last_at")) in (int, float)
+            and 0 <= prev["at"] <= prev["last_at"] < 1e12)
+
+
+def _record_suppression_feedback(db, suppression, now):
+    """Add this run's dismissed-candidate counts to the room's daily feedback row.
+
+    Keep one daily row while retaining individual observation times for
+    exact sub-day/as-of reads up to a fixed cap. Overflow keeps totals
+    and its interval; crossing that interval remains explicitly partial."""
+    day = datetime.fromtimestamp(now, JST).date().isoformat()
+    for (pid, stype), (eligible, suppressed) in suppression.items():
+        meta = json.dumps({"type": stype, "day": day})
+        row = db.execute(
+            "SELECT artifact_id,content FROM artifacts WHERE kind=? "
+            "AND project_id=? AND meta=? ORDER BY artifact_id DESC LIMIT 1",
+            (FEEDBACK_KIND, pid, meta)).fetchone()
+        prev = None
+        if row:
+            try:
+                prev = json.loads(row[1])
+            except (ValueError, TypeError, RecursionError):
+                prev = None
+        if _valid_feedback(prev):
+            prev["dismissed_candidates"] += eligible
+            prev["same_evidence_suppressed"] += suppressed
+            prev["last_at"] = max(now, prev["last_at"])
+            prev["at"] = min(now, prev["at"])
+            observation = next((o for o in prev["observations"] if o[0] == now), None)
+            if observation is not None:
+                observation[1] += eligible
+                observation[2] += suppressed
+            elif len(prev["observations"]) < FEEDBACK_OBSERVATION_LIMIT:
+                prev["observations"].append([now, eligible, suppressed])
+            else:
+                overflow = prev.setdefault("overflow", {
+                    "at": now, "last_at": now, "dismissed_candidates": 0,
+                    "same_evidence_suppressed": 0})
+                overflow["at"] = min(now, overflow["at"])
+                overflow["last_at"] = max(now, overflow["last_at"])
+                overflow["dismissed_candidates"] += eligible
+                overflow["same_evidence_suppressed"] += suppressed
+            db.execute(
+                "UPDATE artifacts SET content=? WHERE artifact_id=?",
+                (json.dumps(prev), row[0]))
+            continue
+        db.execute(
+            "INSERT INTO artifacts(kind,project_id,content,meta,created_at) "
+            "VALUES(?,?,?,?,?)",
+            (FEEDBACK_KIND, pid, json.dumps({
+                "v": 2, "type": stype, "at": now, "last_at": now,
+                "dismissed_candidates": eligible,
+                "same_evidence_suppressed": suppressed,
+                "observations": [[now, eligible, suppressed]]}),
+             meta, now))
+
+
 def evaluate(ledger, cfg: dict, now: float | None = None,
              deadline: float | None = None, *,
              detector_names=None, input_fingerprint=None,
@@ -489,74 +588,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         if not deferred_types and not errors:
             signal_list_stats.write_open_counts_tx(
                 ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)
-        # Keep one daily row while retaining individual observation times for
-        # exact sub-day/as-of reads up to a fixed cap. Overflow keeps totals
-        # and its interval; crossing that interval remains explicitly partial.
-        day = datetime.fromtimestamp(now, JST).date().isoformat()
-        for (pid, stype), (eligible, suppressed) in suppression.items():
-            meta = json.dumps({"type": stype, "day": day})
-            row = ledger.db.execute(
-                "SELECT artifact_id,content FROM artifacts WHERE kind=? "
-                "AND project_id=? AND meta=? ORDER BY artifact_id DESC LIMIT 1",
-                (FEEDBACK_KIND, pid, meta)).fetchone()
-            prev = None
-            if row:
-                try:
-                    prev = json.loads(row[1])
-                except (ValueError, TypeError, RecursionError):
-                    prev = None
-            if (isinstance(prev, dict) and prev.get("v") == 2
-                    and isinstance(prev.get("observations"), list)
-                    and all(isinstance(o, list) and len(o) == 3
-                            and type(o[0]) in (int, float) and 0 <= o[0] < 1e12
-                            and type(o[1]) is int and type(o[2]) is int
-                            and 0 <= o[2] <= o[1] for o in prev["observations"])
-                    and ("overflow" not in prev or (
-                        isinstance(prev["overflow"], dict)
-                        and type(prev["overflow"].get("at")) in (int, float)
-                        and type(prev["overflow"].get("last_at")) in (int, float)
-                        and 0 <= prev["overflow"]["at"] <= prev["overflow"]["last_at"] < 1e12
-                        and type(prev["overflow"].get("dismissed_candidates")) is int
-                        and type(prev["overflow"].get("same_evidence_suppressed")) is int
-                        and 0 <= prev["overflow"]["same_evidence_suppressed"]
-                        <= prev["overflow"]["dismissed_candidates"]))
-                    and type(prev.get("dismissed_candidates")) is int
-                    and type(prev.get("same_evidence_suppressed")) is int
-                    and 0 <= prev["same_evidence_suppressed"] <= prev["dismissed_candidates"]
-                    and type(prev.get("at")) in (int, float)
-                    and type(prev.get("last_at")) in (int, float)
-                    and 0 <= prev["at"] <= prev["last_at"] < 1e12):
-                prev["dismissed_candidates"] += eligible
-                prev["same_evidence_suppressed"] += suppressed
-                prev["last_at"] = max(now, prev["last_at"])
-                prev["at"] = min(now, prev["at"])
-                observation = next((o for o in prev["observations"] if o[0] == now), None)
-                if observation is not None:
-                    observation[1] += eligible
-                    observation[2] += suppressed
-                elif len(prev["observations"]) < FEEDBACK_OBSERVATION_LIMIT:
-                    prev["observations"].append([now, eligible, suppressed])
-                else:
-                    overflow = prev.setdefault("overflow", {
-                        "at": now, "last_at": now, "dismissed_candidates": 0,
-                        "same_evidence_suppressed": 0})
-                    overflow["at"] = min(now, overflow["at"])
-                    overflow["last_at"] = max(now, overflow["last_at"])
-                    overflow["dismissed_candidates"] += eligible
-                    overflow["same_evidence_suppressed"] += suppressed
-                ledger.db.execute(
-                    "UPDATE artifacts SET content=? WHERE artifact_id=?",
-                    (json.dumps(prev), row[0]))
-                continue
-            ledger.db.execute(
-                "INSERT INTO artifacts(kind,project_id,content,meta,created_at) "
-                "VALUES(?,?,?,?,?)",
-                (FEEDBACK_KIND, pid, json.dumps({
-                    "v": 2, "type": stype, "at": now, "last_at": now,
-                    "dismissed_candidates": eligible,
-                    "same_evidence_suppressed": suppressed,
-                    "observations": [[now, eligible, suppressed]]}),
-                 meta, now))
+        _record_suppression_feedback(ledger.db, suppression, now)
     return {"open": len(current), "opened": opened,
             "superseded": superseded, "resolved": resolved,
             "notify_enqueued": enqueued,

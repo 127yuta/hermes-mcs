@@ -785,13 +785,18 @@ def gate_repo_layout() -> list[str]:
 
 
 _SENTENCE_END = (".", "。", "!", "?", ")", "]")
-# Existing modules whose source bytes or code feed a runtime fingerprint or
-# contract: changing their docstring would restale stored results, so they keep
-# it and are exempt by name. Every other module, and every new one, is checked.
+# Existing modules kept exempt by name with the docstring they had when this
+# gate was added. A docstring edit no longer restales stored results: page
+# results follow attachment_extraction.GENERATION and the versions, holds follow
+# HOLD_EPOCH, and the candidate fingerprint reads only module constants plus
+# MEANING_CONTRACT_VERSION (no docstring, no code bytes). Every other module,
+# and every new one, is checked.
 _DOCSTRING_BASELINE = frozenset({
-    # extract_llm_source_contract._LOADED_SOURCE_PATHS (extraction source digest)
+    # In extract_llm_source_contract._HOLD_SOURCES: its file bytes are recorded in
+    # tests/extract/test_attachment_contract_generation.py, so a docstring edit
+    # only asks for the digest to be recorded again.
     "mcs/extract/clinical/clinical_allergies.py",
-    # semantic_candidate._MODULES (candidate fingerprint)
+    # In semantic_candidate._MODULES: the fingerprint reads its constants, not its docstring.
     "mcs/semantic/semantic_policy.py",
 })
 

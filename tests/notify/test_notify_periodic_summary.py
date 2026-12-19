@@ -381,6 +381,24 @@ def test_medication_status_needs_a_stated_detail_about_the_patient(led):
     assert lines[2].startswith("📋 **患者A** 11:48") and lines[3].startswith("📋 **患者A** 11:49")
 
 
+@pytest.mark.parametrize("field,value", [
+    ("state", "accepted"), ("progress", '{"sending":1}'), ("payload", '{"text":"other"}'),
+])
+def test_trimming_an_archived_patient_never_replaces_a_newer_delivery(led, monkeypatch, field, value):
+    _patient(led, 1)
+    led.outbox_add("periodic_summary", None, {"text": "synthetic", "project_ids": [1]})
+    [ev] = _events(led)
+    with led.db:
+        led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+        led.db.execute(f"UPDATE notify_outbox SET {field}=? WHERE event_id=?", (value, ev["event_id"]))
+    before = _events(led)
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    monkeypatch.setattr(summary, "payload_without_archived", lambda *args: {"text": "trimmed", "project_ids": []})
+    with pytest.raises(notify_flush._SemanticSnapshotChanged):
+        notify_flush._format_event(led, dict(ev))
+    assert _events(led) == before
+
+
 def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypatch):
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")

@@ -120,7 +120,10 @@ def _private_file(st, *, allow_hardlinks=False):
         raise RestoreConsentError("restore_private_file_required")
 
 
-def _read(fd, name, *, database=False, include_size=False, allow_hardlinks=False):
+def _stable_read(fd, name, *, limit=None, allow_hardlinks=False):
+    """Hash one private regular file under ``fd`` and prove it did not change
+    while read: (bytes kept up to ``limit``, or None without one; sha256 hex;
+    the stat after reading)."""
     opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                      dir_fd=fd)
     with fdopen_owned(opened, "rb") as stream:
@@ -130,16 +133,22 @@ def _read(fd, name, *, database=False, include_size=False, allow_hardlinks=False
         raw = b""
         for chunk in iter(lambda: stream.read(65536), b""):
             digest.update(chunk)
-            if not database:
+            if limit is not None:
                 raw += chunk
-                if len(raw) > 65536:
+                if len(raw) > limit:
                     raise RestoreConsentError("restore_record_too_large")
         after = os.fstat(stream.fileno())
         current = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
             raise RestoreConsentError("restore_file_changed")
+    return (None if limit is None else raw), digest.hexdigest(), after
+
+
+def _read(fd, name, *, database=False, include_size=False, allow_hardlinks=False):
+    raw, digest, after = _stable_read(fd, name, limit=None if database else 65536,
+                                      allow_hardlinks=allow_hardlinks)
     result = (None if database else parse_command(raw),
-              digest.hexdigest(), _identity(after))
+              digest, _identity(after))
     return (*result, after.st_size) if include_size else result
 
 
@@ -214,22 +223,7 @@ def _attachment_entries(fd):
 
 def _read_member_evidence(fd, name):
     """Read bounded canonical backup-member evidence without command-receipt limits."""
-    opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     dir_fd=fd)
-    with fdopen_owned(opened, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        _private_file(before)
-        digest = hashlib.sha256()
-        raw = b""
-        for chunk in iter(lambda: stream.read(65536), b""):
-            digest.update(chunk)
-            raw += chunk
-            if len(raw) > MAX_MEMBER_EVIDENCE_BYTES:
-                raise RestoreConsentError("restore_record_too_large")
-        after = os.fstat(stream.fileno())
-        current = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
-            raise RestoreConsentError("restore_file_changed")
+    raw, digest, after = _stable_read(fd, name, limit=MAX_MEMBER_EVIDENCE_BYTES)
     try:
         evidence = json.loads(raw, object_pairs_hook=unique_pairs,
                               parse_constant=reject_constant)
@@ -237,7 +231,7 @@ def _read_member_evidence(fd, name):
         raise RestoreConsentError("restore_metadata_mismatch") from None
     if canonical(evidence) != raw:
         raise RestoreConsentError("restore_metadata_mismatch")
-    return evidence, digest.hexdigest(), _identity(after)
+    return evidence, digest, _identity(after)
 
 
 def _validate_member_evidence(

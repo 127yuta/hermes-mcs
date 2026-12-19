@@ -77,6 +77,34 @@ def test_external_handling_closes_only_the_recorded_signal_generation(tmp_path):
         led.close()
 
 
+def test_external_signal_records_read_the_latest_generations_in_one_query(tmp_path):
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+            pins = {}
+            for key in ("key-a", "key-b", "key-c"):
+                pins[key] = led.artifact_add_tx("signal_v1", _signal(1, "open"), project_id=1,
+                                                meta={"key": key, "type": "med_followup"})
+            led.artifact_add_tx("signal_v1", _signal(1, "open"), project_id=1,
+                                meta={"key": "key-c", "type": "med_followup"})
+            for key in ("key-a", "key-b", "key-c", "key-missing"):
+                led.artifact_add_tx("external_handling_v1", json.dumps({
+                    "type": "external_handling_v1", "target_kind": "signal", "signal_key": key,
+                    "signal_artifact_id": pins.get(key, 999999)}),
+                    project_id=1, meta={"type": "external_handling_v1"})
+        statements = []
+        led.db.set_trace_callback(statements.append)
+        try:
+            signals = followup_items.external_handled_targets(led.db)[0]
+        finally:
+            led.db.set_trace_callback(None)
+        assert signals == {"key-a", "key-b"}
+        assert sum("signal_v1" in sql for sql in statements) == 1
+    finally:
+        led.close()
+
+
 def test_reopened_task_leaves_the_recorded_external_handling_generation(tmp_path):
     led = make_ledger(tmp_path)
     try:

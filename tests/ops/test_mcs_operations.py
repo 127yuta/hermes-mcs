@@ -1050,6 +1050,7 @@ def test_retry_requires_snapshot_for_row_identity(tmp_path):
     ('UTF-8', 'utf-8'), ('UTF-16le', 'utf-16-le'), ('UTF-16be', 'utf-16-be'),
 ])
 def test_retry_rejects_when_added_fields_exceed_payload_limit(tmp_path, encoding, codec):
+    from adapters.common.human_commands import _semantic_job
     from operation_contract import RETRY_PAYLOAD_MAX_BYTES
     from mcs_util import canonical
 
@@ -1076,6 +1077,9 @@ def test_retry_rejects_when_added_fields_exceed_payload_limit(tmp_path, encoding
             db.db.execute("UPDATE fetch_jobs SET payload=?,state='failed',attempts=2 WHERE job_id=?",
                           (raw, job_id))
         before = dict(_job(db, job_id))
+        with db.db:
+            db.db.execute("BEGIN")
+            assert _semantic_job(db, 1, job_id) == (None, "invalid_payload", None)
         request = _command('ops.retry', job_id=job_id,
                            expected_payload_hash=mcs_requests.payload_hash(payload))
         receipt = mcs_requests.apply_command(db, request)

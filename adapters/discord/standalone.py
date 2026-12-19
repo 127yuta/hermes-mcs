@@ -25,6 +25,8 @@ _CURRENT = "_mcs_standalone_current"
 # a refusal before the first one is provably unsent: the SDK's in-call
 # retry follows a try that may have committed.
 _TRIES = contextvars.ContextVar("discord_session_tries", default=None)
+_SCOPE_CHANGED_TEXT = "接続状態が変更されました。再起動・再接続後にもう一度操作してください。"
+_CONTEXT_REJECTED = '{"ok":false,"error":"native_context_rejected"}'
 
 
 def _sdk():
@@ -246,10 +248,23 @@ class _Commands:
                                     authorized=scope.current)
 
     async def slash(self, interaction, text: str):
-        if not await self.scope.invoke(self._slash, interaction, text):
+        await self._invoke(self._slash, interaction, text)
+
+    async def _invoke(self, callback, interaction, raw):
+        """Run a slash command on the current connection; tell the invoker when it changed."""
+        if not await self.scope.invoke(callback, interaction, raw):
             await interaction.response.send_message(
-                "接続状態が変更されました。再起動・再接続後にもう一度操作してください。",
-                ephemeral=True, allowed_mentions=cards.no_pings())
+                _SCOPE_CHANGED_TEXT, ephemeral=True, allowed_mentions=cards.no_pings())
+
+    @staticmethod
+    async def _admission_closed(interaction):
+        """Best-effort notice that native commands are closed (an update is in progress)."""
+        try:
+            await interaction.followup.send(
+                native_commands.NATIVE_ADMISSION_CLOSED_TEXT, ephemeral=True,
+                allowed_mentions=cards.no_pings())
+        except Exception:
+            pass
 
     async def _slash(self, interaction, raw):
         try:
@@ -257,25 +272,17 @@ class _Commands:
             await interaction.response.defer(ephemeral=True, thinking=True)
             answer = (await native_commands.run_native(
                 self.handler, raw, identity, admission=self.native_admission)
-                      if identity else '{"ok":false,"error":"native_context_rejected"}')
+                      if identity else _CONTEXT_REJECTED)
             for chunk in display_text.split_body(answer, max_chunks=None):
                 await interaction.followup.send(
                     chunk, ephemeral=True, allowed_mentions=cards.no_pings())
         except native_commands.NativeAdmissionClosed:
-            try:
-                await interaction.followup.send(
-                    native_commands.NATIVE_ADMISSION_CLOSED_TEXT, ephemeral=True,
-                    allowed_mentions=cards.no_pings())
-            except Exception:
-                pass
+            await self._admission_closed(interaction)
 
     async def summary(self, interaction, text: str = ""):
         """``/mcs-summary <scope> [name:名前]`` — the invoker-only 📊 overview
         with patient names, as Slack ``/mcs-summary``; same gates as /mcs."""
-        if not await self.scope.invoke(self._summary, interaction, text):
-            await interaction.response.send_message(
-                "接続状態が変更されました。再起動・再接続後にもう一度操作してください。",
-                ephemeral=True, allowed_mentions=cards.no_pings())
+        await self._invoke(self._summary, interaction, text)
 
     async def _summary(self, interaction, raw):
         try:
@@ -283,7 +290,7 @@ class _Commands:
             await interaction.response.defer(ephemeral=True, thinking=True)
             raw = str(raw or "")
             if identity is None:
-                answer = '{"ok":false,"error":"native_context_rejected"}'
+                answer = _CONTEXT_REJECTED
             else:
                 name = ""
                 if len(raw) <= summary.MAX_INPUT and {"mine", "担当"} & set(raw.lower().split()):
@@ -294,19 +301,14 @@ class _Commands:
                     scope_id=identity["scope_id"], name=name, dialect="discord",
                     admission=self.native_admission)
                 answer = (got.get("text") or got["error"]) if self.scope.current() \
-                    else "接続状態が変更されました。再起動・再接続後にもう一度操作してください。"
+                    else _SCOPE_CHANGED_TEXT
             for index, chunk in enumerate(display_text.digest_messages(answer)):
                 if index and not self.scope.current():
                     break
                 await interaction.followup.send(
                     chunk, ephemeral=True, allowed_mentions=cards.no_pings())
         except native_commands.NativeAdmissionClosed:
-            try:
-                await interaction.followup.send(
-                    native_commands.NATIVE_ADMISSION_CLOSED_TEXT, ephemeral=True,
-                    allowed_mentions=cards.no_pings())
-            except Exception:
-                pass
+            await self._admission_closed(interaction)
 
     async def message(self, message):
         try:
@@ -427,8 +429,7 @@ async def run(root, stopping=None, *, native_admission=None,
 
         async def interaction(native):
             if not await scope.invoke(original_interaction, native):
-                await supervisor._actions._ephemeral(
-                    native, "接続状態が変更されました。再起動・再接続後にもう一度操作してください。")
+                await supervisor._actions._ephemeral(native, _SCOPE_CHANGED_TEXT)
 
         supervisor._actions.on_interaction = interaction
         if not supervisor.start():

@@ -1007,8 +1007,7 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     if _manual_attachment_hold_ready(db, card, latest, content, render_gens, cfg, now, waiting,
                                      progress_cfg):
         _cancel_render(db, latest["delivery_id"], now)
-        latest = db.execute("SELECT * FROM notification_renders WHERE delivery_id=?",
-                            (latest["delivery_id"],)).fetchone()
+        latest = notify_scope.render_row(db, latest["delivery_id"])
         force = True
     if not _render_needed(db, card, latest, gens, cfg, now, force, waiting,
                           frozen=bool(content.get("frozen"))):

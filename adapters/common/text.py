@@ -268,6 +268,13 @@ def followup_waiting(result) -> bool:
     return isinstance(result, dict) and result.get("stamp_state") == "queued"
 
 
+def followup_ready(rec, result) -> bool:
+    """A followup's result exists, answers the request it recorded and is final."""
+    return not (result is None or (rec.get("request_id") is not None
+                                   and result.get("request_id") != rec["request_id"])
+                or followup_waiting(result))
+
+
 LIST_SHOW = 15             # ephemeral rows before 「他N件」
 SCOPE_CHANGED_TEXT = "表示できる患者の範囲が変わりました。もう一度操作してください。"
 

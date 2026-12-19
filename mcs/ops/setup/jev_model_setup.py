@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 
+import mcs_requests
 import mcs_util
 
 CMD = "ops.jev_model_set"
@@ -89,12 +90,6 @@ def _published_after_commit(before, after, command_id):
     _publish(before, after, command_id)
 
 
-def _newest(db):
-    row = db.execute("SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
-                     "AND json_extract(receipt_json,'$.cmd')=? ORDER BY rowid DESC LIMIT 1", (CMD,)).fetchone()
-    return json.loads(row[0]) if row is not None else None
-
-
 def apply_tx(db, req, filesystem_changes) -> tuple[str | None, dict]:
     """Commit the receipt with its precondition; the config follows the COMMIT (external_transfer's order)."""
     import config_edit
@@ -132,7 +127,7 @@ def replay_tx(db, receipt, filesystem_changes) -> None:
     db = getattr(db, "db", db)
     if receipt.get("outcome") != "applied" or receipt.get("cmd") != CMD:
         return
-    newest = _newest(db)
+    newest = mcs_requests.newest_applied_receipt(db, CMD)
     if newest is None or newest.get("command_id") != receipt.get("command_id"):
         return
     change = receipt["jev_model"]
@@ -163,7 +158,7 @@ def receipt_state(receipt) -> str:
         newest = None
         if path.is_file():
             with closing(LedgerReader(str(path))) as reader:
-                newest = _newest(reader.db)
+                newest = mcs_requests.newest_applied_receipt(reader.db, CMD)
     except (OSError, ValueError, RecursionError, sqlite3.Error):
         newest = None
     if newest is not None and newest.get("command_id") != receipt.get("command_id"):
@@ -229,7 +224,6 @@ def _lookup(command_id):
 
 def _submit(req) -> int:
     """Commit the receipt, then the config; report a committed receipt whose config is unconfirmed."""
-    import mcs_requests
     import semantic_jev as jev
     retry = f"`--to {req['model'] if req['model'] != jev.default_model() else DEFAULT_ALIAS} --command-id {req['command_id']}`"
     try:
@@ -265,7 +259,6 @@ def _submit(req) -> int:
 
 def command(args) -> int:
     import config_edit
-    import mcs_requests
     import semantic_jev as jev
     try:
         cfg = config_edit.read_strict()

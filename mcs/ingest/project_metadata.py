@@ -241,6 +241,16 @@ def fetch_metadata(get, dataset: str, entity_id: int, *, item_id: int | None = N
 
 
 
+def _scope_changed(db, project_id: int, dataset: str, target, defer_deadline: bool) -> bool:
+    """The association no longer resolves to ``target``, or a deferred patient was archived or removed."""
+    if metadata_target(db, project_id, dataset) != target:
+        return True
+    if not defer_deadline:
+        return False
+    live = db.execute("SELECT is_archived FROM patients WHERE project_id=?", (project_id,)).fetchone()
+    return live is None or bool(live[0])
+
+
 def sync_metadata(ledger, adapter, project_id: int, dataset: str, *,
                   enabled: bool = False, item_id: int | None = None,
                   retain_names: bool = False, max_pages: int = 5,
@@ -275,19 +285,22 @@ def sync_metadata(ledger, adapter, project_id: int, dataset: str, *,
             return {"state": "unknown", "reason": "definition_mapping_changed", "artifact_id": None}
         definition = items[item_id]
         definition_fingerprint = clinical_definition_fingerprint(target["entity_id"], items)
+
+    def definition_changed() -> bool:
+        """Whether the pinned clinical definition moved since ``definition_fingerprint`` was taken."""
+        if definition_source_artifact_id is None:
+            return False
+        _, current_items = _clinical_items(ledger.db, project_id, target["entity_id"])
+        return clinical_definition_fingerprint(target["entity_id"], current_items) != definition_fingerprint
+
     get = adapter._get
     if dataset == "consultations" or defer_deadline:
         def get(path: str, params: dict[str, int | str], *,
                 extend_session: bool) -> dict[str, JSON]:
-            live = ledger.db.execute("SELECT is_archived FROM patients WHERE project_id=?",
-                                     (project_id,)).fetchone()
-            if (metadata_target(ledger.db, project_id, dataset) != target
-                    or (defer_deadline and (live is None or live[0]))):
+            if _scope_changed(ledger.db, project_id, dataset, target, defer_deadline):
                 raise MCSError("scope_changed")
-            if definition_source_artifact_id is not None:
-                _, current_items = _clinical_items(ledger.db, project_id, target["entity_id"])
-                if clinical_definition_fingerprint(target["entity_id"], current_items) != definition_fingerprint:
-                    raise _ClinicalHold("definition_changed")
+            if definition_changed():
+                raise _ClinicalHold("definition_changed")
             try:
                 return adapter._get(path, params, extend_session=extend_session)
             except MCSError as error:
@@ -302,15 +315,10 @@ def sync_metadata(ledger, adapter, project_id: int, dataset: str, *,
                             _resume=_resume, _checkpoint=_checkpoint)
     if defer_deadline and result["reason"] == "deadline_exceeded":
         raise _ClinicalHold("deadline")
-    if definition_source_artifact_id is not None:
-        _, current_items = _clinical_items(ledger.db, project_id, target["entity_id"])
-        if clinical_definition_fingerprint(target["entity_id"], current_items) != definition_fingerprint:
-            raise _ClinicalHold("definition_changed")
-    live = ledger.db.execute("SELECT is_archived FROM patients WHERE project_id=?",
-                             (project_id,)).fetchone() if defer_deadline else None
+    if definition_changed():
+        raise _ClinicalHold("definition_changed")
     if ((dataset == "consultations" or defer_deadline)
-            and (metadata_target(ledger.db, project_id, dataset) != target
-                 or (defer_deadline and (live is None or live[0])))):
+            and _scope_changed(ledger.db, project_id, dataset, target, defer_deadline)):
         result.update(complete=False, rows=[], definition=None, reason="scope_changed")
     payload = {"contract": "project-metadata/1", "dataset": dataset, **target,
                "item_id": item_id, "attempted_at": time.time() if now is None else now,

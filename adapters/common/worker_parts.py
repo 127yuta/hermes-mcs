@@ -47,6 +47,38 @@ def _has_phase_after(rows, phase, key) -> bool:
                for order, row in enumerate(rows))
 
 
+def _prior_part_blocked(spec, part, entries, ctx) -> bool:
+    """Whether another card also owns this part's recorded prior post."""
+    blocked = any(did != spec["delivery_id"] and mid != ctx.get("card_message_id")
+                  for did, mid in entries)
+    if "prior_owner_message_id" in part:
+        prior_owner = part["prior_owner_message_id"]
+        mids = {mid for _, mid in entries}
+        blocked = not (part.get("kind") == "attachment_part"
+            and part.get("unavailable") is not True and part.get("edit_only") is not True
+            and spec.get("kind") == "thread" and spec.get("op") in ("create", "update")
+            and spec.get("delivery", {}).get("transport") == "slack"
+            and spec_mod.reply_card_key(spec.get("card_key"))
+            and spec["parts"].get("source_thread") is True
+            and isinstance(prior_owner, str) and bool(prior_owner)
+            and prior_owner == spec["delivery"].get("thread_id")
+            and prior_owner in mids and mids <= {prior_owner, ctx.get("card_message_id")}
+            and None not in mids)
+    return blocked
+
+
+def _note_final_part(ctx, part, kind, latest) -> None:
+    """Carry a final part's delivered post into ctx for its dependents."""
+    if kind == "attachment_part":
+        if (latest and latest.get("result") == "delivered"
+                and isinstance(latest.get("remote_id"), str) and latest["remote_id"]):
+            ctx.setdefault("part_remotes", {})[part["part_id"]] = str(latest["remote_id"])
+    if kind == "thread":
+        ctx["thread_id"] = str(latest["remote_id"]) \
+            if latest and latest.get("result") == "delivered" \
+            and latest.get("remote_id") else None
+
+
 class PartsMixin:
     """Dependent-part delivery and restart-resume over the sealed manifest."""
 
@@ -126,46 +158,8 @@ class PartsMixin:
         journal read per pending spec per tick."""
         spec = claim["spec"]
         if spec_mod.post_scoped(spec):
-            # Old workers could bind two cards to the same body post. A
-            # recorded prior is not safe when another card also owns it.
-            priors = {p["prior_remote_id"] for p in manifest if p.get("prior_remote_id")}
-            if priors:
-                owners = ctx.get("part_owners")
-                if owners is None:
-                    owners = await asyncio.to_thread(self._part_owners, records)
-                foreign_parts = set()
-                for part in manifest:
-                    remote_id = part.get("prior_remote_id")
-                    if not remote_id:
-                        continue
-                    entries = owners.get(remote_id, ())
-                    blocked = any(did != spec["delivery_id"] and mid != ctx.get("card_message_id")
-                                  for did, mid in entries)
-                    if "prior_owner_message_id" in part:
-                        prior_owner = part["prior_owner_message_id"]
-                        mids = {mid for _, mid in entries}
-                        blocked = not (part.get("kind") == "attachment_part"
-                            and part.get("unavailable") is not True and part.get("edit_only") is not True
-                            and spec.get("kind") == "thread" and spec.get("op") in ("create", "update")
-                            and spec.get("delivery", {}).get("transport") == "slack"
-                            and spec_mod.reply_card_key(spec.get("card_key"))
-                            and spec["parts"].get("source_thread") is True
-                            and isinstance(prior_owner, str) and bool(prior_owner)
-                            and prior_owner == spec["delivery"].get("thread_id")
-                            and prior_owner in mids and mids <= {prior_owner, ctx.get("card_message_id")}
-                            and None not in mids)
-                    if blocked:
-                        foreign_parts.add(part["part_id"])
-                ctx["foreign_prior_part_ids"] = foreign_parts
-        # Discord file groups: member files ride their surface's single
-        # HTTP call and the group part is only the journal/settlement
-        # anchor — neither gets an independent wire attempt here.
-        grouped = set()
-        if self.transport == "discord":
-            for gp in manifest:
-                if gp.get("kind") == "file_group":
-                    grouped.add(gp["part_id"])
-                    grouped.update(gp.get("members") or ())
+            await self._mark_foreign_prior_parts(spec, manifest, ctx, records)
+        grouped = self._grouped_parts(manifest)
         thread_failed = self._thread_failed(spec, manifest, records)
         for part in manifest:
             kind = part.get("kind")
@@ -205,14 +199,7 @@ class PartsMixin:
                     and not _has_phase_after(rows, "receipt", latest_key)):
                 await self._republish_part_receipt(claim, part, rows)
             if not resumable and phases & {"result", "receipt", "denied"}:
-                if kind == "attachment_part":
-                    if (latest and latest.get("result") == "delivered"
-                            and isinstance(latest.get("remote_id"), str) and latest["remote_id"]):
-                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(latest["remote_id"])
-                if kind == "thread":
-                    ctx["thread_id"] = str(latest["remote_id"]) \
-                        if latest and latest.get("result") == "delivered" \
-                        and latest.get("remote_id") else None
+                _note_final_part(ctx, part, kind, latest)
                 continue
             if "started" in phases:
                 continue              # unknown — reconcile reports it
@@ -242,6 +229,39 @@ class PartsMixin:
                 return  # The local stage_receipt_missing result is durable; stages remain unknown.
         if not self._parts_drive_deferred(spec, ctx):
             self._reg.put_parts_done(spec["delivery_id"])
+
+    async def _mark_foreign_prior_parts(self, spec: dict, manifest: list,
+                                        ctx: dict, records: dict) -> None:
+        """Record in ctx the recorded priors another card also owns."""
+        # Old workers could bind two cards to the same body post. A
+        # recorded prior is not safe when another card also owns it.
+        priors = {p["prior_remote_id"] for p in manifest if p.get("prior_remote_id")}
+        if priors:
+            owners = ctx.get("part_owners")
+            if owners is None:
+                owners = await asyncio.to_thread(self._part_owners, records)
+            foreign_parts = set()
+            for part in manifest:
+                remote_id = part.get("prior_remote_id")
+                if not remote_id:
+                    continue
+                entries = owners.get(remote_id, ())
+                if _prior_part_blocked(spec, part, entries, ctx):
+                    foreign_parts.add(part["part_id"])
+            ctx["foreign_prior_part_ids"] = foreign_parts
+
+    def _grouped_parts(self, manifest: list) -> set:
+        """Discord file groups and their members: no independent wire attempt."""
+        # Discord file groups: member files ride their surface's single
+        # HTTP call and the group part is only the journal/settlement
+        # anchor — neither gets an independent wire attempt here.
+        grouped = set()
+        if self.transport == "discord":
+            for gp in manifest:
+                if gp.get("kind") == "file_group":
+                    grouped.add(gp["part_id"])
+                    grouped.update(gp.get("members") or ())
+        return grouped
 
     def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
         """Whether an operator hold must keep this delivery in future resume scans."""

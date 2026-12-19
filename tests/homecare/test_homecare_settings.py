@@ -1,9 +1,11 @@
 """System settings: schema-declared keys, atomic multi-key writes, versions, rights and audit — synthetic only."""
 import json
+from contextlib import closing, contextmanager
 
 import pytest
 
 import homecare_catalog
+import homecare_api
 import homecare_modules
 import homecare_records
 import homecare_settings
@@ -29,6 +31,28 @@ def staff(db):
 def _update(db, actor, changes, *, reason="運用の決定", admin=True, resident=True):
     with homecare_store.transaction(db):
         return homecare_settings.update_tx(db, REGISTRY, actor, changes, reason=reason, admin=admin, resident=resident)
+
+
+@pytest.mark.parametrize("field,error", [("admin", "admin_required"), ("active", "actor_required")])
+def test_settings_check_the_current_actor_inside_the_write(db, staff, tmp_path, monkeypatch, field, error):
+    admin, other = staff
+    db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (other,))
+    body = {"actor": admin, "reason": "synthetic", "changes": [
+        {"key": "core.schedule.show_staff_names", "value": False, "expected_version": 0}]}
+
+    @contextmanager
+    def change_before_write(conn):
+        with closing(homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules, migrate=False)) as writer:
+            writer.execute(f"UPDATE staff SET {field}=0 WHERE staff_id=?", (admin,))
+        with homecare_store.transaction(conn):
+            yield conn
+
+    monkeypatch.setattr(homecare_api, "transaction", change_before_write)
+    with pytest.raises(ValueError, match=error):
+        homecare_api.write(db, "settings.update", body, registry=REGISTRY, allowed=None)
+    assert not db.execute("SELECT 1 FROM homecare_settings").fetchone()
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='settings.update'").fetchone()
+    assert not db.in_transaction
 
 
 def test_defaults_merge_and_versions(db, staff):

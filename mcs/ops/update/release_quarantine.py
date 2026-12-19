@@ -99,18 +99,8 @@ class QuarantineDeps:
     # -- services / fences ----------------------------------------------------
 
     def service_desires(self):
-        try:
-            with open(self.services_path, 'rb') as f:
-                raw = f.read(MAX_WITNESS_BYTES + 1)
-        except OSError:
-            raise OwnerError('SERVICE_SET_UNKNOWN') from None
-        if len(raw) > MAX_WITNESS_BYTES:
-            raise OwnerError('SERVICE_SET_UNKNOWN')
-        try:
-            doc = json.loads(raw)
-        except ValueError:
-            raise OwnerError('SERVICE_SET_UNKNOWN') from None
-        if (not isinstance(doc, dict)
+        doc = self._read_json(self.services_path)
+        if (doc is None
                 or doc.get('schema_version') != SERVICES_SCHEMA
                 or not isinstance(doc.get('services'), dict)
                 or not doc['services']):

@@ -77,8 +77,9 @@ def _card_sources(db, cards, as_of, out):
             valid_cards[card_id] = candidates[card_id]["manifest_id"]
     if not valid_cards:
         return
-    card_marks = ",".join("?" for _ in valid_cards)
-    for ack in db.execute(
+    acks = []
+    for chunk, card_marks in _chunks(sorted(valid_cards)):
+        acks.extend(db.execute(
             f"""SELECT a.card_id,a.actor,a.created_at,a.receipt_ref,m.shown
                 FROM notification_acknowledgements a
                 JOIN notification_view_manifests m ON m.manifest_id=a.manifest_id
@@ -86,7 +87,8 @@ def _card_sources(db, cards, as_of, out):
                 WHERE m.invalidated=0 AND m.source_generation=c.source_generation
                   AND a.card_id IN ({card_marks}) AND a.created_at<=?
                   AND (a.withdrawn_at IS NULL OR a.withdrawn_at>?)""",
-            [*valid_cards, as_of, as_of]):
+            [*chunk, as_of, as_of]).fetchall())
+    for ack in acks:
         if ack["card_id"] not in valid_cards:
             continue
         try:
@@ -239,7 +241,8 @@ def stamp_observation_states(db, message_ids, *, now=None):
     if not table_exists(db, "message_reaction_actor_fetch"):
         return {mid: "unavailable" for mid in ids}
     import stamp_read
-    return {mid: stamp_read.reaction_actor_summaries(db, ids, now=now)[mid]["state"] for mid in ids}
+    summaries = stamp_read.reaction_actor_summaries(db, ids, now=now)
+    return {mid: summaries[mid]["state"] for mid in ids}
 
 
 def confirmation_states(db, message_ids, *, as_of, stamp_states=None):

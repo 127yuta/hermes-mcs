@@ -7,7 +7,6 @@ import os
 import re
 import stat
 import time
-from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypedDict
@@ -16,7 +15,7 @@ import export_contract
 from c1_contract import C1_FIELDS, C1ContractError
 from c1_envelopes import (CONTRACT as C1_CONTRACT, RECEIPT_CONTRACT,
                           WITHDRAW_REASONS, encode_envelope, encode_withdrawal,
-                          parse_envelope)
+                          parse_envelope, record_type_counts)
 from stats_math import finite_number
 from safe_io import (STAGING_SUFFIX, fdopen_owned, atomic_write, fsync_dir,
                      read_regular_nofollow)
@@ -79,12 +78,9 @@ class LocalSink:
             else:
                 _write_json(dest, envelope)
         if not self.drop_ack:
-            counts = {}
-            for record in envelope["records"]:
-                counts[record["type"]] = counts.get(record["type"], 0) + 1
             _write_json(self.root / "acks" / f"{eid}.json",
                         {"contract": RECEIPT_CONTRACT, "kind": "receive",
-                         "status": "accepted", "accepted": counts,
+                         "status": "accepted", "accepted": record_type_counts(envelope["records"]),
                          "envelope_id": eid, "acked_at": time.time(),
                          "records": envelope["record_count"],
                          "records_sha256": envelope["records_sha256"]})
@@ -181,6 +177,40 @@ class HandoffSink(LocalSink):
                      tmp_prefix=_TMP_PREFIX)
 
 
+def _sink_root(sink: LocalSink) -> str:
+    """The resolved sink directory a journal entry is bound to."""
+    return str(sink.root.resolve())
+
+
+def _require_sink_binding(entry: dict, sink: LocalSink) -> None:
+    if entry.get("sink_root") != _sink_root(sink):
+        raise export_contract.ContractError("sink_binding_mismatch")
+
+
+def _require_authorized_envelope(envelope: dict, auth: dict, now: float) -> None:
+    """The envelope carries exactly what the loaded authorization permits at ``now``."""
+    if envelope["contract"] == C1_CONTRACT:
+        if any(envelope[key] != auth[key] for key in (
+                "auth_id", "destination", "purpose", "scope", "retention_days")):
+            raise export_contract.ContractError("authorization_envelope_mismatch")
+        if envelope["created_at"] > now \
+                or envelope["snapshot_generated_at"] > now:
+            raise export_contract.ContractError("snapshot_time_invalid")
+        if now - envelope["snapshot_generated_at"] > auth["max_snapshot_age_s"]:
+            raise export_contract.ContractError("snapshot_stale")
+    else:
+        expected = export_contract.build_envelope(envelope["records"], auth,
+                                                  envelope["snapshot_generated_at"], now=now)
+        if any(envelope[key] != expected[key] for key in expected if key != "created_at"):
+            raise export_contract.ContractError("authorization_envelope_mismatch")
+
+
+def _discard_settled(sink: LocalSink, envelope_id: str) -> None:
+    """Remove a settled staging copy; only the handoff outbox keeps one."""
+    if isinstance(sink, HandoffSink):
+        sink.discard(envelope_id)
+
+
 class GovernedExporter:
     """Journal + audit around one authorization and one sink.
 
@@ -206,6 +236,19 @@ class GovernedExporter:
         finally:
             os.close(fd)
 
+    @contextmanager
+    def _locked_refusal_audited(self, action: str):
+        """Hold the lock; audit a contract refusal (never journal-bound) and re-raise it."""
+        with self._locked():
+            try:
+                yield
+            except export_contract.ContractError as exc:
+                self._audit(action, "refused", auth_id=None, reason=str(exc))
+                raise
+
+    def _journal_path(self, envelope_id: str) -> Path:
+        return self.dir / "journal" / f"{envelope_id}.json"
+
     def _audit(self, action: str, outcome: str, **kw) -> None:
         if "auth_id" not in kw:
             prior = self._journal(kw["envelope_id"]) if kw.get("envelope_id") else None
@@ -220,7 +263,7 @@ class GovernedExporter:
 
     def _journal(self, envelope_id: str) -> dict | None:
         export_contract.validate_envelope_id(envelope_id)
-        p = self.dir / "journal" / f"{envelope_id}.json"
+        p = self._journal_path(envelope_id)
         if not p.exists():
             return None
         try:
@@ -238,7 +281,7 @@ class GovernedExporter:
         entry.update(kw)
         entry["attempts"].append(
             {"ts": time.time(), "status": status})
-        _write_json(self.dir / "journal" / f"{envelope_id}.json", entry)
+        _write_json(self._journal_path(envelope_id), entry)
         return entry
 
     def deliver(self, envelope: dict, sink: LocalSink,
@@ -257,52 +300,20 @@ class GovernedExporter:
             eid = envelope["envelope_id"]
             if auth_path is None:
                 raise export_contract.ContractError("auth_required")
-            c1 = envelope["contract"] == C1_CONTRACT
             now = time.time()
-            auth = load_authorization(auth_path, now, c1=c1)
-            if c1:
-                if any(envelope[key] != auth[key] for key in (
-                        "auth_id", "destination", "purpose", "scope", "retention_days")):
-                    raise export_contract.ContractError("authorization_envelope_mismatch")
-                if envelope["created_at"] > now \
-                        or envelope["snapshot_generated_at"] > now:
-                    raise export_contract.ContractError("snapshot_time_invalid")
-                if now - envelope["snapshot_generated_at"] > auth["max_snapshot_age_s"]:
-                    raise export_contract.ContractError("snapshot_stale")
-            else:
-                expected = export_contract.build_envelope(envelope["records"], auth,
-                                          envelope["snapshot_generated_at"], now=now)
-                if any(envelope[key] != expected[key] for key in expected if key != "created_at"):
-                    raise export_contract.ContractError("authorization_envelope_mismatch")
+            auth = load_authorization(auth_path, now, c1=envelope["contract"] == C1_CONTRACT)
+            _require_authorized_envelope(envelope, auth, now)
             prior = self._journal(eid)
-            sink_root = str(sink.root.resolve())
+            sink_root = _sink_root(sink)
             if prior and prior["status"] != "refused" and prior.get("sink_root") != sink_root:
                 raise export_contract.ContractError("sink_binding_mismatch")
             # The owned copy is not handed to the sink until after the reservation below.
             intent = export_contract.export_intent_hash(envelope)
             if prior and prior["status"] != "refused" and prior.get("intent_sha256") != intent:
                 raise export_contract.ContractError("envelope_identity_conflict")
-            if prior and prior["status"] == "acked":
-                self._audit("deliver", "already_acked",
-                            envelope_id=eid)
-                return {"status": "already_acked", "envelope_id": eid}
-            if prior and prior["status"] == "rejected":
-                self._audit("deliver", "rejected", envelope_id=eid)
-                return {"status": "rejected", "envelope_id": eid}
-            if prior and prior["status"] in ("sent", "held"):
-                # outcome is UNKNOWN — holding beats re-sending PHI
-                self._audit("deliver", "held_unknown_outcome",
-                            envelope_id=eid)
-                return {"status": "held",
-                        "reason": "ack_unknown", "envelope_id": eid}
-            if prior and prior["status"] in ("withdrawn",
-                                             "delete_held"):
-                # a withdrawn envelope never silently re-sends
-                self._audit("deliver", "refused", envelope_id=eid,
-                            reason="envelope_withdrawn")
-                return {"status": "refused",
-                        "reason": "envelope_withdrawn",
-                        "envelope_id": eid}
+            settled = self._no_resend_outcome(prior, eid)
+            if settled is not None:
+                return settled
             # Reserve durably before any effect. A crash, sink exception or
             # lost response leaves sent/unknown, never an unjournaled retry.
             self._set_journal(eid, "sent", sink_root=sink_root,
@@ -310,7 +321,7 @@ class GovernedExporter:
                               intent_sha256=intent,
                               records_sha256=envelope["records_sha256"],
                               record_count=envelope["record_count"],
-                              record_types=dict(Counter(r["type"] for r in envelope["records"])),
+                              record_types=record_type_counts(envelope["records"]),
                               export_contract=envelope["contract"],
                               part=envelope.get("part"),
                               snapshot_generation_id=envelope["snapshot_generation_id"])
@@ -337,13 +348,38 @@ class GovernedExporter:
         except (export_contract.ContractError, ValueError, TypeError, RecursionError) as e:
             # A later authorization refusal must not erase an earlier send
             # or withdrawal; that would turn an unknown outcome into a retry.
-            if eid is not None and not (self.dir / "journal" / f"{eid}.json").exists():
+            if eid is not None and not self._journal_path(eid).exists():
                 self._set_journal(eid, "refused")
             reason = str(e) if isinstance(e, export_contract.ContractError) else "envelope_invalid"
             self._audit("deliver", "refused", envelope_id=eid,
                         auth_id=auth.get("auth_id") if auth else None, reason=reason)
             return {"status": "refused", "reason": reason,
                     "envelope_id": eid}
+
+    def _no_resend_outcome(self, prior, eid):
+        """The audited result for a journaled envelope that must not be sent again, else None."""
+        if prior and prior["status"] == "acked":
+            self._audit("deliver", "already_acked",
+                        envelope_id=eid)
+            return {"status": "already_acked", "envelope_id": eid}
+        if prior and prior["status"] == "rejected":
+            self._audit("deliver", "rejected", envelope_id=eid)
+            return {"status": "rejected", "envelope_id": eid}
+        if prior and prior["status"] in ("sent", "held"):
+            # outcome is UNKNOWN — holding beats re-sending PHI
+            self._audit("deliver", "held_unknown_outcome",
+                        envelope_id=eid)
+            return {"status": "held",
+                    "reason": "ack_unknown", "envelope_id": eid}
+        if prior and prior["status"] in ("withdrawn",
+                                         "delete_held"):
+            # a withdrawn envelope never silently re-sends
+            self._audit("deliver", "refused", envelope_id=eid,
+                        reason="envelope_withdrawn")
+            return {"status": "refused",
+                    "reason": "envelope_withdrawn",
+                    "envelope_id": eid}
+        return None
 
     @staticmethod
     def _valid_ack(ack, entry):
@@ -397,7 +433,7 @@ class GovernedExporter:
                     raise export_contract.ContractError("receipt_not_object") from None
                 receipts.extend(export_contract.parse_receipt(line) for line in lines)
         results = []
-        sink_root = str(sink.root.resolve())
+        sink_root = _sink_root(sink)
         with self._locked():
             # Bind every receipt before applying any: a bundle is all or nothing.
             for receipt in receipts:
@@ -436,12 +472,8 @@ class GovernedExporter:
         """Resolve an unknown outcome by inspecting the sink — a
         stored payload + lost ack reconciles to acked WITHOUT a
         retransmission; absent payload stays held for a human."""
-        with self._locked():
-            try:
-                return self._reconcile(envelope_id, sink)
-            except export_contract.ContractError as exc:
-                self._audit("reconcile", "refused", auth_id=None, reason=str(exc))
-                raise
+        with self._locked_refusal_audited("reconcile"):
+            return self._reconcile(envelope_id, sink)
 
     def _reconcile(self, envelope_id, sink):
         prior = self._journal(envelope_id)
@@ -452,34 +484,29 @@ class GovernedExporter:
             # Never sent, so the journal has no sink binding to check.
             self._audit("reconcile", "refused", envelope_id=envelope_id)
             return {"status": "refused", "envelope_id": envelope_id}
-        if prior.get("sink_root") != str(sink.root.resolve()):
-            raise export_contract.ContractError("sink_binding_mismatch")
+        _require_sink_binding(prior, sink)
         if prior["status"] in ("acked", "withdrawn", "rejected"):
-            if isinstance(sink, HandoffSink):
-                sink.discard(envelope_id)
+            _discard_settled(sink, envelope_id)
             self._audit("reconcile", prior["status"], envelope_id=envelope_id)
             return {"status": prior["status"], "envelope_id": envelope_id}
         if prior["status"] == "delete_held":
             ack = self._delete_ack(sink, envelope_id)
             if ack is not None and not sink.has(envelope_id):
                 self._set_journal(envelope_id, "withdrawn")
-                if isinstance(sink, HandoffSink):
-                    sink.discard(envelope_id)
+                _discard_settled(sink, envelope_id)
                 self._audit("reconcile", "withdrawn", envelope_id=envelope_id)
                 return {"status": "withdrawn", "envelope_id": envelope_id}
             self._audit("reconcile", "delete_held", envelope_id=envelope_id)
             return {"status": "delete_held", "envelope_id": envelope_id}
         if self._valid_rejection(sink.ack(envelope_id), prior):
             self._set_journal(envelope_id, "rejected")
-            if isinstance(sink, HandoffSink):
-                sink.discard(envelope_id)
+            _discard_settled(sink, envelope_id)
             self._audit("reconcile", "rejected", envelope_id=envelope_id)
             return {"status": "rejected", "envelope_id": envelope_id}
         if sink.matches(envelope_id, prior.get("records_sha256"), prior.get("intent_sha256")) \
                 and self._valid_ack(sink.ack(envelope_id), prior):
             self._set_journal(envelope_id, "acked")
-            if isinstance(sink, HandoffSink):
-                sink.discard(envelope_id)
+            _discard_settled(sink, envelope_id)
             self._audit("reconcile", "acked_by_sink_state",
                         envelope_id=envelope_id)
             return {"status": "acked", "envelope_id": envelope_id}
@@ -498,34 +525,25 @@ class GovernedExporter:
                  reason: str = "operator_request") -> dict:
         """Propagate a deletion directive; its acknowledgement is
         journaled independently — an unacknowledged delete is held."""
-        with self._locked():
-            try:
-                return self._withdraw(envelope_id, sink, reason)
-            except export_contract.ContractError as exc:
-                self._audit("withdraw", "refused", auth_id=None, reason=str(exc))
-                raise
+        with self._locked_refusal_audited("withdraw"):
+            return self._withdraw(envelope_id, sink, reason)
 
     def withdraw_generation(self, generation_id: str, sink: LocalSink,
                             reason: str = "operator_request") -> list:
         """Expand one generation from the durable journal, never the outbox."""
-        with self._locked():
-            try:
-                targets = []
-                for path in sorted(journal_paths(self.dir)):
-                    if _JOURNAL_NAME.fullmatch(path.name) is None:
-                        continue
-                    entry = self._journal(path.stem)
-                    if entry.get("snapshot_generation_id") == generation_id \
-                            and entry["status"] != "refused":
-                        if entry.get("sink_root") != str(sink.root.resolve()):
-                            raise export_contract.ContractError("sink_binding_mismatch")
-                        targets.append(entry["envelope_id"])
-                if not targets:
-                    raise export_contract.ContractError("withdraw_generation_unknown")
-                return [self._withdraw(eid, sink, reason) for eid in targets]
-            except export_contract.ContractError as exc:
-                self._audit("withdraw", "refused", auth_id=None, reason=str(exc))
-                raise
+        with self._locked_refusal_audited("withdraw"):
+            targets = []
+            for path in sorted(journal_paths(self.dir)):
+                if _JOURNAL_NAME.fullmatch(path.name) is None:
+                    continue
+                entry = self._journal(path.stem)
+                if entry.get("snapshot_generation_id") == generation_id \
+                        and entry["status"] != "refused":
+                    _require_sink_binding(entry, sink)
+                    targets.append(entry["envelope_id"])
+            if not targets:
+                raise export_contract.ContractError("withdraw_generation_unknown")
+            return [self._withdraw(eid, sink, reason) for eid in targets]
 
     def _withdraw(self, envelope_id, sink, reason="operator_request"):
         if reason not in WITHDRAW_REASONS:
@@ -533,8 +551,7 @@ class GovernedExporter:
         prior = self._journal(envelope_id)
         if prior is None:
             raise export_contract.ContractError("withdraw_no_delivery")
-        if prior.get("sink_root") != str(sink.root.resolve()):
-            raise export_contract.ContractError("sink_binding_mismatch")
+        _require_sink_binding(prior, sink)
         if prior["status"] in ("withdrawn", "delete_held"):
             return self._reconcile(envelope_id, sink)
         if isinstance(sink, HandoffSink) and not prior.get("auth_id"):

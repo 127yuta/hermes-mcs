@@ -10,6 +10,24 @@ import mcs_runtime
 import mcs_util
 
 
+def _settings_changed(current) -> bool:
+    """接続先の設定へ進む前に、開いた後で設定が変わっていないかを確かめます。"""
+    if current is not None and not current():
+        print("設定が変更されたため、接続先の認証情報は保存していません。もう一度設定を開いてください。")
+        return True
+    return False
+
+
+def _run_child(command, checkout) -> int:
+    """接続先の入力手順を子プロセスで実行し、終了コードを返します。中断は130です。"""
+    try:
+        return subprocess.run(command, cwd=checkout, check=False).returncode
+    except OSError:
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
 def run(root, cfg, *, current=None, admission=None, on_saved=None):
     """端末で設定先を選び、各接続の既存の入力手順へ進みます。"""
     if not api_key_setup.is_terminal():
@@ -20,7 +38,7 @@ def run(root, cfg, *, current=None, admission=None, on_saved=None):
     unresolved = set()
     while True:
         print("\n設定する認証情報を選んでください。入力した秘密値は表示されません。")
-        print("1) Jev・Anthropic・OpenAI  2) Slack  3) Discord  4) LINE WORKS  5) AI利用先・予算  0) 終了")
+        print("1) Jev・Anthropic・OpenAI  2) Slack  3) Discord（非推奨）  4) LINE WORKS（非推奨）  5) AI利用先・予算  0) 終了")
         try:
             choice = input("選択 [0]: ").strip() or "0"
         except (EOFError, KeyboardInterrupt):
@@ -36,19 +54,13 @@ def run(root, cfg, *, current=None, admission=None, on_saved=None):
             import cloud_provider_cli
             result = cloud_provider_cli.provider_dialog(root, admission=admission, on_saved=on_saved)
         elif choice in ("2", "3"):
-            if current is not None and not current():
-                print("設定が変更されたため、接続先の認証情報は保存していません。もう一度設定を開いてください。")
+            if _settings_changed(current):
                 return 1
             transport = "slack" if choice == "2" else "discord"
             if standalone:
                 command = [sys.executable, "-m", "mcs_standalone", "init", "--root", str(root),
                            "--transport", transport]
-                try:
-                    result = subprocess.run(command, cwd=checkout, check=False).returncode
-                except OSError:
-                    result = 1
-                except KeyboardInterrupt:
-                    return 130
+                result = _run_child(command, checkout)
             else:
                 try:
                     import hermes_credential_setup
@@ -65,16 +77,10 @@ def run(root, cfg, *, current=None, admission=None, on_saved=None):
                     print("この版ではHermesのトークン設定を開けません。導入状態を確認してください。")
                     result = 1
         elif choice == "4":
-            if current is not None and not current():
-                print("設定が変更されたため、接続先の認証情報は保存していません。もう一度設定を開いてください。")
+            if _settings_changed(current):
                 return 1
             command = [sys.executable, "-m", "lineworks_adapter", "credentials", "--root", str(root)]
-            try:
-                result = subprocess.run(command, cwd=checkout, check=False).returncode
-            except OSError:
-                result = 1
-            except KeyboardInterrupt:
-                return 130
+            result = _run_child(command, checkout)
         else:
             print("表示されている番号を入力してください。")
             continue

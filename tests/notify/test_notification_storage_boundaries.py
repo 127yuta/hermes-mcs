@@ -39,6 +39,8 @@ def test_attachment_followup_apis_borrow_outer_transaction_and_deduplicate(led):
             led.db, 991, 1, 123, NOW) is False
         assert attachment_followups.enqueue_ready_attachment_followups_tx(
             led.db, 999, NOW) == 0
+        assert attachment_followups.enqueue_failed_thread_followups_tx(
+            led.db, "missing-delivery", NOW) == 0
         assert attachment_followups.enqueue_downloaded_attachment_followup_tx(
             led.db, 992, 1, 123, NOW) is None
         assert led.db.in_transaction

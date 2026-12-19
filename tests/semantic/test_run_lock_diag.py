@@ -266,9 +266,30 @@ def test_lock_hold_is_absent_without_a_borrowed_run_lock(tmp_path):
         db.close()
 
 
+def test_off_records_only_the_hold_until_invalidation_returns(lock_env, monkeypatch):
+    tmp_path, _, fd = lock_env
+    db = _seeded(tmp_path)
+    clock = [1000.0]
+
+    def invalidate(conn, scfg):
+        assert conn is db.db and scfg["mode"] == "off"
+        clock[0] += 0.125
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(semantic_drain.v4, "invalidate_projections", invalidate)
+    try:
+        out = semantic_drain.run_due(db, _cfg("off"), {"errors": []}, clock[0] + 480,
+                                     run_lock_fd=fd)
+        assert out["lock_hold"] == {"hold_max_s": 0.125, "hold_sum_s": 0.125, "hold_count": 1}
+        assert "transport" not in out
+        assert out["reprocess_s"] is None and out["reproject_s"] is None
+    finally:
+        db.close()
+
+
 def test_lock_hold_survives_a_lost_reacquire(lock_env, monkeypatch):
     """RunLockLost still returns a well-formed record: the hold segments
-    measured before the loss stay, and the tail closes the count."""
+    measured before the timeout stay. No tail is added for an unheld lock."""
     tmp_path, path, fd = lock_env
     monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
     monkeypatch.setattr(writer_lock, "RUN_LOCK_POLL_S", 0.01)

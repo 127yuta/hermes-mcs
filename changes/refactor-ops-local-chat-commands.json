@@ -1,0 +1,30 @@
+{
+  "category": "changed",
+  "title": "ケアボードの操作受付と運用コマンドの重複した処理の整理",
+  "summary": "ケアボードの依頼・巡回・締め・スタンプ・通知取消の受付と、運用コマンド（操作の適用・設定の適用・クラウド観測・Slack チャンネル設定）で、同じ処理を繰り返し書いていた箇所を共通の処理にまとめました。画面とコマンドの出力・終了コード・エラーの理由と判定の順序、保存する記録の内容、トランザクションの範囲、人の承認の確認は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "ケアボードの確定要求で、操作者名（homecare: と職員ID）の作り方と、要求の形・payload_hash・コマンド名・操作者の照合を、依頼・巡回・締め・スタンプ・通知取消で同じ関数にまとめました。各操作に固有の検証と事業所範囲の確認はそれぞれに残しています。",
+    "巡回と締めで、原本の台帳を読取専用で開く処理と、巡回の確認記録の受付フォルダーの選び方を1か所にまとめました。",
+    "未完了の対応候補を ID で引く照会を、依頼の追跡と外部対応の記録で同じ関数にまとめました。",
+    "シグナルの却下と外部対応の記録で、最新のシグナルの照会・事業所の照合・表示した行の固定・open 状態の確認を1つの関数にまとめました。",
+    "設定の適用と Jev モデルの設定で、最新の適用済み受領記録の照会を同じ関数にまとめました。更新の適用の事前の再送確認も、既存の再送照会の関数を使うようにしました。",
+    "クラウド観測（cloud observe）で、実行ログ1行の表示内容の組立てを別の関数に分けました。表示内容と途中で止まったときの扱いは変わりません。",
+    "Slack チャンネル設定の計画ハッシュを共通の mcs_util.payload_hash で計算するようにしました。計算結果は同じで、保存済みの計画とそのまま照合できます。"
+  ],
+  "refs": [
+    "24302c8b5", "d75fa9474", "2439b90db", "d4ac67fdb", "5c90ece83", "9f8b487d9", "bc32d5d38", "29fca6907",
+    "mcs/ops/local_chat/local_chat_requests.py",
+    "mcs/ops/local_chat/local_chat_rounds.py",
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/ops/local_chat/local_chat_stamps.py",
+    "mcs/ops/local_chat/local_chat_notifications.py",
+    "mcs/ops/commands/mcs_operations.py",
+    "mcs/ops/commands/mcs_requests.py",
+    "mcs/ops/commands/request_loops.py",
+    "mcs/ops/settings_ops.py",
+    "mcs/ops/setup/jev_model_setup.py",
+    "mcs/ops/setup/slack_channel_setup.py",
+    "mcs/ops/cloud_cli.py"
+  ]
+}

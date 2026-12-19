@@ -1,13 +1,15 @@
 """訪問の回数を種類ごとに数える読取り。#646・#441・#442 が共有する1つの関数。種類は算定の可否を決めない。"""
 from __future__ import annotations
 
+from mcs_util import positive
+
 
 def month_counts(db, module_decl, patient_id, year_month):
     """Done visits of one patient in one month, counted per kind; kinds never merge into each other.
 
     The module's declaration says which kinds belong to the monthly or weekly counting, and those group
     totals come next to the per-kind counts. Counts are facts about the ledger, not a billing decision."""
-    if type(patient_id) is not int or not isinstance(year_month, str) or len(year_month) != 7:
+    if not positive(patient_id) or not isinstance(year_month, str) or len(year_month) != 7:
         raise ValueError("invalid_fields")
     kinds = tuple(module_decl.visit_kinds)
     counts = {kind: 0 for kind in kinds}

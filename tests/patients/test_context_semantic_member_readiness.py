@@ -27,6 +27,35 @@ def _row(led, mid=1):
         'WHERE m.message_id=?', (mid,)).fetchone()
 
 
+def test_context_intake_snapshot_reuses_index_but_rereads_each_marker(runtime, monkeypatch):
+    import semantic_intake_unstored as unstored
+
+    led, _, _ = runtime
+    calls = []
+    index = unstored.unstored_unique_index
+
+    def checked(db):
+        calls.append(1)
+        return index(db)
+
+    monkeypatch.setattr(unstored, "unstored_unique_index", checked)
+    db = led.db
+    db.execute("SAVEPOINT intake_snapshot")
+    try:
+        check = readiness._intake_check(db)
+        assert not check(1, 8)
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,attempts,"
+                   "next_try,created_at,updated_at) VALUES(?,1,8,'{}','pending',1,0,1,1)",
+                   (unstored.UNSTORED_ROOT_KIND,))
+        assert check(1, 8) and not check(1, 9)
+        db.execute("ROLLBACK TO intake_snapshot")
+        assert not check(1, 8)
+        assert calls == [1]
+    finally:
+        db.execute("ROLLBACK TO intake_snapshot")
+        db.execute("RELEASE intake_snapshot")
+
+
 def _status(led, cfg, mid=1):
     policy, errors = semantic_policy.runtime_config(cfg)
     assert not errors

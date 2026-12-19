@@ -94,3 +94,22 @@ def test_the_void_input_checks(db):
         prescriptions.void_tx(db, replacement["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
     with pytest.raises(RuntimeError):
         prescriptions.restore_tx(db, rx["prescription_id"], "x", expected_version=2, actor=actor)
+
+
+def test_a_voided_prescription_is_reported_before_a_stale_version(db):
+    actor = _staff(db)
+    rx = _rx(db, _patient(db, actor), actor)
+    prescriptions.void(db, rx["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+    # Whatever version the screen held, the answer is to restore first, not to reload.
+    for stale in (1, 3):
+        for call in (
+                lambda: prescriptions.update(db, rx["prescription_id"], {"note": "x"}, expected_version=stale, actor=actor),
+                lambda: prescriptions.void(db, rx["prescription_id"], "entry_error", "", expected_version=stale,
+                                           actor=actor),
+                lambda: prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=stale, actor=actor,
+                                                      registry=REGISTRY)):
+            with pytest.raises(ValueError, match="prescription_voided"):
+                call()
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        prescriptions.restore(db, rx["prescription_id"], "合成", expected_version=1, actor=actor)
+    assert prescriptions.prescription(db, rx["prescription_id"])["version"] == 2

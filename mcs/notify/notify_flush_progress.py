@@ -1,8 +1,6 @@
 """Progress receipts and in-flight send state for notify_flush."""
 from __future__ import annotations
 
-import json
-
 import mcs_util
 
 
@@ -42,12 +40,6 @@ def _send_never_began(ev) -> bool:
     return (type(count) is int and count == 0 and isinstance(sent, list) and not sent
             and progress.get("sending") is None
             and (progress.get("fingerprint") is None or isinstance(progress["fingerprint"], str)))
-
-
-def _owned_progress(ev, next_chunk, sent_ids, fingerprint, sending=None):
-    if isinstance(ev, dict) and ev.get('kind') == 'semantic_notice':
-        ev['_failure_progress'] = json.dumps({'next': next_chunk, 'sent': list(sent_ids),
-                                              'fingerprint': fingerprint, 'sending': sending})
 
 
 def _progress(raw: str, count: int) -> tuple[int, list[str], str | None,

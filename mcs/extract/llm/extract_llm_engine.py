@@ -58,12 +58,20 @@ from extract_llm_source_contract import (
     _rule_hints,
 )
 
+
+def _piece_hints(piece, body, hints, posted_at):
+    if piece == body and isinstance(hints, dict):
+        return hints
+    return _rule_hints({"body_text": piece, "posted_at": posted_at})
+
+
 def _call_prompt(prompt, thead, piece, start, body, piece_hints,
-                 medication_hints, *, private):
+                 medication_hints, *, private, reference=None):
     """Compose one piece's dispatch prompt — the single source both the
     engine call and the migration's financial guard must share."""
     hint = _hint_block(piece_hints) if piece_hints else ""
-    reference = _piece_reference(body, start, len(piece))
+    if reference is None:
+        reference = _piece_reference(body, start, len(piece))
     scoped = prompt + reference + (_HINT_HEAD + hint + _HINT_TAIL if hint else "")
     scoped += extraction_medications.block(
         medication_hints, body, start, piece, private=private)
@@ -79,8 +87,7 @@ def first_request_prompt(body, *, context, hints, medication_hints, references,
     absent), composed through the same _call_prompt the dispatch uses, so
     the guarded request and the sent request cannot diverge."""
     prompt, _ = _extract_prompt_context(context, references, feedback, example_ids=example_ids)
-    piece_hints = hints if isinstance(hints, dict) else _rule_hints(
-        {"body_text": body, "posted_at": posted_at})
+    piece_hints = _piece_hints(body, body, hints, posted_at)
     return _call_prompt(prompt, _target_head(posted_at), body, 0, body,
                         piece_hints, medication_hints, private=True)
 
@@ -101,12 +108,18 @@ def first_request_prompts(body, *, context, hints, medication_hints, references,
     thead = _target_head(posted_at)
     prompts, start = [], 0
     for piece in pieces:
-        piece_hints = hints if piece == body and isinstance(hints, dict) else _rule_hints(
-            {"body_text": piece, "posted_at": posted_at})
+        piece_hints = _piece_hints(piece, body, hints, posted_at)
         prompts.append(_call_prompt(prompt, thead, piece, start, body, piece_hints,
                                     medication_hints, private=True))
         start += len(piece)
     return prompts
+
+
+def _checkpoint_result(leaf):
+    """Compare the same extracted fields at resume admission and during replay."""
+    return {k: value for k, value in leaf.items()
+            if k not in ("_quality_result", "_provider_leaf",
+                         "_resume_refused", "_resume_promote_conflict")}
 
 
 def _resume_promotion_refusal(saved, *, body, chunk_size, splits, hints,
@@ -124,14 +137,166 @@ def _resume_promotion_refusal(saved, *, body, chunk_size, splits, hints,
         if found is None:
             continue
         piece, _start = found
-        piece_hints = hints if piece == body and isinstance(hints, dict) else _rule_hints(
-            {"body_text": piece, "posted_at": posted_at})
-        result = {k: value for k, value in leaf.items()
-                  if k not in ("_quality_result", "_provider_leaf",
-                               "_resume_refused", "_resume_promote_conflict")}
+        piece_hints = _piece_hints(piece, body, hints, posted_at)
+        result = _checkpoint_result(leaf)
         if _hint_coverage(result, piece_hints, piece)["state"] == "unresolved":
             return leaf["_resume_promote_conflict"]
     return None
+
+
+def _piece_plan(parts, saved, splits, *, parent=None, start=0, remaining=0):
+    """Yield each span with the mandatory first calls still due after it.
+
+    Only the active subtree can acquire new splits. Count each later sibling's
+    existing layout once, including saved candidates that need no first call.
+    A repair may spend only the time left after this reserve.
+    """
+    def mandatory_calls(key, piece):
+        if key in saved:
+            return 0
+        if key not in splits:
+            return 1
+        return sum(mandatory_calls(f"{key}:{i}", part)
+                   for i, part in enumerate(plan_chunks(piece, splits[key])))
+
+    def part_key(index):
+        return index if parent is None else f"{parent}:{index}"
+
+    reserves = [remaining] * len(parts)
+    for i in range(len(parts) - 1, 0, -1):
+        reserves[i - 1] = reserves[i] + mandatory_calls(part_key(i), parts[i])
+    for i, part in enumerate(parts):
+        yield part_key(i), part, start, reserves[i]
+        start += len(part)
+
+
+def _leaf_parts(value):
+    evidence = _leaf_evidence(value)
+    if evidence is None:
+        return None
+    return evidence["providers"] + ([] if evidence["complete"] else [None])
+
+
+def _with_leaf(value, providers, origin=None, origin_id=None, repair=None):
+    if providers is None:
+        return value
+    leaf = _EvidenceLeaf(value, _provider_evidence(
+        providers, bool(providers) and all(providers)))
+    leaf.quality_origin = origin
+    leaf.quality_origin_id = origin_id
+    if repair is not None:
+        leaf.repair_proof = repair
+    return leaf
+
+
+def _replay_record(result, record, piece_hints, piece):
+    """Return a terminal record, None for a repairable gap, or refuse an inconsistent replay."""
+    expected = _hint_coverage(result, piece_hints, piece)
+    if not isinstance(record, dict):
+        return None if expected["state"] == "unresolved" else expected
+    if record.get("state") == "hint_gaps_resolved" and any(
+            result.get(field) for field in ("_items_dropped", "_evidence_dropped")):
+        record = {**record, "state": "unresolved"}
+    # Terminal history cannot prove an unused repair. Only an explicitly
+    # pending candidate may enter the repair path after a recorded attempt.
+    return record if _quality_record_consistent(record, expected) else _DEFERRED
+
+
+def _needs_split(notes, begin):
+    """A new output limit, context rejection or malformed completion permits a smaller retry."""
+    if len(notes) <= begin:
+        return False
+    final = notes[-1]
+    reason = final.get("finish_reason")
+    return (reason == "length" or final.get("rejection") == "context_overflow"
+            or (final.get("status") == 200 and reason == "stop"))
+
+
+def _failed_reservations(*reservations):
+    return [res for res in reservations if isinstance(res, dict)]
+
+
+def _repair_scope(head, prompt, answer, issues, piece_prior, slot):
+    """Continue a local request on its slot with the exact first exchange."""
+    return wire_request(
+        system=head,
+        history=[
+            {"role": "user", "content": prompt.removeprefix(head)},
+            {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
+        ],
+        user_prompt=_repair_followup(issues, protected_prior=piece_prior or None),
+        slot=slot)
+
+
+def _repair_issues(drops, candidate, completeness, protected_loss, thin, meta_out):
+    """Record issue codes before the budget check and build the one allowed follow-up."""
+    issues = extract_quality.repair_issues(drops, candidate)
+    if meta_out is not None:
+        # codes only, never issue text; counted before the budget
+        # check so it is the denominator of what failed validation
+        hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
+        for code in ("ev", "ev_ambiguous", "conflict", "attr",
+                     "items", "reasons", "labs", "events", "vitals"):
+            hist[code] += len(drops.get(code) or [])
+        hist["structure"] += int(candidate is None)
+        hist["completeness"] += len(completeness)
+        hist["thin"] += int(thin)
+    issues.extend(completeness)
+    if protected_loss:
+        issues.append("保存済みの保護対象にある主体・否定・状態が欠落しています。対象本文の根拠を再確認してください")
+    if thin:
+        issues.append(
+            "本文の情報量に対し抽出項目が少なすぎます — 対象本文を"
+            "再読し、症状・薬剤・依頼・バイタル・検査・今後の予定を"
+            "全て抽出してください")
+    return issues
+
+
+def _distinct_repair_profile(provider):
+    """Return None when unavailable. A pinned unit always uses its own contract."""
+    base_selection = getattr(provider, "selection", None)
+    profile_cfg = getattr(provider, "_profile_cfg", None)
+    unit_pin = getattr(provider, "pin", None)
+    if base_selection is None or profile_cfg is None:
+        return False
+    if unit_pin is not None:
+        selected = cloud_profile_contract.resolve_contract(
+            profile_cfg, unit_pin, route="reextract", purpose="quality_repair",
+            root=HOME, wait=False).selection
+    else:
+        selected, errors = cloud_profile_contract.resolve_runtime_profile(
+            profile_cfg, route="reextract", purpose="quality_repair",
+            root=HOME, fallback_on_ordered_block=True)
+        if errors:
+            return None
+    return None if selected is None else dict(selected) != dict(base_selection)
+
+
+def _checkpoint_response(response, **bindings):
+    """Bind a cloud answer to its settled reservation, or decline to use the evidence."""
+    try:
+        client, prompt, text, finish = response
+        proof = _cloud_origin_for_checkpoint(client, prompt, text, finish_reason=finish)
+        return {**proof, **bindings} if bindings else proof
+    except (ValueError, TypeError, KeyError, cloud_inference.CloudFallback, sqlite3.Error):
+        return None
+
+
+def _repair_budget_spent(deadline):
+    return deadline is not None and deadline - time.monotonic() < _MIN_REPAIR_S
+
+
+def _repair_proof(started_id, response, piece_prior, protected_prior_ref):
+    """Use the same evidence for a repair that replaces a leaf or requires a split."""
+    proof = _checkpoint_response(response)
+    if proof is None:
+        return None
+    if not piece_prior:
+        return {"version": 1, "started_artifact_id": started_id, "response": proof}
+    if protected_prior_ref is None:
+        return None
+    return {"version": 2, "started_artifact_id": started_id,
+            "response": proof, "protected_prior_ref": protected_prior_ref}
 
 
 def llm_extract(body: str, *, context: str | None = None,
@@ -230,46 +395,17 @@ def llm_extract(body: str, *, context: str | None = None,
             _CALL_NOTES.medication_source_changed = previous_changed
         return result, getattr(_CALL_NOTES, "provider_response", None)
 
-    def leaf_parts(value):
-        evidence = _leaf_evidence(value)
-        if evidence is None:
-            return None
-        return evidence["providers"] + ([] if evidence["complete"] else [None])
-
-    def with_leaf(value, providers, origin=None, origin_id=None, repair=None):
-        if providers is None:
-            return value
-        leaf = _EvidenceLeaf(value, _provider_evidence(
-            providers, bool(providers) and all(providers)))
-        leaf.quality_origin = origin
-        leaf.quality_origin_id = origin_id
-        if repair is not None:
-            leaf.repair_proof = repair
-        return leaf
-
     if meta_out is not None:
         meta_out["completeness"] = {}
         meta_out.pop("completeness_chunks", None)
-
-    def mandatory_calls(key, piece):
-        if key in saved:
-            return 0  # completed or quality-pending first candidates were already paid for
-        if key in splits:
-            return sum(mandatory_calls(f"{key}:{i}", part)
-                       for i, part in enumerate(plan_chunks(piece, splits[key])))
-        return 1
 
     def children(key, piece, start, remaining):
         parts = plan_chunks(piece, splits[key])
         if len(parts) < 2 or "".join(parts) != piece:
             return None
         out = []
-        offset = start
-        for child, part in enumerate(parts):
-            result = infer_piece(f"{key}:{child}", part, offset,
-                                 remaining + sum(mandatory_calls(f"{key}:{i}", later)
-                                                 for i, later in enumerate(parts) if i > child))
-            offset += len(part)
+        for child in _piece_plan(parts, saved, splits, parent=key, start=start, remaining=remaining):
+            result = infer_piece(*child)
             if result is None or result is _DEFERRED:
                 return result
             out.extend(result)
@@ -281,7 +417,7 @@ def llm_extract(body: str, *, context: str | None = None,
                 meta_out.update(
                     failed_chunk=str(key),
                     failure_reason="split_exhausted",
-                    _failed_reservations=[res for res in failed_reservations if isinstance(res, dict)],
+                    _failed_reservations=_failed_reservations(*failed_reservations),
                 )
             return None
         smaller = max(1, len(piece) // 2)
@@ -298,10 +434,31 @@ def llm_extract(body: str, *, context: str | None = None,
         pending_quality.discard(key)
         result = children(key, piece, start, remaining)
         if result is None and meta_out is not None and "_failed_reservations" not in meta_out:
-            meta_out["_failed_reservations"] = [
-                res for res in failed_reservations if isinstance(res, dict)
-            ]
+            meta_out["_failed_reservations"] = _failed_reservations(*failed_reservations)
         return result
+
+    def hold_quality():
+        _CALL_NOTES.defer_reason = "quality_checkpoint_unverified"
+        if meta_out is not None:
+            meta_out.update(failure_reason="quality_checkpoint_unverified", _quality_hold=True)
+        return _DEFERRED
+
+    def validate_candidate(document, piece, start, piece_context, *, drops=None, cached=None):
+        if document is None or (cached is None and not _response_has_required_fields(document)):
+            return None
+        value = extract_validation.validate_piece(
+            document, piece, body, drops, piece_context, references, source_offset=start)
+        if value is None:
+            return None
+        if cached is not None:
+            # Revalidating a checkpoint cannot erase a previous validation loss.
+            for counter in ("_items_dropped", "_evidence_dropped"):
+                if type(cached.get(counter)) is int and cached[counter] >= 0:
+                    value[counter] = max(value.get(counter, 0), cached[counter])
+        if not context:
+            # Discard guessed replies before comparing protected assertions.
+            value.pop("reply", None)
+        return value
 
     def infer_piece(key, piece, start, remaining):
         if deadline is not None and time.monotonic() > deadline:
@@ -313,33 +470,18 @@ def llm_extract(body: str, *, context: str | None = None,
         if key in saved:
             bump("checkpoint_reuses")
         quality_status = cached.get("_quality_status") if isinstance(cached, dict) else None
-        piece_hints = hints if piece == body and isinstance(hints, dict) else _rule_hints(
-            {"body_text": piece, "posted_at": posted_at})
+        piece_hints = _piece_hints(piece, body, hints, posted_at)
         if key in saved and quality_status is None:
-            result = {k: value for k, value in cached.items()
-                      if k not in ("_quality_result", "_provider_leaf",
-                                   "_resume_refused", "_resume_promote_conflict")}
-            record = cached.get("_quality_result")
-            if not isinstance(record, dict):
-                record = _hint_coverage(result, piece_hints, piece)
-                if record["state"] == "unresolved":
-                    quality_status = "pending"  # paid first candidate, repair its newly checked gaps
-            elif record.get("state") == "hint_gaps_resolved" and any(
-                    result.get(field) for field in ("_items_dropped", "_evidence_dropped")):
-                record = {**record, "state": "unresolved"}
-            if (quality_status is None and isinstance(cached.get("_quality_result"), dict)
-                    and not _quality_record_consistent(record, _hint_coverage(result, piece_hints, piece))):
-                # Terminal history cannot prove an unused repair. Preserve it;
-                # only an explicitly pending candidate may enter the repair path.
-                _CALL_NOTES.defer_reason = "quality_checkpoint_unverified"
-                if meta_out is not None:
-                    meta_out.update(failure_reason="quality_checkpoint_unverified", _quality_hold=True)
-                return _DEFERRED
-            if quality_status is None:
+            result = _checkpoint_result(cached)
+            stored = cached.get("_quality_result")
+            record = _replay_record(result, stored, piece_hints, piece)
+            if record is _DEFERRED:
+                return hold_quality()
+            if record is not None:
                 sizes.append(len(piece))
-                replayed = isinstance(cached.get("_quality_result"), dict) and record == cached["_quality_result"]
-                return finish_piece(key, result, record, replayed=replayed,
-                                    providers=leaf_parts(cached))
+                return finish_piece(key, result, record, replayed=record is stored,
+                                    providers=_leaf_parts(cached))
+            quality_status = "pending"  # paid first candidate, repair newly checked gaps
         if key in splits:
             return children(key, piece, start, remaining)
         sizes.append(len(piece))
@@ -350,302 +492,205 @@ def llm_extract(body: str, *, context: str | None = None,
         repair_answered = None
         piece_slot = extract_llm_provider._choose_slot() if provider is None else None
         first_prompt = _call_prompt(prompt, thead, piece, start, body, piece_hints,
-                                    medication_hints, private=provider is None)
+                                    medication_hints, private=provider is None, reference=reference)
         if quality_status:
-            d = {k: value for k, value in cached.items()
-                 if k not in ("_quality_status", "_provider_leaf")}
-            first_provider = leaf_parts(cached) or [None]
+            document = {k: value for k, value in cached.items()
+                        if k not in ("_quality_status", "_provider_leaf")}
+            piece_providers = _leaf_parts(cached) or [None]
+            first_response = None
         else:
             first_scope = (wire_request(system=head, slot=piece_slot)
                            if provider is None else contextlib.nullcontext())
             with first_scope:
-                d, first_provider = evidenced_call(
-                    first_prompt,
-                    deadline=deadline, need_s=_MIN_CALL_S)
+                document, first_provider = evidenced_call(first_prompt, deadline=deadline, need_s=_MIN_CALL_S)
             first_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
-            first_provider = [first_provider]
-        first_response = getattr(_CALL_NOTES, "cloud_response", None) if not quality_status else None
-        piece_providers = first_provider if isinstance(d, dict) else []
+            first_response = getattr(_CALL_NOTES, "cloud_response", None)
+            piece_providers = [first_provider] if isinstance(document, dict) else []
         if deadline is not None and time.monotonic() > deadline:
             # A dispatched failure still consumes its attempt after the deadline.
-            if d is None:
+            if document is None:
                 if meta_out is not None:
-                    meta_out["_failed_reservations"] = [first_answered] if isinstance(first_answered, dict) else []
+                    meta_out["_failed_reservations"] = _failed_reservations(first_answered)
                 return None
             _CALL_NOTES.defer_reason = "deadline"
             return _DEFERRED
-        if d is _DEFERRED:
+        if document is _DEFERRED:
             return _DEFERRED
-        if d is None and len(notes) > call_start:
-            final = notes[-1]
-            malformed_completion = final.get("status") == 200 and final.get("finish_reason") == "stop"
-            if (final.get("finish_reason") == "length"
-                    or final.get("rejection") == "context_overflow"
-                    or malformed_completion):
-                return split_piece(key, piece, start, remaining, failed_reservations=(first_answered,))
+        if document is None and _needs_split(notes, call_start):
+            return split_piece(key, piece, start, remaining, failed_reservations=(first_answered,))
         drops: dict = {}
-        v = (extract_validation.validate_piece(d, piece, body, drops, piece_context, references, source_offset=start)
-             if d is not None and (quality_status or _response_has_required_fields(d)) else None)
-        if quality_status and v is not None and isinstance(cached, dict):
-            # Filtering a checkpoint again cannot erase its earlier validation loss.
-            for counter in ("_items_dropped", "_evidence_dropped"):
-                if type(cached.get(counter)) is int and cached[counter] >= 0:
-                    v[counter] = max(v.get(counter, 0), cached[counter])
-        if v is not None and not context:
-            # a reply classification without the thread it answers is
-            # a guess (the rules live in _CTX_HEAD): drop it before it
-            # counts as a protected fact in the thin/repair decisions
-            v.pop("reply", None)
-        # Thin-nudge only when the prompt covered the WHOLE body — a
-        # sparse chunk legitimately yields few fields, and the nudge's
-        # "extract everything" ask is only fair when one call saw the
-        # entire message. Multi-chunk thin output is still recorded on
-        # the merged result via meta.thin below.
-        thin = piece == body and extract_quality.is_thin(v, body)
-        completeness = extract_quality.completeness_issues(v, piece_hints, piece)
+        candidate = validate_candidate(document, piece, start, piece_context, drops=drops,
+                                       cached=cached if quality_status else None)
+        # A small piece can legitimately be sparse. Only ask for more
+        # details if the model saw the entire message.
+        thin = piece == body and extract_quality.is_thin(candidate, body)
+        completeness = extract_quality.completeness_issues(candidate, piece_hints, piece)
         piece_prior = extract_quality.protected_assertions(protected_prior, piece)
-        protected_loss = extract_quality.protected_lost(piece_prior, v, body) if piece_prior else {}
+        protected_loss = extract_quality.protected_lost(piece_prior, candidate, body) if piece_prior else {}
         quality_repair_needed = bool(completeness or protected_loss)
         # An unconfirmed attribute alone stays unverified; a re-ask cannot fix it.
-        repair_needed = extract_quality.repair_drops(drops)
+        has_rejected_fields = extract_quality.repair_drops(drops)
 
-        def _repair_proof(started_id, response):
-            if not piece_prior:
-                return {"version": 1, "started_artifact_id": started_id,
-                        "response": response}
-            if protected_prior_ref is None:
-                return None
-            return {"version": 2, "started_artifact_id": started_id,
-                    "response": response, "protected_prior_ref": protected_prior_ref}
-
+        needs_repair = candidate is None or has_rejected_fields or thin or quality_repair_needed
         if not quality_status and any(
                 note.get('finish_reason') == 'stop' and note.get('reused_response') is not True
                 for note in notes[call_start:]):
             bump('first_pass_evaluated_chunks')
-            bump('first_pass_accepted_chunks', int(v is not None and not repair_needed and not thin
-                                                   and not completeness and not protected_loss))
-
-        quality_record = None
-        repair_proof = None
+            bump('first_pass_accepted_chunks', int(not needs_repair))
 
         def quality_note(state):
-            nonlocal quality_record
-            quality_record = _hint_coverage(v, piece_hints, piece, state=state)
+            record = _hint_coverage(candidate, piece_hints, piece, state=state)
             if meta_out is not None:
-                meta_out.setdefault("completeness", {})[str(key)] = quality_record
+                meta_out.setdefault("completeness", {})[str(key)] = record
+            return record
 
-        quality_note("dispatch_unknown" if quality_status == "started" or not isinstance(piece_hints, dict)
-                     else "pending" if completeness else "hint_gaps_resolved")
-        if d is not None and quality_status != "started" and (v is None or repair_needed or thin or quality_repair_needed):
-            # Bounded repair: one re-ask showing the rejected output
-            # and the concrete failures — converts a would-be failure
-            # (or a lossy/under-complete extraction) into a clean one
-            # instead of burning a whole retry attempt. Skipped when
-            # the budget is already gone; a salvaged v stays usable
-            # either way.
-            issues = extract_quality.repair_issues(drops, v)
+        def finish(record, repair=None):
+            if candidate is not None:
+                return finish_piece(key, candidate, record, providers=piece_providers, repair=repair)
             if meta_out is not None:
-                # codes only, never issue text; counted before the budget
-                # check so it is the denominator of what failed validation
-                hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
-                for code in ("ev", "ev_ambiguous", "conflict", "attr",
-                             "items", "reasons", "labs", "events", "vitals"):
-                    hist[code] += len(drops.get(code) or [])
-                hist["structure"] += int(v is None)
-                hist["completeness"] += len(completeness)
-                hist["thin"] += int(thin)
-            issues.extend(completeness)
-            if protected_loss:
-                issues.append("保存済みの保護対象にある主体・否定・状態が欠落しています。対象本文の根拠を再確認してください")
-            if thin:
-                issues.append(
-                    "本文の情報量に対し抽出項目が少なすぎます — 対象本文を"
-                    "再読し、症状・薬剤・依頼・バイタル・検査・今後の予定を"
-                    "全て抽出してください")
-            repair_deadline = deadline - remaining * _MIN_CALL_S if deadline is not None else None
-            if quality_repair_needed and v is not None:
-                if origin is None and on_chunk is not None and first_response is not None:
-                    try:
-                        if feedback and quality_qc_src is None:
-                            raise ValueError("cloud_repair_origin_unbound")
-                        first_client, first_prompt, first_text, first_finish = first_response
-                        origin = {**_cloud_origin_for_checkpoint(first_client, first_prompt, first_text,
-                                                                  finish_reason=first_finish), "qc_src": quality_qc_src}
-                    except (ValueError, TypeError, KeyError, cloud_inference.CloudFallback, sqlite3.Error):
-                        origin = None
-                pending = with_leaf({**v, "_quality_status": "pending"}, piece_providers,
-                                    origin=origin, origin_id=origin_id)
-                if chunks_out is not None:
-                    chunks_out[key] = pending
-                if on_chunk is not None:
-                    if on_chunk(key, pending) is False:
-                        _CALL_NOTES.defer_reason = "checkpoint_unverified"
-                        return _DEFERRED
-                    origin_id = (pending.quality_origin_id or pending.quality_started_id) if origin is not None else None
-                if repair_deadline is not None and repair_deadline - time.monotonic() < _MIN_REPAIR_S:
-                    if quality_status == "pending" and not remaining:
-                        quality_note("skipped_budget")
-                    else:
-                        pending_quality.add(key)
-                    return finish_piece(key, v, quality_record, pending=key in pending_quality,
-                                        providers=piece_providers, origin=origin, origin_id=origin_id)
-            if issues and (repair_deadline is None or time.monotonic() < repair_deadline):
-                repair_client = None
-                distinct_profile = False
-                if (quality_repair_needed and v is not None and on_chunk is not None
-                        and (not piece_prior or protected_prior_ref is not None)):
-                    base_selection = getattr(provider, "selection", None)
-                    profile_cfg = getattr(provider, "_profile_cfg", None)
-                    unit_pin = getattr(provider, "pin", None)
-                    if base_selection is not None and profile_cfg is not None:
-                        if unit_pin is not None:
-                            # A pinned unit repairs under its own contract's repair profile.
-                            selected = cloud_profile_contract.resolve_contract(
-                                profile_cfg, unit_pin, route="reextract", purpose="quality_repair",
-                                root=HOME, wait=False).selection
-                        else:
-                            selected, errors = cloud_profile_contract.resolve_runtime_profile(
-                                profile_cfg, route="reextract", purpose="quality_repair",
-                                root=HOME, fallback_on_ordered_block=True)
-                            if errors:
-                                selected = None
-                        if selected is None:
-                            _CALL_NOTES.defer_reason = "repair_unavailable"
-                            return _DEFERRED
-                        distinct_profile = dict(selected) != dict(base_selection)
-                        if distinct_profile and (origin is None or origin_id is None):
-                            _CALL_NOTES.defer_reason = "repair_unavailable"
-                            return _DEFERRED
-                    started = with_leaf({**v, "_quality_status": "started"}, piece_providers,
-                                        origin=origin, origin_id=origin_id)
-                    started.quality_prior_kind = "cached" if quality_status else "raw"
-                    if on_chunk(key, started) is False:
-                        # Nothing was dispatched: a start that may still have been
-                        # saved is released, so the next run retries the repair.
-                        on_chunk(key, with_leaf({**v, "_quality_status": "pending"}, piece_providers,
-                                                origin=origin, origin_id=origin_id))
-                        _CALL_NOTES.defer_reason = "checkpoint_unverified"
-                        return _DEFERRED
-                    if repair_deadline is not None and repair_deadline - time.monotonic() < _MIN_REPAIR_S:
-                        # The checkpoint wait spent the reserve, before any
-                        # inference dispatch. Only this proven unsent start is released.
-                        on_chunk(key, with_leaf({**v, "_quality_status": "pending"}, piece_providers,
-                                                origin=origin, origin_id=origin_id))
-                        if quality_status == "pending" and not remaining:
-                            quality_note("skipped_budget")
-                        else:
-                            pending_quality.add(key)
-                        return finish_piece(key, v, quality_record, pending=key in pending_quality,
-                                            providers=piece_providers, origin=origin, origin_id=origin_id)
-                    if distinct_profile:
-                        if type(started.quality_started_id) is not int:
-                            _CALL_NOTES.defer_reason = "repair_unavailable"
-                            return _DEFERRED
-                        repair_client = provider.spawn_quality_repair()
-                repair_start = len(notes)
-                medication_reference = extraction_medications.block(
-                    medication_hints, body, start, piece, private=provider is None and repair_client is None)
-                repair_prompt = _repair_prompt(posted_at, issues, d, piece_hints, reference,
-                    medication_reference, **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
-                if provider is None and repair_client is None:
-                    first_user = (first_prompt.removeprefix(head)
-                                  if first_prompt.startswith(head) else first_prompt)
-                    repair_scope = wire_request(
-                        system=head,
-                        history=[
-                            {"role": "user", "content": first_user},
-                            {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)},
-                        ],
-                        user_prompt=_repair_followup(issues, protected_prior=piece_prior if piece_prior else None),
-                        slot=piece_slot)
-                else:
-                    repair_scope = contextlib.nullcontext()
-                try:
-                    with repair_scope:
-                        rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
-                            need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
-                except cloud_inference.CloudFallback as err:
-                    if v is None and isinstance(first_answered, dict):
-                        existing = getattr(err, "failed_reservations", None)
-                        err.failed_reservations = [
-                            first_answered,
-                            *(existing if isinstance(existing, list) else []),
-                        ]
-                    raise
-                repair_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
-                repair_response = getattr(_CALL_NOTES, "cloud_response", None)
-                bump("repairs")
-                if repair_deadline is not None and time.monotonic() > repair_deadline:
-                    _CALL_NOTES.defer_reason = "deadline"
-                    rd = _DEFERRED
-                if (rd is None and len(notes) > repair_start
-                        and (notes[-1].get("finish_reason") == "length"
-                             or notes[-1].get("rejection") == "context_overflow"
-                             or (notes[-1].get("status") == 200
-                                 and notes[-1].get("finish_reason") == "stop"))):
-                    split_failed = (first_answered, repair_answered) if v is None else (repair_answered,)
-                    if distinct_profile:
-                        try:
-                            active, request, answer, finish = repair_response
-                            response = _cloud_origin_for_checkpoint(active, request, answer, finish_reason=finish)
-                            proof = _repair_proof(started.quality_started_id, response)
-                        except (ValueError, TypeError, KeyError, cloud_inference.CloudFallback, sqlite3.Error):
-                            _CALL_NOTES.defer_reason = "repair_unavailable"
-                            return _DEFERRED
-                        if proof is None:
-                            _CALL_NOTES.defer_reason = "repair_unavailable"
-                            return _DEFERRED
-                        return split_piece(key, piece, start, remaining, repair=proof,
-                                           failed_reservations=split_failed)
-                    return split_piece(key, piece, start, remaining, failed_reservations=split_failed)
-                if rd is _DEFERRED and v is None:
-                    return _DEFERRED
-                if rd is not None and rd is not _DEFERRED:
-                    rv = (extract_validation.validate_piece(rd, piece, body, ctx=piece_context, references=references, source_offset=start)
-                          if _response_has_required_fields(rd) else None)
-                    if rv is not None and not context:
-                        rv.pop("reply", None)
-                    # a replacement must see every change in the message, so only an unsplit body
-                    if ((extract_quality.quality_improves(rv, v, body, piece_hints if piece == body else None)
-                             if quality_repair_needed else extract_quality.improves(rv, v))
-                            and (not piece_prior or not extract_quality.protected_lost(piece_prior, rv, body))):
-                        if distinct_profile:
-                            try:
-                                active, request, answer, finish = repair_response
-                                response = _cloud_origin_for_checkpoint(active, request, answer, finish_reason=finish)
-                                repair_proof = _repair_proof(started.quality_started_id, response)
-                            except (ValueError, TypeError, KeyError, cloud_inference.CloudFallback, sqlite3.Error):
-                                _CALL_NOTES.defer_reason = "repair_unavailable"
-                                return _DEFERRED
-                            if repair_proof is None:
-                                _CALL_NOTES.defer_reason = "repair_unavailable"
-                                return _DEFERRED
-                        v = rv
-                        piece_providers.append(repair_provider)
-                        bump("repair_wins")
-                quality_note("dispatch_unknown" if rd is None or rd is _DEFERRED else
-                             "unresolved" if rv is None or extract_quality.completeness_issues(v, piece_hints, piece)
-                             else "hint_gaps_resolved")
-            elif issues:
-                quality_note("skipped_budget")
-
-        if v is None:
-            if meta_out is not None:
-                failed_res = [res for res in (first_answered, repair_answered) if isinstance(res, dict)]
-                meta_out.update(failed_chunk=str(key), failure_reason=(
-                    "response_or_transport" if d is None else "validation"),
-                    _failed_reservations=failed_res)
+                meta_out.update(failed_chunk=str(key),
+                                failure_reason="response_or_transport" if document is None else "validation",
+                                _failed_reservations=_failed_reservations(first_answered, repair_answered))
             return None
-        return finish_piece(key, v, quality_record, providers=piece_providers, repair=repair_proof)
 
-    def finish_piece(key, v, quality_record, *, pending=False, replayed=False, providers=None,
-                     origin=None, origin_id=None, repair=None):
+        record = quality_note("dispatch_unknown" if quality_status == "started" or not isinstance(piece_hints, dict)
+                              else "pending" if completeness else "hint_gaps_resolved")
+        if document is None or quality_status == "started" or not needs_repair:
+            return finish(record)
+
+        issues = _repair_issues(drops, candidate, completeness, protected_loss, thin, meta_out)
+        repair_deadline = deadline - remaining * _MIN_CALL_S if deadline is not None else None
+
+        def checkpoint(status):
+            return _with_leaf({**candidate, "_quality_status": status}, piece_providers,
+                              origin=origin, origin_id=origin_id)
+
+        def finish_without_budget():
+            # A paid, pending final candidate may close with a skipped repair.
+            # Leave all other quality gaps pending for the next run.
+            saved_record = record
+            if quality_status == "pending" and not remaining:
+                saved_record = quality_note("skipped_budget")
+            else:
+                pending_quality.add(key)
+            return finish_piece(key, candidate, saved_record,
+                                pending=key in pending_quality, providers=piece_providers,
+                                origin=origin, origin_id=origin_id)
+
+        checkpoint_quality = quality_repair_needed and candidate is not None
+        if checkpoint_quality:
+            if (origin is None and on_chunk is not None and first_response is not None
+                    and (not feedback or quality_qc_src is not None)):
+                origin = _checkpoint_response(first_response, qc_src=quality_qc_src)
+            pending = checkpoint("pending")
+            if chunks_out is not None:
+                chunks_out[key] = pending
+            if on_chunk is not None:
+                if on_chunk(key, pending) is False:
+                    _CALL_NOTES.defer_reason = "checkpoint_unverified"
+                    return _DEFERRED
+                origin_id = (pending.quality_origin_id or pending.quality_started_id) if origin is not None else None
+            if _repair_budget_spent(repair_deadline):
+                return finish_without_budget()
+        if not issues:
+            return finish(record)
+        in_time = repair_deadline is None or time.monotonic() < repair_deadline
+        if not in_time:
+            return finish(quality_note("skipped_budget"))
+
+        repair_client = None
+        started_id = None
+        if checkpoint_quality and on_chunk is not None and (not piece_prior or protected_prior_ref is not None):
+            distinct_profile = _distinct_repair_profile(provider)
+            if distinct_profile is None or (distinct_profile and (origin is None or origin_id is None)):
+                _CALL_NOTES.defer_reason = "repair_unavailable"
+                return _DEFERRED
+            started = checkpoint("started")
+            started.quality_prior_kind = "cached" if quality_status else "raw"
+            accepted = on_chunk(key, started)
+            if accepted is False or _repair_budget_spent(repair_deadline):
+                # Only an unsent start can be released. The save itself may have
+                # consumed the reserve or committed before reporting failure.
+                on_chunk(key, checkpoint("pending"))
+                if accepted is False:
+                    _CALL_NOTES.defer_reason = "checkpoint_unverified"
+                    return _DEFERRED
+                return finish_without_budget()
+            if distinct_profile:
+                started_id = started.quality_started_id
+                if type(started_id) is not int:
+                    _CALL_NOTES.defer_reason = "repair_unavailable"
+                    return _DEFERRED
+                repair_client = provider.spawn_quality_repair()
+
+        repair_start = len(notes)
+        local = provider is None and repair_client is None
+        medication_reference = extraction_medications.block(medication_hints, body, start, piece, private=local)
+        repair_prompt = _repair_prompt(
+            posted_at, issues, document, piece_hints, reference, medication_reference,
+            **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
+        scope = (_repair_scope(head, first_prompt, document, issues, piece_prior, piece_slot)
+                 if local else contextlib.nullcontext())
+        try:
+            with scope:
+                repair_document, repair_provider = evidenced_call(
+                    repair_prompt, deadline=repair_deadline, need_s=_MIN_REPAIR_S,
+                    kind="repair", provider_override=repair_client)
+        except cloud_inference.CloudFallback as err:
+            if candidate is None and isinstance(first_answered, dict):
+                existing = getattr(err, "failed_reservations", None)
+                err.failed_reservations = [first_answered, *(existing if isinstance(existing, list) else [])]
+            raise
+        repair_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
+        repair_response = getattr(_CALL_NOTES, "cloud_response", None)
+        bump("repairs")
+        if repair_deadline is not None and time.monotonic() > repair_deadline:
+            _CALL_NOTES.defer_reason = "deadline"
+            repair_document = _DEFERRED
+        if repair_document is _DEFERRED and candidate is None:
+            return _DEFERRED
+
+        split = repair_document is None and _needs_split(notes, repair_start)
+        improved = False
+        replacement = None
+        if repair_document is not None and repair_document is not _DEFERRED:
+            replacement = validate_candidate(repair_document, piece, start, piece_context)
+            # Only a whole-body call can be compared against all message hints.
+            whole_hints = piece_hints if piece == body else None
+            improved = (extract_quality.quality_improves(replacement, candidate, body, whole_hints)
+                        if quality_repair_needed else extract_quality.improves(replacement, candidate))
+            if improved and piece_prior and extract_quality.protected_lost(piece_prior, replacement, body):
+                improved = False
+
+        proof = None
+        if started_id is not None and (split or improved):
+            proof = _repair_proof(started_id, repair_response, piece_prior, protected_prior_ref)
+            if proof is None:
+                _CALL_NOTES.defer_reason = "repair_unavailable"
+                return _DEFERRED
+        if split:
+            failed = (first_answered, repair_answered) if candidate is None else (repair_answered,)
+            return split_piece(key, piece, start, remaining, repair=proof, failed_reservations=failed)
+        if improved:
+            candidate = replacement
+            piece_providers.append(repair_provider)
+            bump("repair_wins")
+        if repair_document is None or repair_document is _DEFERRED:
+            state = "dispatch_unknown"
+        elif replacement is None or extract_quality.completeness_issues(candidate, piece_hints, piece):
+            state = "unresolved"
+        else:
+            state = "hint_gaps_resolved"
+        return finish(quality_note(state), proof)
+
+    def finish_piece(key, candidate, quality_record, *, pending=False, replayed=False,
+                     providers=None, origin=None, origin_id=None, repair=None):
         accepted_providers.extend(providers if providers else [None])
         if meta_out is not None:
             meta_out.setdefault("completeness", {})[str(key)] = quality_record
-        checkpoint = {**v, "_quality_status": "pending"} if pending else (
-            {**v, "_quality_result": quality_record} if quality_record is not None else v)
-        checkpoint = with_leaf(checkpoint, providers, origin=origin, origin_id=origin_id, repair=repair)
+        checkpoint = {**candidate, "_quality_status": "pending"} if pending else (
+            {**candidate, "_quality_result": quality_record} if quality_record is not None else candidate)
+        checkpoint = _with_leaf(checkpoint, providers, origin=origin, origin_id=origin_id, repair=repair)
         if chunks_out is not None:
             chunks_out[key] = checkpoint
         callback = on_chunk_replay if replayed and on_chunk_replay is not None else on_chunk
@@ -656,7 +701,7 @@ def llm_extract(body: str, *, context: str | None = None,
                 if meta_out is not None:
                     meta_out["_quality_hold"] = True
                 return _DEFERRED
-        return [v]
+        return [candidate]
 
     def _resume_preflight_refusal():
         """Job-wide live-resume admission before the first side effect.
@@ -672,22 +717,14 @@ def llm_extract(body: str, *, context: str | None = None,
             hints=hints, posted_at=posted_at)
 
     resume_refusal = _resume_preflight_refusal()
-    if resume_refused is True and resume_refusal is None:
-        resume_refusal = "quality_checkpoint_unverified"
-    if resume_refusal is not None:
-        _CALL_NOTES.defer_reason = "quality_checkpoint_unverified"
-        if meta_out is not None:
-            meta_out.update(failure_reason="quality_checkpoint_unverified", _quality_hold=True)
-        return _DEFERRED
+    if resume_refused is True or resume_refusal is not None:
+        return hold_quality()
 
     with pin_target(_resolved_llm()):
         outs = []
         chunks = plan_chunks(body, chunk_size)
-        offset = 0
-        for i, piece in enumerate(chunks):
-            result = infer_piece(i, piece, offset, sum(
-                mandatory_calls(j, later) for j, later in enumerate(chunks) if j > i))
-            offset += len(piece)
+        for i, piece, offset, remaining in _piece_plan(chunks, saved, splits):
+            result = infer_piece(i, piece, offset, remaining)
             if result is None or result is _DEFERRED:
                 if meta_out is not None:
                     meta_out.update(_integrity_summary(notes))

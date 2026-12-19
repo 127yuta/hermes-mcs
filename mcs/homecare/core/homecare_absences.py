@@ -171,7 +171,8 @@ def active_on(db, day, patient_ids):
     ids = list(dict.fromkeys(patient_ids))
     if not ids:
         return {}
+    marks, args = homecare_store.in_values(ids)
     rows = db.execute(
-        "SELECT * FROM patient_absences WHERE patient_id IN (%s) AND started_on<=? AND (ended_on IS NULL OR ended_on>=?)"
-        % ",".join("?" * len(ids)), (*ids, day, day))
+        f"SELECT * FROM patient_absences WHERE patient_id IN ({marks}) AND started_on<=? "
+        "AND (ended_on IS NULL OR ended_on>=?)", (*args, day, day))
     return {row["patient_id"]: dict(row) for row in rows}

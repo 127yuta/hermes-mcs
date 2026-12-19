@@ -246,6 +246,17 @@ def _v3_state_root():
         return None
 
 
+def _v3_migrated_root():
+    """v3 release stateのcontrol root。未移行(root不明・dir未作成)ならunavailableを表示してNone。"""
+    root = _v3_state_root()
+    if root is None or not os.path.isdir(root):
+        print(json.dumps({"status": "unavailable",
+                          "reason": "v3 release stateなし(未移行)"},
+                         ensure_ascii=False))
+        return None
+    return root
+
+
 def _v3_auto_blocked() -> bool:
     """v3 owner state存在/読取不能でlegacy auto適用を抑止する(fail-closed)。
 
@@ -294,11 +305,8 @@ def cmd_auto_disable(_args) -> int:
     consent-revokeを冪等requestで送る。送信失敗でもlocal撤回は維持し、
     status=ok・central_notified=false・central_errorで失敗を示す。
     """
-    root = _v3_state_root()
-    if root is None or not os.path.isdir(root):
-        print(json.dumps({"status": "unavailable",
-                          "reason": "v3 release stateなし(未移行)"},
-                         ensure_ascii=False))
+    root = _v3_migrated_root()
+    if root is None:
         return 1
     try:
         from adapters.sdc.storage import Store
@@ -381,11 +389,8 @@ def cmd_consent_confirm(args) -> int:
     私有証拠receiptを発行してconfirm_standing_policyへ渡す。wire未配線
     (本番transport/credential/pinsはW14待ち)ではunavailableを返す。
     """
-    root = _v3_state_root()
-    if root is None or not os.path.isdir(root):
-        print(json.dumps({"status": "unavailable",
-                          "reason": "v3 release stateなし(未移行)"},
-                         ensure_ascii=False))
+    root = _v3_migrated_root()
+    if root is None:
         return 1
     try:
         if not os.path.isfile(args.preview_file):
@@ -455,11 +460,8 @@ def cmd_consent_preview(args) -> int:
     --proposal-idで指定する。wire未配線(本番transport/credential/pinsは
     W14待ち)ではunavailableを返す。
     """
-    root = _v3_state_root()
-    if root is None or not os.path.isdir(root):
-        print(json.dumps({"status": "unavailable",
-                          "reason": "v3 release stateなし(未移行)"},
-                         ensure_ascii=False))
+    root = _v3_migrated_root()
+    if root is None:
         return 1
     wire = _v3_consent_wire()
     if wire is None:

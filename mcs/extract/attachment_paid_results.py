@@ -12,7 +12,7 @@ import attachment_cloud_identity
 import cloud_policy
 import cloud_usage_record
 import original_source_keys
-from mcs_util import payload_hash, strict_json
+from mcs_util import payload_hash, strict_json, valid_hash
 from safe_io import atomic_write, fsync_dir, read_private_bytes
 
 SCHEMA = 'attachment-paid-result/v1'
@@ -41,8 +41,7 @@ def _identity(reservation, origin):
             or set(origin) != {'project_id', 'source_key', 'source_binding', 'contract', 'input_binding',
                                'selection', 'scope', 'purpose'}
             or type(origin['project_id']) is not int
-            or any(not isinstance(origin[key], str) or re.fullmatch(r'[0-9a-f]{64}', origin[key]) is None
-                   for key in ('source_binding', 'contract', 'input_binding', 'scope'))
+            or any(not valid_hash(origin[key]) for key in ('source_binding', 'contract', 'input_binding', 'scope'))
             or not isinstance(origin['selection'], dict)
             or origin['purpose'] not in ('backlog', 'quality_repair')):
         raise ValueError('attachment_paid_identity_invalid')
@@ -143,12 +142,9 @@ def replay(ledger, paths, cfg):
                 or document.get('contract') != origin['contract']
                 or document.get('result_hash') != payload_hash(document.get('document'))):
             raise ValueError('attachment_paid_source_binding_invalid')
-        base = payload_hash(['attachment-inference/v1', origin['source_binding'],
-                             reservation['owner']['local_artifact_id'], document['result_hash'], document['contract']])
-        stable = attachment_cloud_identity.input_binding({
-            'source_key': origin['source_key'], '_source_binding': origin['source_binding']})
-        if (origin['input_binding'] not in (payload_hash([base, origin['scope']]),
-                                            payload_hash([stable, origin['scope']]))
+        source = {'source_key': origin['source_key'], '_source_binding': origin['source_binding']}
+        if (origin['input_binding'] not in attachment_cloud_identity.accepted_bindings(
+                source, reservation['owner']['local_artifact_id'], document, origin['scope'])
                 or origin['selection'].get('model') != reservation['model']):
             raise ValueError('attachment_paid_input_binding_invalid')
         outcome = dict(value['metadata'])

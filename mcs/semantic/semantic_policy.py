@@ -19,6 +19,13 @@ BACKLOG_BUDGET_RESERVE = 0.10
 ATTEMPT_TIMEOUT_MAX_S = 60.0
 
 
+def jev_lane_cap(daily_request_budget: int, lane: str | None) -> int:
+    """The daily request count at which a lane stops. Only backlog leaves room for new arrivals."""
+    if lane == "backlog":
+        return daily_request_budget - math.ceil(daily_request_budget * BACKLOG_BUDGET_RESERVE)
+    return daily_request_budget
+
+
 def patient_context_jev_cap(daily_request_budget, purpose):
     """The day's Jev request count at which a patient-context quality check stops asking.
 
@@ -26,7 +33,9 @@ def patient_context_jev_cap(daily_request_budget, purpose):
     overview check, a condition of showing the overview with few requests a day, may use
     the whole daily budget, so it is not held back by source checks or the backlog."""
     budget = min(daily_request_budget, jev.DAILY_REQUEST_LIMIT)
-    return budget if purpose == "summary" else budget - math.ceil(budget * BACKLOG_BUDGET_RESERVE)
+    return budget if purpose == "summary" else jev_lane_cap(budget, "backlog")
+
+
 JOB_KIND = "semantic"
 QC_JOB_KIND = "extract_qc"
 SCHED_KIND = "semantic_sched"

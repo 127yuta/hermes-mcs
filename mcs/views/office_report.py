@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from site_time import JST
+from snapshot_access import table_exists
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -166,7 +167,7 @@ def chat(r, db, stamp, links, choices):
             clauses.append(f"({column}=? OR (',' || replace(replace(replace(coalesce({column},''), '、', ','), ' ', ''), '　', '') || ',') LIKE ?)")
             params.extend([target, "%," + target.replace(" ", "").replace("　", "") + ",%"])
         where = " AND (" + " OR ".join(clauses) + ")"
-    has_metadata = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_metadata'").fetchone()
+    has_metadata = table_exists(db, "message_metadata")
     meta_cols = "d.content,d.checked_at,d.last_error" if has_metadata else "NULL,NULL,NULL"
     meta_join = " LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture'" if has_metadata else ""
     rows = db.execute("""SELECT m.message_id,m.project_id,m.sender_id,m.parent_id,m.posted_at_ts,

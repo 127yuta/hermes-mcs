@@ -54,6 +54,11 @@ def _timestamp(value: JSON) -> int | float | None:
             raise SnapshotError("timestamp_type_invalid")
 
 
+def _message_identity(record: Record) -> tuple[JSON, JSON, JSON]:
+    """(generation, project, message): a body pairs only with its same-generation message."""
+    return (record.get("snapshot_generation_id"), record.get("project_id"), record.get("message_id"))
+
+
 _PROFESSION_KINDS = {"医師": "physician", "看護師": "nurse",
                      "ケアマネ": "care_manager", "ケアマネジャー": "care_manager",
                      "介護支援専門員": "care_manager"}
@@ -205,13 +210,10 @@ def select_records(records: Sequence[Record], allowed: Collection[str], *,
         since = max(0, until - since_days * 86400)
     # Identity includes generation: no body from an older snapshot can hold
     # a new message. Duplicate identities are left to the exact validator.
-    messages = {(r.get("snapshot_generation_id"), r.get("project_id"), r.get("message_id")): r
-                for r in records if r.get("type") == "message"}
-    body_keys = {(r.get("snapshot_generation_id"), r.get("project_id"), r.get("message_id"))
-                 for r in records if r.get("type") == "message_body"
+    messages = {_message_identity(r): r for r in records if r.get("type") == "message"}
+    body_keys = {_message_identity(r) for r in records if r.get("type") == "message_body"
                  and "message_body" in allowed
-                 and messages.get((r.get("snapshot_generation_id"), r.get("project_id"),
-                                   r.get("message_id")), {}).get("body_state") == "full"}
+                 and messages.get(_message_identity(r), {}).get("body_state") == "full"}
     kept, unknown_time = set(), 0
     for key, message in messages.items():
         if "message" not in allowed:
@@ -233,7 +235,7 @@ def select_records(records: Sequence[Record], allowed: Collection[str], *,
         if kind not in allowed:
             dropped[kind] += 1
             continue
-        key = (record.get("snapshot_generation_id"), record.get("project_id"), record.get("message_id"))
+        key = _message_identity(record)
         if kind == "message" and key not in kept:
             continue
         if kind == "message_body" and (key not in kept or key not in body_keys):

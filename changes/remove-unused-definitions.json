@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "動作を変えずに未使用の内部定義と画像を整理",
+  "summary": "画面表示・在宅記録・算定の確認・意味解析・患者背景の作り直しは従来どおりです。どこからも呼ばれていない内部関数・定数・別名と、どこからも参照されていない Slack スレッドの旧画面例の画像を削除しました。",
+  "upgrade": "設定変更や追加操作は不要です。既定値は変わりません。",
+  "details": [
+    "意味解析の候補指紋に含まれる定数（semantic_candidate._constants_witness の値）は変わりません。意味の解釈を変えない変更のため、MEANING_CONTRACT_VERSION は上げていません。",
+    "抽出の世代番号・プロンプト・fingerprint は変えていません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/core/history_walk.py",
+    "mcs/homecare/core/homecare_memos.py",
+    "mcs/homecare/pharmacy/pharmacy_checks.py",
+    "mcs/patients/patient_context_reset.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/views/inflow_stats.py",
+    "mcs/views/mcs_view.py",
+    "scripts/evaluation/post_summary_bench.py",
+    "docs/screenshots/slack-thread.svg"
+  ]
+}

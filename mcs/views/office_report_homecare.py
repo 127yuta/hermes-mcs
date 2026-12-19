@@ -5,6 +5,7 @@ import json
 
 import pharmacy_expected
 from office_report import average, day_at, middle, ratio
+from snapshot_access import table_exists
 
 
 def _visit_where(r):
@@ -23,10 +24,6 @@ def _text_day(value):
         return date.fromisoformat(str(value or "")[:10])
     except ValueError:
         return None
-
-
-def _table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
 def patients(r, db, today, linked):
@@ -357,7 +354,7 @@ def cooperation(r, db):
           for key, label in (("unconfirmed", "未確認"), ("confirmed", "確認済み"), ("invoiced", "請求済み"), ("paid", "支払済み"))),
           ("金額未確定", sum(amount(x) is None for x in reports)),
           ("交通費の記録額", sum(x["transport_amount"] or 0 for x in reports), "円"))
-    if _table_exists(db, "pharmacy_cooperation_incidents"):
+    if table_exists(db, "pharmacy_cooperation_incidents"):
         incidents = Counter()
         total = 0
         for kind, occurred in db.execute(
@@ -378,8 +375,8 @@ def collaboration(r, db, today, now_hhmm=None):
     if now_hhmm is None:
         import homecare_visits
         now_hhmm = homecare_visits.site_now().strftime("%H:%M")
-    has_tasks = _table_exists(db, "tenant_tasks")
-    has_messages = _table_exists(db, "tenant_messages")
+    has_tasks = table_exists(db, "tenant_tasks")
+    has_messages = table_exists(db, "tenant_messages")
     if not has_tasks and not has_messages:
         return
     period_rows = []
@@ -433,7 +430,7 @@ def collaboration(r, db, today, now_hhmm=None):
             "SELECT COUNT(*) FROM tenant_messages WHERE archived_at IS NULL AND needs_resolution=1 AND resolved_at IS NULL"
         ).fetchone()[0]
         unconfirmed = None
-        if _table_exists(db, "tenant_message_mentions") and _table_exists(db, "tenant_message_acks"):
+        if table_exists(db, "tenant_message_mentions") and table_exists(db, "tenant_message_acks"):
             unconfirmed = db.execute(
                 "SELECT COUNT(DISTINCT m.message_id) FROM tenant_messages m "
                 "JOIN tenant_message_mentions mm ON mm.message_id=m.message_id "
@@ -460,7 +457,7 @@ def staff_period_load(r, db):
         visit_units[sid].add(("r", round_id) if round_id is not None else ("v", vid))
         if "emergency" in (kind or ""):
             emergency[sid] += 1
-    has_records = _table_exists(db, "pharmacy_visit_records")
+    has_records = table_exists(db, "pharmacy_visit_records")
     records_confirmed = Counter()
     if has_records:
         for sid, cnt in db.execute(
@@ -471,7 +468,7 @@ def staff_period_load(r, db):
                 args):
             staff_ids.add(sid)
             records_confirmed[sid] = cnt
-    has_tasks = _table_exists(db, "tenant_tasks")
+    has_tasks = table_exists(db, "tenant_tasks")
     tasks_done = Counter()
     if has_tasks and r.kind != "facility":
         t_where = " AND COALESCE(completed_by, assignee_staff_id)=?" if r.kind == "staff" else ""

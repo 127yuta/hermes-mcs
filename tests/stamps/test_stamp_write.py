@@ -9,7 +9,7 @@ import time
 import pytest
 
 from mcs_payload import normalize_message
-from mcs_requests import apply_command
+from mcs_requests import apply_command, validate
 from notify_testkit import (
     CFG, CLICKER, NOW, _attach, _card, _dispatch, _intent, _seed_thread, _spec,
     _token_for, _uuid, led, pinned_clock,
@@ -1083,6 +1083,19 @@ def test_validate_local_operation_accepts_a_wellformed_command():
     assert stamp_write.validate_local_operation(bare, base) == "stamp_operation_invalid"
 
 
+def test_only_legacy_chat_commands_may_omit_the_confirmation_time(scene):
+    chat = _command(scene)
+    local = _local_req()
+    del local["confirmed_at"]
+    assert validate(chat) is None
+    assert validate(local) == "stamp_target_invalid"
+    for req in (chat, local):
+        assert validate(dict(req, confirmed_at=None)) == "stamp_target_invalid"
+        assert validate(dict(req, confirmed_at=NOW)) is None
+        assert validate(dict(req, confirmed_at=NOW, reason="")) == "reason_required"
+        assert validate(dict(req, confirmed_at=NOW, expected_own={})) == "stamp_observation_required"
+
+
 def test_validate_local_operation_refuses_chat_actors_cards_and_missing_reason():
     base = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
     assert stamp_write.validate_local_operation(_local_req(actor="discord:1001"), base) == "stamp_not_allowed"
@@ -1181,6 +1194,19 @@ def test_local_execution_posts_once_and_proves_the_readback(scene):
     assert apply_command(ledger, req, cfg=cfg, data_dir=root)["stamp_state"] == "confirmed"
     stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
     assert len(api.posts) == 1
+
+
+def test_local_timeout_reconciles_without_a_second_write(scene):
+    _, cfg, _, api, _ = scene
+    _local_cfg(cfg)
+    req = _local_req()
+    assert _apply(scene, req)["stamp_state"] == "queued"
+    api.failure = TimeoutError()
+    assert _drain(scene)["unknown"] == 1
+    api.own, api.failure = "accepted", None
+    assert _drain(scene)["confirmed"] == 1
+    assert _receipt(scene, req)["stamp_state"] == "confirmed"
+    assert api.posts == [(100, "accepted", False)]
 
 
 def test_conflicting_operator_config_authorizes_nobody():

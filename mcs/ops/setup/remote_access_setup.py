@@ -268,6 +268,11 @@ def _save(config_edit, changes):
     return not errors
 
 
+def _legacy_ports(current):
+    """The loopback TCP ports v1.3.2 and earlier published: the saved port and the default one."""
+    return sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT})
+
+
 def _turn_off(args, services, current, cli, socket_path):
     import config_edit
     # Stop the publications BEFORE erasing the config: the host and port are
@@ -279,7 +284,7 @@ def _turn_off(args, services, current, cli, socket_path):
         # v1.3.2 and earlier published a loopback TCP port.  Turn off only exact targets this feature used;
         # never `serve reset`, which would delete unrelated publications.  `target off` alone does not compare
         # the target in current Tailscale versions, so verify the root proxy before removing it.
-        for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
+        for port in _legacy_ports(current):
             targets.append(legacy_tcp_target(port))
         # Without a saved name this Mac's current tailnet name is checked: a
         # publication left behind is only counted stopped once the status
@@ -314,14 +319,9 @@ def _turn_off(args, services, current, cli, socket_path):
         print("旧版のTCP公開が残っていれば個別に停止し、もう一度実行してください。")
         return 1
     changes = {f"remote_access.{key}": None for key in current}
-    if changes:
-        try:
-            _, errors = config_edit.apply(changes, origin="remote_access")
-        except (config_edit.ConfigConflict, OSError, ValueError):
-            errors = ["config"]
-        if errors:
-            print("公開は停止済みです。設定を保存できず、mcs setup check で確認が必要です。")
-            return 1
+    if changes and not _save(config_edit, changes):
+        print("公開は停止済みです。設定を保存できず、mcs setup check で確認が必要です。")
+        return 1
     print("遠隔接続をやめました。常駐サーバーを止めます。")
     return services(args)
 
@@ -509,7 +509,7 @@ def command(args, *, services) -> int:
         if local is None:
             return 1
     else:
-        ports = sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT})
+        ports = _legacy_ports(current)
         legacy = [legacy_tcp_target(port) for port in ports] if current.get("tailnet_host") == host else []
         state = publication_state(cli, host, target, legacy)
         if state not in ("free", "ready", "legacy"):

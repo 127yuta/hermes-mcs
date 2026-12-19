@@ -26,7 +26,7 @@ Contract enforced here (spec MCS-REFACTOR-FIRST-20260920 §13):
   state text as data, not commands (prompt-injection boundary, AT-044)
 
 Wire shape (gate G2 passed 2026-09-21 with one synthetic POST and one GET,
-fixed model echo jev-1.13.0 — docs/dev-records/acceptance-map.md; jev-1.14.0 since 2026-11;
+fixed model echo jev-1.13.0; jev-1.14.0 since 2026-11;
 jev-1.16.0 selectable through semantic.model, echo not yet seen live; re-check
 with ``--smoke --live`` after a wire change): request {"model","state",
 "questions"} (choice criteria on each question) -> response

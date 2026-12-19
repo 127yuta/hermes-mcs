@@ -396,6 +396,20 @@ def _staging_matches(dfd, record) -> bool | None:
             and (st.st_dev, st.st_ino) == (record["dev"], record["ino"]))
 
 
+def _remove_staging_if_ours(directory, record) -> bool | None:
+    """Unlink the recorded copy only when it is provably ours; the result of
+    _staging_matches tells the caller what was found."""
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        matches = _staging_matches(dfd, record)
+        if matches:
+            os.unlink(record["name"], dir_fd=dfd)
+            os.fsync(dfd)
+    finally:
+        os.close(dfd)
+    return matches
+
+
 def _settle_staging(directory) -> None:
     """Under both locks, before a new copy: remove the recorded copy of an
     interrupted restore, or keep everything and refuse when it cannot be
@@ -404,16 +418,8 @@ def _settle_staging(directory) -> None:
     applying, record = _staging_record(state)
     if record is None:
         return
-    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        matches = _staging_matches(dfd, record)
-        if matches is False:
-            raise OSError("restore_staging_identity_changed")
-        if matches:
-            os.unlink(record["name"], dir_fd=dfd)
-            os.fsync(dfd)
-    finally:
-        os.close(dfd)
+    if _remove_staging_if_ours(directory, record) is False:
+        raise OSError("restore_staging_identity_changed")
     applying.pop("restore_staging")
     journal_store.save_state(STATE_PATH, state)
 
@@ -421,16 +427,8 @@ def _settle_staging(directory) -> None:
 def _release_staging(directory, record, journaled=True) -> None:
     """After this attempt: remove our copy if it is still exactly ours and
     drop its record; a mismatch keeps both for a human."""
-    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        matches = _staging_matches(dfd, record)
-        if matches is False:
-            return
-        if matches:
-            os.unlink(record["name"], dir_fd=dfd)
-            os.fsync(dfd)
-    finally:
-        os.close(dfd)
+    if _remove_staging_if_ours(directory, record) is False:
+        return
     if not journaled:
         return
     state = journal_store.load_state(STATE_PATH)
