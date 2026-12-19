@@ -67,10 +67,11 @@ def _count(db):
 def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_path):
     core, *others = REGISTRY.modules
     entries = homecare_store._compiled_migrations(core.migrations)
-    assert entries[-1][0] == 49 and entries[-1][1] == MIGRATION
+    (number,) = [entry[0] for entry in entries if entry[1] == MIGRATION]
+    assert number == 49
     folder = tmp_path / "core-48"
     folder.mkdir()
-    for _number, name, sql, _digest in entries[:48]:
+    for _number, name, sql, _digest in entries[:number - 1]:
         (folder / name).write_text(sql)
     path = tmp_path / "homecare.db"
     old = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])
