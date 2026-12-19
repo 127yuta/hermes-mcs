@@ -16,7 +16,7 @@
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
 | 薬局のMacで訪問・処方を記録する | [ケアボード](guides/LOCAL_CHAT.md) · [ケアボードの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
 | 既存環境を更新・復旧する | [更新と中断時の復旧](guides/UPGRADE_AGENT.md) · [通知の個別復旧](guides/NOTIFICATION_RECOVERY.md) |
-| バックアップや端末喪失に備える | [鍵の保管と復元](guides/BACKUP.md) |
+| バックアップや端末喪失に備える | [鍵の保管と復元](guides/BACKUP.md) · [事業継続計画と停止訓練](guides/BCP.md) |
 | 外部AIの利用・対象・費用を設定する | [Jev・Anthropic・OpenAIの設定と利用状況](guides/CLOUD_LLM.md) |
 | 医療情報システムとして法令・ガイドラインに対応する | [法令・ガイドライン対応](guides/COMPLIANCE.md) · [運用管理規程ひな形](guides/compliance/OPERATIONS_POLICY_TEMPLATE.md) |
 | 実証先で導入前後の件数と聞き取りを行う | [実証先での流入計測と聞き取りの手順](guides/PILOT_MEASUREMENT.md) |
@@ -40,6 +40,7 @@
 | GitHub で計画・ラベル・PR を管理する | [GitHub の使い方](development/GITHUB_WORKFLOW.md) |
 | homecare の基盤リファクタリングの順序を確認する | [基盤リファクタリングの依存関係](development/HOMECARE_REFACTOR_DEPENDENCIES.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
+| 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
 | 計画を調べる | [ロードマップ](ROADMAP.md) · [残っている個別の計画と公開計画のJSON](roadmap/) |
 
