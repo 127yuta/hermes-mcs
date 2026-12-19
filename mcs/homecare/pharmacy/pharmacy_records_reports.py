@@ -58,6 +58,26 @@ def _visit_version(db, visit_id, expected):
         raise Conflict("version_conflict")
 
 
+def _record_for_write(db, record_id, expected_version, expected_visit_version, status, wrong_status):
+    """The record checked against the visit and record versions the operator saw, then against its status."""
+    row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
+    if row["version"] != expected_version:
+        raise Conflict("version_conflict")
+    if row["status"] != status:
+        raise Conflict(wrong_status)
+    return row
+
+
+def _write_texts(db, record_id, cleaned, values):
+    """Replace the record's text fields and its leftover-none mark, bumping the version."""
+    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
+    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
+               "WHERE record_id=?",
+               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
+                time.time(), record_id))
+
+
 def create_tx(db, values, *, actor, expected_visit_version=None):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
@@ -88,20 +108,11 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "draft":
-        raise Conflict("already_confirmed")
+    _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
     cleaned = _clean_texts(values)
-    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
-    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
-               "WHERE record_id=?",
-               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
-                time.time(), record_id))
+    _write_texts(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_visit_version=None):
@@ -110,19 +121,14 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "draft":
-        raise Conflict("already_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "draft", "already_confirmed")
     if not (row["patient_specific"] or "").strip():
         raise records.InvalidFields(["patient_specific"])
     now = time.time()
     db.execute("UPDATE pharmacy_visit_records SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE record_id=?", (actor, now, now, record_id))
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"}, {"status": "confirmed"})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
@@ -131,12 +137,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
-    row = _record(db, record_id)
-    _visit_version(db, row["visit_id"], expected_visit_version)
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "confirmed":
-        raise Conflict("not_confirmed")
+    row = _record_for_write(db, record_id, expected_version, expected_visit_version, "confirmed", "not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_texts(values)
@@ -147,13 +148,9 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
-    assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
-    db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
-               "WHERE record_id=?",
-               (*[cleaned[field] for field in RECORD_FIELDS], 1 if values.get("leftover_none") else 0,
-                time.time(), record_id))
+    _write_texts(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
-    return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
+    return dict(_record(db, record_id))
 
 
 def of_patient(db, patient_id):

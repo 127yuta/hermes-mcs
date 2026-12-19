@@ -270,3 +270,37 @@ def test_confirmed_stays_confirmed_and_corrections_keep_the_patient_finding(worl
         with homecare_store.transaction(db):
             records_reports.confirm_report_tx(db, REGISTRY, report["report_id"], expected_version=done["version"],
                                               actor=other_pharmacist)
+
+
+
+def test_record_writes_check_visit_then_version_then_status(world):
+    db, pharmacist, clerical, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成"},
+                                        actor=clerical)
+        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+    stale_visit = homecare_visits.visit(db, visit_id)["version"] + 1
+    calls = {
+        "update": lambda **kw: records_reports.update_tx(db, rec["record_id"], {"patient_specific": "合成"},
+                                                         actor=clerical, **kw),
+        "confirm": lambda **kw: records_reports.confirm_tx(db, REGISTRY, rec["record_id"], actor=pharmacist, **kw),
+        "correct": lambda **kw: records_reports.correct_tx(db, rec["record_id"], {"patient_specific": "合成"},
+                                                           reason="合成", actor=clerical, **kw),
+    }
+    # A stale visit wins over a stale record, and a stale record over the wrong status.
+    for call in calls.values():
+        for kwargs in ({"expected_version": 1, "expected_visit_version": stale_visit}, {"expected_version": 1}):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                with homecare_store.transaction(db):
+                    call(**kwargs)
+    for name in ("update", "confirm"):
+        with pytest.raises(homecare_store.Conflict, match="already_confirmed"):
+            with homecare_store.transaction(db):
+                calls[name](expected_version=confirmed["version"])
+    with homecare_store.transaction(db):
+        corrected = calls["correct"](expected_version=confirmed["version"])
+    assert corrected["version"] == confirmed["version"] + 1
+    assert records_reports.revisions(db, rec["record_id"])[0]["version"] == confirmed["version"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        with homecare_store.transaction(db):
+            calls["correct"](expected_version=confirmed["version"])
