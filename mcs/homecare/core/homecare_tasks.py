@@ -1066,7 +1066,7 @@ def listing(
                 ar, ad, au, atid = int(parts[0]), parts[1], float(parts[2]), int(parts[3])
             except ValueError as exc:
                 raise ValueError("bad_request") from exc
-            if ar not in range(6) or not math.isfinite(au) or not _valid_cursor_due(ad, sort) or atid <= 0:
+            if ar not in range(6) or not math.isfinite(au) or not _valid_cursor_due(ad, sort) or not positive(atid):
                 raise ValueError("bad_request")
             cursor_tuple = (ar, ad, au, atid)
         else:
@@ -1074,7 +1074,7 @@ def listing(
                 btid = int(before)
             except (TypeError, ValueError) as exc:
                 raise ValueError("bad_request") from exc
-            if type(before) is bool or btid <= 0:
+            if type(before) is bool or not positive(btid):
                 raise ValueError("bad_request")
             anchor = db.execute(
                 f"SELECT t.task_id, ({rank_expr}) AS sort_rank, "

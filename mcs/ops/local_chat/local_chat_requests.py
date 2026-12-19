@@ -56,7 +56,7 @@ def signed_command_error(handler, body, commands):
     payload, supplied = body["payload"], body["payload_hash"]
     if not valid_hash(supplied) or payload_hash(payload) != supplied:
         return "payload_hash_mismatch"
-    if payload.get("cmd") not in commands:
+    if not isinstance(payload.get("cmd"), str) or payload["cmd"] not in commands:
         return "invalid_command"
     if payload.get("actor") != staff_actor(handler):
         return "actor_mismatch"

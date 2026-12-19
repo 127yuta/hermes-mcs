@@ -1123,8 +1123,14 @@ def test_page_cursor_keeps_legacy_anchors_and_rejects_unbindable_ids(db, entity)
     cursor = page["next_before"]
     first = page["items"][0][f"{entity}_id"]
     assert listing(db, actor=actor, before=cursor) == listing(db, actor=actor, before=str(first))
-    prefix, _ = cursor.rsplit(":", 1)
-    for invalid in (True, str(2**63), f"{prefix}:{2**63}", f"{prefix}:0"):
+    # The task cursor carries the site time after the ID; the message cursor ends with the ID.
+    parts = cursor.split(":")
+    at = 3 if entity == "task" else len(parts) - 1
+
+    def with_id(value):
+        return ":".join([*parts[:at], str(value), *parts[at + 1:]])
+
+    for invalid in (True, str(2**63), with_id(2**63), with_id(0)):
         with pytest.raises(ValueError, match="bad_request"):
             listing(db, actor=actor, before=invalid)
 
