@@ -124,11 +124,16 @@ def history_target_ready(db, project_id, message_id):
         (project_id, message_id, cutoff, cutoff, cutoff)).fetchone() is not None
 
 
+def _thread_root(db, project_id, message_id):
+    """The (root id,) row of the message's thread in this room, or None."""
+    return db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
+                      "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
+
+
 def history_thread_ready(db, project_id, message_id):
     """Keep a thread with any newly arrived or edited member in the realtime lane."""
     cutoff = time.time() - 600
-    target = db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
-                        "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
+    target = _thread_root(db, project_id, message_id)
     if target is None:
         return False
     row = db.execute("""
@@ -153,8 +158,7 @@ def history_thread_allowed(db, project_id, message_id):
 
 def _history_thread_allowed(db, project_id, message_id, sources, bindings=None):
     from inference_dependency_loss import UnbindableSource, source_binding
-    target = db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
-                        "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
+    target = _thread_root(db, project_id, message_id)
     if target is None:
         return False
     members = db.execute("SELECT message_id FROM messages WHERE project_id=? "
@@ -222,8 +226,7 @@ def history_selection_check(db):
         def check(pid, mid):
             if not active[0]:
                 return 0
-            target = db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
-                                "WHERE project_id=? AND message_id=?", (pid, mid)).fetchone()
+            target = _thread_root(db, pid, mid)
             if target is None:
                 return 0
             key = (pid, target[0])
