@@ -90,7 +90,7 @@ function planMaterials(patientId, readPart = api) {
       if (!materials.coverage) missing.push("保険");
       if (!materials.pharmacists.length) missing.push("担当の薬剤師");
       area.replaceChildren();
-      if (missing.length) area.append(el("p", `台帳で未登録の項目　${missing.join("、")}。計画書には「未登録」と表示します。`, "hc-quiet"));
+      if (missing.length) area.append(el("p", `登録内容に未登録の項目　${missing.join("、")}。計画書には「未登録」と表示します。`, "hc-quiet"));
     } catch (error) {
       area.replaceChildren(readProblem("計画書に使う台帳の登録状況を確認できませんでした。", error, read));
     }

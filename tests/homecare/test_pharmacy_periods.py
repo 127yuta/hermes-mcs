@@ -102,3 +102,22 @@ def test_the_missing_start_and_period_end_reads(db):
     # voided prescriptions drop out of the missing-start read
     prescriptions.void(db, missing["prescription_id"], "duplicate", "", expected_version=1, actor=actor)
     assert pharmacy_api.read(db, "missing-starts", {})["items"] == []
+
+
+def test_office_lists_say_when_they_are_cut(db, monkeypatch):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    monkeypatch.setattr(pharmacy_api, "OFFICE_LIST_LIMIT", 2)
+    made = [prescriptions.create(db, {"patient_id": patient, "issued_on": f"2026-11-0{day}", "institution": "合成医院",
+                                      "lines": [{"drug_name": "合成錠"}]}, actor=actor) for day in (1, 2)]
+    for route in ("missing-starts", "usage-review"):
+        reply = pharmacy_api.read(db, route, {})
+        assert reply["truncated"] is False and len(reply["items"]) == 2
+        assert reply["items"][0]["name"] == "合成 花子" and reply["items"][0]["institution"] == "合成医院"
+        assert [row["issued_on"] for row in reply["items"]] == ["2026-11-02", "2026-11-01"]
+    made.append(prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-03", "lines": [{"drug_name": "合成錠"}]},
+                                     actor=actor))
+    for route in ("missing-starts", "usage-review"):
+        reply = pharmacy_api.read(db, route, {})
+        assert reply["truncated"] is True and reply["limit"] == 2
+        assert [row["prescription_id"] for row in reply["items"]] == [made[2]["prescription_id"], made[1]["prescription_id"]]

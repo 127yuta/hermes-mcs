@@ -36,3 +36,41 @@ def test_only_patients_due_in_period(world):
     result = prep.due_during(db, "2026-12-28", "2027-01-04")
     ids = [row["patient_id"] for row in result["patients"]]
     assert pid in ids and other not in ids
+
+
+def test_uncomputable_patients_are_returned_apart_not_dropped(world):
+    db, actor, pid, other = world
+    # 日数のない処方だけの患者は見込み日を計算できない。処方のない患者は数えない。
+    prescriptions.create(db, {"patient_id": other, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    homecare_records.create(db, "patient", {"name": "処方なし 患者", "phone": "0"}, actor=actor, registry=REGISTRY)
+    result = prep.due_during(db, "2026-12-28", "2027-01-04")
+    assert result["patients"] == []
+    assert result["uncomputable"] == [{"patient_id": other, "name": "別の 患者"}]
+    _prescription(db, actor, pid, "2026-12-01", 28)
+    result = prep.due_during(db, "2026-12-28", "2027-01-04")
+    assert [row["patient_id"] for row in result["patients"]] == [pid]
+    assert [row["patient_id"] for row in result["uncomputable"]] == [other]
+
+
+def test_overdue_lists_patients_past_their_expected_day_oldest_first(world):
+    db, actor, pid, other = world
+    third = homecare_records.create(db, "patient", {"name": "三人目 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    _prescription(db, actor, pid, "2026-12-01", 7)     # 見込み 2026-12-08
+    _prescription(db, actor, other, "2026-11-01", 14)  # 見込み 2026-11-15
+    _prescription(db, actor, third, "2026-12-10", 14)  # 見込み 2026-12-24 → まだ来ない
+    result = prep.overdue(db, "2026-12-19")
+    assert [(row["patient_id"], row["days_past"]) for row in result["patients"]] == [(other, 34), (pid, 11)]
+    assert result["patients"][0]["name"] == "別の 患者"
+    # 見込み日当日は「過ぎた」に入らない
+    assert [row["patient_id"] for row in prep.overdue(db, "2026-11-15")["patients"]] == []
+
+
+def test_overdue_route_uses_the_site_day(world, monkeypatch):
+    import homecare_visits
+    import pharmacy_api
+    db, actor, pid, _ = world
+    _prescription(db, actor, pid, "2026-12-01", 7)
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-19")
+    reply = pharmacy_api.read(db, "expected-overdue", {})["overdue"]
+    assert reply["today"] == "2026-12-19"
+    assert [row["patient_id"] for row in reply["patients"]] == [pid]
