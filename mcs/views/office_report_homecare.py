@@ -373,8 +373,11 @@ def cooperation(r, db):
                                                           ("complaint", "苦情"), ("privacy", "個人情報"))))
 
 
-def collaboration(r, db, today):
+def collaboration(r, db, today, now_hhmm=None):
     """Aggregate internal collaboration (tenant_tasks and tenant_messages) without personal names."""
+    if now_hhmm is None:
+        import homecare_visits
+        now_hhmm = homecare_visits.site_now().strftime("%H:%M")
     has_tasks = _table_exists(db, "tenant_tasks")
     has_messages = _table_exists(db, "tenant_messages")
     if not has_tasks and not has_messages:
@@ -412,11 +415,14 @@ def collaboration(r, db, today):
     day = str(today)
     now_rows = []
     if has_tasks:
+        # The same judgment as the task list, with the date and time of one observation:
+        # a task whose today's due time has passed counts as overdue here too.
+        import homecare_tasks
         open_c, prog_c, done_c, overdue_c = db.execute(
             "SELECT COALESCE(SUM(status='open'), 0), COALESCE(SUM(status='in_progress'), 0), "
             "COALESCE(SUM(status='done'), 0), "
-            "COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date<?), 0) "
-            "FROM tenant_tasks", (day,)).fetchone()
+            f"COALESCE(SUM(status IN ('open','in_progress') AND t.due_date IS NOT NULL AND {homecare_tasks.OVERDUE_SQL}), 0) "
+            "FROM tenant_tasks t", (day, day, now_hhmm)).fetchone()
         now_rows.extend([
             ("タスク・未着手", open_c), ("タスク・進行中", prog_c), ("タスク・完了", done_c),
             ("タスク・期限超過", overdue_c),

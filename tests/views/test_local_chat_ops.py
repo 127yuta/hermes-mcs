@@ -1008,7 +1008,7 @@ def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
     result = json.loads(raw)
     assert set(result) == {"selected", "previous", "current", "choices", "favorites", "favorite_actors", "snapshot"}
     for report in (result["selected"], result["previous"], result["current"]):
-        assert set(report) == {"start", "end", "sections", "series", "tables", "missing"}
+        assert set(report) == {"start", "end", "sections", "series", "tables", "missing", "series_coverage"}
     assert result["selected"]["start"] == "2026-12-01" and result["selected"]["end"] == "2026-12-07"
     assert result["previous"]["end"] == "2026-11-30"
     assert result["favorites"] == []

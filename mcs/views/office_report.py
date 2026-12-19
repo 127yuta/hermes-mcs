@@ -70,7 +70,9 @@ def options(query):
         parts = [part.strip() for part in value.replace("、", ",").split(",") if part.strip()]
         if not parts or len(parts) > 20:
             raise ValueError("bad_value")
-        return (start, end), earlier, kind, ",".join(parts)
+        # The verified string is kept as sent: a name carrying the separator (Clinic, Inc.) must
+        # reach the filter intact, or it can never match its own choice exactly.
+        return (start, end), earlier, kind, value.strip()
     return (start, end), earlier, kind, 0
 
 
@@ -84,6 +86,7 @@ class Report:
         self.tables = {}
         self.missing = []
         self.series = {}
+        self.series_coverage = {}
 
     def add(self, title, *rows):
         self.sections[title] = rows
@@ -91,8 +94,10 @@ class Report:
     def add_table(self, key, rows):
         self.tables[key] = rows
 
-    def trend(self, key, days):
+    def trend(self, key, days, covered_through=None):
         self.series[key] = dict(Counter(str(d) for d in days))
+        if covered_through is not None:
+            self.series_coverage[key] = str(covered_through)
 
     def collect(self, title, fn, *args):
         try:
@@ -102,7 +107,19 @@ class Report:
 
     def export(self):
         return {"start": str(self.start), "end": str(self.end), "sections": self.sections,
-                "tables": self.tables, "series": self.series, "missing": self.missing}
+                "tables": self.tables, "series": self.series, "missing": self.missing,
+                "series_coverage": self.series_coverage}
+
+
+def _coverage_boundary(db):
+    """The date through which the ledger's history is verified contiguous for every room that has
+    any verified coverage, as the worst of their watermarks. Rooms with no verified coverage yet
+    do not drag it: a single never-backfilled room would otherwise mark every month forever.
+    None means no room has verified coverage at all, so nothing is claimed."""
+    marks = [row[0] for row in db.execute(
+        "SELECT coverage_ts FROM patients WHERE is_archived=0 AND COALESCE(fetch_state,'')!='forbidden'"
+        " AND COALESCE(coverage_ts,0)>0")]
+    return day_at(min(marks)) if marks else None
 
 
 def chat(r, db, stamp, links, choices):
@@ -132,7 +149,12 @@ def chat(r, db, stamp, links, choices):
     elif r.kind in ("profession", "organization"):
         raw = str(r.value)
         available = choices.get(r.kind, [])
-        targets = [part.strip() for part in raw.replace("、", ",").split(",") if part.strip()]
+        # A value identical to one verified choice is that single name, even when the name
+        # itself carries the separator (Clinic, Inc.); only anything else is read as a list.
+        if raw.strip() in available:
+            targets = [raw.strip()]
+        else:
+            targets = [part.strip() for part in raw.replace("、", ",").split(",") if part.strip()]
         if (len(targets) == 1 and targets[0].isascii() and targets[0].isdigit()
                 and targets[0] not in available):
             idx = int(targets[0])
@@ -220,14 +242,15 @@ def chat(r, db, stamp, links, choices):
             pending.append((until-ts)/3600)
         if observed and identity is not None:
             counts[bool(sent),replied]+=1
-    r.trend("投稿",posts)
+    coverage = _coverage_boundary(db)
+    r.trend("投稿",posts,covered_through=coverage)
     r.add("投稿・削除済みを除く",("投稿",len(posts)),("親投稿",len(posts)-counts["reply"]),("返信",counts["reply"]),
           ("スレッドあたり投稿",round(len(posts)/len(threads),2) if threads else None,"件"),("職種",len(roles),"種類"),("組織",len(orgs),"種類"),
           ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else None),
           ("本人・自局宛を判定できない記録",counts["mention_unknown"]),
           ("現在の個別連携患者あたり投稿",round(counts["linked"]/len(people),2) if people else None,"件"))
     if own:
-        r.trend("他者の投稿",received_days)
+        r.trend("他者の投稿",received_days,covered_through=coverage)
         r.add("期間内の同一スレッド・自局の初回返信",("自局投稿",counts["out"]),("他者投稿",counts["in"]),
              ("自局投稿後の他者返信率",ratio(counts["answered"],counts["out"]),"%"),
              ("平均",average(waits),"分"),("中央値",middle(waits),"分"),("当日",counts["day"]),("翌日",counts["next"]),
@@ -304,7 +327,8 @@ def build(view,path,parsed):
     import homecare_links
     import homecare_visits
     period,earlier,kind,value=parsed
-    today=date.fromisoformat(homecare_visits.site_today())
+    site_now=homecare_visits.site_now()
+    today=site_now.date()
     reports=[Report(p,kind,value) for p in (period,earlier)]
     now=Report((today,today),kind,value)
     links={}
@@ -332,7 +356,7 @@ def build(view,path,parsed):
                         if kind in ("","staff","facility"):
                             r.collect("職員別負荷",hc.staff_period_load,db)
                         if kind in ("","staff","patient"):
-                            r.collect("事業所内連絡・タスク",hc.collaboration,db,today)
+                            r.collect("事業所内連絡・タスク",hc.collaboration,db,today,site_now.strftime("%H:%M"))
                         if not kind:
                             r.collect("患者",hc.patients,db,today,linked)
                             r.collect("協力薬局",hc.cooperation,db)
@@ -359,14 +383,23 @@ def build(view,path,parsed):
             db.row_factory=sqlite3.Row
             prof_set = set()
             for x in db.execute("SELECT DISTINCT profession FROM messages WHERE profession IS NOT NULL AND profession!=''"):
-                for part in str(x[0]).replace("、", ",").split(","):
+                full = str(x[0]).strip()
+                if full:
+                    prof_set.add(full)
+                for part in full.replace("、", ",").split(","):
                     cleaned = part.strip()
                     if cleaned:
                         prof_set.add(cleaned)
             choices["profession"] = sorted(prof_set)
             org_set = set()
             for x in db.execute("SELECT DISTINCT organization FROM messages WHERE organization IS NOT NULL AND organization!=''"):
-                for part in str(x[0]).replace("、", ",").split(","):
+                # The stored value itself stays a verified choice: a single organization whose name
+                # carries the separator (Clinic, Inc.) would otherwise be impossible to aggregate.
+                # The split tokens join it, so a multi-affiliation label still matches each part.
+                full = str(x[0]).strip()
+                if full:
+                    org_set.add(full)
+                for part in full.replace("、", ",").split(","):
                     cleaned = part.strip()
                     if cleaned:
                         org_set.add(cleaned)

@@ -491,7 +491,7 @@ function renderPeriod(output, data, filter, detail = "") {
   }
   const cards = groups.flatMap(group => group.cards);
   if (cards.length) output.append(statsLookup("月報の分類", cards));
-  output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}), tables,
+  output.append(periodTrends(selected.series || {}, current.series || {}, {start: selected.start, end: selected.end}, selected.series_coverage || {}), tables,
     el("p", "— は分母なし、または取得できない値です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
 }
 
@@ -520,15 +520,15 @@ function trendBinKeys(start, end, unit) {
   return keys;
 }
 
-function periodTrends(selectedSeries, currentSeries, period) {
+function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}) {
   // 対象期間の系列は期間の内側で 0 件を補い、現在の状況の系列（翌月の予定など）は記録のある範囲だけで補う。
   // 補わないと「記録なし」と「0件」が区別できず、複数月の推移で欠けた月が読めない。
   const entries = {};
-  for (const [title, counts] of Object.entries(selectedSeries)) entries[title] = {counts, fill: [period.start, period.end]};
+  for (const [title, counts] of Object.entries(selectedSeries)) entries[title] = {counts, fill: [period.start, period.end], coveredThrough: seriesCoverage[title] || null};
   for (const [title, counts] of Object.entries(currentSeries)) {
     let key = entries[title] ? `${title}（現在）` : title;
     while (entries[key]) key += "（現在）";
-    entries[key] = {counts, fill: null};
+    entries[key] = {counts, fill: null, coveredThrough: seriesCoverage[title] || null};
   }
   if (!Object.keys(entries).length) return el("p", "この条件では推移を表示できる項目がありません。", "hc-quiet");
   const box = el("details", null, "stats-trends"), controls = el("div", null, "hc-period-controls");
@@ -559,6 +559,16 @@ function periodTrends(selectedSeries, currentSeries, period) {
     }
     list.replaceChildren();
     if (!bins.size) list.append(el("p", "該当する記録がありません。"));
+    // 検証済みの取得範囲を超える区分は、観測済みの0件と区別する。範囲の境界はサーバーが系列に添える。
+    const endOfBin = key => {
+      if (unit.value === "週") return shiftDay(key, 6);
+      if (unit.value === "月") return new Date(Date.UTC(Number(key.slice(0,4)), Number(key.slice(5,7)), 0)).toISOString().slice(0,10);
+      if (unit.value === "四半期") {
+        const endMonth = Number(key.slice(6,7)) * 3;
+        return new Date(Date.UTC(Number(key.slice(0,4)), endMonth, 0)).toISOString().slice(0,10);
+      }
+      return key;
+    };
     const max = Math.max(1,...bins.values());
     for (const [day, count] of [...bins].sort()) {
       const line = el("div"), label = el("span", day);
@@ -566,7 +576,11 @@ function periodTrends(selectedSeries, currentSeries, period) {
         const open = el("button", day, "text-button", {type: "button"});
         open.onclick = () => setScreen("visits", {date: day}); label.replaceChildren(open);
       }
-      line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": day + "の" + metric.value, "aria-valuetext": count + "件"}), el("span", count + "件"));
+      const countText = el("span", count + "件");
+      if (entry.coveredThrough && endOfBin(day) > entry.coveredThrough) {
+        countText.append(el("span", "（未取得の可能性）", "hc-quiet"));
+      }
+      line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": day + "の" + metric.value, "aria-valuetext": count + "件"}), countText);
       list.append(line);
     }
   };

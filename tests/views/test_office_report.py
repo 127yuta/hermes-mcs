@@ -1,7 +1,7 @@
 """Dated office statistics: parser contract, aggregate correctness on a synthetic scene, cooperation stubs.
 
 Synthetic only — a real ledger and its published snapshot, never any live data."""
-from datetime import date
+from datetime import date, datetime
 import json
 import sqlite3
 
@@ -150,7 +150,7 @@ def rows_of(report, title):
 def scene(tmp_path, monkeypatch):
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
     snapshot, homecare = build_scene(tmp_path)
     view = mcs_view.View(snapshot)
     try:
@@ -239,7 +239,7 @@ def test_build_survives_an_empty_register(tmp_path, monkeypatch):
     import homecare_store
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
     live = tmp_path / "ledger.db"
     store = ledger.Ledger(str(live))
     snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
@@ -305,7 +305,7 @@ def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=N
     """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: today)
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime.fromisoformat(today + "T12:00:00").replace(tzinfo=homecare_visits.SITE_TIME))
     snapshot, homecare = build_scene(tmp_path)
     if mutate_snapshot is not None:
         db = sqlite3.connect(str(snapshot))
@@ -475,13 +475,50 @@ def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeyp
     assert posts["本人・自局宛を判定できない記録"] == (1,)
 
 
+def test_organization_name_with_comma_counts_as_one_choice(tmp_path, monkeypatch):
+    """A single organization whose name carries the separator stays countable as itself."""
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    posted = ts("2026-12-01", 9)
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete')")
+        for mid, org in [(100, "Clinic, Inc."), (101, "Clinic")]:
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, 1, None, 7, "合成 " + str(mid), "医師", org, "2026-12-01 09:00", posted,
+                              "合成記録", "full", "h" + str(mid), posted, posted))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        # The exact name counts only its own posts; a bare token still matches everything carrying it.
+        result = office_report.build(view, homecare, office_report.options(
+            "start=2026-12-01&end=2026-12-07&filter=organization&value=Clinic, Inc."))
+        posts = rows_of(result["selected"], "投稿・削除済みを除く")
+        assert posts["投稿"] == (1,), "the comma-carrying single name must not split into two tokens"
+        result = office_report.build(view, homecare, office_report.options(
+            "start=2026-12-01&end=2026-12-07&filter=organization&value=Clinic"))
+        posts = rows_of(result["selected"], "投稿・削除済みを除く")
+        assert posts["投稿"] == (2,), "the token still matches every post that carries it"
+    finally:
+        view.close()
+
+
 def test_multi_organization_sender_matches_each_organization_token(tmp_path, monkeypatch):
     """A sender affiliated with multiple organizations (stored comma-joined) must match each single token."""
     import homecare_catalog
     import homecare_store
     import homecare_visits
 
-    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime(2026, 12, 14, 12, 0, tzinfo=homecare_visits.SITE_TIME))
     live = tmp_path / "ledger.db"
     store = ledger.Ledger(str(live))
     posted = ts("2026-12-01", 9)

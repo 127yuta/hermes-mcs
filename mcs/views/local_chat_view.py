@@ -1421,7 +1421,9 @@ def search_all(view, allowed, query, *, limit=50):
             "AND m.body_state IS NOT 'deleted' "
             "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
             f"{scope_sql} AND {ocr_conds} "
-            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, a.artifact_id DESC LIMIT ?",
+            # Tie-breaks mirror the final ordering (message id first): a truncated candidate set
+            # must keep the rows the merged result would have preferred.
+            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, a.artifact_id DESC LIMIT ?",
             [OCR_KIND, OCR_SCHEMA, OCR_RUNTIME, *sorted(OCR_STATES), *terms, limit + 1],
         ).fetchall()
         ocr_truncated = len(ocr_rows) > limit
