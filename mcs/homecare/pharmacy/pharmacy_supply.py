@@ -5,6 +5,7 @@
 読取り時に外れる。決まった規則だけで行い、推論は使わない。"""
 from __future__ import annotations
 
+import datetime
 import time
 
 from homecare_records import InvalidFields, get as records_get
@@ -46,7 +47,6 @@ def adjust_tx(db, values, *, actor, registry):
         # the read side never applies a correction whose basis is void or temporary — saving one
         # would only block the correction meant for the same series until somebody clears the dead row
         raise InvalidFields(["basis_prescription_id"])
-    import datetime
     try:
         adjusted_on = datetime.date.fromisoformat(str(values["adjusted_on"])).isoformat()
     except (TypeError, ValueError):

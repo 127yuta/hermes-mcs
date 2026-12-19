@@ -7,8 +7,8 @@ from homecare_store import Conflict, transaction
 import pharmacy_adopted as adopted
 import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
-import pharmacy_supply
 import pharmacy_sources as sources
+import pharmacy_supply
 import pharmacy_usage as usage_rules
 import pharmacy_copy as copying
 import pharmacy_counting as counting

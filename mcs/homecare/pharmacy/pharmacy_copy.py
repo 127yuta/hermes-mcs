@@ -151,7 +151,6 @@ def generic_resolver():
     """
     try:
         from mcs_util import load_config
-        import drug_catalog
         cfg = load_config()
         if drug_catalog.status(cfg) != "active":
             return None
@@ -165,7 +164,7 @@ def generic_resolver():
         if code not in cache:
             try:
                 item = drug_catalog.lookup(cfg, code)
-            except ValueError:
+            except Exception:
                 item = None
             cache[code] = (item or {}).get("generic_name") or None
         return cache[code]
