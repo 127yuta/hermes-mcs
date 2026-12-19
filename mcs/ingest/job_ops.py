@@ -503,10 +503,14 @@ def walk_verified(ledger, pid, batch, merged) -> bool:
             and ledger.pending_reply_jobs(pid) == 0)
 
 
+# A messages row whose activity needs no further head fetch: its body is final, or it is a root whose body
+# state was never observed. Shared by the single-post check and the initial-activity candidate query.
+ACTIVITY_STORED_SQL = "(body_state IN ('full','deleted') OR (parent_id IS NULL AND body_state='unknown'))"
+
+
 def activity_stored(ledger, pid, mid):
     return ledger.db.execute(
-        "SELECT 1 FROM messages WHERE project_id=? AND message_id=? AND "
-        "(body_state IN ('full','deleted') OR (parent_id IS NULL AND body_state='unknown'))",
+        "SELECT 1 FROM messages WHERE project_id=? AND message_id=? AND " + ACTIVITY_STORED_SQL,
         (pid, mid)).fetchone() is not None
 
 
