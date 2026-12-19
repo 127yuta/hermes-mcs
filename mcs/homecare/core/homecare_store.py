@@ -35,6 +35,14 @@ def in_values(values):
     return "SELECT value FROM json_each(?)", (json.dumps(tuple(values)),)
 
 
+def escape_like(text):
+    """The search text as a LIKE literal: `%`, `_` and the escape char itself must never act as wildcards.
+
+    Every clause the result is embedded in needs ``ESCAPE '\\'`` so the backslashes read as escapes.
+    """
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
     """``(number, name, sql, sha256)`` tuples cached by directory listing ``(name, st_mtime_ns, st_size)``."""
     if folder is None or not folder.is_dir():

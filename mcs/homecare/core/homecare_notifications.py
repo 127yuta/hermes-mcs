@@ -10,7 +10,7 @@ import time
 import homecare_duties
 import homecare_links
 import homecare_records as records
-from homecare_store import Conflict, audit, in_values, transaction
+from homecare_store import Conflict, audit, escape_like, in_values, transaction
 from mcs_util import positive
 from homecare_visits import SITE_TIME, site_today
 
@@ -744,9 +744,7 @@ def listing(
         args.append(severity)
     q = str(query or "").strip()
     if q:
-        # The search text is literal: `%`, `_` and the escape char itself must never act as LIKE wildcards.
-        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        like = f"%{escaped}%"
+        like = f"%{escape_like(q)}%"
         clauses.append(
             "(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' "
             "OR EXISTS(SELECT 1 FROM patients p WHERE p.patient_id=staff_notifications.patient_id "

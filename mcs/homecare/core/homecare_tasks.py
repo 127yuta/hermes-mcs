@@ -9,7 +9,7 @@ import time
 
 import homecare_notifications as notifications
 import homecare_records as records
-from homecare_store import Conflict, audit, in_values, transaction
+from homecare_store import Conflict, audit, escape_like, in_values, transaction
 from homecare_visits import SITE_TIME, site_today
 from mcs_util import positive
 
@@ -142,10 +142,6 @@ def _is_overdue(status, due_date, due_time, today, now_hhmm):
     if due_date < today:
         return True
     return bool(due_date == today and due_time and due_time < now_hhmm)
-
-
-def _escape_like(text):
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def overdue_fallback_recipients(db, *, now=None):
@@ -1013,7 +1009,7 @@ def listing(
         args.append(actor)
     q = str(query or "").strip()
     if q:
-        like = f"%{_escape_like(q)}%"
+        like = f"%{escape_like(q)}%"
         clauses.append(
             "(t.title LIKE ? ESCAPE '\\' OR t.detail LIKE ? ESCAPE '\\' "
             "OR COALESCE(p.name, '') LIKE ? ESCAPE '\\' "
