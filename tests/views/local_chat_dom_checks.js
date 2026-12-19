@@ -7560,6 +7560,13 @@ async function checkVisitActualTimesForm() {
     const withTimes = {...done, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
     await review(person, {...withTimes, status: "cancelled"}, withTimes, other);
     assert.ok(question?.controls.some(node => /実際の時刻（実際 23:40〜翌 00:25）も消えます/.test(content(node))), "leaving 実施 says the times go");
+    // Changing only the actual times of a done visit still goes through the review; a note-only edit does not.
+    question = null;
+    await review(person, {...withTimes, actual_end_time: "00:40"}, withTimes, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:40"), "a times-only correction is reviewed");
+    question = null;
+    assert.equal(await review(person, {...withTimes, note: "申し送りだけ"}, withTimes, other), true);
+    assert.equal(question, null, "a note-only edit of a done visit skips the review");
   } finally {
     restore(); Object.assign(sandbox, previous);
   }
