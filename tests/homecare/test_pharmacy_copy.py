@@ -28,8 +28,9 @@ def _patient(db, actor, name="合成 花子"):
     return records.create(db, "patient", {"name": name, "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
 
 
-def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院"):
+def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院", kind=""):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
+                                     "prescription_kind": kind,
                                      "lines": lines or [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]},
                                 actor=actor)
 
@@ -106,14 +107,127 @@ def test_preceding_comparison_follows_one_source_merge_and_checks_a_split(db):
     other = _rx(db, patient, actor, "2026-10-15", institution="合成クリニック")
     current = _rx(db, patient, actor, "2026-11-15", institution="医療法人合成病院")
     key = current["prescription_id"]
-    assert copying.review(db, key, "diff")["previous"]["prescription_id"] == other["prescription_id"]
+    # before any merge the current source has no predecessor: nothing is compared, and the other-source
+    # prescription is referenced as declined instead of silently used
+    info = copying.review(db, key, "diff")
+    assert info["previous"] is None and info["comparison_state"] == "no_same_source"
+    assert info["unchosen"]["prescription_id"] == other["prescription_id"]
     merged = sources.merge(db, current["source_id"], prior["source_id"], "表記を確認", expected_version=1, actor=actor)
     info = copying.review(db, key, "diff")
     assert info["previous"]["prescription_id"] == prior["prescription_id"]
+    assert info["comparison_state"] == "ok" and info["unchosen"] is None
     sources.unmerge(db, merged["source_id"], "別の処方元", expected_version=merged["version"], actor=actor)
     with pytest.raises(homecare_store.Conflict):
         copying.copy_text(db, key, "diff", actor=actor, expected_digest=info["digest"])
-    assert copying.review(db, key, "diff")["previous"]["prescription_id"] == other["prescription_id"]
+    assert copying.review(db, key, "diff")["comparison_state"] == "no_same_source"
+
+
+def test_cross_source_history_is_never_compared(db):
+    """合成A1→B1→A2: A2 compares against A1. With A1 voided there is no comparison — never B1 (#630)."""
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    a1 = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
+             lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+    b1 = _rx(db, patient, actor, "2026-10-01", institution="合成Bクリニック", kind="regular",
+             lines=[{"drug_name": "合成薬B", "dose": "1回1錠", "days": 7}])
+    a2 = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
+             lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+    info = copying.review(db, a2["prescription_id"], "diff")
+    assert info["previous"]["prescription_id"] == a1["prescription_id"]
+    text = copying.copy_text(db, a2["prescription_id"], "diff", actor=actor)["text"]
+    assert "変更 合成薬A" in text and "合成薬B" not in text  # B1 never makes discontinuation noise in A's course
+    # voiding A1 leaves no same-source predecessor: comparison stops instead of falling back to B1
+    a1_now = prescriptions.prescription(db, a1["prescription_id"])
+    prescriptions.void(db, a1["prescription_id"], "duplicate", "", expected_version=a1_now["version"], actor=actor)
+    info = copying.review(db, a2["prescription_id"], "diff")
+    assert info["previous"] is None and info["comparison_state"] == "no_same_source"
+    assert info["unchosen"]["prescription_id"] == b1["prescription_id"]
+    text = copying.copy_text(db, a2["prescription_id"], "diff", actor=actor)["text"]
+    assert "同じ処方元の前回の処方はありません" in text and "記載なし" not in text
+
+
+def test_first_prescription_and_first_of_a_source_read_differently(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    first = _rx(db, patient, actor, "2026-09-01", institution="合成Bクリニック", kind="regular")
+    info = copying.review(db, first["prescription_id"], "diff")
+    assert info["comparison_state"] == "first" and info["unchosen"] is None
+    text = copying.copy_text(db, first["prescription_id"], "diff", actor=actor)["text"]
+    assert "比べる前回の処方はありません" in text
+    # a new source's first prescription is not the patient's first: say why instead of comparing across
+    newer = _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="regular")
+    info = copying.review(db, newer["prescription_id"], "diff")
+    assert info["comparison_state"] == "no_same_source"
+    assert info["unchosen"]["prescription_id"] == first["prescription_id"]
+
+
+def test_unlinked_prescriptions_cannot_verify_their_source(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _rx(db, patient, actor, "2026-09-01", institution="合成Bクリニック", kind="regular")
+    unlinked = _rx(db, patient, actor, "2026-10-01", institution="", kind="regular")
+    assert unlinked["source_id"] is None
+    info = copying.review(db, unlinked["prescription_id"], "diff")
+    assert info["previous"] is None and info["comparison_state"] == "unlinked"
+    text = copying.copy_text(db, unlinked["prescription_id"], "diff", actor=actor)["text"]
+    assert "処方元が記録されていないため" in text and "記載なし" not in text
+
+
+def test_temporary_prescriptions_are_neither_partner_nor_compared(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    regular1 = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
+                   lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+    _rx(db, patient, actor, "2026-10-01", institution="合成A院", kind="temporary",
+        lines=[{"drug_name": "合成頓服薬", "days": 3}])
+    regular2 = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular",
+                   lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "days": 14}])
+    # the temporary in between is skipped: regular2 compares against regular1
+    info = copying.review(db, regular2["prescription_id"], "diff")
+    assert info["previous"]["prescription_id"] == regular1["prescription_id"]
+    # a temporary prescription itself is not compared against the regular course
+    temp = prescriptions.effective_for_patient(db, patient)[1]
+    assert temp["prescription_kind"] == "temporary"
+    info = copying.review(db, temp["prescription_id"], "diff")
+    assert info["previous"] is None and info["comparison_state"] == "temporary"
+    text = copying.copy_text(db, temp["prescription_id"], "diff", actor=actor)["text"]
+    assert "臨時の処方は" in text and "記載なし" not in text
+
+
+def test_unknown_kind_shrinkage_carries_the_wrong_partner_caution(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    many = [{"drug_name": f"合成薬{mark}", "dose": "1回1錠", "days": 14} for mark in "ABC"]
+    _rx(db, patient, actor, "2026-09-01", institution="合成A院", lines=many)  # kind unknown
+    current = _rx(db, patient, actor, "2026-11-01", institution="合成A院",
+                  lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+    text = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
+    assert "比べる相手が違うためかもしれません" in text
+    # when both kinds are filled in, the same diff carries no caution
+    regular_prev = _rx(db, patient, actor, "2026-11-20", institution="合成A院", kind="regular", lines=many)
+    regular_now = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
+                      lines=[{"drug_name": "合成薬A", "dose": "1回1錠", "days": 14}])
+    assert copying.review(db, regular_now["prescription_id"], "diff")["previous"]["prescription_id"] == regular_prev["prescription_id"]
+    text = copying.copy_text(db, regular_now["prescription_id"], "diff", actor=actor)["text"]
+    assert "比べる相手が違うためかもしれません" not in text
+
+
+def test_reordered_identical_lines_are_no_difference(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    pair = [{"drug_name": "合成薬A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
+            {"drug_name": "合成薬A", "dose": "1回2錠", "usage": "夕食後", "days": 14}]
+    _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular", lines=pair)
+    reordered = _rx(db, patient, actor, "2026-11-01", institution="合成A院", kind="regular", lines=list(reversed(pair)))
+    text = copying.copy_text(db, reordered["prescription_id"], "diff", actor=actor)["text"]
+    assert "前回から変わりはありません" in text
+    # one real change among reordered duplicates is a single accurate change line, not noise
+    changed = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
+                  lines=[{"drug_name": "合成薬A", "dose": "1回2錠", "usage": "夕食後", "days": 14},
+                         {"drug_name": "合成薬A", "dose": "1回3錠", "usage": "朝食後", "days": 14}])
+    text = copying.copy_text(db, changed["prescription_id"], "diff", actor=actor)["text"]
+    assert text.count("変更 合成薬A") == 1 and "用量 1回1錠 → 1回3錠" in text
+    assert "追加" not in text and "記載なし" not in text
 
 
 def test_the_three_formats_are_fixed_and_repeatable(db):
@@ -197,8 +311,9 @@ def test_lines_of_the_same_drug_stay_apart(db):
                          {"drug_name": "合成錠A", "dose": "1回2錠", "usage": "夕食後", "days": 14},
                          {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "夕食後", "days": 14}])
     diff = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
-    assert "変更 合成錠A（用量 1回1錠 → 1回2錠）" in diff
-    assert "追加 合成錠A 1回1錠 夕食後 14日分" in diff
+    # the two carried-over lines pair exactly regardless of position; the one new line is the difference
+    assert "追加 合成錠A 1回2錠 夕食後 14日分" in diff
+    assert "変更" not in diff and "記載なし" not in diff
     # identical lines are each addressable by position; an out-of-range position is not found
     assert copying.line_text(current, 3) == "合成錠A 1回1錠 夕食後 14日分"
     with pytest.raises(ValueError, match="not_found"):

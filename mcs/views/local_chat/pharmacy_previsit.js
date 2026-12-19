@@ -1,6 +1,6 @@
 "use strict";
-// The one-page review compares the two most recent effective prescriptions, irrespective of source.
-// The copy command instead prioritizes the same prescriber. Show the comparison dates in both places.
+// The one-page review compares the newest non-temporary prescription with the one before it of the same
+// source only. A different source is never compared silently: the sheet says why and references it instead.
 function pharmacyEvidence(label, read, refresh) {
   const details = el("details", null, "review-evidence", el("summary", label));
   const body = el("div", null, "pharmacy-evidence");
@@ -41,25 +41,36 @@ function previsitReview(patientId, current, readPart = api) {
     const diff = sheet.prescription_diff, carry = sheet.carryover;
     const area = el("div", null, "previsit-material");
     const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
-    const states = {none: "比較できる処方の記録がありません。", first_only: "有効な処方が1件のため、まだ比較できません。",
+    const states = {none: "比較できる処方の記録がありません。", first: "前回の処方がないため、まだ比較できません。",
+      no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
+      unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
+      temporary: "臨時の処方は前回の処方と比べていません。",
       no_change: "薬剤名・用量・用法・日数に違いはありません。"};
-    if (diff.evidence.length === 2) change.append(el("p", "処方元を問わず、取り消していない直近の2件を比べています。", "hc-quiet"));
+    if (diff.evidence.length === 2) change.append(el("p", "同じ処方元の前回の処方と比べています。処方元の違う処方とは比べていません。", "hc-quiet"));
     if (states[diff.state]) change.append(el("p", states[diff.state], "hc-quiet"));
     if (diff.items.length) {
       const list = el("ul");
       for (const item of diff.items) list.append(el("li", item));
       change.append(list);
     }
+    const evidenceRead = source => async () => {
+      const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
+      const rx = items?.[0];
+      return rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
+        rx.version === source.version && !rx.voided_at ? rxSummary(rx) : null;
+    };
     diff.evidence.forEach((source, index) => {
       const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
         .filter(Boolean).join(" ・ ");
-      change.append(pharmacyEvidence(label, async () => {
-        const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
-        const rx = items?.[0];
-        return rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
-          rx.version === source.version && !rx.voided_at ? rxSummary(rx) : null;
-      }, reload));
+      change.append(pharmacyEvidence(label, evidenceRead(source), reload));
     });
+    // The declined prescription of another source stays readable, plainly marked as not compared.
+    if (diff.unchosen) {
+      change.append(el("p", "比べていない近い日の処方があります。処方元が違う、または処方元の記録がないため、比較には使っていません。", "hc-quiet"));
+      const source = diff.unchosen;
+      const label = ["比較していない処方", source.issued_on, source.institution, source.department].filter(Boolean).join(" ・ ");
+      change.append(pharmacyEvidence(label, evidenceRead(source), reload));
+    }
     const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
     const expected = expectedNextNodes(expectedFailed ? null : expectedWidth, expectedWidth?.expected || sheet.expected_next);
     next.append(...(expected.length ? expected : [el("strong", "計算できる服用期間なし")]),

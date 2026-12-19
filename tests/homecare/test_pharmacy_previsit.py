@@ -26,12 +26,14 @@ def world(tmp_path):
 def test_diff_and_expected_and_carryover(world):
     db, actor, pid = world
     import homecare_visits as visits
-    # 処方2件: 用量の変化がある
+    # 処方2件: 用量の変化がある（同じ処方元・定期）
     with homecare_store.transaction(db):
-        prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-01",
+        prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成病院",
+                                             "prescription_kind": "regular",
                                              "lines": [{"drug_name": "合成薬A", "dose": "5mg", "usage": "朝食後", "days": 14}]},
                                         actor=actor)
-        prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-15",
+        prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成病院",
+                                              "prescription_kind": "regular",
                                               "lines": [{"drug_name": "合成薬A", "dose": "10mg", "usage": "朝食後", "days": 14}]},
                                          actor=actor)
     sheet = previsit.sheet(db, pid)
@@ -80,3 +82,58 @@ def test_empty_states_are_explicit(world):
     assert sheet["prescription_diff"]["state"] == "none"
     assert sheet["carryover"]["state"] == "none"
     assert sheet["note"]
+
+
+def _rx(db, pid, actor, issued_on, institution, kind="regular", lines=None):
+    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": institution,
+                                     "prescription_kind": kind,
+                                     "lines": lines or [{"drug_name": "合成薬A", "dose": "5mg", "days": 14}]},
+                                actor=actor)
+
+
+def test_sheet_compares_within_one_source_across_another_sources_noise(world):
+    """合成A1→B1→A2: the sheet compares A2 against A1, never the newer B1 (#630, #931-A)."""
+    db, actor, pid = world
+    a1 = _rx(db, pid, actor, "2026-01-01", "合成A院")
+    _rx(db, pid, actor, "2026-02-01", "合成Bクリニック", lines=[{"drug_name": "合成薬B", "days": 7}])
+    a2 = _rx(db, pid, actor, "2026-03-01", "合成A院", lines=[{"drug_name": "合成薬A", "dose": "10mg", "days": 14}])
+    diff = previsit.sheet(db, pid)["prescription_diff"]
+    assert diff["state"] == "ok" and len(diff["evidence"]) == 2
+    assert diff["evidence"][0]["prescription_id"] == a2["prescription_id"]
+    assert diff["evidence"][1]["prescription_id"] == a1["prescription_id"]
+    assert any("変更" in item for item in diff["items"])
+    assert not any("合成薬B" in item for item in diff["items"])  # B1 makes no discontinuation candidate in A's course
+
+
+def test_sheet_stops_comparing_when_the_same_source_predecessor_is_voided(world):
+    db, actor, pid = world
+    a1 = _rx(db, pid, actor, "2026-01-01", "合成A院")
+    b1 = _rx(db, pid, actor, "2026-02-01", "合成Bクリニック")
+    a2 = _rx(db, pid, actor, "2026-03-01", "合成A院")
+    a1_now = prescriptions.prescription(db, a1["prescription_id"])
+    prescriptions.void(db, a1["prescription_id"], "duplicate", "", expected_version=a1_now["version"], actor=actor)
+    diff = previsit.sheet(db, pid)["prescription_diff"]
+    assert diff["state"] == "no_same_source" and diff["items"] == []
+    assert diff["unchosen"]["prescription_id"] == b1["prescription_id"]
+    assert [row["prescription_id"] for row in diff["evidence"]] == [a2["prescription_id"]]
+
+
+def test_sheet_states_for_first_unlinked_and_temporary(world):
+    db, actor, pid = world
+    first = _rx(db, pid, actor, "2026-01-01", "合成A院")
+    assert previsit.sheet(db, pid)["prescription_diff"]["state"] == "first"
+    unlinked = _rx(db, pid, actor, "2026-02-01", "")
+    diff = previsit.sheet(db, pid)["prescription_diff"]
+    assert diff["state"] == "unlinked" and diff["unchosen"]["prescription_id"] == first["prescription_id"]
+    assert diff["evidence"][0]["prescription_id"] == unlinked["prescription_id"]
+
+
+def test_sheet_skips_temporary_for_the_regular_course(world):
+    db, actor, pid = world
+    a1 = _rx(db, pid, actor, "2026-01-01", "合成A院")
+    _rx(db, pid, actor, "2026-02-20", "合成A院", kind="temporary", lines=[{"drug_name": "合成頓服薬", "days": 3}])
+    a2 = _rx(db, pid, actor, "2026-02-10", "合成A院", lines=[{"drug_name": "合成薬A", "dose": "10mg", "days": 14}])
+    diff = previsit.sheet(db, pid)["prescription_diff"]
+    assert diff["state"] == "ok"
+    assert diff["evidence"][0]["prescription_id"] == a2["prescription_id"]
+    assert diff["evidence"][1]["prescription_id"] == a1["prescription_id"]

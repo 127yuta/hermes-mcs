@@ -5,7 +5,6 @@ MCS の変化の節は MCS 側の visit_brief が持つので、ここでは台�
 """
 import pharmacy_copy as copying
 import pharmacy_expected as expected
-import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 
 
@@ -18,16 +17,17 @@ def sheet(db, patient_id):
 
     Every item carries its evidence (prescription id, record id) so the screen can open it. Sections with no
     material say so plainly — 「該当なし」 — instead of guessing."""
-    rx_list = prescriptions.effective_for_patient(db, patient_id, limit=2)
-    diff_section = {"items": [], "state": "none", "evidence": []}
-    if len(rx_list) >= 2:
-        current, previous = rx_list[0], rx_list[1]
-        lines = copying.compare_lines(previous["lines"], current["lines"])
-        diff_section = {"items": lines, "state": "ok" if lines else "no_change",
-                        "evidence": [_rx_source(current), _rx_source(previous)]}
-    elif len(rx_list) == 1:
-        diff_section = {"items": [], "state": "first_only",
-                        "evidence": [_rx_source(rx_list[0])]}
+    current = copying.newest_comparable(db, patient_id)
+    diff_section = {"items": [], "state": "none", "evidence": [], "unchosen": None}
+    if current is not None:
+        selection = copying.select_comparison(db, current)
+        previous = selection["previous"]
+        diff_section = {"items": [], "state": selection["state"], "evidence": [_rx_source(current)],
+                        "unchosen": selection["unchosen"]}
+        if previous is not None:
+            lines = copying.compare_lines(previous["lines"], current["lines"])
+            diff_section = {"items": lines, "state": "ok" if lines else "no_change",
+                            "evidence": [_rx_source(current), _rx_source(previous)], "unchosen": None}
     expected_day = expected.expected_next(db, patient_id)
     carryover = {"items": [], "state": "none", "evidence": []}
     for record in records_reports.of_patient(db, patient_id):
