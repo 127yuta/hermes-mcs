@@ -3780,6 +3780,76 @@ async function checkFacilityRounds() {
   sandbox.fetch = () => new Promise(() => {});
 }
 
+// ---------- Facility board and the facility directory's waiting counts and next round (facilities.js) ----------
+async function checkFacilityBoard() {
+  const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
+  const days = ["2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03"];
+  const cells = state => days.map(date => ({date, state, marks: []}));
+  sandbox.boardData = {days, today: "2026-11-03", facility: {facility_id: 2, name: "見本ホーム"}, open_computed: true, outside: 1, not_selected: 0,
+    totals: {residents: 4, waiting: 2, waiting_people: 1, uncounted: 2, absent: 1},
+    units: [{unit_id: 5, name: "北棟", residents: 2, waiting: 2, waiting_people: 1, uncounted: 0, absent: 0, patient_ids: [11, 12]},
+            {unit_id: 6, name: "南棟", residents: 1, waiting: 0, waiting_people: 0, uncounted: 1, absent: 1, patient_ids: [13]},
+            {unit_id: null, name: "ユニット未設定", residents: 1, waiting: 0, waiting_people: 0, uncounted: 1, absent: 0, patient_ids: [14]}],
+    items: [
+      {patient_id: 11, name: "合成 花子", display_name: "合成 花子（201）", room_label: "201", unit_id: 5, state: "ok", project_id: 1, waiting: 2, complete: true, open: {urgent: 2}, status: "緊急2", absence_kind: null, days: cells("complete")},
+      {patient_id: 12, name: "合成 太郎", display_name: "合成 太郎（202）", room_label: "202", unit_id: 5, state: "ok", project_id: 2, waiting: 0, complete: true, open: {}, status: "", absence_kind: null, days: cells("complete")},
+      {patient_id: 13, name: "見本 次郎", display_name: "見本 次郎", room_label: "301", unit_id: 6, state: "ok", project_id: 3, waiting: 0, complete: false, open: {}, status: "", absence_kind: "hospital", days: cells("incomplete")},
+      {patient_id: 14, name: "見本 三郎", display_name: "見本 三郎", room_label: "", unit_id: null, state: "unlinked", project_id: null, waiting: null, complete: false, open: null, status: "", absence_kind: null, days: []}]};
+  const view = run("facilityBoardView(boardData)");
+  const text = content(view);
+  assert.match(text, /北棟[\s\S]*入居 2人・対応待ちあり 1人（2件）/);
+  assert.match(text, /南棟[\s\S]*入居 1人・対応待ちあり 0人・不在 1人・未集計 1人/);
+  assert.match(text, /合成 花子（201）[\s\S]*対応待ち 2件[\s\S]*合成 太郎（202）[\s\S]*対応待ちなし/);
+  // An incomplete fetch or a missing room is never a zero.
+  assert.match(text, /見本 次郎[\s\S]*入院中[\s\S]*対応待ち 未確定（取得不足）/);
+  assert.match(text, /見本 三郎[\s\S]*居室未登録[\s\S]*対応待ち 未集計（MCSの部屋が未連携）/);
+  assert.doesNotMatch(text.split("見本 三郎")[1], /対応待ち 0件|対応待ちなし/);
+  assert.match(text, /MCSの部屋が表示範囲の外の入居者　1人/);
+  const rowsOf = () => view.querySelectorAll("tr").filter(row => !row.hidden && !row.parentNode?.parentNode?.parentNode?.hidden);
+  const [unitPick, waitingPick] = view.querySelectorAll("select");
+  waitingPick.value = "waiting"; waitingPick.onchange();
+  const sections = view.querySelectorAll("section");
+  assert.deepEqual(sections.map(node => node.hidden), [false, true, true]);
+  assert.deepEqual(view.querySelectorAll("tr").filter(row => !row.hidden).map(row => row.querySelector("b").textContent), ["合成 花子（201）"]);
+  assert.match(content(view), /対応待ちが未集計の1人は含みません/);
+  waitingPick.value = "all"; unitPick.value = "6"; unitPick.onchange();
+  assert.deepEqual(sections.map(node => node.hidden), [true, false, true]);
+  unitPick.value = ""; unitPick.onchange();
+  assert.ok(rowsOf().length >= 4);
+  // Seven day cells per linked resident; the unlinked one gets one cell that names the reason.
+  assert.equal(view.querySelectorAll("tr")[0].querySelectorAll("td").length, 7);
+  assert.equal(view.querySelectorAll("tr")[3].querySelectorAll("td").length, 1);
+  // A snapshot without the item table says the counts are not yet tallied.
+  const uncounted = content(run("facilityBoardView({...boardData, open_computed: false, outside: 0})"));
+  assert.match(uncounted, /まだ集計されていません。0件ではありません/);
+  assert.match(uncounted, /入居 2人・対応待ち 未集計/);
+  assert.doesNotMatch(uncounted, /表示範囲の外/);
+  // Directory chips: a failed MCS read is 未取得, and the next round names its day.
+  assert.equal(run("facilityWaitingChip(null)").textContent, "対応待ち 未取得");
+  assert.equal(run("facilityWaitingChip({residents: 3, waiting: 3, waiting_people: 1, uncounted: 1})").textContent, "対応待ち 1人（3件）・未集計 1人");
+  assert.equal(run("facilityWaitingChip({residents: 2, waiting: 0, waiting_people: 0, uncounted: 2})").textContent, "未集計 2人");
+  assert.equal(run("facilityWaitingChip({residents: 0})"), null);
+  assert.equal(run('nextRoundLabel(null)'), "次の施設訪問　予定なし");
+  assert.equal(run('nextRoundLabel({round_date: "2026-11-20", start_time: "09:00", unit_name: "北棟"})'), `次の施設訪問　${run('dayLabel("2026-11-20")')} 09:00　北棟`);
+  // The board tab reads api/facility-board for this facility and the selected scope.
+  const asked = [];
+  sandbox.api = async (kind, values) => {asked.push([kind, {...values}]); return sandbox.boardData;};
+  run('hc.scope = "unit:5"');
+  const card = run('facilityCard({...facility, next_round: null}, [], "board", {residents: 3, waiting: 2, waiting_people: 1, uncounted: 1})');
+  await tick();
+  assert.deepEqual(asked, [["facility-board", {facility: 2, scope: "unit:5", actor: 1}]]);
+  const cardText = content(card);
+  assert.match(cardText, /対応待ち 1人（2件）・未集計 1人[\s\S]*次の施設訪問　予定なし/);
+  assert.match(cardText, /合成 花子（201）/);
+  assert.ok(card.querySelector(".board-panel"), "the board reuses the patient board's one-person-per-row phone layout");
+  sandbox.api = async () => {throw new Error("合成の失敗");};
+  const failed = run('facilityCard(facility, [], "board", null)');
+  await tick();
+  assert.match(content(failed), /対応待ち 未取得[\s\S]*施設ボードを読み込めませんでした/);
+  run('hc.scope = "all"');
+  sandbox.api = realApi;
+}
+
 function checkPostSummaryFrame() {
   // The same summary leads both timelines. Missing text, stamps and state chips are never folded.
   const row = {message_id: 10, sender_name: "合成 看護師", profession: "看護師", organization: "合成事業所", posted_at_ts: 1759270800, body_text: "合成本文", body_state: "full", body_complete: true, summary_lines: ["合成要約A", "合成要約B"], summary_state: "done", summary_state_label: "要約済", stamp_line: "スタンプ 👍1"};
@@ -9748,7 +9818,7 @@ function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatSavedTray();
   await checkChatReviewedMarker();
-  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();

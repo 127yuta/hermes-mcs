@@ -1182,6 +1182,12 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .record-subnav .button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 700; }
 .record-subnav .button:hover { box-shadow: inset 0 -2px var(--accent); }
 .facility-panel { padding-block: 10px; }
+.facility-next { color: var(--ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+.facility-board-unit { margin-block: 18px 6px; }
+.facility-board-unit > h4 { margin: 0 0 2px; font-size: var(--fs); }
+.facility-board-unit-summary { margin: 0 0 8px; color: var(--ink-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.facility-board-notes > p { margin: 4px 0; }
+.facility-waiting-count { color: var(--warn-ink); font-weight: 600; }
 .facility-panel .visit-caution { margin: 0 0 10px; padding: 7px 10px; background: var(--warn-bg); }
 .facility-rows, .plan-candidates { list-style: none; padding: 0; margin: 4px 0; min-width: 0; border: 0; }
 .plan-candidates > legend { padding-block: 10px; font-weight: 700; }

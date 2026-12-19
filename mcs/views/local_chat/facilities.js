@@ -19,7 +19,9 @@ async function showFacilities(selected = null, section = "") {
   const host = el("div", "施設を読み込んでいます…", "facility-directory", {"aria-busy": "true"});
   hcMain(host);
   try {
-    const [data, register] = await Promise.all([api("hc/facilities"), api("hc/patients").catch(() => null)]);
+    // The waiting counts are an MCS read; a failure there leaves the directory usable and says 未取得.
+    const [data, register, waiting] = await Promise.all([api("hc/facilities"), api("hc/patients").catch(() => null),
+      api("facility-board", scopeParams()).catch(() => null)]);
     if (!host.isConnected) return;
     // The just-saved site or unit must also be available in the global scope selector.
     const select = $("hc-scope");
@@ -57,7 +59,8 @@ async function showFacilities(selected = null, section = "") {
     if (!patients) host.append(readProblem("患者一覧が取得できないため、入居の登録を休止しています。", null, reload));
     const rows = facilities.map(facility => {
       const current = selected === facility.facility_id || (selected == null && facilities.length === 1);
-      const card = facilityCard(facility, patients, current ? section || "people" : "");
+      const summary = waiting ? waiting.items.find(row => row.facility_id === facility.facility_id) || {residents: 0} : null;
+      const card = facilityCard(facility, patients, current ? section || "board" : "", summary);
       list.append(card);
       const key = directoryKey([facility.name, facility.address, facility.facility_id, ...facility.units.map(row => row.name)].join(" "));
       return {card, key, active: facility.active};
@@ -85,7 +88,8 @@ async function showFacilities(selected = null, section = "") {
   } finally {host.setAttribute("aria-busy", "false");}
 }
 
-function facilityCard(facility, patients, initial = "people") {
+// ``waiting``: the facility's row of api/facility-board, null when that read failed, undefined when not asked.
+function facilityCard(facility, patients, initial = "people", waiting = undefined) {
   const box = el("details", null, "card facility-card");
   const label = el("div", null, "facility-name", el("strong", facility.name), el("span", `施設ID ${facility.facility_id}`, "hc-quiet"));
   if (!facility.active) label.append(chip("利用終了"));
@@ -96,6 +100,9 @@ function facilityCard(facility, patients, initial = "people") {
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}人`));
+  const waitingChip = waiting === undefined ? null : facilityWaitingChip(waiting);
+  if (waitingChip) counts.append(waitingChip);
+  if (facility.next_round !== undefined && facility.active) counts.append(el("span", nextRoundLabel(facility.next_round), "facility-next"));
   head.append(counts);
   const content = el("div", null, "facility-content");
   box.append(head, content);
@@ -105,6 +112,7 @@ function facilityCard(facility, patients, initial = "people") {
     const facilitiesOnly = hc.scope === "all" || hc.scope === `facility:${facility.facility_id}`;
     const panels = new Map();
     if (facility.active) {
+      panels.set("board", ["ボード", () => facilityBoard(facility)]);
       panels.set("people", ["入居者", reload => {
         const people = residentsPanel(facility, patients, reload);
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
@@ -120,6 +128,124 @@ function facilityCard(facility, patients, initial = "people") {
   box.ontoggle = () => {if (box.open) mount();};
   if (initial) {box.open = true; mount();}
   return box;
+}
+
+function nextRoundLabel(round) {
+  if (!round) return "次の施設訪問　予定なし";
+  return `次の施設訪問　${dayLabel(round.round_date)}` + (round.start_time ? ` ${round.start_time}` : "") + (round.unit_name ? `　${round.unit_name}` : "");
+}
+// A count that could not be read is never shown as zero.
+function facilityWaitingChip(summary) {
+  if (!summary) return chip(`対応待ち ${acquisitionLabel("not_fetched")}`, "muted");
+  if (!summary.residents) return null;
+  const known = summary.waiting_people ? `対応待ち ${summary.waiting_people}人（${summary.waiting}件）` : summary.uncounted ? "" : "対応待ちなし";
+  const parts = [known, summary.uncounted ? `未集計 ${summary.uncounted}人` : ""].filter(Boolean);
+  return chip(parts.join("・"), summary.waiting_people ? "warn" : summary.uncounted ? "muted" : "");
+}
+
+// The facility board: residents unit by unit with their open items and the last seven days.
+const FACILITY_ROW_REASONS = {unlinked: "MCSの部屋が未連携", on_hold: "MCSの部屋を確認中", missing: "MCSの部屋を読み込めません"};
+function facilityRowWaiting(row) {
+  if (row.waiting == null) return `対応待ち 未集計（${FACILITY_ROW_REASONS[row.state] || acquisitionLabel("not_fetched")}）`;
+  if (!row.complete) return row.waiting ? `対応待ち ${row.waiting}件（取得不足あり）` : "対応待ち 未確定（取得不足）";
+  return row.waiting ? `対応待ち ${row.waiting}件` : "対応待ちなし";
+}
+function facilityUnitSummary(unit, computed) {
+  const parts = [`入居 ${unit.residents}人`];
+  if (computed === false) parts.push("対応待ち 未集計");
+  else parts.push(unit.waiting_people ? `対応待ちあり ${unit.waiting_people}人（${unit.waiting}件）` : "対応待ちあり 0人");
+  if (unit.absent) parts.push(`不在 ${unit.absent}人`);
+  if (unit.uncounted && computed !== false) parts.push(`未集計 ${unit.uncounted}人`);
+  return parts.join("・");
+}
+function facilityBoardRow(row) {
+  const tr = el("tr"), name = el("th");
+  tr.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
+  const person = el("button", null, "board-person", el("b", row.display_name || row.name), el("span", row.room_label ? `居室 ${row.room_label}` : "居室未登録"));
+  person.type = "button";
+  person.setAttribute("aria-label", `${row.display_name || row.name}（患者ID ${row.patient_id}）の患者情報を開く`);
+  person.onclick = () => openPatient(row.patient_id);
+  name.append(person);
+  if (row.absence_kind) name.append(chip(absentLabel(row.absence_kind), "warn"));
+  name.append(el("div", facilityRowWaiting(row), row.waiting ? "board-status facility-waiting-count" : "board-status"));
+  if (row.status) name.append(el("div", row.status, "board-status"));
+  tr.append(name);
+  if (row.days?.length) {
+    const subject = {...row, patient_name: row.display_name || row.name};
+    tr.append(...row.days.map(day => boardDay(subject, day)));
+  } else {
+    const cell = el("td", null, "board-day", el("span", FACILITY_ROW_REASONS[row.state] || acquisitionLabel("not_fetched"), "board-missing"));
+    cell.colSpan = 7; cell.setAttribute("role", "cell");
+    tr.append(cell);
+  }
+  return tr;
+}
+function facilityBoardView(data) {
+  const box = el("div", null, "facility-board-body");
+  const units = data.units || [], rows = data.items || [];
+  const unitPick = pickList([["", `すべてのユニット　${rows.length}人`], ...units.map(unit => [String(unit.unit_id ?? "none"), `${unit.name}　${unit.residents}人`])]);
+  unitPick.setAttribute("aria-label", "表示するユニット");
+  const waitingPick = pickList([["all", "全員"], ["waiting", `対応待ちあり　${data.totals?.waiting_people ?? 0}人`]]);
+  waitingPick.setAttribute("aria-label", "対応待ちで絞り込み");
+  const tools = el("div", null, "board-tools", el("strong", `${dayLabel(data.days[0])} 〜 ${dayLabel(data.days[data.days.length - 1])}`), unitPick, waitingPick);
+  box.append(tools);
+  const notes = el("div", null, "facility-board-notes");
+  if (data.open_computed === false) notes.append(el("p", "対応待ちの件数はまだ集計されていません。0件ではありません。", "visit-caution"));
+  if (data.outside) notes.append(el("p", `MCSの部屋が表示範囲の外の入居者　${data.outside}人（この画面には表示しません）`, "hc-quiet"));
+  if (data.not_selected) notes.append(el("p", `選択中の範囲の外の入居者　${data.not_selected}人`, "hc-quiet"));
+  notes.append(el("p", "「取得不足」は一部または全部が未取得、「未確認」はその日の終わりまで取得できたか不明です。未集計の方は対応待ちの件数に含みません。", "board-help"));
+  box.append(notes);
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const sections = units.map(unit => {
+    const members = rows.filter(row => (unit.patient_ids || []).includes(row.patient_id));
+    const table = el("table", null, "patient-board facility-board-table");
+    table.setAttribute("role", "table"); table.setAttribute("aria-label", `${unit.name}の入居者と直近7日の変化`);
+    const body = el("tbody");
+    body.setAttribute("role", "rowgroup");
+    const items = members.map(row => ({row, node: facilityBoardRow(row)}));
+    body.append(...items.map(item => item.node));
+    table.append(body);
+    const section = el("section", null, "facility-board-unit", el("h4", unit.name), el("p", facilityUnitSummary(unit, data.open_computed), "facility-board-unit-summary"),
+      members.length ? table : el("p", "このユニットの入居者はいません。", "hc-quiet"));
+    return {unit, section, items};
+  });
+  const apply = () => {
+    const onlyWaiting = waitingPick.value === "waiting";
+    let shown = 0, skipped = 0;
+    for (const {unit, section, items} of sections) {
+      const inUnit = !unitPick.value || unitPick.value === String(unit.unit_id ?? "none");
+      let visible = 0;
+      for (const item of items) {
+        item.node.hidden = !inUnit || onlyWaiting && !item.row.waiting;
+        if (!item.node.hidden) visible++;
+        if (inUnit && onlyWaiting && item.row.waiting == null) skipped++;
+      }
+      section.hidden = !inUnit || onlyWaiting && !visible;
+      shown += visible;
+    }
+    status.textContent = (onlyWaiting ? `対応待ちあり　${shown}人を表示` : `${shown}人を表示`) +
+      (skipped ? `　対応待ちが未集計の${skipped}人は含みません。「全員」で確認できます。` : "");
+  };
+  unitPick.onchange = waitingPick.onchange = apply;
+  box.append(status, ...sections.map(item => item.section));
+  if (!rows.length) box.append(el("p", "表示できる入居者はいません。", "hc-quiet"));
+  apply();
+  return box;
+}
+function facilityBoard(facility) {
+  const host = el("div", null, "board-panel facility-board", {"aria-busy": "true"});
+  const read = async () => {
+    host.setAttribute("aria-busy", "true");
+    host.replaceChildren(el("p", "施設ボードを読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await api("facility-board", scopeParams({facility: facility.facility_id}));
+      host.replaceChildren(facilityBoardView(data));
+    } catch (error) {
+      host.replaceChildren(readProblem("施設ボードを読み込めませんでした。", error, read));
+    } finally {host.setAttribute("aria-busy", "false");}
+  };
+  read();
+  return host;
 }
 
 // The facility-kind choices come from api/hc/meta. The free text is the detail of "other" and the
