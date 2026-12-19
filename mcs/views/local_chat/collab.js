@@ -390,7 +390,12 @@ function mountNotificationsTab(container) {
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
   filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」には隠した通知が並び、そこから一覧へ戻せます。"));
   const listBox = el("div", null, "inbox-list");
-  container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, listBox);
+  const urgent = urgentPin(() => {
+    sortSelect.value = "severity";
+    sortSelect.onchange();
+    sortSelect.focus({preventScroll: true});
+  });
+  container.replaceChildren(filterBar, prefsSlot, search.form, filterMeta, urgent, listBox);
 
   const emptyMessage = () => ({
     unread: "未読の通知はありません。",
@@ -434,6 +439,9 @@ function mountNotificationsTab(container) {
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
+      syncUrgentPin(urgent, {unread: collabState.notifFilter === "unread", urgent: notifState.unreadUrgent,
+        newest: collabState.notifSort === "newest",
+        narrowed: Boolean(collabState.notifCategory || collabState.notifSeverity || collabState.notifQuery.trim())});
       if (!append) {
         notifState.listLatestId = Number(data.latest_id || 0);
         readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory, data);

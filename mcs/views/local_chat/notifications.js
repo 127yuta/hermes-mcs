@@ -1316,7 +1316,13 @@ async function notificationFeedback(item, button, status, {onApplied = null} = {
   };
   kind.onchange = sync;
   sync();
-  const fields = [["通知", item.title], ["MCS ID", options.project_id], ["投稿", `#${options.message_id}`]];
+  // The patient and the notification name the target; the server's preview already fixed the exact post.
+  if (item.project_id != null && options.project_id !== item.project_id) {
+    status.textContent = `操作の対象を確認できませんでした。${recordError("request_changed")}`;
+    return;
+  }
+  const fields = [["患者", item.patient_name || `患者名未取得（MCS ID ${options.project_id}）`], ["通知", item.title],
+    ["受信", notifTime(item.created_at)]];
   let draft = "";
   while (button.isConnected) {
     const reason = await reviewAction({title: "却下・誤りを報告", fields,
@@ -1489,6 +1495,26 @@ function syncDrawerHeaderChips() {
     if (key && labels[key]) btn.textContent = labels[key];
     if (btn.dataset?.action === "read-all" && notifState.unreadTotal <= 0) btn.disabled = true;
   }
+  const pin = drawer.querySelector(".notif-urgent-pin");
+  if (pin) syncUrgentPin(pin, {unread: notifState.drawerFilter === "unread", urgent: notifState.unreadUrgent,
+    newest: notifState.sort === "newest",
+    narrowed: Boolean(notifState.category || notifState.severity || notifState.query.trim())});
+}
+
+// Unread urgent notifications do not sink under newer ordinary ones: on the unread list in newest-first order a fixed
+// line names how many there are and puts them first. The count covers every category, so it hides while the list is
+// narrowed. Newest-first stays the default because "すべて既読" only works on the unnarrowed newest-first list.
+function urgentPin(showFirst) {
+  const pin = el("p", null, "state-note notif-urgent-pin", {hidden: true});
+  pin.showFirst = showFirst;
+  return pin;
+}
+function syncUrgentPin(pin, {unread, urgent, newest, narrowed}) {
+  const count = Number(urgent) || 0;
+  pin.hidden = !(unread && newest && !narrowed && count > 0);
+  if (pin.hidden) {pin.replaceChildren(); return;}
+  pin.replaceChildren(chip(`未読の緊急 ${count}件`, "warn"), " ",
+    el("button", "緊急を先に表示", "text-button", {type: "button", onclick: () => pin.showFirst()}));
 }
 
 async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
@@ -1705,6 +1731,11 @@ function renderNotifDrawer() {
   };
   const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
   const controlsBar = el("div", null, "notif-drawer-controls", searchInput, sevSelect, sortSelect);
+  const pin = urgentPin(() => {
+    sortSelect.value = "severity";
+    sortSelect.onchange();
+    sortSelect.focus({preventScroll: true});
+  });
   const list = el("div", null, "notif-drawer-list");
   const foot = el("div", null, "notif-drawer-foot",
     el("button", "通知一覧", "button button-primary", {
@@ -1720,7 +1751,7 @@ function renderNotifDrawer() {
       onclick: () => {closeNotifDrawer(); openQuickTaskDialog();},
     }),
   );
-  drawer.replaceChildren(head, bar, controlsBar, list, foot);
+  drawer.replaceChildren(head, bar, controlsBar, pin, list, foot);
   loadNotifDrawer();
 }
 

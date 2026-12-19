@@ -48,11 +48,14 @@ function showUrgentStaffing() {
       const people = el("ul", null, "urgent-people");
       for (const row of data.proposals) {
         const person = hc.staff.find(s => s.staff_id === row.staff_id && s.active);
+        // The staff ID is shown only to tell two people of the same name apart.
+        const same = [...data.proposals, ...hc.staff].some(other => other.staff_id !== row.staff_id && other.name === row.name);
+        const name = same ? `${row.name}（職員ID ${row.staff_id}）` : row.name;
         const use = el("button", "予定案を作る", "button", {type: "button",
-          "aria-label": `${row.name}（職員ID ${row.staff_id}）で予定案を作る`,
+          "aria-label": `${name}で予定案を作る`,
           onclick: () => planner.select(row.staff_id)});
-        const who = el("div", null, "urgent-person", el("strong", row.name),
-          el("span", `職員ID ${row.staff_id}　当日の訪問 ${row.visits_that_day}件`, "hc-quiet"));
+        const who = el("div", null, "urgent-person", el("strong", name),
+          el("span", `当日の訪問 ${row.visits_that_day}件`, "hc-quiet"));
         people.append(el("li", null, "urgent-window", el("strong", `${row.free_from}〜${row.free_until}`, "urgent-time"),
           who, person && person.name === row.name ? use : el("span", "職員情報を読み直してください。", "state-note")));
       }

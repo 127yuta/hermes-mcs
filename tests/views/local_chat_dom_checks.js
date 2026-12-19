@@ -3456,6 +3456,8 @@ async function checkDayScheduleAndOutput() {
     assert.equal(button.getAttribute("aria-disabled"), null);
   }
   sandbox.api = scheduleApi;
+  // The order is checked across everyone: the operator chose 全員 (by default the filter starts on the operator).
+  run('hc.dayStaff = {actor: hc.actor, key: "all"}');
   await run('showDay("2026-06-16")');
   const text = content(page());
   // Rounds that could not be read are said so, and their visits stay listed one by one.
@@ -5685,6 +5687,105 @@ async function checkTodayCountFromList() {
   }
 }
 
+// Daily screens: patients are named by name (an ID only tells two same-named patients apart), unfinished reads say so,
+// notices needing action are not buried, the list's place survives a return, and one name per recorded state.
+async function checkDailyWorkUx() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api;
+  residentSession();
+  run('hc.enabled = true; hc.todayKind = ""; hc.actor = 1; hc.scope = "all"; hc.todayPlaces = new Map()');
+  const item = id => ({item_id: id.repeat(32), kind: "task", project_id: 1, message_id: 100, patient_name: "合成 花子",
+    reason: "合成の理由", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200});
+  let carry = {items: [{project_id: 1, message_id: 100, patient_name: "合成 花子", posted_at_ts: 1793491200},
+    {project_id: 3, message_id: 300, patient_name: "合成 太郎", posted_at_ts: 1793494800},
+    {project_id: 4, message_id: 400, patient_name: "合成 太郎", posted_at_ts: null}]};
+  let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
+    {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
+  const reads = [];
+  sandbox.api = async (kind, params = {}) => {
+    reads.push([kind, params.cursor || null]);
+    if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
+    if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
+    if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
+      : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
+      : {items: [item("a")], next_cursor: "p2", not_counted: []};
+    return {items: []};
+  };
+  try {
+    await run("showToday()"); await tick(); await tick();
+    const page = byId("panel-view");
+    const carried = page.querySelectorAll("button").map(node => node.textContent).filter(text => /の投稿$/.test(text));
+    assert.equal(carried.length, 3);
+    assert.match(carried[0], /^合成 花子　.+の投稿$/);
+    assert.doesNotMatch(carried[0], /MCS ID|#/);
+    assert.match(carried[1], /^合成 太郎（MCS ID 3）　/, "two patients of one name are told apart by the room");
+    assert.equal(carried[2], "合成 太郎（MCS ID 4）　投稿日時未取得の投稿");
+    assert.doesNotMatch(content(page.querySelector(".today-items")), /MCS ID/);
+    // Notices needing action are named above the list and lead to the notices.
+    const band = page.querySelector(".today-notice-band");
+    assert.equal(band.hidden, false);
+    const toNotices = button(band, "要対応のお知らせ 1件");
+    toNotices.onclick();
+    assert.equal(document.activeElement.textContent, "台帳のお知らせ 2件");
+    // Opening an item after reading three pages, then coming back, reads the same pages again and refocuses that item.
+    await button(page, "さらに表示").onclick(); await tick();
+    await button(page, "さらに表示").onclick(); await tick();
+    const third = page.querySelectorAll(".work-item-head").at(-1);
+    const opened = [];
+    sandbox.openLinkedMessage = (project, message) => opened.push([project, message]);
+    third.onclick();
+    assert.deepEqual(opened, [[1, 100]]);
+    reads.length = 0;
+    await run("showToday()"); await tick();
+    assert.deepEqual(reads.filter(([kind]) => kind === "followups").map(([, cursor]) => cursor), [null, "p2", "p3"]);
+    const back = byId("panel-view").querySelectorAll(".work-item-head");
+    assert.equal(back.length, 3);
+    assert.equal(document.activeElement, back[2], "focus returns to the item that was opened");
+    // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
+    carry = Object.assign(new Error("合成の失敗"), {});
+    notices = new Error("合成の失敗");
+    await run("showToday()"); await tick(); await tick();
+    const problem = byId("panel-view").querySelector(".read-problem");
+    assert.match(content(problem), /前の締めで未確認の投稿を読み込めませんでした。/);
+    carry = {items: []};
+    await button(problem, "もう一度読み込む").onclick(); await tick();
+    assert.equal(byId("panel-view").querySelector(".read-problem")?.problemLabel?.textContent?.includes("前の締め") ?? false, false);
+    assert.equal(byId("panel-view").querySelector(".today-notice-band").hidden, true);
+    // One name per recorded state, in the list, the round and the closing review.
+    assert.equal(run('workItemState({a: {action: "deferred", marked_at: 2}, b: {action: "confirmed", marked_at: 1}})'), "まとめへ移動済み");
+    assert.equal(run('workItemState({a: {action: "external_done", marked_at: 1}})'), "MCSの外で対応済み");
+    assert.equal(run('workItemState({a: {action: "confirmed", marked_at: 1}})'), "確認済み");
+    assert.deepEqual(JSON.parse(JSON.stringify(run("closingFields")({confirmed: 1, assigned: 0, deferred: 2, external_done: 3, unconfirmed: 4}).map(([name]) => name))),
+      ["確認済み", "担当あり", "まとめへ移動済み", "MCSの外で対応済み", "未確認"]);
+  } finally {
+    sandbox.api = previousApi;
+    delete sandbox.openLinkedMessage;
+    run('hc.resident = false; hc.user = null; hc.enabled = false; hc.actor = null; hc.todayPlaces = new Map()');
+  }
+  // The day's staff filter starts on the operator when they have something that day, and a choice carries to the next day.
+  run('hc.actor = 2; hc.dayStaff = undefined');
+  const visit = (id, staff) => ({visit_id: id, patient_id: id, patient_name: "合成患者" + id, staff_id: staff,
+    staff_name: "合成職員" + staff, status: "planned", start_time: "10:00"});
+  const day = run("dayBoard")("2026-06-16", {items: [visit(1, 1), visit(2, 2)]}, {items: []});
+  assert.equal(day.querySelectorAll(".visit-card").length, 1);
+  assert.match(content(day.querySelector(".day-visits")), /合成患者2/);
+  assert.doesNotMatch(content(day.querySelector(".day-visits")), /合成患者1/);
+  button(day.querySelector(".day-staff"), "合成職員1").onclick(); await tick();
+  const next = run("dayBoard")("2026-06-17", {items: [visit(3, 1), visit(4, 2)]}, {items: []});
+  assert.match(content(next.querySelector(".day-visits")), /合成患者3/);
+  assert.doesNotMatch(content(next.querySelector(".day-visits")), /合成患者4/);
+  const absent = run("dayBoard")("2026-06-18", {items: [visit(5, 2), visit(6, 3)]}, {items: []});
+  assert.match(content(absent.querySelector(".day-visits")), /合成患者5[\s\S]*合成患者6/, "a chosen person absent that day shows everyone");
+  run('hc.actor = 3');
+  const other = run("dayBoard")("2026-06-18", {items: [visit(7, 2), visit(8, 3)]}, {items: []});
+  assert.doesNotMatch(content(other.querySelector(".day-visits")), /合成患者7/, "another operator does not inherit the choice");
+  run('hc.actor = null; hc.dayStaff = undefined');
+  // The next visit leads the patient's visits, told apart from "none" and from an answer without it.
+  const line = data => content(run("nextVisitLine")(data));
+  assert.match(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: "09:30"}}), /次の訪問[\s\S]*09:30/);
+  assert.match(line({items: [], next_visit: {visit_date: "2026-06-20", start_time: null}}), /時刻未定/);
+  assert.match(line({items: [], next_visit: null}), /予定なし/);
+  assert.match(line({items: []}), /確認できませんでした/);
+}
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
@@ -5883,7 +5984,7 @@ async function checkLoopAdoptionCard() {
     return {items: [], next_cursor: null};
   };
   await run("showToday()");
-  const adopt = button(document.getElementById("panel-view"), "Loop候補を依頼に採用");
+  const adopt = button(document.getElementById("panel-view"), "このやり取りを依頼にする");
   assert.ok(adopt, "loop cards expose the local adoption action");
   adopt.onclick({stopPropagation() {}});
   await settle();
@@ -9521,6 +9622,63 @@ async function checkTenantCollabAndNotifications() {
       "newer draft typed while task.comment POST was pending is preserved",
     );
 
+    // A bulk change is confirmed on the list of tasks it covers, with the tasks whose steps are not done counted and a
+    // required check for them (the server completes them regardless). Assignee and due date changes are confirmed too.
+    // After the change the list is read again and focus returns next to the last changed row.
+    {
+      const bulkTask = (task_id, title, done, total) => ({task_id, title, status: "open", priority: "normal",
+        assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+        checklist: [], checklist_done: done, checklist_total: total, comments: [], version: 1});
+      let bulkRows = [bulkTask(31, "合成の手順残りタスク", 1, 3), bulkTask(32, "合成の手順なしタスク", 0, 0),
+        bulkTask(33, "合成の次のタスク", 0, 0)];
+      const posted = [], reviews = [];
+      const savedReview = sandbox.reviewAction, savedPost = sandbox.hcPost, savedApi = sandbox.api;
+      sandbox.api = async kind => kind === "hc/tasks"
+        ? {items: bulkRows, next_before: null, counts: {mine_open: bulkRows.length, unassigned_open: 0, overdue: 0, due_today: 0}}
+        : {items: []};
+      sandbox.hcPost = async (op, body) => {posted.push([op, body]); return {ok: true};};
+      try {
+        await run('setScreen("collab", {section: "tasks"})');
+        await tick(); await tick();
+        const pick = title => {
+          const box = panelView.querySelectorAll(".feed-row-check").find(node => node["aria-label"] === `一括操作で選択: ${title}`);
+          box.checked = true; box.onchange();
+        };
+        pick("合成の手順残りタスク"); pick("合成の手順なしタスク");
+        sandbox.reviewAction = async options => {reviews.push(options); return false;};
+        await findBtn(panelView, "まとめて完了").onclick();
+        let review = reviews.at(-1);
+        assert.match(JSON.stringify(review.fields), /対象.*2件.*手順が未完了のタスク.*1件/);
+        assert.match(content(review.controls[0]), /合成の手順残りタスク　担当: 合成太郎[\s\S]*合成の手順なしタスク/);
+        const check = review.controls.at(-1);
+        assert.match(content(check), /手順が終わっていないタスクも完了にすること/);
+        assert.equal(check.children[0].required, true, "completing unfinished steps needs an explicit check");
+        assert.equal(posted.length, 0, "a cancelled review sends nothing");
+        const due = panelView.querySelectorAll("input").find(node => node["aria-label"] === "選択したタスクの期限日を一括変更");
+        due.value = "2026-12-24"; due.oninput();
+        await findBtn(panelView, "期限を変更").onclick();
+        review = reviews.at(-1);
+        assert.match(JSON.stringify(review.fields), /対象.*2件.*変更後の期限/);
+        assert.match(content(review.controls[0]), /合成の手順残りタスク/);
+        assert.equal(review.controls.length, 1, "a due date change has no step check");
+        const who = panelView.querySelectorAll("select").find(node => node["aria-label"] === "選択したタスクの担当を一括変更");
+        who.value = "none"; who.onchange();
+        await findBtn(panelView, "担当を適用").onclick();
+        assert.match(JSON.stringify(reviews.at(-1).fields), /変更後の担当.*未割当/);
+        assert.equal(posted.length, 0);
+        sandbox.reviewAction = async options => {reviews.push(options); return true;};
+        // the list read after the change no longer has the two completed tasks
+        sandbox.hcPost = async (op, body) => {posted.push([op, body]); bulkRows = [bulkRows[2]]; return {ok: true};};
+        await findBtn(panelView, "まとめて完了").onclick();
+        await tick(); await tick();
+        assert.deepEqual(JSON.parse(JSON.stringify(posted.at(-1))),
+          ["task.bulk-update", {items: [{task_id: 31, version: 1}, {task_id: 32, version: 1}], values: {status: "done"}}]);
+        assert.match(content(document.activeElement), /合成の次のタスク/, "focus returns to the row after the last changed one");
+      } finally {
+        sandbox.reviewAction = savedReview; sandbox.hcPost = savedPost; sandbox.api = savedApi;
+      }
+    }
+
     const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, () => true)');
     await new Promise(r => setImmediate(r));
     assert.ok(pWidget.classList.contains("actor-restricted"));
@@ -9864,7 +10022,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt(); await checkDailyWorkUx();
   await checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");
