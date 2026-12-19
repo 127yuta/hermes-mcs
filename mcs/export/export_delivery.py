@@ -7,7 +7,6 @@ import os
 import re
 import stat
 import time
-from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TypedDict
@@ -16,7 +15,7 @@ import export_contract
 from c1_contract import C1_FIELDS, C1ContractError
 from c1_envelopes import (CONTRACT as C1_CONTRACT, RECEIPT_CONTRACT,
                           WITHDRAW_REASONS, encode_envelope, encode_withdrawal,
-                          parse_envelope)
+                          parse_envelope, record_type_counts)
 from stats_math import finite_number
 from safe_io import (STAGING_SUFFIX, fdopen_owned, atomic_write, fsync_dir,
                      read_regular_nofollow)
@@ -79,12 +78,9 @@ class LocalSink:
             else:
                 _write_json(dest, envelope)
         if not self.drop_ack:
-            counts = {}
-            for record in envelope["records"]:
-                counts[record["type"]] = counts.get(record["type"], 0) + 1
             _write_json(self.root / "acks" / f"{eid}.json",
                         {"contract": RECEIPT_CONTRACT, "kind": "receive",
-                         "status": "accepted", "accepted": counts,
+                         "status": "accepted", "accepted": record_type_counts(envelope["records"]),
                          "envelope_id": eid, "acked_at": time.time(),
                          "records": envelope["record_count"],
                          "records_sha256": envelope["records_sha256"]})
@@ -339,7 +335,7 @@ class GovernedExporter:
                               intent_sha256=intent,
                               records_sha256=envelope["records_sha256"],
                               record_count=envelope["record_count"],
-                              record_types=dict(Counter(r["type"] for r in envelope["records"])),
+                              record_types=record_type_counts(envelope["records"]),
                               export_contract=envelope["contract"],
                               part=envelope.get("part"),
                               snapshot_generation_id=envelope["snapshot_generation_id"])
