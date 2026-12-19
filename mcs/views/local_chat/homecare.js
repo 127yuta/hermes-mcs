@@ -41,7 +41,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   module_disabled: "その設定の機能はいま使われていません。",
   resident_required: "この設定は、事業所の画面からしか変えられません。",
   reason_required: "理由を入力してください。",
-  project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
+  project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
   already_absent: "すでに登録されている不在期間と重なっています。開始日と最終日を確認してください。",

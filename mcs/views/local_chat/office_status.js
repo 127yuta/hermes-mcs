@@ -136,7 +136,7 @@ function configSummaryCard(summary, notes) {
   const moduleNames = names => names.map(m => (hc.meta.modules || []).find(module => module.name === m)?.label || m).join("、");
   const cli = el("details", null, "system-cli",
     el("summary", "運用構成を確認・変更するコマンド"),
-    el("p", "収集や通知・クラウド費用上限などの運用構成は、配信元のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
+    el("p", "収集や通知・クラウド費用上限などの運用構成は、事業所のMacで次のコマンドから確認・変更できます。", "hc-quiet"),
     el("pre", [
       "python3 mcs/ops/mcs_setup.py settings",
       "python3 mcs/ops/mcs_setup.py check",
@@ -148,7 +148,7 @@ function configSummaryCard(summary, notes) {
     if (Array.isArray(summary?.homecare_modules) && summary.homecare_modules.length) {
       fallbackRows.push(["有効なモジュール", moduleNames(summary.homecare_modules)]);
     }
-    fallbackRows.push(["運用構成ファイル", "未取得（配信元のMacで確認してください）"]);
+    fallbackRows.push(["運用構成ファイル", "未取得（事業所のMacで確認してください）"]);
     return card("運用構成のサマリ", [kv(fallbackRows), cli]);
   }
   const budget = summary.cloud_llm_budget || {};
@@ -164,8 +164,8 @@ function configSummaryCard(summary, notes) {
   const errCount = Number.isInteger(summary.validation_errors) ? summary.validation_errors : null;
   // The check names config.json entries, which this board neither shows nor edits: the count leads, and the
   // host Mac's check command (listed in this card) names each item.
-  if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。どの項目かは、配信元のMacで構成チェック（下の「運用構成を確認・変更するコマンド」の check）を実行すると確認できます。`);
-  else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。どの項目かは、配信元のMacで構成チェックを実行すると確認できます。`);
+  if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。どの項目かは、事業所のMacで構成チェック（下の「運用構成を確認・変更するコマンド」の check）を実行すると確認できます。`);
+  else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。どの項目かは、事業所のMacで構成チェックを実行すると確認できます。`);
   const mods = Array.isArray(summary.homecare_modules) && summary.homecare_modules.length ?
     moduleNames(summary.homecare_modules) : "未確認";
   const rows = [
