@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, detailReturn: null, onSelect: null, onSearch: null};
 const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
 function initialSnapshotPending() {
   const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
@@ -774,6 +774,8 @@ function syncDetail() {
 detailSheet?.addEventListener?.("change", syncDetail);
 let detailReads = null;
 function resetDetail() {
+  // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
+  state.detailReturn = null;
   ++state.detailRequest;
   stopPostLookup();
   detailReads?.abort();
@@ -793,6 +795,14 @@ function closeDetail() {
   $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
   state.detailOpener = null;
+}
+// The reader closing the detail (its close button, Esc), as opposed to the program closing it (a screen
+// change, a scope change): a screen that opened the detail from a place it can return to left the way
+// back in state.detailReturn when it opened it, and it is taken once.
+function closeDetailByReader() {
+  const back = state.detailReturn;
+  closeDetail();
+  back?.();
 }
 function openItemPanel(node, opener = null) {
   resetDetail();
@@ -1320,12 +1330,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
     const latest = lastReplyChip(row.last_reply);
     if (latest) footer.append(latest);
   }
-  if (row.summary_state_label) {
-    const summary = chip(row.summary_state_label, ["failed", "attention", "unknown"].includes(row.summary_state) ? "warn" : "muted");
-    // unknown: the settings file exists but cannot be read, so whether the summary is due cannot be decided.
-    if (row.summary_state === "unknown") summary.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
-    footer.append(summary);
-  }
+  const summary = summaryStateChip(row);
+  if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
@@ -1525,6 +1531,15 @@ function postBody(row) {
   if (row.body_state === "deleted") return el("p", "削除された投稿", "post-body post-body-missing");
   if (row.body_text) return el("p", row.body_text, "post-body");
   return el("p", row.body_state === "full" ? "本文なし" : "本文未取得", "post-body post-body-missing");
+}
+// The summary's state as the server labels it (summary_state_label): a failed or undecidable summary is a
+// warning, never called waiting. An older server's row without the label names none.
+function summaryStateChip(row) {
+  if (!row.summary_state_label) return null;
+  const node = chip(row.summary_state_label, ["failed", "attention", "unknown"].includes(row.summary_state) ? "warn" : "muted");
+  // unknown: the settings file exists but cannot be read, so whether the summary is due cannot be decided.
+  if (row.summary_state === "unknown") node.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
+  return node;
 }
 function attachmentChip(groups = [], ocr = []) {
   // File states, then OCR states that left text unread; unreadable OCR settings (null) are said in the detail only.
@@ -1740,6 +1755,9 @@ function contextSection(row) {
   return context;
 }
 // A request belongs to one open detail. Within it, the attachment selection has its own lifetime.
+// A screen may add its own tool to every post and reply of the detail (the chat's 「あとで確認」): a function
+// of (row, access) returning a node, or null for none. access.root is the thread's root as read.
+let detailToolSlot = null;
 function detailTools(row, access, info, selected) {
   const reply = Boolean(row.parent_id), label = `${reply ? "返信" : "投稿"} ${row.message_id}`;
   const tools = el("div", null, "message-tools"), actions = el("div", null, "message-actions");
@@ -1752,6 +1770,8 @@ function detailTools(row, access, info, selected) {
   const medsBody = el("div", null, "message-meds");
   meds.onclick = () => showMeds(medsBody, row.message_id, access.request, 0, access);
   actions.append(files, meds);
+  const extra = detailToolSlot?.(row, access);
+  if (extra) actions.append(extra);
   if (access.room) {
     const jump = el("button", "MCSの詳細で開く", "text-button");
     jump.type = "button";
@@ -1855,7 +1875,7 @@ async function readEvidence(project, message, read = api) {
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null} = {}) {
+async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
   const project = row.project_id ?? state.project;
   // The chat deck has no selected patient: its cards carry their own verified project, so
   // scope membership is the guard there. The patient timeline keeps its channel check.
@@ -1865,6 +1885,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
+  state.detailReturn = onReaderClose;
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
   const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
   const current = () => request === state.detailRequest && linked();
@@ -1883,7 +1904,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    const access = {request, current, project, read, room: sheet?.room};
+    const access = {request, current, project, read, room: sheet?.room, root: source};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.

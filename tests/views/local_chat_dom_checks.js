@@ -3270,7 +3270,7 @@ async function checkChatColumnNavigation() {
 
     // An operator change forgets closed columns' state and the saved tray; open columns read again.
     await open("#screen=chats&cols=101");
-    assert.equal(run('chatColumnState.has("p103")'), true, "a column left out of the link keeps its state until something forgets it");
+    assert.equal(run('chatColumnState.has("p103")'), false, "a column the link leaves out is forgotten with it (A3-6)");
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101).length;
     run("hc.actor = 7; chatCheckEpoch()");
@@ -3525,7 +3525,7 @@ async function checkChatActorSelect() {
     assert.equal(typeof select.onchange, "function", "the staff session start wires the operator select");
     await open("#screen=chats&cols=101,102");
     await open("#screen=chats&cols=101");
-    assert.equal(run('chatColumnState.has("p102")'), true, "a column left out of the link keeps its state until something forgets it");
+    assert.equal(run('chatColumnState.has("p102")'), false, "a column the link leaves out is forgotten with it (A3-6)");
     run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101);
     select.value = "7";
