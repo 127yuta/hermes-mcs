@@ -34,6 +34,11 @@ def _stale(reason: str, in_progress: bool):
     raise StaleSend(reason)
 
 
+def _deferred(reason: str, in_progress: bool):
+    """Return (not raise) the hold exception so each site keeps its own ``from None``."""
+    return FreezeSend(reason) if in_progress else DeferredSend(reason)
+
+
 
 def intake_root_held(db, project_id, root):
     """Hold semantic presentation if the root's intake cannot be verified."""
@@ -686,7 +691,7 @@ def _degraded_source_gate(row, in_progress):
         _stale("base_delivered", in_progress)
     attempts = row["attempts"]
     if type(attempts) is not int or attempts < 0 or row["state"] not in ("pending", "failed"):
-        raise FreezeSend("src_event_unverified") if in_progress else DeferredSend("src_event_unverified")
+        raise _deferred("src_event_unverified", in_progress)
     try:
         raw = row["progress"]
         progress = {} if raw is None or raw == "" or raw == b"" else strict_json(raw)
@@ -709,7 +714,7 @@ def _degraded_source_gate(row, in_progress):
                          or not valid_hash(fingerprint)):
             raise ValueError
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-        raise FreezeSend("src_event_unverified") if in_progress else DeferredSend("src_event_unverified") from None
+        raise _deferred("src_event_unverified", in_progress) from None
 
 
 def _degraded_summaries_ready(db, project_id, bundle, targets, scfg):
@@ -766,26 +771,26 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     import semantic_intake_hold
     if payload.get('degraded') is True or 'degraded_receipt_id' in payload:
         if not _degraded_receipt_current(db, project_id, payload):
-            raise FreezeSend('degraded_unverified') if in_progress else DeferredSend('degraded_unverified')
+            raise _deferred('degraded_unverified', in_progress)
         if not isinstance(cfg, dict):
-            raise FreezeSend('policy_unverified') if in_progress else DeferredSend('policy_unverified')
+            raise _deferred('policy_unverified', in_progress)
         scfg, _ = semantic_policy.runtime_config(cfg)
         reason = enforce_block_reason(db, scfg, project_id)
         if reason:
-            raise FreezeSend(reason) if in_progress else DeferredSend(reason)
+            raise _deferred(reason, in_progress)
         if (payload['policy_version'] != semantic_policy.POLICY_VERSION
                 or payload['policy_fingerprint'] != semantic_policy.policy_fingerprint(scfg)):
             _stale('policy_changed', in_progress)
         try:
             row, source = _source_event(db, project_id, payload['src_event_id'])
         except _SourceUnverified:
-            raise FreezeSend('src_event_unverified') if in_progress else DeferredSend('src_event_unverified') from None
+            raise _deferred('src_event_unverified', in_progress) from None
         if row is None or row['state'] == 'suppressed':
             _stale('src_event_ineligible', in_progress)
         ids = source.get('message_ids')
         if (not isinstance(ids, list) or any(type(mid) is not int or mid <= 0 for mid in ids)
                 or len(set(ids)) != len(ids)):
-            raise FreezeSend('src_event_unverified') if in_progress else DeferredSend('src_event_unverified')
+            raise _deferred('src_event_unverified', in_progress)
         if not set(payload['target_message_ids']).issubset(ids):
             _stale('src_event_ineligible', in_progress)
         _degraded_source_gate(row, in_progress)
@@ -810,7 +815,7 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     try:
         ids = semantic_intake_hold._arrival_targets(db, project_id, src, strict=True)
     except (sqlite3.Error, ValueError, TypeError):
-        raise FreezeSend('src_event_unverified') if in_progress else DeferredSend('src_event_unverified') from None
+        raise _deferred('src_event_unverified', in_progress) from None
     degraded = payload.get('degraded', False)
     targets = payload.get('target_message_ids') if degraded else [payload.get('target_message_id')]
     if (not isinstance(targets, list) or not targets
@@ -851,7 +856,7 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
     if reason == "payload_invalid":
         raise ValueError(reason)
     if reason is not None:
-        raise FreezeSend(reason) if in_progress else DeferredSend(reason)
+        raise _deferred(reason, in_progress)
     if payload.get("degraded") is True or "degraded_receipt_id" in payload:
         try:
             raw_payload = ev["payload"]
@@ -862,9 +867,9 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
                 if not isinstance(strict_json(raw_payload), dict):
                     raise ValueError
             except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                raise FreezeSend("degraded_unverified") if in_progress else DeferredSend("degraded_unverified") from None
+                raise _deferred("degraded_unverified", in_progress) from None
         if not _degraded_receipt_current(db, project_id, payload):
-            raise FreezeSend("degraded_unverified") if in_progress else DeferredSend("degraded_unverified")
+            raise _deferred("degraded_unverified", in_progress)
     policy_version = payload.get("policy_version")
     if not isinstance(policy_version, str) \
             or policy_version != semantic_policy.POLICY_VERSION:
@@ -883,11 +888,11 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
             or root <= 0 or type(src) is not int or src <= 0:
         raise ValueError("payload_invalid")
     if intake_root_held(db, project_id, root):
-        raise FreezeSend('semantic_intake_held') if in_progress else DeferredSend('semantic_intake_held')
+        raise _deferred('semantic_intake_held', in_progress)
     try:
         source_row, source = _source_event(db, project_id, src, read_progress=degraded)
     except _SourceUnverified:
-        raise FreezeSend('src_event_unverified') if in_progress else DeferredSend('src_event_unverified') from None
+        raise _deferred('src_event_unverified', in_progress) from None
     if source_row is None or source_row["state"] == "suppressed":
         _stale("src_event_ineligible", in_progress)
     try:
@@ -898,7 +903,7 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
             raise ValueError
         source_ids = set(source_ids)
     except (AttributeError, ValueError):
-        raise FreezeSend('src_event_unverified') if in_progress else DeferredSend('src_event_unverified') from None
+        raise _deferred('src_event_unverified', in_progress) from None
     if degraded:
         target_ids = payload.get("target_message_ids")
         if (not isinstance(target_ids, list) or not target_ids
@@ -950,7 +955,7 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
             bound = False
         if not bound:
-            raise FreezeSend("summary_unverified") if in_progress else DeferredSend("summary_unverified")
+            raise _deferred("summary_unverified", in_progress)
 
 
 def semantic_render_state(db, ev, cfg: dict) -> tuple:
@@ -1003,7 +1008,7 @@ def semantic_render_gate(db, ev, initial: tuple, cfg: dict,
     # the cheap policy check runs before the thread_bundle-heavy snapshot
     reason = enforce_block_reason(db, scfg, ev["project_id"])
     if reason is not None:
-        raise FreezeSend(reason) if in_progress else DeferredSend(reason)
+        raise _deferred(reason, in_progress)
     if semantic_render_state(db, ev, cfg) != initial:
         raise FreezeSend("semantic_generation_changed") if in_progress \
             else StaleSend("semantic_generation_changed")
