@@ -358,7 +358,8 @@ def _read_usage_candidates(db, params, ctx):
     return usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
                                     code_system=params.get("code_system") or None,
                                     drug_code=params.get("drug_code") or None,
-                                    rp_index=_optional_id(params.get("rp_index")))
+                                    rp_index=_optional_id(params.get("rp_index")),
+                                    exclude_id=_optional_id(params.get("exclude_id")))
 
 
 def _copy_selection(params):

@@ -291,8 +291,10 @@ def _matcher(query):
     return lambda item: folded in _key(item["text"])
 
 
-def _previous_lines(db, patient_id, code_system, drug_code, rp_index):
-    """The patient's last lines of this drug, then the rp at this position in the last prescription."""
+def _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id=None):
+    """The patient's last lines of this drug, then the rp at this position in the last prescription.
+
+    ``exclude_id`` is the prescription being corrected: it is never its own previous one."""
     found = []
     if patient_id is None:
         return found
@@ -301,12 +303,15 @@ def _previous_lines(db, patient_id, code_system, drug_code, rp_index):
             "SELECT p.prescription_id FROM pharmacy_prescription_lines l "
             "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND l.code_system=? AND l.drug_code=? "
-            "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT 1", (patient_id, code_system, drug_code)).fetchone()
+            "AND p.prescription_id IS NOT ? "
+            "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT 1",
+            (patient_id, code_system, drug_code, exclude_id)).fetchone()
         if latest is not None:
             found.extend(line for line in prescriptions.prescription(db, latest[0])["lines"]
                          if line["code_system"] == code_system and line["drug_code"] == drug_code)
     if rp_index is not None:
-        last = prescriptions.effective_for_patient(db, patient_id, limit=1)
+        last = [rx for rx in prescriptions.effective_for_patient(db, patient_id, limit=2)
+                if rx["prescription_id"] != exclude_id][:1]
         if last:
             lines = last[0]["lines"]
             found.extend([line for line, number in zip(lines, rp.rp_numbers(lines)) if number == rp_index][:1])
@@ -327,7 +332,8 @@ def _candidate(text, preset, line, source):
             **(breakdown or _read_breakdown(text)), "source": source}
 
 
-def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, rp_index=None, today=None):
+def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, rp_index=None, exclude_id=None,
+               today=None):
     """Up to 20 usages for a field: the patient's previous, the office's frequent, then the presets by number.
 
     A text offered once is not offered again; a removed preset is not offered (a previous line using its
@@ -340,7 +346,7 @@ def candidates(db, query, *, patient_id=None, code_system=None, drug_code=None, 
         "SELECT * FROM pharmacy_usage_presets WHERE active=1 ORDER BY number")]
     by_key = {_key(preset["text"]): preset for preset in presets}
     offered = []
-    for line in _previous_lines(db, patient_id, code_system, drug_code, rp_index):
+    for line in _previous_lines(db, patient_id, code_system, drug_code, rp_index, exclude_id):
         text = line["usage"].strip()
         offered.append(_candidate(text, by_key.get(_key(text)), line, "previous"))
     counts = use_counts(db, today=today)
