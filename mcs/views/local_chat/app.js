@@ -2001,7 +2001,7 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
   entry.open = !(ocr.pages || []).length;  // only long OCR text starts folded
   const states = el("div", null, "file-states");
   states.append(chip(`ファイル: ${fileStates()[file.state] || "状態を確認できません"}`, ["failed", "pending"].includes(file.state) ? "warn" : "muted"),
-    ocr.state === "unknown" && ocr.reason === "config_unreadable" ? chip("OCR 状態不明（設定を読み取れません）", "muted")
+    ocr.state === "unknown" && ocr.reason === "config_unreadable" ? chip("文字記録: 状態不明（設定を読み取れません）", "muted")
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
   entry.append(states);
@@ -2009,7 +2009,7 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
   if (file.state === "downloaded" && ocr.original_available !== false &&
       Number.isSafeInteger(projectId) && projectId > 0 &&
       Number.isSafeInteger(attachmentId) && attachmentId > 0) {
-    const openOriginal = el("a", "原本を開く", "text-button", {
+    const openOriginal = el("a", "原本を開く（新しいタブ）", "text-button", {
       href: `/api/mcs-attachment?id=${encodeURIComponent(String(attachmentId))}&project=${encodeURIComponent(String(projectId))}`,
       target: "_blank",
       rel: "noreferrer noopener",
@@ -2017,11 +2017,11 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
     entry.append(openOriginal);
   }
   if (file.state !== "downloaded" && file.error && file.error !== "not_recorded") entry.append(el("p", `理由: ${fileErrorText(file.error)}`, "state-note"));
-  if (ocr.state === "rejected_by_policy" && /^https:\/\//.test(ocr.original_project_url || "")) {
-    const link = el("a", "MCS で原本を確認する", "text-button");
-    link.href = ocr.original_project_url; link.target = "_blank"; link.rel = "noreferrer noopener";
-    entry.append(link);
-  }
+  // An original that cannot be opened here (excluded reading, not fetched, failed, past retention) is checked in its MCS room.
+  const local = file.state === "downloaded" && ocr.original_available !== false;
+  const room = ocr.state === "rejected_by_policy" ? ocr.original_project_url : local ? null : file.mcs_url;
+  const inMcs = externalLink(room, "MCS で原本を確認する（新しいタブ）", "text-button");
+  if (inMcs) entry.append(inMcs);
   if (ocr.state === "complete" && ocr.original_available === false) entry.append(el("p", "原本ファイルは保持期間を過ぎています。文字記録だけが残っています。", "state-note"));
   if (ocr.tables_unrecovered) entry.append(el("p", `読み取れなかった表が ${ocr.tables_unrecovered}件あり、文字記録に含まれていません。原本を確認してください。`, "state-note"));
   for (const page of ocr.pages || []) {

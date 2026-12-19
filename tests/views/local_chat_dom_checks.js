@@ -1115,7 +1115,7 @@ async function checkMcsData() {
   assert.equal(files([{state: "downloaded", count: 1}]), "chip chip-muted|添付 1件");
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "unknown", count: 2}]), "chip chip-muted|添付 2件", "unreadable settings are not an OCR failure");
   const unknownOcr = content(run("attachmentEntry")({attachment_id: 30, state: "downloaded", bytes: 10, ocr: {state: "unknown", reason: "config_unreadable"}}));
-  assert.match(unknownOcr, /OCR 状態不明（設定を読み取れません）/); assert.doesNotMatch(unknownOcr, /失敗|未取得|未作成/);
+  assert.match(unknownOcr, /文字記録: 状態不明（設定を読み取れません）/); assert.doesNotMatch(unknownOcr, /失敗|未取得|未作成/);
   const unknownSummary = find(run("post")({message_id: 23, body_state: "full", body_complete: true, body_text: "合成", summary_state: "unknown", summary_state_label: "要約 状況不明"}), node => node.textContent === "要約 状況不明");
   assert.match(unknownSummary.title, /設定ファイルを読み取れない/);
   sandbox.api = async kind => kind === "attachments" ? {items: [], next_cursor: null} : {message: {}};
@@ -7743,7 +7743,7 @@ async function checkPeriodReport() {
   // The delta is the selected value minus the comparison one.
   const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
   const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
-  assert.deepEqual(visitTds, ["10", "8", "2"]);
+  assert.deepEqual(visitTds, ["10", "8", "+2"]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
   const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
   assert.ok(titles().indexOf("投稿・削除済みを除く") < titles().indexOf("訪問日別の実績"), `favorites first: ${titles()}`);
@@ -7786,7 +7786,7 @@ async function checkPeriodReport() {
   const money = precision.querySelector(".period-table");
   assert.ok(money.classList.contains("period-large"));
   assert.deepEqual(money.querySelectorAll("td").map(td => td.textContent),
-    ["0.000128", "0.000125", "0.000003"]);
+    ["0.000128", "0.000125", "+0.000003"]);
   // The period panel validates its range before it asks the server.
   sandbox.api = async () => {throw new Error("must not be called");};
   const panel = run("periodReport(() => true)");
@@ -7796,6 +7796,107 @@ async function checkPeriodReport() {
   await settle();
   assert.match(content(panel), /366日以内の期間を指定してください/);
   delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
+}
+async function checkAdminUx() {
+  const run = code => vm.runInContext(code, sandbox);
+  const text = node => content(node);
+  // Trends: a bin with no record inside the verified range is said to be treated as zero, never drawn as a measured
+  // zero; a bin past the range is not fetched; a series without a verified range is never padded; partial bins name their days.
+  const trend = (series, coverage, start = "2026-12-01", end = "2026-12-31", unit = "週") => {
+    const box = run("periodTrends")({投稿: series}, {}, {start, end}, coverage);
+    const [metricPick, unitPick] = box.querySelectorAll("select");
+    metricPick.value = "投稿"; unitPick.value = unit; unitPick.onchange();
+    return box.querySelector(".hc-period-trend");
+  };
+  const lines = list => list.children.filter(node => node.tagName === "div");
+  const covered = trend({"2026-12-02": 3, "2026-12-30": 1}, {投稿: "2026-12-20"});
+  const rows = lines(covered).map(text);
+  assert.equal(rows.length, 5, rows.join("|"));
+  assert.match(rows[0], /2026-11-30（12\/1〜12\/6のみ）[\s\S]*3件/);
+  assert.match(rows[1], /2026-12-07\n記録なし（0件として扱っています）/);
+  assert.equal(lines(covered)[1].querySelector("meter"), null, "a padded bin draws no meter");
+  assert.match(rows[3], /2026-12-21\n未取得（取得範囲より後の期間です）/);
+  assert.match(rows[4], /2026-12-28（12\/28〜12\/31のみ）[\s\S]*1件[\s\S]*未取得の可能性/);
+  const unknown = trend({"2026-12-02": 3, "2026-12-30": 1}, {});
+  assert.equal(lines(unknown).length, 2, "no verified range: only bins with records");
+  assert.match(text(unknown), /取得範囲を確認できないため、記録のある区分だけ/);
+  assert.doesNotMatch(text(unknown), /0件として扱って|(?:^|\D)0件/);
+  // The period table says why a value is blank and signs every difference.
+  const output = run('el("div")');
+  const report = (sections, extra = {}) => ({start: "2026-12-01", end: "2026-12-07", missing: [], series: {}, sections, ...extra});
+  run("renderPeriod")(output, {
+    selected: report({"通知": [["カード", null], ["中央値", null, "時間"], ["減った", 2]]}, {unavailable: {"通知": ["カード"]}}),
+    previous: report({"通知": [["カード", 3], ["中央値", null, "時間"], ["減った", 5]]}),
+    current: report({}), choices: {}, favorites: [], snapshot: {generation_id: "g", generated_at: 1797000000}}, "");
+  const cells = label => output.querySelectorAll("tr").find(row => row.querySelector("th")?.textContent.startsWith(label))
+    .querySelectorAll("td").map(cell => cell.textContent);
+  assert.deepEqual(cells("カード"), ["取得できない", "3", "計算できない"]);
+  assert.deepEqual(cells("中央値"), ["対象なし", "対象なし", "計算できない"]);
+  assert.deepEqual(cells("減った"), ["2", "5", "−3"]);
+  // Choosing a section only selects it; the move button moves the focus.
+  const lookup = output.querySelector(".stats-lookup");
+  const pick = lookup.querySelector("select"), go = lookup.querySelector("button");
+  document.activeElement = pick; pick.value = "0"; pick.onchange?.();
+  assert.equal(document.activeElement, pick, "selecting keeps the focus on the list");
+  assert.equal(go.textContent, "移動");
+  go.onclick();
+  assert.equal(document.activeElement.textContent, "通知");
+  // Office figures open the list behind them; an unread figure stays plain text.
+  const opened = [], saved = {setScreen: sandbox.setScreen, openPatient: sandbox.openPatient, openTaskView: sandbox.openTaskView};
+  sandbox.setScreen = (key, options) => opened.push([key, options || null]);
+  sandbox.openPatient = id => opened.push(["patient", id]);
+  sandbox.openTaskView = view => opened.push(["tasks", view]);
+  try {
+    const cards = run("el")("div", null, "", ...run("overviewCards")({
+      patients: {no_next: 2, no_team: 1, stale: [{patient_id: 7, name: "合成 患者", days_since: 15, has_planned: false}]},
+      notices: {open: 4}, collaboration: {tasks: {overdue: 3}},
+      staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 45, week_target: 40}],
+                   over_weekly_guide: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}]}}));
+    const button = label => cards.querySelectorAll("button").find(node => (node["aria-label"] || node.textContent).startsWith(label));
+    button("今日の画面のお知らせで患者").onclick();
+    button("期限超過のタスク").onclick();
+    button("今日の画面でお知らせ").onclick();
+    button("合成 患者").onclick();
+    assert.deepEqual(opened, [["today", null], ["tasks", "overdue"], ["today", null], ["patient", 7]]);
+    const quiet = run("el")("div", null, "", ...run("overviewCards")({notices: {open: null}, patients: {no_next: 0}}));
+    assert.equal(quiet.querySelectorAll("button").filter(node => node["aria-label"]).length, 0, "an unread or zero count is not a link");
+    const load = text(cards);
+    assert.match(load, /45件\n目安超/);
+    assert.doesNotMatch(load, /週40件超/);
+    assert.match(load, /週40件の確認（対象の種類の訪問だけを数えた件数）: 合成 薬剤師（41件）/);
+  } finally {Object.assign(sandbox, saved);}
+  // A configuration error leads the system page; the cloud mode is said in words.
+  const [head, sections] = run("systemDetails")({operation: {status: "ok", recorded_at: 100, observed_at: 160},
+    config_summary: {available: true, validation_errors: 2, validation_warnings: 5, cloud_llm_budget: {mode: "dry_run", monthly_cost_limit_usd: 150}}});
+  assert.equal(head.querySelector("h2").textContent, "運用構成にエラーがあります");
+  assert.match(text(head), /エラーが2件[\s\S]*構成チェック/);
+  const config = sections.querySelectorAll(".card").at(-1);
+  assert.deepEqual(config.querySelectorAll("dt").slice(0, 2).map(node => node.textContent), ["構成チェックのエラー", "構成チェックの警告"]);
+  assert.match(text(config), /送信せずに試すだけ（月次 \$150）/);
+  assert.doesNotMatch(text(config), /dry_run/);
+  // Attachments: the original opens in a new tab, and one that cannot be opened here points to its MCS room.
+  const entry = file => run("attachmentEntry")(file, 1);
+  const linkOf = node => find(node, item => item.tagName === "a");
+  assert.equal(linkOf(entry({attachment_id: 1, state: "downloaded", ocr: {}})).textContent, "原本を開く（新しいタブ）");
+  for (const state of ["failed", "pending", "pruned"]) {
+    const link = linkOf(entry({attachment_id: 2, state, mcs_url: "https://example.invalid/projects/medical/1", ocr: {}}));
+    assert.equal(link?.textContent, "MCS で原本を確認する（新しいタブ）", state);
+    assert.equal(link.href, "https://example.invalid/projects/medical/1");
+  }
+  assert.equal(linkOf(entry({attachment_id: 3, state: "failed", mcs_url: null, ocr: {}})), null, "a group room has no derived address");
+  assert.doesNotMatch(text(entry({attachment_id: 4, state: "downloaded", ocr: {state: "unknown", reason: "config_unreadable"}})), /OCR/);
+  // Office settings speak Japanese: no setting key, raw choice value or internal badge reaches the staff.
+  const priorApi = sandbox.api;
+  sandbox.api = async kind => kind === "hc/settings" ? {settings: {"core.security.normal_mode_write_level": {module: "core",
+    label: "通常起動で許す操作の範囲", type: "enum", enum: ["read_only", "nonclinical_write", "clinical_draft"], value: "read_only",
+    default: "nonclinical_write", version: 1, resident_required: true, security_sensitive: true}}} : {items: [], more: false};
+  try {
+    await run('showOffice({section: "settings"})');
+    const settingsText = text(document.getElementById("panel-view"));
+    assert.match(settingsText, /事業所の画面でのみ変更/);
+    assert.match(settingsText, /既定値: 非臨床の記録まで/);
+    assert.doesNotMatch(settingsText, /キー:|read_only|nonclinical_write|常駐必須/);
+  } finally {sandbox.api = priorApi;}
 }
 async function checkRoundBatches() {
   const run = code => vm.runInContext(code, sandbox);
@@ -9864,7 +9965,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkAdminUx(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   await checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");

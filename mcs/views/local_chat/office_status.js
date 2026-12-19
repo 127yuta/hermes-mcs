@@ -132,6 +132,7 @@ function fileRows(info) {
 function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
+  const CLOUD_MODE = {on: "有効", shadow: "比較のみ", dry_run: "送信せずに試すだけ"};
   const moduleNames = names => names.map(m => (hc.meta.modules || []).find(module => module.name === m)?.label || m).join("、");
   const cli = el("details", null, "system-cli",
     el("summary", "運用構成を確認・変更するコマンド"),
@@ -156,22 +157,26 @@ function configSummaryCard(summary, notes) {
     const parts = [];
     if (budget.daily_cost_limit_usd != null) parts.push(`日次 $${budget.daily_cost_limit_usd}`);
     if (budget.monthly_cost_limit_usd != null) parts.push(`月次 $${budget.monthly_cost_limit_usd}`);
-    cloudText = parts.length ? `${budget.mode}（${parts.join(" / ")}）` : `${budget.mode}（上限未設定）`;
+    const mode = CLOUD_MODE[budget.mode] || "利用状態は未確認";
+    cloudText = parts.length ? `${mode}（${parts.join(" / ")}）` : `${mode}（上限未設定）`;
   }
   const warnCount = Number.isInteger(summary.validation_warnings) ? summary.validation_warnings : null;
   const errCount = Number.isInteger(summary.validation_errors) ? summary.validation_errors : null;
-  if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。配信元のMacで mcs_setup.py check を実行してください。`);
-  else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。配信元のMacで mcs_setup.py check を確認してください。`);
+  // The check names config.json entries, which this board neither shows nor edits: the count leads, and the
+  // host Mac's check command (listed in this card) names each item.
+  if (errCount > 0) notes.push(`運用構成の検証でエラーが${errCount}件あります。どの項目かは、配信元のMacで構成チェック（下の「運用構成を確認・変更するコマンド」の check）を実行すると確認できます。`);
+  else if (warnCount > 0) notes.push(`運用構成の検証で警告が${warnCount}件あります。どの項目かは、配信元のMacで構成チェックを実行すると確認できます。`);
   const mods = Array.isArray(summary.homecare_modules) && summary.homecare_modules.length ?
     moduleNames(summary.homecare_modules) : "未確認";
   const rows = [
+    ["構成チェックのエラー", errCount == null ? "未確認" : `${errCount}件`],
+    ["構成チェックの警告", warnCount == null ? "未確認" : `${warnCount}件`],
     ["収集間隔", Number.isInteger(summary.collection_interval_min) ? `${summary.collection_interval_min}分ごと` : "未確認"],
     ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
     ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
     ["クラウドLLMの費用上限", cloudText],
     ["有効なモジュール", mods],
-    ["構成チェックの警告", warnCount == null ? "未確認" : `${warnCount}件${errCount > 0 ? `（エラー ${errCount}件）` : ""}`],
   ];
   return card("運用構成のサマリ", [kv(rows), cli]);
 }
@@ -194,7 +199,10 @@ function systemDetails(data) {
   if (files?.missing_content > 0 || files?.size_mismatch > 0 || files?.orphan_content > 0) {
     notes.push("台帳と添付ファイルに一致しない項目があります。ファイルを削除せず、管理者に照合を依頼してください。");
   }
-  const head = el("section", null, "system-state", el("h2", OPERATION_TITLES[flag] || OPERATION_TITLES.unknown));
+  // A configuration error outranks a healthy operation record in the page heading.
+  const configErrors = data.config_summary?.available === true && data.config_summary.validation_errors > 0;
+  const title = flag === "ok" && configErrors ? "運用構成にエラーがあります" : OPERATION_TITLES[flag] || OPERATION_TITLES.unknown;
+  const head = el("section", null, "system-state", el("h2", title));
   head.dataset.tone = flag === "ok" && !notes.length ? "ok" : flag === "failed" ? "failed" : "check";
   head.append(el("p", `運用記録の日時　${captured}`));
   for (const note of notes) head.append(el("p", note));

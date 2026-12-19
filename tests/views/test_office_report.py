@@ -359,6 +359,10 @@ def test_unobserved_stamps_report_unavailable_not_zero(tmp_path, monkeypatch):
     assert direction["送信"] == (None,)
     assert direction["受信"] == (None,)
     assert direction["スタンプのみ"] == (None,)
+    # The unread rows are named apart from a figure with no denominator, which stays a plain null.
+    unread = result["selected"]["unavailable"]["本人のスタンプと自局返信"]
+    assert {"送信", "受信", "スタンプのみ", "いずれも記録なし"} <= set(unread)
+    assert "受信した投稿の割合" not in unread and direction["受信した投稿の割合"] == (None, "%")
 
 
 def test_withdrawn_attachments_are_not_counted(tmp_path, monkeypatch):
@@ -446,6 +450,9 @@ def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monke
     result = build_mutated(base, monkeypatch)
     cards = rows_of(result["selected"], "通知・期間内の確認操作")
     assert cards["カード"] == (0,)
+    assert "通知・期間内の確認操作" not in result["selected"]["unavailable"]
+    # A measured empty period has nothing to take a median of: null, and not named unread.
+    assert cards["確認までの中央値"] == (None, "時間")
 
     def mutate(db):
         db.execute("DROP TABLE notification_cards")
@@ -457,6 +464,8 @@ def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monke
     cards = rows_of(result["selected"], "通知・期間内の確認操作")
     assert cards["カード"] == (None,)
     assert cards["確認までの中央値"] == (None, "時間")
+    assert result["selected"]["unavailable"]["通知・期間内の確認操作"] == [
+        "カード", "確認までの中央値", "1時間以内", "3時間以内", "6時間以内", "24時間以内"]
 
 
 def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeypatch):

@@ -638,7 +638,7 @@ async function renderOrganizationDirectory(root, current) {
     return;
   }
   const reload = () => renderOrganizationDirectory(root, current);
-  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "機関名・ふりがな・電話・事業所ID",
+  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "機関名・ふりがな・電話・所在地・事業所ID",
     "aria-label": "関係機関を探す"});
   const kindFilter = pickList([["all", "すべての種類"], ...Object.entries(data.kinds)]);
   kindFilter.setAttribute("aria-label", "種類で絞り込み");

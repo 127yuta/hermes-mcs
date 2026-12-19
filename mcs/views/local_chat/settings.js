@@ -3,9 +3,9 @@
 // Server checks admin/resident permissions, types, ranges and optimistic versions on every write.
 const SETTING_MODULE_LABELS = {core: "共通設定", pharmacy: "薬局設定"};
 const SETTING_ENUM_LABELS = {
-  read_only: "閲覧のみ (read_only)",
-  nonclinical_write: "非臨床の記録まで (nonclinical_write)",
-  clinical_draft: "臨床の下書きまで (clinical_draft)",
+  read_only: "閲覧のみ",
+  nonclinical_write: "非臨床の記録まで",
+  clinical_draft: "臨床の下書きまで",
 };
 
 function formatSettingValue(value, meta = null) {
@@ -205,7 +205,7 @@ async function showOfficeSettings() {
       const badges = el("span", null, "chips");
       if (meta.implemented === false) badges.append(chip("保存可・今後の版で動作連携予定", "muted"));
       if (meta.security_sensitive) badges.append(chip("安全設定", "warn"));
-      if (meta.resident_required) badges.append(chip("常駐必須", "muted"));
+      if (meta.resident_required) badges.append(chip("事業所の画面でのみ変更", "muted"));
       if (meta.clinical) badges.append(chip("薬学設定", "info"));
 
       const label = el("label", meta.label, "settings-label", {htmlFor: control.id});
@@ -214,8 +214,8 @@ async function showOfficeSettings() {
         el("div", null, "settings-input", control));
       const notes = [];
       if (meta.description) notes.push(meta.description);
-      if (residentBlocked && isAdmin) notes.push("この設定は常駐ケアボードからのみ変更できます。");
-      notes.push(`既定値: ${formatSettingValue(meta.default, meta)}　キー: ${key}`);
+      if (residentBlocked && isAdmin) notes.push(HC_ERRORS.resident_required);
+      notes.push(`既定値: ${formatSettingValue(meta.default, meta)}`);
       row.append(el("p", notes.join(" / "), "hc-quiet"));
       list.append(row);
     }
