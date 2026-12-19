@@ -174,7 +174,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   }
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
-    if (err?.name === "AbortError") throw err;
+    if (err?.name === "AbortError" || err?.name === "TimeoutError") throw err;
     // The connection band says it is waiting and retries; each place offers its own way to read again.
     throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
   }
@@ -244,6 +244,7 @@ function snapshotNote() {
   if (state.snapshotAt == null) return;
   const ageSeconds = Date.now() / 1000 - state.snapshotAt;
   const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
+  if (!refresh) return;
   refresh.classList.toggle("stale", stale);
   if (stale && document.body.dataset.view === "mcs") refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
   else refresh.removeAttribute("aria-description");
@@ -270,7 +271,7 @@ async function generationProbe() {
       signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(15000) : null,
     });
   } catch (error) {
-    if (error?.name === "AbortError") throw new Error("generation_unavailable");
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") throw new Error("generation_unavailable");
     throw error;
   }
   if (data === null) return null;

@@ -215,7 +215,7 @@ function searchCoverageText(coverage) {
   if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
   if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
   if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
-  if (coverage.ocr_pending) parts.push(`OCRが完了していない添付${coverage.ocr_pending}件`);
+  if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
   return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 

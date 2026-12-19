@@ -1277,10 +1277,6 @@ SEARCH_ALL_SECONDS = 2.0
 SEARCH_ALL_COVERAGE_SECONDS = 0.5
 
 
-class _SearchAllTimeout(Exception):
-    """The cross-patient scan did not finish inside its server-side budget."""
-
-
 def _measurements_panel(view, project, page, cfg):
     """Source-bound measurement view for one authorized patient."""
     import measurement_reader
@@ -1387,12 +1383,7 @@ def search_all(view, allowed, query, *, limit=50):
     import sql_deadline
     sql_deadline.stop_at(view.db, deadline, steps=1000, clock=time.monotonic)
     try:
-        result = _search_all(view, allowed, query, limit=limit, deadline=deadline)
-        if time.monotonic() < deadline:
-            return result
-        raise _SearchAllTimeout()
-    except _SearchAllTimeout:
-        pass
+        return _search_all(view, allowed, query, limit=limit, deadline=deadline)
     except sqlite3.OperationalError as error:
         if "interrupted" not in str(error).lower() or time.monotonic() < deadline:
             raise

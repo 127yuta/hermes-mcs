@@ -981,9 +981,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             if streamed:
+                written = 0
                 try:
                     while chunk := data.read(262144):
                         self.wfile.write(chunk)
+                        written += len(chunk)
+                    if written != data.length:
+                        self.close_connection = True
                 finally:
                     close = getattr(data, "close", None)
                     if callable(close):

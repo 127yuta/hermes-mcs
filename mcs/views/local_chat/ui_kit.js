@@ -587,7 +587,7 @@ async function reachServer(send, read) {
   let reply;
   try {reply = await send();}
   catch (error) {
-    if (error?.name !== "AbortError") connectionFailed(read);
+    if (error?.name !== "AbortError" && error?.name !== "TimeoutError") connectionFailed(read);
     throw error;
   }
   // A proxy in front answers 502/504 while the board itself is stopped.

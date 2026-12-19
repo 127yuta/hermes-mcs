@@ -182,9 +182,34 @@ def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch)
 
 
 def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
-    monkeypatch.setattr(local_chat_view, "SEARCH_ALL_SECONDS", -1)
+    now = [1000.0]
+    monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
+    real = local_chat_view._search_all
+
+    def interrupted(*args, **kwargs):
+        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(local_chat_view, "_search_all", interrupted)
     result = local_chat_view.search_all(view, None, "合成")
     assert result["items"] == []
     assert result["truncated"] is True and result["scan_interrupted"] is True
     assert result["coverage"]["scan_interrupted"] is True
     assert result["coverage"]["range_complete"] is False
+    monkeypatch.setattr(local_chat_view, "_search_all", real)
+
+
+def test_a_completed_scan_keeps_verified_hits_when_coverage_passes_the_deadline(view, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
+    real = local_chat_view._search_all
+
+    def completed_after_deadline(*args, **kwargs):
+        result = real(*args, **kwargs)
+        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
+        return result
+
+    monkeypatch.setattr(local_chat_view, "_search_all", completed_after_deadline)
+    result = local_chat_view.search_all(view, None, "合成の本文")
+    assert [hit["source"] for hit in result["items"]] == ["chat"]
+    assert result.get("scan_interrupted") is not True

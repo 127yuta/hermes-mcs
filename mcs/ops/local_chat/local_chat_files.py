@@ -141,11 +141,14 @@ class _AttachmentBody:
     def __init__(self, fd, length):
         self._fd = fd
         self.length = length
+        self._remaining = length
 
     def read(self, size=262144):
-        if self._fd is None:
+        if self._fd is None or self._remaining <= 0:
             return b""
-        return os.read(self._fd, size)
+        chunk = os.read(self._fd, min(size, self._remaining))
+        self._remaining -= len(chunk)
+        return chunk
 
     def close(self):
         if self._fd is not None:

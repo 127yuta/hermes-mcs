@@ -954,6 +954,10 @@ async function checkDisplayGaps() {
   assert.equal(byId("refresh").classList.contains("stale"), true);
   assert.match(byId("refresh").getAttribute("aria-description"), /40分前/);
   document.body.dataset.view = oldView;
+  const refreshNode = nodes.get("refresh");
+  nodes.set("refresh", null);
+  try {assert.doesNotThrow(() => run("snapshotNote()"), "a discarded document leaves no refresh control");}
+  finally {nodes.set("refresh", refreshNode);}
   // Never replace a detail under the reader. A pending generation must not
   // mask a second replacement, or trigger any patient read from the timer.
   let probes = 0;
@@ -6629,6 +6633,10 @@ async function checkConnectionBand() {
     sandbox.fetch = session("b1");
     await run('api("session")');
     assert.equal(band().hidden, true, "a healthy connection shows no band");
+    sandbox.fetch = async () => {throw Object.assign(new Error("synthetic timeout"), {name: "TimeoutError"});};
+    await assert.rejects(run('api("timeline")'), error => error?.name === "TimeoutError");
+    await assert.rejects(run("generationProbe()"), /generation_unavailable/);
+    assert.equal(band().hidden, true, "a bounded read timeout is not a stopped server");
     sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
     await assert.rejects(run('api("timeline")'));
     await assert.rejects(run('api("counts")'));
@@ -7753,7 +7761,7 @@ async function checkSummaryScreen() {
     searchBox.querySelector("form").onsubmit({preventDefault() {}});
     await tick(); await tick();
     assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
-    assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRが完了していない添付4件）。/);
+    assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRで検索できない添付4件）。/);
     sandbox.searchAnswer = {items: [{source: "chat", project_id: 1, patient_name: "合成 花子", message_id: 10, sender_name: "合成 職員",
       posted_at_ts: 1764910800, excerpt: "合成の一致"}], truncated: false,
       coverage: {range_complete: false, rooms_incomplete: 0, body_unavailable: 1, ocr_pending: 0}};

@@ -252,6 +252,27 @@ def test_patient_import_records_outcomes_only_on_an_attempt(tmp_path):
     assert env.outcomes == [False, True]
 
 
+def test_a_background_import_failure_does_not_throttle_the_next_request_import(tmp_path, monkeypatch):
+    env = _import_env(tmp_path)
+    with closing(ledger.Ledger(str(env.source))) as store:
+        _seed_charts(store)
+        env.publish()
+
+    def fail_once(db, rows, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(homecare_mcs_import, "sync", fail_once)
+        env.tick()
+    assert env.watcher.state["state"] == "unavailable"
+    assert env.outcomes == [False]
+    assert env.watcher.request_failed is False
+    # The next interactive read retries the import itself instead of repeating the background failure.
+    env.watcher.refresh(on_request=True)
+    assert env.watcher.state["state"] == "ready"
+    assert env.outcomes == [False, True]
+
+
 def test_import_rolls_back_when_a_publication_overtakes_it(tmp_path, monkeypatch):
     env = _import_env(tmp_path)
     with closing(ledger.Ledger(str(env.source))) as store:

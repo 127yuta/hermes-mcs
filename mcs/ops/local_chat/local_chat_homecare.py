@@ -167,8 +167,9 @@ class PatientImport:
         except (OSError, sqlite3.Error, ValueError, RuntimeError):
             # Never expose an exception, source path, chart ID or patient in service logs.
             self.signature = None
-            self.request_failed = published
-            self.request_retry_at = time.monotonic() + 5
+            if on_request:
+                self.request_failed = published
+                self.request_retry_at = time.monotonic() + 5
             self.state = {"state": "unavailable"}
             recorder = getattr(server, "record_import_outcome", None)
             if callable(recorder):

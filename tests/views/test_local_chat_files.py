@@ -1,6 +1,7 @@
 """Patient-file routes: resident-only upload and serve, CSRF shape, view recording."""
 import io
 import json
+import os
 from email.message import Message
 from types import SimpleNamespace
 
@@ -161,6 +162,32 @@ def test_upload_answers_empty_bodies_and_extra_fields_with_400(ledger):
     obj, sent, jsoned, errors = _handler(path, actor, body=_jpeg())
     local_chat_files.upload(obj, f"patient={patient}&kind=other&title=x&taken_on=&a=1&b=2")
     assert errors == [(400, "bad_request")] and not jsoned
+
+
+def test_verified_attachment_stream_stops_at_the_verified_length(tmp_path):
+    path = tmp_path / "attachment"
+    path.write_bytes(b"123456")
+    fd = os.open(path, os.O_RDONLY)
+    body = local_chat_files._AttachmentBody(fd, 4)
+    assert body.read(10) == b"1234" and body.read(10) == b""
+    body.close()
+
+
+def test_a_short_stream_closes_the_connection_instead_of_desynchronizing_it():
+    obj = chat.ChatHandler.__new__(chat.ChatHandler)
+    obj._reusable = True
+    obj.command = "GET"
+    obj.headers = Message()
+    obj.headers["Content-Length"] = "0"
+    obj.close_connection = False
+    obj.send_response = lambda status: None
+    obj.send_header = lambda name, value: None
+    obj.end_headers = lambda: None
+    obj.wfile = io.BytesIO()
+    stream = io.BytesIO(b"abc")
+    stream.length = 5
+    obj._send(200, stream)
+    assert obj.wfile.getvalue() == b"abc" and obj.close_connection is True
 
 
 def test_served_pdf_is_sandboxed_and_other_responses_are_not():
