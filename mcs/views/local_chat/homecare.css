@@ -1293,6 +1293,44 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-choices { display: grid; gap: 2px; max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; }
 .rx-choices .text-button { min-height: 44px; color: var(--accent-ink); text-align: start; overflow-wrap: anywhere; justify-content: start; }
 .rx-choices [aria-selected="true"] { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
+/* #1084 group 4: a candidate reads as its name and marks, then the generic name, form and code. */
+.rx-choices .rx-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding-block: 6px; }
+.rx-choice-name { font-weight: 600; min-width: 0; }
+.rx-choice-marks { justify-content: end; }
+.rx-choice-sub { grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+.rx-choices .rx-choice:disabled { color: var(--muted); cursor: default; }
+.rx-adopted { display: grid; gap: 12px; min-width: 0; }
+.rx-adopted > p, .rx-adopted-list > p { margin: 0; }
+.rx-adopted-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; }
+.rx-adopted-query { flex: 1 1 16em; max-width: 28em; }
+.rx-adopted-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.rx-adopted-actions .button { min-height: 44px; }
+.rx-adopted-add, .rx-adopted-review { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); }
+.rx-adopted-add h3, .rx-adopted-review h3, .rx-adopted-review p, .rx-adopted-review ul { margin: 0; }
+.rx-adopted-add > .text-button { justify-self: start; }
+.rx-adopted-review ul { padding-inline-start: 1.2em; display: grid; gap: 2px; overflow-wrap: anywhere; }
+/* up to 500 adopted lines: the list scrolls so the acceptance stays near */
+.rx-adopted-review-taken { max-height: 18rem; overflow-y: auto; }
+.rx-adopted-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rx-adopted-review-actions .button { min-height: 44px; }
+.rx-adopted-message:empty { display: none; }
+.rx-adopted-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.rx-adopted-gone { flex-basis: 100%; color: var(--warn-ink); }
+.rx-adopted-rows td:last-child { white-space: nowrap; text-align: end; }
+.rx-adopted-rows .text-button { min-height: 44px; }
+.rx-adopted-entry { margin: 8px 0 0; }
+/* Narrow: each adopted drug becomes a wrapped row, its name on a line of its own; empty cells are not shown. */
+.rx-adopted { container: rx-adopted / inline-size; }
+@container rx-adopted (max-width: 40rem) {
+  .rx-adopted-rows thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
+  .rx-adopted-rows, .rx-adopted-rows tbody { display: block; }
+  .rx-adopted-rows tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .rx-adopted-rows td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
+  .rx-adopted-rows td:first-child { flex-basis: 100%; font-size: var(--fs); }
+  .rx-adopted-rows td.value-absent { display: none; }
+  .rx-adopted-rows td:last-child { margin-inline-start: auto; }
+  .rx-adopted-actions { margin-inline-start: 0; }
+}
 .rx-form .form-problems { scroll-margin-top: 72px; }
 .rx-form .rx-save, .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
 .rx-save .button { min-height: 44px; min-width: 6em; }
