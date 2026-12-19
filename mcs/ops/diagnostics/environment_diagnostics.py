@@ -21,7 +21,7 @@ import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access, transport_enabled
 from mcs_util import env_value
-from safe_io import read_regular_nofollow
+from safe_io import read_json_nofollow
 
 
 def plugin_newer_than_gateway(status_out: str, *, checkout: str, deadline=None) -> bool:
@@ -691,9 +691,8 @@ def source_status(cfg: dict, *, probe: bool, paths: service_management.ServicePa
     restart = {"status": "not_checked" if not probe else "unknown"}
     if probe:
         try:
-            raw = read_regular_nofollow(
-                os.path.join(paths.root, "data", "gateway_restart.json"), 8192, ValueError)
-            value = json.loads(raw) if len(raw) <= 8192 else None
+            # UTF-8 only: json.loads(bytes) would also accept UTF-16/32
+            value = read_json_nofollow(os.path.join(paths.root, "data", "gateway_restart.json"), 8192)
             statuses = {"requested", "supervisor_restart_verified", "failed", "unknown"}
             if isinstance(value, dict) and value.get("status") in statuses \
                     and type(value.get("at")) in (int, float) \

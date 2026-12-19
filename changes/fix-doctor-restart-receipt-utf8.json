@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "動作診断がゲートウェイ再起動の記録を UTF-8 の JSON としてだけ読む",
+  "summary": "動作診断（setup doctor など）の再起動の確認欄は、ゲートウェイ再起動の記録（data/gateway_restart.json）を UTF-8 の JSON としてだけ読みます。UTF-16/32 など別の文字コードで書かれた記録は、これまで読めた内容として表示していましたが、今後は「不明」と表示します。",
+  "upgrade": "追加操作は不要です。記録は復旧ツールが UTF-8（BOM なし）で書くため、通常の表示は変わりません。",
+  "details": [
+    "読取りを共通の safe_io.read_json_nofollow にそろえました。リンクを辿らない読取りと 8192 バイトの上限、読めないときに「不明」とする扱いは変わりません。先頭に BOM の付いた UTF-8 の記録も「不明」になります。"
+  ],
+  "refs": ["mcs/ops/diagnostics/environment_diagnostics.py"]
+}
