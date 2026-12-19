@@ -198,6 +198,23 @@ def make_facility_dataset() -> dict:
             scope,
         )
 
+    # Later observations of the same rooms. body_state and fetch_reason use the ledger's own values
+    # (mcs_contract.Message.body_state, Ledger.patient_fetch_failed); the event kind is a fixture label.
+    add(85, day(9), "pharmacist", "検崎 十三号さんの合成薬F-01の服用時点を夕食後と連絡します。", ["R013"], "resident")
+    add(86, day(9), "facility_care_day", "標田 十四号さんの午後の外出予定を連絡します。", ["R014"], "resident")
+    source_events = [
+        {"event_id": "EV-SYN-001", "kind": "correction", "post_id": "P085", "observed_on": day(9),
+         "body_state": "full", "body": "【合成投稿085】検崎 十三号さんの合成薬F-01の服用時点を朝食後に訂正します。"},
+        {"event_id": "EV-SYN-002", "kind": "retraction", "post_id": "P086", "observed_on": day(10),
+         "body_state": "deleted", "body": ""},
+        {"event_id": "EV-SYN-003", "kind": "fetch_failure", "room_ref": "facility_group:FAC-SYN-G",
+         "observed_on": day(11), "fetch_reason": "network_error"},
+        {"event_id": "EV-SYN-004", "kind": "fetch_failure", "room_ref": "resident_room:R004",
+         "observed_on": day(12), "fetch_reason": "session_expired"},
+        {"event_id": "EV-SYN-005", "kind": "fetch_failure", "room_ref": "resident_room:R020",
+         "observed_on": day(13), "fetch_reason": "forbidden"},
+    ]
+
     residencies = []
     for resident in residents:
         residencies.append({
@@ -227,6 +244,9 @@ def make_facility_dataset() -> dict:
         "same_unit_symptom_cluster": {"unit_id": "A-U1", "days": [day(2), day(3)], "resident_refs": cluster_refs[:3]},
         "dispersed_symptom_cases": cluster_refs[3:],
         "confirmation_patterns": ["reply", "stamp", "none", "other_topic"],
+        "corrected_post": "P085",
+        "retracted_post": "P086",
+        "fetch_failure_reasons": ["network_error", "session_expired", "forbidden"],
     }
 
     return {
@@ -270,6 +290,7 @@ def make_facility_dataset() -> dict:
         ],
         "staff": staff,
         "posts": posts,
+        "source_events": source_events,
         "resident_status_periods": [
             {"resident_id": "R005", "kind": "hospitalization", "started_on": day(3), "ended_on": day(7)},
             {"resident_id": "R006", "kind": "overnight_away", "started_on": day(5), "ended_on": day(6)},

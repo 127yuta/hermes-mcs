@@ -74,31 +74,51 @@ def _residency_periods(resident, overall):
     return periods
 
 
+def _post_message(post, data, *, body=None, body_state="full"):
+    return mcs_contract.Message(
+        message_id=int(post["post_id"][1:]),
+        project_id=room_project_id(post["room_ref"], data),
+        parent_id=None,
+        sender_id=1,
+        sender_name=f"合成投稿者-{post['author_role']}",
+        sender_type="user",
+        profession=post["author_role"],
+        organization="合成施設",
+        posted_at=f"{post['occurred_on']}T09:00:00+09:00",
+        body_html=post["body"] if body is None else body,
+        body_state=body_state,
+        is_unread=False,
+        reply_count=0,
+    )
+
+
 def load_posts_into_ledger(ledger_db, data):
     """Load the fixture's synthetic posts into a temporary original ledger, grouped by room."""
     grouped = {}
     for post in data["posts"]:
-        project_id = room_project_id(post["room_ref"], data)
-        posted_at = f"{post['occurred_on']}T09:00:00+09:00"
-        grouped.setdefault(project_id, []).append(mcs_contract.Message(
-            message_id=int(post["post_id"][1:]),
-            project_id=project_id,
-            parent_id=None,
-            sender_id=1,
-            sender_name=f"合成投稿者-{post['author_role']}",
-            sender_type="user",
-            profession=post["author_role"],
-            organization="合成施設",
-            posted_at=posted_at,
-            body_html=post["body"],
-            body_state="full",
-            is_unread=False,
-            reply_count=0,
-        ))
+        message = _post_message(post, data)
+        grouped.setdefault(message.project_id, []).append(message)
     for project_id, messages in grouped.items():
         ledger_db.ensure_patient(project_id)
         ledger_db.save_messages(messages, project_id=project_id)
     return grouped
+
+
+def apply_source_events(ledger_db, data):
+    """Replay the fixture's later observations through the ledger's own capture and fetch-failure paths.
+
+    A correction or retraction re-saves the same message with the observed body state; a fetch
+    failure records the collector's reason code on the room.  Call after ``load_posts_into_ledger``.
+    """
+    posts = {post["post_id"]: post for post in data["posts"]}
+    for event in data["source_events"]:
+        if event["kind"] == "fetch_failure":
+            project_id = room_project_id(event["room_ref"], data)
+            ledger_db.ensure_patient(project_id)
+            ledger_db.patient_fetch_failed(project_id, event["fetch_reason"])
+            continue
+        message = _post_message(posts[event["post_id"]], data, body=event["body"], body_state=event["body_state"])
+        ledger_db.save_messages([message], project_id=message.project_id)
 
 
 def load_facility_fixture(db, actor, *, ledger_db=None, fixture_path=FIXTURE_PATH):
