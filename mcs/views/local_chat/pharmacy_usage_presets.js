@@ -256,8 +256,12 @@ function usagePresetsPanel(current, readPart = api) {
   add.onclick = () => toggleAdder(adder.hidden);
 
   // CSV: read on the screen, checked by the server without saving, then imported as reviewed in one write.
+  // Only the file chosen last is answered: a check or an import of an earlier file never changes its review.
+  let chosenFile = 0;
+  const tooLarge = body => new TextEncoder().encode(JSON.stringify({...body, actor: hc.actor})).length > RX_PRESET_CSV_BYTES;
+  const tooLargeText = "一度に取り込める量を超えています。ファイルを2つ以上に分けて、1つずつ取り込んでください。";
   const closeReview = () => {review.hidden = true; review.replaceChildren(); primary();};
-  const showReview = (fileName, count, preview) => {
+  const showReview = (fileName, count, preview, turn) => {
     const rows = preview.rows || [];
     const good = rows.filter(row => !row.error).map(row => ({line: row.line, number: row.number, text: row.text, reading: row.reading ?? ""}));
     const taken = el("ul", null, "rx-preset-review-list rx-preset-review-taken", {"aria-label": "取り込む用法", tabIndex: 0});
@@ -269,12 +273,16 @@ function usagePresetsPanel(current, readPart = api) {
     for (const text of problems.slice(0, RX_PRESET_PROBLEMS_SHOWN)) items.append(el("li", text));
     if (problems.length > RX_PRESET_PROBLEMS_SHOWN) items.append(el("li", `ほか ${problems.length - RX_PRESET_PROBLEMS_SHOWN} 行も取り込みません。`));
     const accept = el("button", "この内容で取り込む", "button button-primary", {type: "button"});
-    accept.disabled = !good.length;
+    // The import sends each row with its line and fields: larger than the lines checked, so it is measured itself.
+    const body = {rows: good, digest: preview.digest}, large = tooLarge(body);
+    accept.disabled = !good.length || large;
     accept.onclick = async () => {
+      if (accept.disabled) return null;
       accept.disabled = true;
       conflicted = false;
-      const result = await write("pharmacy/usage-preset.import", {rows: good, digest: preview.digest},
+      const result = await write("pharmacy/usage-preset.import", body,
         record => `取り込みました（新規 ${record.created ?? 0}件・上書き ${record.updated ?? 0}件・変更なし ${record.unchanged ?? 0}件）。`);
+      if (turn !== chosenFile) return result;
       if (result) closeReview();
       else if (box.isConnected && conflicted) {
         // The review was checked against a list that has changed: the same digest would be refused again.
@@ -286,6 +294,7 @@ function usagePresetsPanel(current, readPart = api) {
     const parts = [el("h3", `取り込みの確認（${fileName}・${count}行）`), el("p", "まだ保存していません。", "hc-quiet"),
       el("p", `取り込むのは次の${good.length}件です。`), good.length ? taken : el("p", "取り込める行はありません。", "hc-quiet")];
     if (problems.length) parts.push(el("p", `取り込まない行 ${problems.length}行`), items);
+    if (large) parts.push(el("p", tooLargeText, "hc-caution"));
     review.replaceChildren(...parts,
       el("div", null, "rx-preset-review-actions", el("button", "やめる", "button", {type: "button", onclick: closeReview}), accept));
     review.hidden = false;
@@ -296,30 +305,31 @@ function usagePresetsPanel(current, readPart = api) {
     const chosen = file.files?.[0];
     file.value = "";
     if (!chosen) return;
+    const turn = ++chosenFile;
     closeReview();
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; return;}
     if (chosen.size > RX_PRESET_CSV_BYTES) {message.textContent = "ファイルが大きすぎます。64KBまでにしてください。"; return;}
     let lines;
     try {lines = rxPresetLines(rxDecodeCsv(await chosen.arrayBuffer()));} catch {
-      message.textContent = "ファイルを読めませんでした。UTF-8 か Shift_JIS の文字のファイルを選んでください。"; return;
+      if (turn === chosenFile) message.textContent = "ファイルを読めませんでした。UTF-8 か Shift_JIS の文字のファイルを選んでください。";
+      return;
     }
+    if (turn !== chosenFile) return;
     if (lines.length > RX_PRESET_CSV_LINES) {
       message.textContent = `1回に取り込めるのは${RX_PRESET_CSV_LINES}行までです（このファイルは${lines.length}行）。ファイルを分けてください。`; return;
     }
     const count = lines.filter(line => line.trim()).length;
     if (!count) {message.textContent = "取り込める行がありません。1行に「番号,用法,かな」の形で書いてください。"; return;}
     // A Shift_JIS file under 64KB can grow past the request limit as UTF-8: refuse before sending.
-    if (new TextEncoder().encode(JSON.stringify({lines, actor: hc.actor})).length > RX_PRESET_CSV_BYTES) {
-      message.textContent = "一度に取り込める量を超えています。ファイルを2つ以上に分けて、1つずつ取り込んでください。"; return;
-    }
+    if (tooLarge({lines})) {message.textContent = tooLargeText; return;}
     message.textContent = "ファイルの内容を確認しています…";
     try {
       const preview = await hcPost("pharmacy/usage-preset.preview", {lines}, {quiet: true});
-      if (!box.isConnected || !current()) return;
+      if (!box.isConnected || !current() || turn !== chosenFile) return;
       message.textContent = "";
-      showReview(chosen.name, count, preview);
+      showReview(chosen.name, count, preview, turn);
     } catch (error) {
-      if (box.isConnected) message.textContent = error.code === "invalid_fields" ?
+      if (box.isConnected && turn === chosenFile) message.textContent = error.code === "invalid_fields" ?
         "1行が長すぎるか、行が多すぎます。1行に「番号,用法,かな」の形で書いてください。" : failure(error, null);
     }
   };
