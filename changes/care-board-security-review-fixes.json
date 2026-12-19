@@ -9,6 +9,7 @@
     "閲覧権限を失った部屋の添付、削除された投稿の添付、保持期限後に取り下げられた添付は返しません。範囲外の添付と存在しない添付は同じ404で応答し、拒否だけをアクセスログに残します。",
     "設定の変更履歴は管理者限定になり、一般職員の画面には管理者のみ確認できる旨を表示します。システム通知の保留一覧も管理者限定です。",
     "職員の端末情報では、画面が使う端末IDの先頭16文字だけを返し、device_key全文は返しません。",
+    "個人端末のHTTPS接続確認ではTLS 1.2未満を使いません。初期設定で認証情報を保存した報告は、設定名だけを表示する実装であることを静的検査でも追跡できるようにしました。",
     "通知内容の確認のプレビューを開いた記録に、対象の部屋IDを残します。",
     "1日の締めの確定は、プレビュー時と同じ部屋の範囲で再計算し、確認内容の部屋一覧がサーバーの範囲と一致しないものを拒否します。",
     "チャットの「あとで確認」で保存を外す操作が実ブラウザーで例外にならないようにしました。訪問の順に開くとき、施設の共有部屋には1人の患者名ではなく部屋の名前を表示します。"
@@ -19,6 +20,9 @@
     "mcs/ops/local_chat/local_chat_files.py",
     "mcs/ops/local_chat/local_chat_notifications.py",
     "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/setup/setup_integration.py",
     "mcs/views/local_chat/settings.js",
     "mcs/views/local_chat/operations.js",
     "mcs/views/local_chat/chat.js"

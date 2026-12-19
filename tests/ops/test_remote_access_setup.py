@@ -725,6 +725,38 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
     assert not remote.workspace_answers("/private/local-chat.sock", HOST, connection=Garbled)
 
 
+def test_the_https_probe_wraps_the_unix_socket_with_the_workspace_tls_context(monkeypatch):
+    wrapped, opened = [], []
+
+    class Context:
+        def wrap_socket(self, sock, server_hostname):
+            wrapped.append((sock, server_hostname))
+            return "wrapped-socket"
+
+    class Connection:
+        def __init__(self, socket_path, timeout):
+            self.sock, self.timeout, self.auto_open = "raw-socket", timeout, True
+
+        def connect(self):
+            opened.append("connected")
+
+        def request(self, method, path, headers):
+            opened.append((method, path, headers, self.sock, self.timeout, self.auto_open))
+
+        def getresponse(self):
+            return SimpleNamespace(status=403, read=lambda limit: mcs_local_chat.UNREGISTERED)
+
+        def close(self):
+            opened.append("closed")
+
+    monkeypatch.setattr(remote.tailnet_https, "client_context", Context)
+    probe = remote.workspace_answers("/private/local-chat.sock", HOST, connection=Connection, viewer="personal-https")
+    assert probe is True
+    assert wrapped == [("raw-socket", HOST)]
+    assert opened == ["connected", ("GET", remote.PROBE_PATH + "/personal-https", remote.probe_headers(HOST),
+                                    "wrapped-socket", 8, False), "closed"]
+
+
 def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch):
     order, run = [], remote._run
     monkeypatch.setattr(remote, "_run", lambda cli, *argv: order.append(

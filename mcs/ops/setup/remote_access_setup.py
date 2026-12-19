@@ -11,7 +11,6 @@ from pathlib import Path
 import shlex
 import shutil
 import socket
-import ssl
 import time
 
 import account_setup
@@ -114,7 +113,7 @@ def workspace_answers(socket_path, host, *, connection=UnixHTTPConnection, viewe
     try:
         if tls:
             probe.connect()
-            probe.sock = ssl.create_default_context().wrap_socket(probe.sock, server_hostname=host)
+            probe.sock = tailnet_https.client_context().wrap_socket(probe.sock, server_hostname=host)
             probe.auto_open = False
         path = f"{PROBE_PATH}/{viewer}" if viewer else PROBE_PATH
         probe.request("GET", path, headers=probe_headers(host))

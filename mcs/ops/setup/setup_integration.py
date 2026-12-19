@@ -754,7 +754,10 @@ def _init_write_env(updates) -> int | None:
         except OSError:
             print(".env: 保存結果を確認できません。認証情報の現在の状態を確認してください")
             return 1
-        print(f".env: {sorted(updates)} を保存しました（本人のみ読書き可能）")
+        import api_key_setup
+        names = sorted(name for name in ("MCS_PASSWORD", *(key for key, _label in api_key_setup.KEYS))
+                       if name in updates)
+        print(f".env: {names} を保存しました（本人のみ読書き可能）")
     return None
 
 

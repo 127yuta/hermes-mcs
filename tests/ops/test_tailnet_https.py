@@ -4,6 +4,7 @@ from email.message import Message
 import io
 import json
 import socket
+import ssl
 import sys
 from types import SimpleNamespace
 
@@ -17,6 +18,12 @@ HOST = "demo.example-tailnet.ts.net"
 LOGIN = "staff@example.invalid"
 V4, V6 = "100.99.7.1", "fd7a:115c:a1e0::1"
 LOCAL = client.Device(HOST, LOGIN, 17, "node-a", (V4, V6), 12)
+
+
+def test_client_context_requires_tls_1_2_or_newer():
+    context = tls.client_context()
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
 
 
 @pytest.mark.parametrize("available", [False, True])

@@ -108,6 +108,17 @@ def test_env_writer_rejects_embedded_line_separator(tmp_path, separator):
     assert path.read_text() == 'KEEP=synthetic\n'
 
 
+def test_init_env_report_names_keys_without_secret_values(monkeypatch, capsys):
+    writes = []
+    monkeypatch.setattr(lifecycle_io, "write_env", lambda path, updates: writes.append((path, updates)))
+    secrets = {"MCS_PASSWORD": "synthetic-password", "TYPESAFE_API_KEY": "synthetic-api-key"}
+    assert setup_integration._init_write_env(secrets) is None
+    out = capsys.readouterr().out
+    assert writes == [(setup_integration.ENV_PATH, secrets)]
+    assert "MCS_PASSWORD" in out and "TYPESAFE_API_KEY" in out
+    assert "synthetic-password" not in out and "synthetic-api-key" not in out
+
+
 def test_init_password_refuses_visible_prompt(monkeypatch, capsys):
     import warnings
     from types import SimpleNamespace

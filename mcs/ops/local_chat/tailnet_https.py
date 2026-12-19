@@ -30,6 +30,13 @@ TCPS_LISTEN = 1
 DAY = 86400
 
 
+def client_context():
+    """TLS client settings for the pinned tailnet workspace; obsolete protocol versions stay disabled."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def dedicated(cli, *, unanswered=False):
     """A browser's cookies are scoped to a host, not to a port. Require a dedicated name.
 
@@ -163,7 +170,7 @@ def answers(local):
     """Verify the browser path before opening a link on the host itself. No proxy, redirects or credentials."""
     try:
         addresses = resolved_addresses(local)
-        trust = ssl.create_default_context()
+        trust = client_context()
         for ip in addresses:
             with socket.create_connection((ip, PORT), timeout=5) as raw:
                 with trust.wrap_socket(raw, server_hostname=local.host) as stream:
