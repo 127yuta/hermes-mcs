@@ -36,6 +36,7 @@ class ChatPageReadsTest(unittest.TestCase):
             with store.db as db:
                 db.executemany("INSERT INTO patients(project_id,patient_name,project_type,karte_id) "
                                "VALUES(?,'合成 試験',?,?)", [(11, "medical", 1), (22, "patient", 1), (33, "medical", 2)])
+                db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(44,'合成 試験',1)")
                 rows = [(1, 11, None, "合成 病名: 合成疾患", "full"),
                         (2, 11, None, "合成 体温は37.1℃。看護師へ連絡。", "full"),
                         (3, 22, None, "合成 未取得", "full"),
@@ -43,7 +44,8 @@ class ChatPageReadsTest(unittest.TestCase):
                         (5, 11, None, "合成 取得失敗", "full"),
                         (6, 11, 1, "合成 返信", "full"),
                         (7, 11, 1, "合成 未確認", "full"),
-                        (8, 33, None, "合成 別室", "full")]
+                        (8, 33, None, "合成 別室", "full"),
+                        (9, 44, None, "合成 保存済み", "full")]
                 db.executemany("""INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,
                                   posted_at_ts,body_text,body_state,content_hash)
                                   VALUES(?,?,?,?, '合成 職員',?,?,?,?)""",
@@ -92,6 +94,12 @@ class ChatPageReadsTest(unittest.TestCase):
             single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
             shown = {key: value for key, value in row.items() if key not in ("patient_name", "reply_card", "room_kind")}
             self.assertEqual(shown, {key: value for key, value in single.items() if key != "room_kind"})
+
+    def test_a_scoped_feed_excludes_archived_rooms_while_a_direct_column_keeps_their_history(self):
+        scoped = chat.chats(self.view, {11, 44})
+        self.assertEqual({row["project_id"] for row in scoped["items"]}, {11})
+        direct = chat.chats(self.view, {44}, project=44)
+        self.assertEqual({row["project_id"] for row in direct["items"]}, {44})
 
     def test_page_checks_status_only_for_visible_messages_without_summary(self):
         statements = []

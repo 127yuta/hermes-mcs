@@ -113,7 +113,7 @@ def list_devices_detail(db, *, staff_id=None):
         where += " AND (d.staff_id=? OR d.mode='shared')"
         params = (staff_id,)
     rows = db.execute(
-        "SELECT d.device_key, d.label, d.mode, d.staff_id, s.name AS staff_name, d.changed_at, "
+        "SELECT substr(d.device_key, 1, 16) AS device_key, d.label, d.mode, d.staff_id, s.name AS staff_name, d.changed_at, "
         "u.last_used_at FROM staff_devices d "
         "LEFT JOIN staff s ON s.staff_id=d.staff_id "
         "LEFT JOIN (SELECT device_key, MAX(COALESCE(last_used_at, created_at)) AS last_used_at "

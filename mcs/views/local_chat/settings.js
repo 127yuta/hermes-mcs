@@ -123,7 +123,7 @@ function settingsHistoryCard(initial, settings, current) {
       btn.disabled = true;
       status.textContent = "履歴を読み込んでいます…";
       try {
-        const next = await api("hc/settings-history", {limit: 50, offset: String(offset)});
+        const next = await api("hc/settings-history", {actor: hc.actor, limit: 50, offset: String(offset)});
         if (!current()) return;
         appendItems(next.items || []);
         status.textContent = "";
@@ -136,7 +136,9 @@ function settingsHistoryCard(initial, settings, current) {
     };
     moreBox.append(btn);
   };
-  if (initial.error) {
+  if (initial.admin_required) {
+    box.append(el("p", "設定の変更履歴は管理者のみ確認できます。", "hc-quiet"));
+  } else if (initial.error) {
     box.append(el("p", "設定の変更履歴を読み込めませんでした。", "state-note"));
   } else if (!initial.items?.length) {
     box.append(el("p", "設定の変更履歴はまだありません。", "hc-quiet"));
@@ -159,15 +161,19 @@ async function showOfficeSettings() {
     if (current()) officeReadProblem("settings");
     return;
   }
-  try {
-    history = await api("hc/settings-history", {limit: 50});
-  } catch {
-    history = {error: true, items: [], more: false};
+  const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
+  if (isAdmin) {
+    try {
+      history = await api("hc/settings-history", {actor: hc.actor, limit: 50});
+    } catch {
+      history = {error: true, items: [], more: false};
+    }
+  } else {
+    history = {admin_required: true, items: [], more: false};
   }
   if (!current()) return;
 
   const settings = data.settings || {};
-  const isAdmin = staffCanManage();
   const reload = () => leaveEditors(form, () => showOfficeSettings());
   const actions = recordActions("事業所の設定", () => showOfficeSettings());
   const form = el("form", null, "settings-form", actions.box);

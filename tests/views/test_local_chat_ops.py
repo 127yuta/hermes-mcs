@@ -456,6 +456,16 @@ def test_notification_holds_list_is_operational_metadata_only_and_audited(env):
     assert len(entries) == 1 and entries[0]["op"] == "view" and entries[0]["project_id"] is None
 
 
+def test_notification_holds_list_requires_an_administrator(env):
+    held_system_alert(env)
+    db = sqlite3.connect(env.server.homecare)
+    db.execute("UPDATE staff SET admin=0")
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "GET", "/api/ops/notification-holds", cookie=env.cookie)
+    assert status == 403 and json.loads(raw)["error"] == "admin_required"
+
+
 def test_notification_holds_keep_retirable_alerts_visible_behind_failed_noise(env):
     event_id = held_system_alert(env)
     store = ledger.Ledger(str(env.live))
@@ -661,6 +671,10 @@ def test_closing_preview_confirm_and_history_are_resident_operations(env):
     status, raw2 = call(env.server, "POST", "/api/ops/closing.confirm",
                         {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
     assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "queued"
+    narrowed = {**answer["payload"], "project_ids": [1]}
+    status, raw_narrowed = call(env.server, "POST", "/api/ops/closing.confirm",
+                                {"payload": narrowed, "payload_hash": mcs_util.payload_hash(narrowed)}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw_narrowed)["error"] == "project_not_allowed"
     status, raw3 = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
     assert status == 200 and json.loads(raw3)["items"] == []
     assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
@@ -1162,7 +1176,8 @@ def test_notification_feedback_builds_card_commands_from_the_stored_notification
     assert (report["payload"]["message_id"], report["payload"]["artifact_id"]) == (100, artifact)
     import access_log
     logged = [e for e in access_log.read(env.server.access_log_dir) if e.get("kind") == "notification_feedback_preview"]
-    assert logged and "合成の却下理由" not in json.dumps(logged, ensure_ascii=False)
+    assert logged and all(entry.get("patients") == [1] for entry in logged)
+    assert "合成の却下理由" not in json.dumps(logged, ensure_ascii=False)
 
 
 def test_notification_feedback_refuses_other_targets_tampering_and_stale_signals(env, tmp_path):

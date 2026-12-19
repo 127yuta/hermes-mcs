@@ -309,13 +309,17 @@ function armSharedClock(seconds, sent) {
 // While a shared PC waits for the server, the page still hides every patient element (body stays out of the
 // rendering, dialogs and print included) and shows only this fixed note, placed outside body. style.css draws it;
 // without the stylesheet the whole page simply stays hidden.
-let connectionWait = null;
-function showConnectionWait() {
+let connectionWait = null, connectionWaitLocked = null;
+function showConnectionWait(locked = false) {
   const root = document.documentElement;
-  if (!connectionWait) {
+  if (!connectionWait || connectionWaitLocked !== locked) {
+    connectionWait?.remove();
     connectionWait = el("div", null, "connection-wait", {role: "status"},
-      el("p", "サーバーとの接続を待っています。つながると自動で戻ります。"),
+      el("p", locked
+        ? "操作期限を過ぎたため画面をロックしました。接続が戻ったあと、もう一度ログインしてください。"
+        : "サーバーとの接続を待っています。つながると自動で戻ります。"),
       el("p", "続かないときは事業所のネットワークを確認してください。"));
+    connectionWaitLocked = locked;
   }
   if (connectionWait.parentNode !== root) root.append(connectionWait);
   root.classList.add("connection-waiting");
@@ -324,6 +328,7 @@ function hideConnectionWait() {
   document.documentElement.classList?.remove("connection-waiting");
   connectionWait?.remove();
   connectionWait = null;
+  connectionWaitLocked = null;
 }
 async function verifySharedScreen() {
   if (closingSession || switchingStaff) return;
@@ -335,10 +340,19 @@ async function verifySharedScreen() {
   // A newer check may already have finished and cleared checkingSession.
   if (await check || revision !== sessionRevision || closingSession || switchingStaff) return;
   if (sessionUnreachable) {
-    // An update restart or a dropped network is not a sign-out. Keep the screen hidden and ask again;
-    // the unlock value is erased only when the server answers that this login has ended.
-    if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | ケアボード";}
-    showConnectionWait();
+    // An update restart or a dropped network is not a sign-out. A short interruption can recover, but the
+    // shared-PC idle deadline is a local privacy boundary too: once it passes with no server answer, erase
+    // this browser's unlock value and discard the previous member's rendered document.
+    if (Date.now() >= idleUntil) {
+      releaseSharedBrowser();
+      clearSharedWarn();
+      document.body.replaceChildren();
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "画面をロックしました | ケアボード";}
+      showConnectionWait(true);
+    } else {
+      if (!waitingTitle) {waitingTitle = document.title; document.title = "接続を待っています | ケアボード";}
+      showConnectionWait();
+    }
     clearTimeout(idleTimer);
     idleTimer = setTimeout(verifySharedScreen, sharedRetryMs);
     return;

@@ -424,6 +424,9 @@ class PasskeyTests(unittest.TestCase):
         devices.approve(self.db, renamed, shared=False)
         self.assertEqual(devices.policy(self.db, renamed), old)
         self.assertEqual([d["label"] for d in devices.list_devices(self.db)], ["renamed"])
+        detail = devices.list_devices_detail(self.db)
+        self.assertTrue(detail)
+        self.assertTrue(all(len(row["device_key"]) == 16 and row["device_key"] != renamed.key for row in detail))
         self.assertEqual(self.personal.request("/api/session")["user"]["staff_id"], 1)
 
     def test_local_lock_rejects_even_a_live_session_when_signout_is_offline(self):

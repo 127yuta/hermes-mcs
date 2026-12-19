@@ -71,7 +71,7 @@ import homecare_urgent
 # Fixed, non-clinical codes the browser may see.
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
-                    "project_not_allowed", "route_unavailable", "route_failed",
+                    "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
@@ -138,6 +138,8 @@ def _read_settings(db, params, ctx):
 
 
 def _read_settings_history(db, params, ctx):
+    actor = _id(params.get("actor")) if params.get("actor") not in (None, "") else None
+    records.require_actor(db, actor, admin=True)
     limit = _opt_int(params, "limit") or 50
     try:
         offset = int(params.get("offset") or 0)
@@ -474,11 +476,15 @@ def _sheet_sources(db, params, ctx):
         raise ValueError("bad_request")
     scope, actor = _ledger_scope(params)
     visible = homecare_scope.visit_filter(db, scope, actor=actor)
+    project = _id(params.get("project")) if "project" in params else None
+    if project is not None and ctx.allowed is not None and project not in ctx.allowed:
+        raise ValueError("project_not_allowed")
     if patient_id is None:
-        project = _id(params.get("project"))
         rows = links.reserved_rows(db, project=project) if project is not None else []
         patients = sorted({row["patient_id"] for row in rows})
-        if len(patients) != 1:
+        if len(patients) > 1:
+            raise ValueError("patient_link_ambiguous")
+        if not patients:
             raise ValueError("patient_not_linked")
         patient_id = patients[0]
     if visible is not None and patient_id not in visible:

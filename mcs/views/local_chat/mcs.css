@@ -716,10 +716,11 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-filter-active { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--accent, #17635a); }
 .chat-filter-note p { margin: 0 0 2px; }
 .chat-filter-undecided { margin-inline-start: 6px; }
+.chat-post-limit-reset { margin-inline-start: 6px; }
 .chat-change-more { margin-block-start: 6px; }
 .chat-filter-toggle { margin-inline-start: auto; }
 .chat-feed-views + .chat-filter-toggle { margin-inline-start: 0; }
-.chat-filter-note, .chat-replies-note {
+.chat-filter-note, .chat-replies-note, .chat-post-limit {
   margin: 6px 10px;
   font-size: var(--fs-sm);
   color: var(--muted);

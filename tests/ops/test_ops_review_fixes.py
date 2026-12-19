@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from email.message import Message
 from io import BytesIO
 import shutil
+import sqlite3
 import signal
 import threading
 import time
@@ -64,6 +65,7 @@ def _server_units(snapshot):
     server._import_failing_since = None
     server._http_5xx = 0
     server._handler_errors = 0
+    server._service_errors = 0
     server.snapshot = snapshot
     return server
 
@@ -113,6 +115,84 @@ def test_status_snapshot_never_counts_a_failure(tmp_path):
     snap = server.status_snapshot(now=1001.0)
     assert snap["patient_import"]["consecutive_failures"] == 1
     assert snap["patient_import"]["failing_since"] == 1000.0
+
+
+def test_a_failed_service_pass_is_counted_and_does_not_stop_later_passes(tmp_path, monkeypatch):
+    server = _server_units(str(_published_file(tmp_path)))
+    calls = []
+    monkeypatch.setattr(chat.hc, "background_sync", lambda _server: calls.append("sync"))
+
+    class FailingImport:
+        state = {"state": "unavailable"}
+
+        def refresh(self):
+            calls.append("refresh")
+            raise sqlite3.OperationalError("database is locked")
+
+    server.patient_import = FailingImport()
+    server.write_status = lambda force=False: False
+    for _ in range(2):
+        server.run_service_pass()
+    assert calls == ["refresh", "sync", "refresh", "sync"]
+    assert server._service_errors == 2
+
+
+def test_a_blocked_service_pass_does_not_block_the_service_thread_or_shutdown(tmp_path, monkeypatch):
+    server = _server_units(str(_published_file(tmp_path)))
+    server._service_stop = threading.Event()
+    server._service_thread_lock = threading.Lock()
+    server._service_thread = None
+    monkeypatch.setattr(chat, "SERVICE_TICK_SECONDS", 0.01)
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_pass():
+        started.set()
+        release.wait(5)
+
+    server.run_service_pass = blocked_pass
+    before = time.monotonic()
+    thread = server.start_service_thread()
+    assert started.wait(2), "the service pass never started"
+    assert time.monotonic() - before < 1, "starting the service thread itself waited for the pass"
+    server.stop_service_thread(timeout=0.02)
+    assert thread.is_alive(), "a database operation still inside the pass is not killed by shutdown"
+    release.set()
+    thread.join(2)
+    assert not thread.is_alive()
+
+
+def test_an_unexpected_service_pass_failure_does_not_kill_the_service_thread(tmp_path, monkeypatch):
+    server = _server_units(str(_published_file(tmp_path)))
+    server._service_stop = threading.Event()
+    server._service_thread_lock = threading.Lock()
+    server._service_thread = None
+    monkeypatch.setattr(chat, "SERVICE_TICK_SECONDS", 0.01)
+    calls, recovered = 0, threading.Event()
+
+    def unstable_pass():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("synthetic service failure")
+        recovered.set()
+
+    server.run_service_pass = unstable_pass
+    thread = server.start_service_thread()
+    assert recovered.wait(2), "one unexpected pass failure killed the service thread"
+    server.stop_service_thread()
+    assert not thread.is_alive()
+    assert server._service_errors == 1
+
+
+def test_request_import_retries_are_throttled_after_a_published_import_failure(tmp_path):
+    server = SimpleNamespace(snapshot=tmp_path / "snapshots" / "ledger-snapshot.db", allowed=None,
+                             homecare=tmp_path / "homecare.db", homecare_registry=REGISTRY, read_only=False,
+                             record_import_outcome=lambda _ok: None)
+    watcher = local_chat_homecare.PatientImport(server)
+    watcher.request_failed = True
+    watcher.request_retry_at = time.monotonic() + 60
+    with pytest.raises(sqlite3.OperationalError, match="patient_import_unavailable"):
+        watcher.refresh(on_request=True)
 
 
 # ---------- fixes 2+9 integration: PatientImport over published generations ----------
@@ -270,6 +350,28 @@ def test_not_modified_responses_carry_no_content_length():
     assert ("Content-Length", "4") in headers
 
 
+def test_streamed_responses_carry_their_length_and_close_the_body():
+    class Stream:
+        length = 7
+
+        def __init__(self):
+            self.parts = [b"abc", b"de", b"fg"]
+            self.closed = False
+
+        def read(self, _size):
+            return self.parts.pop(0) if self.parts else b""
+
+        def close(self):
+            self.closed = True
+
+    obj, headers = _send_capture()
+    body = Stream()
+    obj._send(200, body, "application/pdf")
+    assert ("Content-Length", "7") in headers
+    assert obj.wfile.getvalue() == b"abcdefg"
+    assert body.closed is True
+
+
 # ---------- fix 5: SIGTERM is translated outside the signal frame ----------
 
 
@@ -400,9 +502,21 @@ def _attachment_handler(db, root):
     obj.server = SimpleNamespace(tailnet_host="unit.test.ts.net", allowed=None)
     obj.user = {"staff_id": 1, "name": "合成 担当"}
     obj._view = lambda: _view_cm(db)
-    obj._audit = lambda *args, **kw: True
+    audits = []
+    obj._audit = lambda *args, **kw: audits.append((args, kw)) or True
+    obj.audits = audits
     sent, jsoned, errors = [], [], []
-    obj._send = lambda *args, **kw: sent.append(args)
+
+    def capture_send(*args, **kw):
+        status, data, *rest = args
+        if hasattr(data, "read"):
+            chunks = []
+            while chunk := data.read(4):
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        sent.append((status, data, *rest))
+
+    obj._send = capture_send
     obj._json = lambda code, payload: jsoned.append((code, payload))
     obj._error = lambda code, text: errors.append((code, text))
     return obj, sent, jsoned, errors
@@ -412,7 +526,7 @@ def _seed_attachment(store, root, state, *, message_deleted=False):
     data = b"%PDF-1.4 synthetic attachment bytes"
     import hashlib
     digest = hashlib.sha256(data).hexdigest()
-    kept = root / "kept.pdf"
+    kept = root / "7"
     kept.write_bytes(data)
     with store.db:
         store.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成 患者')")
@@ -427,7 +541,8 @@ def _seed_attachment(store, root, state, *, message_deleted=False):
     return kept
 
 
-def test_a_pruned_attachment_is_not_served_even_while_its_file_remains(tmp_path):
+def test_a_pruned_attachment_is_not_served_even_while_its_file_remains(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     try:
         # Prune marked the row pruned but the unlink failed: the file is still there,
@@ -440,7 +555,8 @@ def test_a_pruned_attachment_is_not_served_even_while_its_file_remains(tmp_path)
         store.close()
 
 
-def test_a_downloaded_attachment_is_still_served(tmp_path):
+def test_a_downloaded_attachment_is_still_served(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     try:
         _seed_attachment(store, tmp_path, "downloaded")
@@ -449,6 +565,63 @@ def test_a_downloaded_attachment_is_still_served(tmp_path):
         assert not errors
         assert sent and sent[0][0] == 200 and sent[0][1].startswith(b"%PDF-")
         assert sent[0][2] == "application/pdf"
+    finally:
+        store.close()
+
+
+def test_an_out_of_scope_attachment_has_the_same_not_found_answer_as_a_missing_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        _seed_attachment(store, tmp_path, "downloaded")
+        obj, sent, _jsoned, errors = _attachment_handler(store.db, tmp_path)
+        obj.server.allowed = {2}
+        local_chat_files.mcs_attachment(obj, "id=7")
+        local_chat_files.mcs_attachment(obj, "id=8")
+        assert errors == [(404, "not_found"), (404, "not_found")]
+        assert not sent
+        denial = [kw for _args, kw in obj.audits if kw.get("outcome") == "project_not_allowed"]
+        assert len(denial) == 1 and denial[0]["patients"] == [1]
+    finally:
+        store.close()
+
+
+def test_an_attachment_of_a_room_whose_permission_was_revoked_is_not_served(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        _seed_attachment(store, tmp_path, "downloaded")
+        for field, value in (("fetch_state", "forbidden"), ("fetch_state", "complete"), ("fetch_reason", "access_revoked")):
+            with store.db:
+                store.db.execute("UPDATE patients SET fetch_state=NULL, fetch_reason=NULL WHERE project_id=1")
+                store.db.execute(f"UPDATE patients SET {field}=? WHERE project_id=1", (value,))
+            obj, sent, _jsoned, errors = _attachment_handler(store.db, tmp_path)
+            local_chat_files.mcs_attachment(obj, "id=7")
+            if field == "fetch_reason" or value == "forbidden":
+                assert errors == [(404, "not_found")], (field, value, errors)
+                assert not sent
+            else:
+                assert not errors and sent, (field, value, errors)
+    finally:
+        store.close()
+
+
+def test_an_attachment_outside_the_payload_directory_or_without_integrity_is_not_served(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        kept = _seed_attachment(store, tmp_path, "downloaded")
+        wrong = tmp_path / "elsewhere"
+        wrong.write_bytes(kept.read_bytes())
+        for field, value in (("local_path", str(wrong)), ("sha256", None), ("sha256", ""), ("bytes", None)):
+            with store.db:
+                store.db.execute("UPDATE attachments SET local_path=?, bytes=?, sha256=? WHERE attachment_id=7",
+                                 (str(kept), len(kept.read_bytes()), __import__("hashlib").sha256(kept.read_bytes()).hexdigest()))
+                store.db.execute(f"UPDATE attachments SET {field}=? WHERE attachment_id=7", (value,))
+            obj, sent, _jsoned, errors = _attachment_handler(store.db, tmp_path)
+            local_chat_files.mcs_attachment(obj, "id=7")
+            assert errors == [(404, "attachment_unavailable")], (field, value, errors)
+            assert not sent
     finally:
         store.close()
 

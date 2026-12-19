@@ -1426,20 +1426,22 @@ def urgent_repeat_state(db, *, now):
     recent_sent_posts = {post for post, ts in sent_first.items() if ts >= since}
     recent_mids = sorted({mid for _pid, mid in recent_sent_posts})
     posts, confirmed, rounds = {}, set(), {}
-    query = (
-        "SELECT recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
+    select = (
+        "SELECT notification_id, recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
         "created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
         "WHERE category='mcs_urgent' AND entity_type='mcs_message' AND project_id IS NOT NULL "
-        "AND mcs_message_id IS NOT NULL AND ("
+        "AND mcs_message_id IS NOT NULL AND "
     )
+    query = select + "created_at>=?"
+    qargs = (since,)
     if recent_mids:
+        # Write the two range shapes as a UNION, not an OR: SQLite can then use the
+        # category/time index for recent rows and the category/message index for the
+        # older original rows instead of scanning every urgent notification ever kept.
         marks = ",".join("?" for _ in recent_mids)
-        query += f"created_at>=? OR mcs_message_id IN ({marks})"
-        qargs = (since, *recent_mids)
-    else:
-        query += "created_at>=?"
-        qargs = (since,)
-    query += ") ORDER BY notification_id"
+        query += f" UNION {select}mcs_message_id IN ({marks})"
+        qargs += tuple(recent_mids)
+    query += " ORDER BY notification_id"
     for row in db.execute(query, qargs):
         post = (row["project_id"], row["mcs_message_id"])
         if row["created_at"] < since and post not in recent_sent_posts:

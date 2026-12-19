@@ -209,6 +209,16 @@ function summaryDigestSection(current) {
   return {box, ensureLoaded: () => {if (!loaded) load(days);}};
 }
 
+function searchCoverageText(coverage) {
+  if (!coverage || coverage.range_complete) return "";
+  const parts = [];
+  if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
+  if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
+  if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
+  if (coverage.ocr_pending) parts.push(`OCRが完了していない添付${coverage.ocr_pending}件`);
+  return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
+}
+
 function summarySearchAllSection(current) {
   const box = el("section", null, "summary-tool summary-search-all");
   const input = el("input", null, "search-input", {type: "search", placeholder: "キーワード（例: 発熱、処方変更）", "aria-label": "全患者MCS検索キーワード"});
@@ -231,8 +241,17 @@ function summarySearchAllSection(current) {
     }
     if (!current() || seq !== turn) return;
     const items = data?.items || [];
+    const coverage = searchCoverageText(data?.coverage);
     if (!items.length) {
-      body.replaceChildren(el("p", "一致する投稿・OCR記録は見つかりませんでした。", "empty"));
+      const incomplete = coverage || data?.truncated;
+      const nodes = [el("p", incomplete
+        ? "検索できた範囲では一致する投稿・OCR記録は見つかりませんでした。"
+        : "一致する投稿・OCR記録は見つかりませんでした。", "empty")];
+      if (data?.truncated) {
+        nodes.push(el("p", data?.scan_interrupted ? "時間内に検索が終わらなかったため、結果は一部です。" : "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
+      }
+      if (coverage) nodes.push(el("p", coverage, "hc-quiet", {role: "status"}));
+      body.replaceChildren(...nodes);
       return;
     }
     const list = el("ul", null, "summary-rows");
@@ -243,7 +262,7 @@ function summarySearchAllSection(current) {
       list.append(el("li", null, "summary-row", badge, el("time", postTime(item.posted_at_ts), "summary-time"), who, meta, el("span", item.excerpt || "", "summary-text")));
     }
     const note = el("p", `${items.length}件表示${data.truncated ? "（上限に達したため一部のみ表示）" : ""}`, "hc-quiet", {role: "status"});
-    body.replaceChildren(note, list);
+    body.replaceChildren(...(coverage ? [note, el("p", coverage, "hc-quiet", {role: "status"}), list] : [note, list]));
   }
   form.onsubmit = event => {event.preventDefault(); runSearch();};
   box.append(el("h2", "全患者MCS検索"), form, body);

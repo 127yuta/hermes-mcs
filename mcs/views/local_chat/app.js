@@ -207,7 +207,9 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
   }
   if (!data.snapshot) return data;
-  if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
+  if (state.generation && data.snapshot.generation_id !== state.generation) {
+    throw Object.assign(new Error(errorTexts.cursor_scope_or_generation_changed), {code: "cursor_scope_or_generation_changed"});
+  }
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
   state.snapshotReady = true; state.awaitingFirstSnapshot = false;
   if (typeof hc !== "undefined") hc.snapshotReady = true;
@@ -259,16 +261,20 @@ globalThis.setInterval?.(snapshotNote, 60000);
 // the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
 // The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
 // are on: every 15 s while the reader is active, less often when idle or in the background.
-let pendingSnapshotGeneration = null, generationCheckBusy = false;
+let pendingSnapshotGeneration = null, generationCheckBusy = false, generationCheckRunning = null;
 async function generationProbe() {
-  const headers = {};
-  if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
-  let reply;
-  try {reply = await workspaceFetch("api/generation", {headers});}
-  catch {throw new Error("generation_unavailable");}
-  if (reply.status === 304) return null;
-  const data = await reply.json().catch(() => null);
-  if (!reply.ok || !data?.generation_id) throw new Error("generation_unavailable");
+  let data;
+  try {
+    data = await api("generation", {}, {
+      ifNoneMatch: state.generation ? `"${state.generation}"` : "",
+      signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(15000) : null,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw new Error("generation_unavailable");
+    throw error;
+  }
+  if (data === null) return null;
+  if (!data?.generation_id) throw new Error("generation_unavailable");
   return data;
 }
 function dirtyInput(input) {
@@ -324,30 +330,35 @@ function usePendingSnapshot() {
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
 }
 async function checkSnapshotGeneration() {
+  if (generationCheckRunning) return generationCheckRunning;
   if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
-  const initial = state.generation, screen = hc.view;
-  try {
-    // A staff member can be working only in the ledger, with no snapshot open yet.
-    if (!initial) {
-      if (!await checkResidentSession() || !state.awaitingFirstSnapshot || state.snapshotReady !== true) return;
+  generationCheckRunning = (async () => {
+    const initial = state.generation, screen = hc.view;
+    try {
+      // A staff member can be working only in the ledger, with no snapshot open yet.
+      if (!initial) {
+        if (!await checkResidentSession() || !state.awaitingFirstSnapshot || state.snapshotReady !== true) return;
+      }
+      const latest = await generationProbe();
+      if (state.generation !== initial) return;
+      if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
+      // A failed or empty probe keeps waiting, so the next tick tries again.
+      if (!initial) state.awaitingFirstSnapshot = false;
+      pendingSnapshot(latest);
+      if (typeof pollNotifications === "function") pollNotifications({force: true});
+      if (document.hidden || screen !== hc.view || readingSnapshot()) return;
+      if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
+      else if (hc.mode === "patients" && hc.patientView === "mcs") {
+        await setScreen("patients", {view: "mcs", project: state.project});
+      }
+      // A ledger-backed screen stays put. The next full navigation can take the update.
+    } catch {
+      // A failed probe cannot replace open data. The next tick uses the current ETag.
     }
-    const latest = await generationProbe();
-    if (state.generation !== initial) return;
-    if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
-    // A failed or empty probe keeps waiting, so the next tick tries again.
-    if (!initial) state.awaitingFirstSnapshot = false;
-    pendingSnapshot(latest);
-    if (typeof pollNotifications === "function") pollNotifications({force: true});
-    if (document.hidden || screen !== hc.view || readingSnapshot()) return;
-    if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
-    else if (hc.mode === "patients" && hc.patientView === "mcs") {
-      await setScreen("patients", {view: "mcs", project: state.project});
-    }
-    // A ledger-backed screen stays put. The next full navigation can take the update.
-  } catch {
-    // A failed probe cannot replace open data. The next tick uses the current ETag.
-  } finally {generationCheckBusy = false;}
+  })();
+  try {await generationCheckRunning;}
+  finally {generationCheckBusy = false; generationCheckRunning = null;}
 }
 const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);

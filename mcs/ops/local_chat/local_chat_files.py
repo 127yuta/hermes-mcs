@@ -1,7 +1,6 @@
 """患者ファイルの上げる・返す経路とMCS添付原本の閲覧経路: 常駐モードの認証済み職員だけ。通常起動では経路そのものがない。"""
 import hashlib
 import os
-from pathlib import Path
 import sqlite3
 import stat
 from urllib.parse import parse_qs
@@ -9,7 +8,7 @@ from urllib.parse import parse_qs
 import homecare_api
 import homecare_files
 import homecare_store
-from mcs_util import strict_json
+from mcs_util import ATTACH_DIR, strict_json
 
 # Upload bodies may carry a photo; the JSON ceiling of every other write stays as it is.
 MAX_UPLOAD = homecare_files.MAX_SIZE
@@ -136,18 +135,48 @@ def _attachment_mime(data):
     return None
 
 
-def _read_mcs_file(local_path, expected_bytes, expected_sha256):
-    """Read one downloaded MCS attachment without following symlinks, enforcing size and sha256."""
+class _AttachmentBody:
+    """A verified attachment streamed from its own descriptor; never one resident copy in memory."""
+
+    def __init__(self, fd, length):
+        self._fd = fd
+        self.length = length
+
+    def read(self, size=262144):
+        if self._fd is None:
+            return b""
+        return os.read(self._fd, size)
+
+    def close(self):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+
+def _open_mcs_file(attachment_id, local_path, expected_bytes, expected_sha256):
+    """Open one downloaded MCS attachment without following symlinks, verify size and sha256, then rewind it."""
+    if type(attachment_id) is not int or attachment_id <= 0:
+        raise ValueError("attachment_unavailable")
     if not isinstance(local_path, str) or not local_path or "\x00" in local_path:
         raise FileNotFoundError("attachment_missing")
-    path = Path(local_path)
-    if not path.is_absolute() or ".." in path.parts:
+    expected_path = os.path.normpath(os.path.join(ATTACH_DIR, str(attachment_id)))
+    if os.path.normpath(local_path) != expected_path:
         raise ValueError("attachment_unavailable")
-    st = os.lstat(local_path)
-    if stat.S_ISLNK(st.st_mode):
-        raise ValueError("symlink_rejected")
+    if type(expected_bytes) is not int or expected_bytes < 1:
+        raise ValueError("attachment_mismatch")
+    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+        raise ValueError("attachment_mismatch")
+    try:
+        bytes.fromhex(expected_sha256)
+    except ValueError:
+        raise ValueError("attachment_mismatch") from None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(local_path, flags)
+    root_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    root_fd = os.open(ATTACH_DIR, root_flags)
+    try:
+        fd = os.open(str(attachment_id), flags, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -156,26 +185,25 @@ def _read_mcs_file(local_path, expected_bytes, expected_sha256):
             raise ValueError("attachment_unavailable")
         if info.st_size > MAX_MCS_ATTACHMENT:
             raise ValueError("file_too_large")
-        if type(expected_bytes) is int and info.st_size != expected_bytes:
+        if info.st_size != expected_bytes:
             raise ValueError("attachment_mismatch")
-        chunks = []
-        total = 0
-        limit = info.st_size + 1
-        while total < limit:
-            chunk = os.read(fd, min(65536, limit - total))
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            chunk = os.read(fd, min(65536, remaining))
             if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-        data = b"".join(chunks)
-    finally:
-        os.close(fd)
-    if len(data) != info.st_size or len(data) > MAX_MCS_ATTACHMENT:
-        raise ValueError("attachment_mismatch")
-    if isinstance(expected_sha256, str) and expected_sha256:
-        if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
+                raise ValueError("attachment_mismatch")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if digest.hexdigest() != expected_sha256.lower():
             raise ValueError("attachment_mismatch")
-    return data
+        os.lseek(fd, 0, os.SEEK_SET)
+        head = os.read(fd, 16)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except BaseException:
+        os.close(fd)
+        raise
+    return _AttachmentBody(fd, info.st_size), head
 
 
 def mcs_attachment(handler, query):
@@ -204,18 +232,16 @@ def mcs_attachment(handler, query):
         with handler._view() as view:
             row = view.db.execute(
                 "SELECT a.attachment_id, a.message_id, a.local_path, a.bytes, a.sha256, a.state, "
-                "m.project_id, m.body_state "
+                "m.project_id, m.body_state, p.fetch_state, p.fetch_reason "
                 "FROM attachments a JOIN messages m ON m.message_id = a.message_id "
+                "JOIN patients p ON p.project_id = m.project_id "
                 "WHERE a.attachment_id = ?",
                 (attachment_id,),
             ).fetchone()
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    # Only a currently downloaded original is served. A row pruned when its retention
-    # expired can keep local_path because the file deletion failed; serving it anyway
-    # would outlive the retention the prune already recorded.
-    if row is None or row["body_state"] == "deleted" or row["state"] != "downloaded":
+    if row is None:
         handler._error(404, "not_found")
         return
     project_id = row["project_id"]
@@ -225,10 +251,18 @@ def mcs_attachment(handler, query):
     if server.allowed is not None and project_id not in server.allowed:
         handler._audit("view", "mcs_attachment", project_id=project_id,
                        patients=[project_id], outcome="project_not_allowed")
-        handler._error(403, "project_not_allowed")
+        handler._error(404, "not_found")
+        return
+    # Only a currently downloaded original is served. A row pruned when its retention
+    # expired can keep local_path because the file deletion failed; serving it anyway
+    # would outlive the retention the prune already recorded.
+    if (row["body_state"] == "deleted" or row["state"] != "downloaded"
+            or row["fetch_state"] == "forbidden"
+            or row["fetch_reason"] in ("forbidden", "permission_denied", "access_revoked")):
+        handler._error(404, "not_found")
         return
     try:
-        data = _read_mcs_file(row["local_path"], row["bytes"], row["sha256"])
+        data, head = _open_mcs_file(attachment_id, row["local_path"], row["bytes"], row["sha256"])
     except FileNotFoundError:
         handler._error(404, "not_found")
         return
@@ -242,15 +276,18 @@ def mcs_attachment(handler, query):
     except OSError:
         handler._error(404, "attachment_unavailable")
         return
-    mime = _attachment_mime(data)
-    if mime is None:
-        handler._error(415, "unsupported_media_type")
-        return
-    if not handler._audit("view", "mcs_attachment", project_id=project_id,
-                          patients=[project_id], outcome="ok"):
-        handler._error(503, "access_log_unavailable")
-        return
-    headers = [("Cache-Control", "no-store"), ("Content-Disposition", "inline")]
-    if mime == "application/pdf":
-        headers.append(("Content-Security-Policy", "default-src 'none'; sandbox"))
-    handler._send(200, data, mime, tuple(headers))
+    try:
+        mime = _attachment_mime(head)
+        if mime is None:
+            handler._error(415, "unsupported_media_type")
+            return
+        if not handler._audit("view", "mcs_attachment", project_id=project_id,
+                              patients=[project_id], outcome="ok"):
+            handler._error(503, "access_log_unavailable")
+            return
+        headers = [("Cache-Control", "no-store"), ("Content-Disposition", "inline")]
+        if mime == "application/pdf":
+            headers.append(("Content-Security-Policy", "default-src 'none'; sandbox"))
+        handler._send(200, data, mime, tuple(headers))
+    finally:
+        data.close()

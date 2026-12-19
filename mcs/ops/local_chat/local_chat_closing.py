@@ -111,7 +111,7 @@ def _confirmation_error(handler, body):
     error = mcs_requests.validate(payload)
     if error:
         return error
-    if handler.server.allowed is not None and payload.get("project_ids") != sorted(handler.server.allowed):
+    if payload.get("project_ids") != _scope(handler):
         return "project_not_allowed"
     return None
 
@@ -136,7 +136,7 @@ def confirm(handler, body):
     db = None
     try:
         db = _live(handler)
-        current = closing_view.closing_input(db, payload["close_date"], payload.get("project_ids"), now=time.time())
+        current = closing_view.closing_input(db, payload["close_date"], _scope(handler), now=time.time())
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
         return

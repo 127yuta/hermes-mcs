@@ -88,6 +88,9 @@ def holds(handler, query):
     if denied:
         handler._send(denied)
         return
+    if not handler.user.get("admin"):
+        handler._error(403, "admin_required")
+        return
     db = _live_db(handler.server)
     if db is None:
         handler._error(404, "result_unavailable")
@@ -344,7 +347,8 @@ def feedback_preview(handler, body):
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    if not handler._audit("view", "notification_feedback_preview", project_id=project_id, outcome="ok"):
+    if not handler._audit("view", "notification_feedback_preview", project_id=project_id,
+                          patients=[project_id], outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
     if payload is not None:
@@ -613,11 +617,15 @@ def collect_system_alerts(server, *, now=None):
 
     live_db = _live_db(server)
     if live_db is not None:
+        import time
+        import sql_deadline
+        sql_deadline.stop_at(live_db, time.monotonic() + 2.0, steps=1000, clock=time.monotonic)
         try:
             held_items, more = _retirement_rows(live_db, limit=5)
         except (OSError, sqlite3.Error, ValueError, RecursionError):
             held_items, more = [], False
         finally:
+            sql_deadline.release(live_db)
             live_db.close()
         if held_items:
             count_text = f"{len(held_items)}+" if more else str(len(held_items))

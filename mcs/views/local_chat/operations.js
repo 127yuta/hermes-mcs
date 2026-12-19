@@ -212,12 +212,16 @@ async function showOperations() {
   const redraw = () => showOperations().catch(fail);
   hcMain(box);
   box.replaceChildren(el("p", "読込中…", "empty"));
-  let data, holdsError = null;
-  try {data = await operationsGet("api/ops/notification-holds");}
-  catch (error) {holdsError = error;}
+  let data = null, holdsError = null;
+  if (hc.staffAdmin) {
+    try {data = await operationsGet("api/ops/notification-holds");}
+    catch (error) {holdsError = error;}
+  }
   if (!current()) return;
   let nodes;
-  if (holdsError) {
+  if (!hc.staffAdmin) {
+    nodes = [el("p", "システム通知の保留は管理者のみ確認できます。MCS依頼は「MCS依頼」タブで確認できます。", "empty")];
+  } else if (holdsError) {
     nodes = [el("p", operationErrorText(holdsError), "empty state-note")];
   } else {
     const intro = el("p", "外部へ送れたか確かめられず保留されている運用通知です。患者の投稿や通知本文は表示していません。取り下げは配達済み・未配達の断定ではなく、証跡を残したまま運用上の保留を終了する操作です。", "hc-quiet");

@@ -93,6 +93,8 @@ class PatientImport:
         self.recheck = threading.Event()
         self.next_check = 0
         self.next_expiry = 0
+        self.request_retry_at = 0
+        self.request_failed = False
         self.state = {"state": "waiting"}
 
     def refresh(self, *, on_request=False):
@@ -102,6 +104,8 @@ class PatientImport:
             return
         if not on_request and time.monotonic() < self.next_check:
             return
+        if on_request and self.request_failed and time.monotonic() < self.request_retry_at:
+            raise sqlite3.OperationalError("patient_import_unavailable")
         if not self.lock.acquire(blocking=on_request):
             return
         try:
@@ -154,6 +158,8 @@ class PatientImport:
                         raise sqlite3.OperationalError("publication_changed")
             _remember_patients(signature, rows)
             self.signature = signature
+            self.request_failed = False
+            self.request_retry_at = 0
             self.state = {"state": "ready", **counts}
             recorder = getattr(server, "record_import_outcome", None)
             if callable(recorder):
@@ -161,6 +167,8 @@ class PatientImport:
         except (OSError, sqlite3.Error, ValueError, RuntimeError):
             # Never expose an exception, source path, chart ID or patient in service logs.
             self.signature = None
+            self.request_failed = published
+            self.request_retry_at = time.monotonic() + 5
             self.state = {"state": "unavailable"}
             recorder = getattr(server, "record_import_outcome", None)
             if callable(recorder):

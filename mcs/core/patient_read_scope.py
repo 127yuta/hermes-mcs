@@ -27,6 +27,14 @@ def read_snapshot(db, name, changed):
     db.execute(f"RELEASE {name}")
 
 
+
+def patient_available_sql(alias=""):
+    """SQL form of the patient-availability boundary: not archived and not revoked at the source."""
+    prefix = f"{alias}." if alias else ""
+    return (f"({prefix}is_archived = 0 AND COALESCE({prefix}fetch_state, '') != 'forbidden' "
+            f"AND COALESCE({prefix}fetch_reason, '') NOT IN ('forbidden', 'permission_denied', 'access_revoked'))")
+
+
 def patient_scope_valid(db, project_id):
     """Check patient availability without materializing unbounded source fields."""
     row = db.execute("SELECT CASE WHEN typeof(is_archived)!='integer' OR is_archived!=0 "

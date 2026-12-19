@@ -2379,6 +2379,30 @@ def test_undismiss_rejects_auto_dismissed_archive_rows_and_archived_replies(db):
         homecare_notifications.undismiss(db, tid, actor=s1)
 
 
+def test_repeat_scan_queries_have_a_category_time_index(db):
+    assert db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='staff_notifications_repeat_scan'").fetchone()
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN SELECT recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, "
+        "dedupe_key, created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
+        "WHERE category='mcs_post' AND entity_type='mcs_message' AND project_id IS NOT NULL "
+        "AND mcs_message_id IS NOT NULL AND created_at>=? ORDER BY notification_id", (0,)).fetchall()
+    assert any("staff_notifications_repeat_scan" in tuple(row)[-1] for row in plan)
+    assert db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='staff_notifications_repeat_message'").fetchone()
+    select = (
+        "SELECT notification_id, recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
+        "created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
+        "WHERE category='mcs_urgent' AND entity_type='mcs_message' AND project_id IS NOT NULL "
+        "AND mcs_message_id IS NOT NULL AND "
+    )
+    union = select + "created_at>=? UNION " + select + "mcs_message_id IN (?,?) ORDER BY notification_id"
+    plan = db.execute("EXPLAIN QUERY PLAN " + union, (0, 1, 2)).fetchall()
+    details = [tuple(row)[-1] for row in plan]
+    assert any("staff_notifications_repeat_scan" in detail and "created_at" in detail for detail in details)
+    assert any("staff_notifications_repeat_message" in detail and "mcs_message_id" in detail for detail in details)
+
+
 def test_repeat_emit_rechecks_recipients_inside_the_transaction(db):
     """Finding: read/hidden/snoozed state is re-verified per recipient at delivery, not only at scan time."""
     _s1, s2, s3, _p1 = _setup_tenant(db)

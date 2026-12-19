@@ -160,7 +160,8 @@ if (globalThis.ResizeObserver) {
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
+    const measured = blocks.map(node => node === blocks[1] ? Math.max(node.offsetHeight, node.scrollHeight || 0) : node.offsetHeight);
+    const room = innerHeight - measured.reduce((sum, height) => sum + height, 0);
     const flow = reading && (compact || innerHeight <= 600 || touchTablet?.matches || room < 16 * font);
     // A tablet's navigation and bell sit above the name, so they stay too. On a
     // touch screen, the record tabs and search stay below the name.

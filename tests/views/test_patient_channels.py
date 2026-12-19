@@ -560,13 +560,15 @@ class PatientChannelsTest(unittest.TestCase):
         path = root / "ledger.db"
         with closing(ledger.Ledger(str(path))) as store:
             with store.db as db:
-                db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state)
-                                  VALUES(?,?,?,?,?)""", [
-                    (11, "合成 あお", "medical", 71, "complete"),
-                    (22, "合成 あお", "patient", 71, "forbidden"),
-                    (33, "合成 たか", "medical", 72, "complete"),
+                db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state,fetch_reason)
+                                  VALUES(?,?,?,?,?,?)""", [
+                    (11, "合成 あお", "medical", 71, "complete", None),
+                    (22, "合成 あお", "patient", 71, "forbidden", None),
+                    (33, "合成 たか", "medical", 72, "complete", None),
+                    (44, "合成 しお", "medical", 73, "complete", "permission_denied"),
+                    (55, "合成 せい", "medical", 74, "complete", "access_revoked"),
                 ])
-                for mid, pid in ((1, 11), (2, 22), (3, 33), (4, 22)):
+                for mid, pid in ((1, 11), (2, 22), (3, 33), (4, 22), (5, 44), (6, 55)):
                     db.execute("""INSERT INTO messages(message_id,project_id,parent_id,sender_name,profession,
                                   posted_at_ts,body_text,body_state,content_hash,reply_count)
                                   VALUES(?,?,?,'合成 職員','合成職種',?,?,'full',?,0)""",
@@ -582,6 +584,12 @@ class PatientChannelsTest(unittest.TestCase):
         direct = server.response(snapshot, None, "chats", "project=22")
         self.assertEqual(direct["items"], [])
         self.assertEqual(direct["replies"], [])
+        # Revocation is not only the state spelling: the source's reason closes both feed and column too.
+        for pid in (44, 55):
+            direct = server.response(snapshot, None, "chats", f"project={pid}")
+            self.assertEqual(direct["items"], [])
+            feed = server.response(snapshot, {11, pid, 33}, "chats", "")
+            self.assertNotIn(pid, {row["project_id"] for row in feed["items"]})
 
     def test_requests_keep_source_room_and_scope(self):
         first = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1)
@@ -908,8 +916,9 @@ class PatientChannelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
             get(project=11, cursor=cursor)
         app.allowed = {22}
-        self.assertNotIn("timeline", get(project=11, cursor=cursor))
-        self.assertNotIn("timeline", get(project=11, shortcut=1))
+        for params in ({"project": 11, "cursor": cursor}, {"project": 11, "shortcut": 1}):
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                get(**params)
         self.assertEqual(get(project=22, shortcut=1)["mcs"], {"project_id": 22, "kind": "patient_room"})
         self.assertEqual(get()["timeline"], chat.read(self.view, {22}, "timeline", 22))
         app.allowed = None
@@ -974,6 +983,13 @@ class PatientChannelsTest(unittest.TestCase):
             cards("project=22")
         with self.assertRaisesRegex(ValueError, "patient_not_linked"):
             cards("project=999")
+        residents = [homecare_records.create(db, "patient", {"name": f"合成 入居者{index}", "phone": "0"},
+                                             actor=staff["staff_id"], registry=registry)["patient_id"]
+                     for index in range(2)]
+        for resident in residents:
+            homecare_links.link(db, resident, 44, actor=staff["staff_id"], kind="facility_group")
+        with self.assertRaisesRegex(ValueError, "patient_link_ambiguous"):
+            cards("project=44")
         with self.assertRaisesRegex(ValueError, "bad_request"):
             cards("project=abc")
 

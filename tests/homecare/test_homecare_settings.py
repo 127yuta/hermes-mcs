@@ -157,3 +157,15 @@ def test_reason_is_required_and_audit_keeps_before_after(db, staff):
     row = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='settings.update'").fetchone()
     before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
     assert before["value"] == 7 and after["value"] == 3 and after["reason"] == "試験の理由"
+
+
+def test_settings_history_read_requires_an_administrator(db, staff):
+    admin, plain = staff
+    _update(db, admin, [{"key": "core.tasks.default_due_days", "value": 3, "expected_version": 0}], reason="試験の理由")
+    with pytest.raises(ValueError, match="admin_required"):
+        homecare_api.read(db, "settings-history", {"actor": str(plain), "limit": "50"}, registry=REGISTRY)
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "settings-history", {"limit": "50"}, registry=REGISTRY)
+    result = homecare_api.read(db, "settings-history", {"actor": str(admin), "limit": "50"}, registry=REGISTRY)
+    assert result["items"] and result["items"][0]["key"] == "core.tasks.default_due_days"
+    assert result["items"][0]["before"] == 7 and result["items"][0]["after"] == 3

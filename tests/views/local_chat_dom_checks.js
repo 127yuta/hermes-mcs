@@ -958,7 +958,7 @@ async function checkDisplayGaps() {
   // mask a second replacement, or trigger any patient read from the timer.
   let probes = 0;
   sandbox.fetch = async (url, init) => {
-    assert.equal(url, "api/generation");
+    assert.equal(url, "api/generation?");
     assert.equal(init.headers["If-None-Match"], '"g"');
     const generation_id = "next" + ++probes;
     return {ok: true, json: async () => ({generation_id, generated_at: 1797000000})};
@@ -2393,8 +2393,10 @@ async function checkChatReadWindow() {
   let firstPage = pages.first;
   const cursors = [];
   const savedGeneration = run("state.generation");
+  let serverGeneration = "g-synthetic-1";
   run('state.generation = "g-synthetic-1"; pendingSnapshot(null)');
   sandbox.api = async (kind, values) => {
+    if (kind === "generation") return {generation_id: serverGeneration, generated_at: 1797000000};
     if (kind !== "chats") return {items: [], next_cursor: null};
     if (!values?.cursor) return firstPage;
     cursors.push(values.cursor);
@@ -2438,7 +2440,9 @@ async function checkChatReadWindow() {
   assert.equal(read().generation, "g-synthetic-1", "the window belongs to the first generation");
   run('chatSavedPosts.set("101:5", chatSaveRef(chatColumnState.get("feed").items[1])); syncChatSavedBadge()');
   firstPage = {items: [post(7, day + 70), post(6, day + 60), post(5, day + 50)], next_cursor: "n1", replies: []};
-  run('pendingSnapshot({generation_id: "g-synthetic-2", generated_at: "2026-11-02T00:00:00Z"})');
+  // The manual refresh itself is the generation check: the deck adopts the publication it finds,
+  // rather than failing every column until the minute timer happens to run.
+  serverGeneration = "g-synthetic-2";
   await run("refreshChatDeck()");
   for (let i = 0; i < 20 && read().generation !== "g-synthetic-2"; i++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(read().generation, "g-synthetic-2", "the column read the new generation");
@@ -3403,6 +3407,16 @@ async function checkChatChangeKinds() {
     assert.match(content(visit()), /起点: 訪問の記録がないため直近7日/, "no visit on record says the fallback");
     assert.match(content(visit()), /件数としては数えません/, "a shared room is not counted as the patient's");
     assert.doesNotMatch(content(visit()), /変化 1件/);
+
+    for (const [code, text] of [["patient_not_linked", /患者台帳と対応付いていないため/],
+      ["patient_link_ambiguous", /複数の患者が対応付いているため、誰の訪問を基準にするか決められません/]]) {
+      sandbox.visitAnswer = () => {throw Object.assign(new Error(code), {code});};
+      select.value = "visit";
+      select.onchange();
+      await flush();
+      assert.match(content(visit()), text);
+      assert.match(content(visit()), /期間を選ぶと、その期間の変化を表示します/);
+    }
   } finally {
     sandbox.api = saved.api;
     delete sandbox.visitAnswer; delete sandbox.visitMoved;
@@ -3458,6 +3472,7 @@ async function checkChatPatientBrief() {
     assert.ok(chart, "the chart's two rooms are one group");
     assert.match(content(chart.querySelector(".chat-group-meta")), /投稿4・返信3/, "parents and replies are counted apart");
     assert.match(content(chart.querySelector(".chat-group-meta")), /緊急・要確認 1件/, "posts marked for review are counted");
+    assert.match(content(chart), /うち3件は要約を確認できません/, "replies without a confirmed summary are counted too");
     let lines = chart.querySelectorAll(".chat-group-line");
     assert.equal(lines.length, 3, "three brief lines lead");
     const more = chart.querySelector(".chat-group-more");
@@ -3482,6 +3497,8 @@ async function checkChatPatientBrief() {
     // Shared and unresolved rooms are their own groups and say so.
     assert.match(content(feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 施設"))), /施設の共有部屋/);
     assert.match(content(feedEl().querySelectorAll(".chat-group").find(card => content(card).includes("合成 不明"))), /患者を確認できない部屋/);
+    const timeless = run('chatPatientGroups([{project_id: 999, message_id: 99, patient_name: "合成 時刻不明", posted_at_ts: null, body_state: "full"}])');
+    assert.equal(timeless[0].latest, null, "a group with no known post time has no epoch-zero latest time");
     // Each arrangement keeps its place.
     posts().scrollTop = 40;
     posts().listeners.scroll({});
@@ -3967,6 +3984,24 @@ async function checkChatVisitFlow() {
     await flush();
     assert.equal(run("hc.mode"), "chats");
     assert.equal(run("chatWorkspace.activeKey"), "p202", "the schedule opens the patient's column");
+
+    visits = visits.map(row => row.visit_id === 12 ? {...row, status: "planned"} : row);
+    people[1] = {...people[1], project_id: 203, mcs_state: "in_scope", link_kind: "facility_group"};
+    run('state.patients = [{project_id: 203, patient_name: "合成 施設 共有部屋"}]');
+    await run(`startChatFlow([{visitId: 12, patientId: 2, name: "合成 次郎", time: "10:00"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p203");
+    assert.equal(col("p203").querySelector(".chat-col-name").textContent, "合成 施設 共有部屋");
+    assert.doesNotMatch(content(col("p203").querySelector(".chat-col-head")), /合成 次郎/);
+    people[2] = {...people[2], project_id: 203, mcs_state: "in_scope", link_kind: "facility_group"};
+    await run('openOrFocusChatColumn(203, {name: "合成 次郎"})');
+    await run(`startChatFlow([{visitId: 13, patientId: 3, name: "合成 三郎", time: "11:00"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p203");
+    assert.equal(col("p203").querySelector(".chat-col-name").textContent, "合成 施設 共有部屋");
+    assert.doesNotMatch(content(col("p203").querySelector(".chat-col-head")), /合成 次郎|合成 三郎/);
+    await run("closeChatColumn(203)");
+
     assert.equal(writes, 0, "the flow writes nothing");
     assert.ok(asked.every(kind => ["people", "hc/schedule", "hc/rounds", "chats", "hc/sheet-brief", "patients", "hc/days", "hc/meetings-on"].includes(kind) || !/post|write/.test(kind)));
   } finally {
@@ -4071,14 +4106,74 @@ async function checkChatReviewFixes() {
     run('hc.scope = "all"; hc.scopeResolved = null');
     reset();
 
-    // The saved tray: removing a row moves focus to the next row, clearing all to 閉じる.
+    const fullDeck = ["feed", ...Array.from({length: 20}, (_, index) => `p${1000 + index}`)];
+    const capped = run(`chatCapColumns(${JSON.stringify([...fullDeck, "p2000", "p2001"])})`);
+    assert.equal(capped.keys.length, 21, "the hash keeps at most twenty patient columns");
+    assert.equal(capped.omitted, 2, "and says how many it did not open");
+    run(`chatWorkspace.columns = ${JSON.stringify(fullDeck)}`);
+    await run("openOrFocusChatColumn(999)");
+    assert.equal(run('chatWorkspace.columns.includes("p999")'), false, "the twenty-first patient column does not open");
+    assert.match(run("chatWorkspace.notice"), /患者の列は20人までです/);
+    reset();
+
+    // A loaded window stops at five hundred posts; per-post references outside it are dropped.
     await run('setScreen("chats")');
     await flush();
+    const limited = run(`(function(){
+      const cs = chatColumnState.get("feed");
+      cs.items = Array.from({length: 510}, (_, index) => ({project_id: 300, message_id: 1000 - index}));
+      cs.cursor = "deep"; cs.loaded = true;
+      cs.expandedPosts.add("300:501"); cs.expandedPosts.add("300:500");
+      cs.expandedPostsTouched.add("300:501"); cs.expandedPostsTouched.add("300:500");
+      cs.openReplies.add("300:501"); cs.openReplies.add("300:500");
+      cs.inlineThreads.set("300:500", {thread: {remove() {cs.threadRemoved = (cs.threadRemoved || 0) + 1;}}});
+      chatDiffAdd(cs.pendingDiff, "300:500", "edits");
+      cs.anchor = {message: "300:500", delta: 0}; cs.reviewedKey = "300:500";
+      chatEnforcePostLimit(cs);
+      syncChatColumnTail(cs);
+      return {length: cs.items.length, last: cs.items[cs.items.length - 1].message_id,
+        keptExpansion: cs.expandedPosts.has("300:501"), droppedExpansion: cs.expandedPosts.has("300:500"),
+        keptTouched: cs.expandedPostsTouched.has("300:501"), droppedTouched: cs.expandedPostsTouched.has("300:500"),
+        keptReplies: cs.openReplies.has("300:501"), droppedReplies: cs.openReplies.has("300:500"),
+        keptThread: cs.inlineThreads.has("300:501"), droppedThread: cs.inlineThreads.has("300:500"), threadRemoved: cs.threadRemoved || 0,
+        diff: cs.pendingDiff.kinds.has("300:500"), anchor: cs.anchor, reviewed: cs.reviewedKey};
+    })()`);
+    assert.equal(limited.length, 500, "the window keeps only five hundred posts");
+    assert.equal(limited.last, 501, "the newest five hundred stay");
+    assert.equal(limited.keptExpansion, true, "an expansion inside the window stays");
+    assert.equal(limited.droppedExpansion, false, "an expansion outside it is dropped");
+    assert.equal(limited.keptTouched, true);
+    assert.equal(limited.droppedTouched, false);
+    assert.equal(limited.keptReplies, true);
+    assert.equal(limited.droppedReplies, false);
+    assert.equal(limited.droppedThread, false, "the cached thread outside the window is dropped");
+    assert.equal(limited.threadRemoved, 1, "and its DOM is detached");
+    assert.equal(limited.diff, false, "a pending diff outside the window is dropped");
+    assert.equal(limited.anchor, null, "a reading anchor outside the window is dropped");
+    assert.equal(limited.reviewed, null, "a review mark outside the window is dropped");
+    assert.equal(postsEl().querySelector(".chat-more").hidden, true, "paging stops at the window limit");
+    assert.match(content(postsEl().querySelector(".chat-post-limit")), /読込みは500件までです/, "the limit and the search route are explicit");
+    run('(function(){const cs = chatColumnState.get("feed"); cs.items = []; cs.cursor = "deep"; syncChatColumnTail(cs);})()');
+    assert.equal(postsEl().querySelector(".chat-more").hidden, false, "paging resumes below the window limit");
+    assert.ok(!postsEl().querySelector(".chat-post-limit"), "the limit note leaves with the limit");
+    run('(function(){const cs = chatColumnState.get("feed"); cs.threadRemoved = 0; chatResetWindow(cs); renderChatPosts(cs); chatReadColumn(cs, {restart: true});})()');
+    await flush();
+
+    // The saved tray: removing a row moves focus to the next row, clearing all to 閉じる.
     run('chatSavedPosts.set("300:1", chatSaveRef(chatColumnState.get("feed").items.find(row => row.message_id === 1))); chatSavedPosts.set("301:2", chatSaveRef(chatColumnState.get("feed").items.find(row => row.message_id === 2)))');
     run("openChatSavedTray()");
     await flush();
     const tray = () => document.body.querySelector(".chat-tray");
     const rows = tray().querySelectorAll(".chat-tray-row");
+    const trayList = tray().querySelector(".chat-tray-list");
+    const realQuerySelectorAll = trayList.querySelectorAll;
+    trayList.querySelectorAll = selector => {
+      const found = realQuerySelectorAll.call(trayList, selector);
+      const nodeList = {length: found.length};
+      found.forEach((node, index) => {nodeList[index] = node;});
+      Object.defineProperty(nodeList, Symbol.iterator, {value: found[Symbol.iterator].bind(found)});
+      return nodeList;
+    };
     rows[0].querySelectorAll("button").find(node => node.textContent === "外す").onclick();
     assert.ok(rows[1].contains(document.activeElement), "focus moves to the next row");
     tray().querySelector(".chat-tray-clear").focus();
@@ -5636,6 +5731,9 @@ function checkSettingsHistory() {
   const rows = card.querySelectorAll("tbody")[0].querySelectorAll("tr");
   assert.equal(rows.length, 1);
   assert.match(content(rows[0]), /管理 花子[\s\S]*通知の時間[\s\S]*合成の理由/);
+  const denied = vm.runInContext('settingsHistoryCard({admin_required: true, items: [], more: false}, {}, () => true)', sandbox);
+  assert.match(content(denied), /設定の変更履歴は管理者のみ確認できます/);
+  assert.equal(denied.querySelector("tbody"), null);
 }
 
 // ---------- Facility board and the facility directory's waiting counts and next round (facilities.js) ----------
@@ -6091,7 +6189,7 @@ async function checkFirstSnapshotProbe() {
     run("state.generation = null; state.snapshotReady = null; state.awaitingFirstSnapshot = false; pendingSnapshot(null)");
     sandbox.fetch = async path => {
       if (path.startsWith("api/session?")) return answer({...profile, snapshot_ready: ready});
-      assert.equal(path, "api/generation");
+      assert.equal(path, "api/generation?");
       probes.push(probe);
       if (probe === "fail") throw new TypeError("Failed to fetch");
       return answer({generation_id: "first", generated_at: 1797000000});
@@ -6375,7 +6473,21 @@ async function checkSharedWorkstation() {
   assert.equal(stalled.doc.title, "合成 | ケアボード");
   assert.equal(stalled.context.hc.csrf, "after-restart");
   assert.equal(delays.get(stalled.context.verifySharedScreen), 300000);
-  // Only the server's answer that the login ended erases the unlock value.
+  // If the outage lasts past the shared-PC idle deadline, the browser lock cannot wait for the server:
+  // the unlock value and the rendered patient document are discarded locally.
+  const offlineExpired = tab();
+  time += 300001;
+  offlineExpired.context.api = async () => {throw Error("offline");};
+  await offlineExpired.context.verifySharedScreen();
+  assert.match(offlineExpired.doc.cookie, /Max-Age=0/);
+  assert.equal(offlineExpired.doc.body.children.length, 0, "the previous member's document is discarded");
+  assert.equal(offlineExpired.doc.documentElement.classList.contains("connection-waiting"), true);
+  const lockedNote = offlineExpired.doc.documentElement.children.find(node => node.className === "connection-wait");
+  assert.match(content(lockedNote), /画面をロックしました/);
+  assert.match(content(lockedNote), /もう一度ログイン/);
+  assert.doesNotMatch(content(lockedNote), /合成/);
+  assert.equal(offlineExpired.doc.title, "画面をロックしました | ケアボード");
+  // Only the server's answer that the login ended erases the unlock value before that deadline.
   const ended = tab();
   ended.context.api = async () => {throw Error("offline");};
   await ended.context.verifySharedScreen();
@@ -7534,7 +7646,12 @@ async function checkSummaryScreen() {
     {kind: "action", project_id: 2, name: "見本 太郎", reason: "自分宛返信記録なし"}],
     counts: {ocr_unacknowledged: 2}, ocr_partial: true}};
   const asked = [], opened = [], realOpen = sandbox.openMcs, realMessage = sandbox.openLinkedMessage;
-  sandbox.api = async (kind, values) => {asked.push([kind, values.cursor]); return values.cursor ? {items: [quiet], next_cursor: null} : {items: [record], next_cursor: "2"};};
+  sandbox.searchAnswer = {items: [], truncated: false, coverage: {range_complete: false, rooms_incomplete: 2, body_unavailable: 3, ocr_pending: 4}};
+  sandbox.api = async (kind, values) => {
+    if (kind === "search-all") return sandbox.searchAnswer;
+    asked.push([kind, values.cursor]);
+    return values.cursor ? {items: [quiet], next_cursor: null} : {items: [record], next_cursor: "2"};
+  };
   sandbox.openMcs = async id => {opened.push([id]);};
   sandbox.openLinkedMessage = async (id, mid) => {opened.push([id, mid]);};
   try {
@@ -7620,7 +7737,7 @@ async function checkSummaryScreen() {
     assert.equal(more().hidden, false);
     await more().onclick();
     assert.equal(slots()[0].getAttribute("aria-current"), "true");
-    sandbox.api = async () => ({items: [morning], next_cursor: null});
+    sandbox.api = async kind => kind === "search-all" ? sandbox.searchAnswer : ({items: [morning], next_cursor: null});
     await run("showSummaries()");
     const brief = find(panel, cls("summary-brief"));
     assert.equal(rows().length, 0);
@@ -7629,7 +7746,21 @@ async function checkSummaryScreen() {
     assert.match(content(brief), /MCS ID 1 \/ 3/);
     assert.match(find(brief, cls("summary-who")).getAttribute("aria-label"), /MCS ID 1 \/ 3/);
     await find(brief, cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11], [1]]);
-  } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage;}
+
+    find(panel, node => node.className.split(" ").includes("tab") && node.textContent === "全患者MCS検索").onclick();
+    const searchBox = find(panel, cls("summary-search-all"));
+    searchBox.querySelector("input").value = "合成";
+    searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    assert.match(content(searchBox), /一致する投稿・OCR記録は見つかりませんでした/);
+    assert.match(content(searchBox), /検索できていない部分があります（取得が完了していない部屋2件、本文を取得できていない投稿3件、OCRが完了していない添付4件）。/);
+    sandbox.searchAnswer = {items: [{source: "chat", project_id: 1, patient_name: "合成 花子", message_id: 10, sender_name: "合成 職員",
+      posted_at_ts: 1764910800, excerpt: "合成の一致"}], truncated: false,
+      coverage: {range_complete: false, rooms_incomplete: 0, body_unavailable: 1, ocr_pending: 0}};
+    searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    await tick(); await tick();
+    assert.match(content(searchBox), /1件表示[\s\S]*本文を取得できていない投稿1件/);
+  } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage; delete sandbox.searchAnswer;}
 }
 async function checkPatientScope() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -11216,6 +11347,7 @@ async function checkNotificationOperationsScreen() {
 
     // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds.
     const fetched = [];
+    run("hc.staffAdmin = true");
     sandbox.fetch = async (route, options = {}) => {
       fetched.push({route, headers: options.headers || {}});
       return reply({items: [{event_id: 12, kind: "run_failed", created_at: 1793491200,
@@ -11225,6 +11357,13 @@ async function checkNotificationOperationsScreen() {
     assert.equal(fetched.length, 1);
     assert.equal(fetched[0].route, "api/ops/notification-holds");
     assert.equal(fetched[0].headers["X-MCS-CSRF"], "op-csrf", "operationsGet must pass X-MCS-CSRF via workspaceFetch");
+
+    fetched.length = 0;
+    run("hc.staffAdmin = false");
+    await run("showOperations()");
+    assert.equal(fetched.length, 0, "a non-administrator does not read operational holds");
+    assert.match(content(run("hc.page")), /システム通知の保留は管理者のみ確認できます/);
+    run("hc.staffAdmin = true");
 
     // retireOperationHold uses reviewAction (never prompt/alert/confirm), reuses a single status node, and guards setTimeout redraw.
     sandbox.prompt = () => {throw new Error("prompt must not be used");};

@@ -723,6 +723,7 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
       {
         ifNoneMatch: wasInit ? notifState.pollEtag : "",
         onEtag: tag => {notifState.pollEtag = tag || "";},
+        signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(20000) : null,
       },
     );
     if (actor !== hc.actor) return;

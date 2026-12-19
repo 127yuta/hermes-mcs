@@ -9,13 +9,19 @@ import attachment_ocr
 import local_chat_view
 
 
+@pytest.fixture(autouse=True)
+def enabled_ocr(monkeypatch):
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": True}}, "synthetic"))
+    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: None)
+
+
 @pytest.fixture
 def view():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""
         CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT,
-                              is_archived INTEGER DEFAULT 0, fetch_state TEXT, fetch_reason TEXT);
+                              is_archived INTEGER DEFAULT 0, fetch_state TEXT, fetch_reason TEXT, history_floor INTEGER);
         CREATE TABLE messages(project_id INTEGER, message_id INTEGER, sender_name TEXT,
                               posted_at TEXT, posted_at_ts INTEGER, body_text TEXT, body_state TEXT,
                               parent_id INTEGER);
@@ -23,7 +29,7 @@ def view():
                                message_id INTEGER, content TEXT, meta TEXT, created_at REAL);
         CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY, message_id INTEGER,
                                  bytes INTEGER, sha256 TEXT, state TEXT);
-        INSERT INTO patients VALUES(1, '合成 患者', 0, NULL, NULL);
+        INSERT INTO patients VALUES(1, '合成 患者', 0, 'complete', NULL, -1);
         INSERT INTO messages VALUES(1, 10, '合成 職員', '2026-01-01 10:00', 100, '合成の本文', 'full', NULL);
         INSERT INTO attachments VALUES(11, 10, 1000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'downloaded');
     """)
@@ -92,6 +98,20 @@ def test_a_replaced_attachment_stale_artifact_is_not_searched(view):
     assert len(local_chat_view.search_all(view, None, "OCRだけの語句")["items"]) == 1
 
 
+def test_search_coverage_names_unsearched_material(view):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
+    result = local_chat_view.search_all(view, None, "合成")
+    assert result["coverage"] == {"range_complete": True, "rooms_incomplete": 0,
+                                  "body_unavailable": 0, "ocr_pending": 0}
+    view.db.execute("INSERT INTO messages VALUES(1, 20, '合成 職員', '2026-01-01 10:01', 101, NULL, 'partial', NULL)")
+    view.db.execute("INSERT INTO messages VALUES(1, 21, '合成 職員', '2026-01-01 10:02', 102, '', 'full', NULL)")
+    view.db.execute("INSERT INTO attachments VALUES(12, 10, 1000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'downloaded')")
+    view.db.execute("UPDATE patients SET fetch_state='incomplete', history_floor=20")
+    result = local_chat_view.search_all(view, None, "合成")
+    assert result["coverage"] == {"range_complete": False, "rooms_incomplete": 1,
+                                  "body_unavailable": 1, "ocr_pending": 1}
+
+
 def test_a_term_matching_only_the_json_keys_returns_no_page(view):
     _add_ocr_artifact(view.db, "合成の普通の本文")
     # "pages"/"state"/"schema" hit the artifact JSON keys, never the OCR text itself.
@@ -141,3 +161,30 @@ def test_matches_only_in_artifact_metadata_do_not_use_up_the_candidate_limit(vie
     _add_ocr_artifact(view.db, "合成 用量120の記載", artifact_id=7)
     items = local_chat_view.search_all(view, None, "120")["items"]
     assert [hit["artifact_id"] for hit in items] == [7]
+
+
+def test_revoked_access_reasons_stay_out(view):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
+    for reason in ("permission_denied", "access_revoked", "forbidden"):
+        view.db.execute("UPDATE patients SET fetch_reason=?", (reason,))
+        assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+    view.db.execute("UPDATE patients SET fetch_reason=NULL")
+    assert len(local_chat_view.search_all(view, None, "OCRだけの語句")["items"]) == 1
+
+
+def test_ocr_disabled_or_broken_configuration_is_not_searched(view, monkeypatch):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句を含むページ")
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": False}}, "synthetic"))
+    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({"attachment_ocr": {"enabled": True}}, "synthetic"))
+    monkeypatch.setattr(attachment_ocr, "config_error", lambda _cfg: "synthetic_error")
+    assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
+
+
+def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
+    monkeypatch.setattr(local_chat_view, "SEARCH_ALL_SECONDS", -1)
+    result = local_chat_view.search_all(view, None, "合成")
+    assert result["items"] == []
+    assert result["truncated"] is True and result["scan_interrupted"] is True
+    assert result["coverage"]["scan_interrupted"] is True
+    assert result["coverage"]["range_complete"] is False

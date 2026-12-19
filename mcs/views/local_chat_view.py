@@ -1273,6 +1273,12 @@ def source_search(view, allowed, project, query, *, cursor=None):
 
 _MEASUREMENT_PAGE_SIZE = 20
 SEARCH_ALL_LIMIT = 100
+SEARCH_ALL_SECONDS = 2.0
+SEARCH_ALL_COVERAGE_SECONDS = 0.5
+
+
+class _SearchAllTimeout(Exception):
+    """The cross-patient scan did not finish inside its server-side budget."""
 
 
 def _measurements_panel(view, project, page, cfg):
@@ -1373,7 +1379,76 @@ def _ocr_match_page(pages, terms):
 
 
 def search_all(view, allowed, query, *, limit=50):
-    """Search MCS posts and OCR attachment text across all authorized patients in scope."""
+    """Search across the authorized scope within one bounded statement time.
+
+    A scan that reaches its deadline is not a zero-match answer: it returns no unverified
+    rows and marks the scan interrupted so the screen can say the search did not finish."""
+    deadline = time.monotonic() + SEARCH_ALL_SECONDS
+    import sql_deadline
+    sql_deadline.stop_at(view.db, deadline, steps=1000, clock=time.monotonic)
+    try:
+        result = _search_all(view, allowed, query, limit=limit, deadline=deadline)
+        if time.monotonic() < deadline:
+            return result
+        raise _SearchAllTimeout()
+    except _SearchAllTimeout:
+        pass
+    except sqlite3.OperationalError as error:
+        if "interrupted" not in str(error).lower() or time.monotonic() < deadline:
+            raise
+    finally:
+        sql_deadline.release(view.db)
+    trimmed = query.strip() if isinstance(query, str) and len(query) <= QUERY_LIMIT else ""
+    answered_limit = limit if type(limit) is int and 1 <= limit <= SEARCH_ALL_LIMIT else SEARCH_ALL_LIMIT
+    coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
+                "ocr_pending": 0, "scan_interrupted": True}
+    return {"snapshot": view.meta, "query": trimmed, "limit": answered_limit, "truncated": True,
+            "scan_interrupted": True, "items": [], "coverage": coverage}
+
+
+def _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled):
+    """Best-effort counts of material the cross-patient search could not inspect."""
+    import attachment_ocr
+    patient_columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
+    history_sql = " OR COALESCE(p.history_floor, 0) != -1" if "history_floor" in patient_columns else ""
+    rooms_incomplete = view.db.execute(
+        f"SELECT count(*) FROM patients p WHERE {patient_sql}"
+        f" AND (COALESCE(p.fetch_state, '') != 'complete'{history_sql}){scope_sql}").fetchone()[0]
+    body_unavailable = view.db.execute(
+        "SELECT count(*) FROM messages m JOIN patients p ON p.project_id = m.project_id "
+        "WHERE m.body_state IS NOT 'deleted' "
+        "AND (m.body_state IS NOT 'full' OR m.body_text IS NULL) "
+        f"AND {patient_sql}"
+        f"{scope_sql}").fetchone()[0]
+    ocr_pending = 0
+    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
+        ocr_pending = view.db.execute(
+            "SELECT count(*) FROM attachments att "
+            "JOIN messages m ON m.message_id = att.message_id "
+            "JOIN patients p ON p.project_id = m.project_id "
+            "WHERE att.state IN ('downloaded', 'pruned') AND m.body_state IS NOT 'deleted' "
+            f"AND {patient_sql}"
+            f"{scope_sql} "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.kind = ? "
+            "AND a.project_id = m.project_id AND a.message_id = m.message_id AND json_valid(a.meta) "
+            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
+            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
+            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
+            "AND json_extract(a.content, '$.schema') = ? "
+            "AND json_extract(a.content, '$.runtime_contract') = ? "
+            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
+            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
+            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
+            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
+            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id))",
+            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT]).fetchone()[0]
+    return {"range_complete": not (rooms_incomplete or body_unavailable or ocr_pending),
+            "rooms_incomplete": rooms_incomplete, "body_unavailable": body_unavailable,
+            "ocr_pending": ocr_pending}
+
+
+def _search_all(view, allowed, query, *, limit=50, deadline=None):
+    """Uncapped cross-patient search body; ``search_all`` owns its statement deadline."""
     from mcs_util import search_fold
 
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
@@ -1384,9 +1459,17 @@ def search_all(view, allowed, query, *, limit=50):
     terms = [search_fold(word) for word in trimmed.split() if search_fold(word)]
     if not terms:
         raise ValueError("search_query_empty")
+    empty_coverage = {"range_complete": True, "rooms_incomplete": 0, "body_unavailable": 0, "ocr_pending": 0}
     if allowed is not None and not allowed:
-        return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": False, "items": []}
+        return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": False, "items": [],
+                "coverage": empty_coverage}
     register_search_fold(view.db)
+    from patient_read_scope import patient_available_sql
+    patient_sql = patient_available_sql("p")
+    cfg = _settings()[0] or {}
+    import attachment_ocr
+    ocr_enabled = (isinstance(cfg.get("attachment_ocr"), dict)
+                   and cfg["attachment_ocr"].get("enabled") is True and not attachment_ocr.config_error(cfg))
     scope_sql = ""
     if allowed is not None:
         import scope_temp
@@ -1398,7 +1481,7 @@ def search_all(view, allowed, query, *, limit=50):
         "m.body_text, p.patient_name "
         "FROM messages m JOIN patients p ON p.project_id = m.project_id "
         "WHERE m.body_state = 'full' AND m.body_text IS NOT NULL AND m.body_text != '' "
-        "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
+        f"AND {patient_sql} "
         f"{scope_sql} AND {chat_conds} "
         f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC LIMIT ?",
         [*terms, limit + 1],
@@ -1419,8 +1502,7 @@ def search_all(view, allowed, query, *, limit=50):
             "artifact_id": None,
         })
     ocr_truncated = False
-    if table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        import attachment_ocr
+    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
         # Each term must hit the text of one page (as _ocr_match_page reads it), never the artifact
         # JSON around it: a term found only in a hash or a byte count would otherwise use up the
         # candidate limit before the artifacts whose text really matches.
@@ -1449,7 +1531,7 @@ def search_all(view, allowed, query, *, limit=50):
             "AND json_extract(a.content, '$.runtime_contract') = ? "
             "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
             "AND m.body_state IS NOT 'deleted' "
-            "AND p.is_archived = 0 AND COALESCE(p.fetch_state, '') != 'forbidden'"
+            f"AND {patient_sql} "
             f"{scope_sql} AND EXISTS (SELECT 1 FROM json_each(a.content, '$.pages') pg WHERE {page_conds}) "
             # Tie-breaks mirror the final ordering (message id first): a truncated candidate set
             # must keep the rows the merged result would have preferred.
@@ -1480,8 +1562,20 @@ def search_all(view, allowed, query, *, limit=50):
     hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float) else UNKNOWN_TIME,
                                 item["message_id"] or 0), reverse=True)
     truncated = chat_truncated or ocr_truncated or len(hits) > limit
+    coverage_deadline = time.monotonic() + SEARCH_ALL_COVERAGE_SECONDS
+    if deadline is not None:
+        coverage_deadline = min(coverage_deadline, deadline)
+    import sql_deadline
+    sql_deadline.stop_at(view.db, coverage_deadline, steps=1000, clock=time.monotonic)
+    try:
+        coverage = _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled)
+    except sqlite3.OperationalError as error:
+        if "interrupted" not in str(error).lower():
+            raise
+        coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
+                    "ocr_pending": 0, "scan_interrupted": True}
     return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
-            "items": hits[:limit]}
+            "items": hits[:limit], "coverage": coverage}
 
 
 CHATS_LIMIT = 50
@@ -1503,16 +1597,18 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     elif allowed is not None:
         projects = sorted(allowed)
     else:
+        from patient_read_scope import patient_available_sql
         projects = [row["project_id"] for row in view.db.execute(
-            "SELECT project_id FROM patients"
-            " WHERE is_archived = 0 AND COALESCE(fetch_state, '') != 'forbidden' ORDER BY project_id")]
+            "SELECT project_id FROM patients WHERE " + patient_available_sql() + " ORDER BY project_id")]
     if projects:
-        # Scope selection names rooms directly: a forbidden room (access revoked at the source)
-        # never reads through any branch, whether the caller scoped it in or opened it as a column.
-        forbidden = {row[0] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE fetch_state = 'forbidden' AND project_id IN ("
-            + ",".join("?" for _ in projects) + ")", tuple(projects))}
-        projects = [pid for pid in projects if pid not in forbidden]
+        # Scope selection names rooms directly: a revoked room never reads through any branch. An archived
+        # room stays out of every feed, while a directly opened column keeps its already collected history.
+        excluded = {row[0] for row in view.db.execute(
+            "SELECT project_id FROM patients WHERE (fetch_state = 'forbidden' OR COALESCE(fetch_reason, '') IN "
+            "('forbidden', 'permission_denied', 'access_revoked') OR (? IS NULL AND is_archived != 0))"
+            " AND project_id IN (" + ",".join("?" for _ in projects) + ")",
+            (project, *projects))}
+        projects = [pid for pid in projects if pid not in excluded]
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
                 "replies_next_cursor": None}
@@ -1612,12 +1708,27 @@ def drug_search(view, query):
             "more": res.get("more", 0),
             "empty": res.get("empty"),
         }
-    cat = drugs(trimmed)
+    try:
+        cat = drugs(trimmed)
+    except ValueError:
+        return {"query": trimmed, "source": "none", "head": [], "items": [], "more": 0,
+                "empty": "検索する薬名を入力してください。"}
+    head = []
+    if res.get("empty"):
+        head.append(f"薬剤辞書の状態: {res['empty']}この検索は医薬品マスター側を使いました。")
+    catalog_state = {
+        "active": "医薬品マスター: 承認済み辞書を使用しています。",
+        "unconfigured": "医薬品マスター: 設定されていないため、候補はありません。",
+        "unapproved": "医薬品マスター: 未承認のため、候補は表示できません。",
+        "invalid": "医薬品マスター: 読み込めないため、候補は表示できません。",
+    }.get(cat["status"])
+    if catalog_state:
+        head.append(catalog_state)
     return {
         "query": trimmed,
         "source": "catalog",
         "status": cat["status"],
-        "head": [],
+        "head": head,
         "items": cat["items"],
         "more": 0,
         "empty": "一致する候補はありません。一般名・製品名など別の表記でも試してください。",

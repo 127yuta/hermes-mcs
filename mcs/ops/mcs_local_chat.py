@@ -620,6 +620,7 @@ class DenialRecords:
 
 STATUS_FILENAME = "local_chat_status.json"
 STATUS_INTERVAL_S = 30
+SERVICE_TICK_SECONDS = 1.0
 
 
 class ChatServer(ThreadingHTTPServer):
@@ -672,6 +673,10 @@ class ChatServer(ThreadingHTTPServer):
         self._import_failing_since = None
         self._http_5xx = 0
         self._handler_errors = 0
+        self._service_errors = 0
+        self._service_stop = threading.Event()
+        self._service_thread_lock = threading.Lock()
+        self._service_thread = None
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
         self.token = secrets.token_urlsafe(32)
@@ -700,7 +705,12 @@ class ChatServer(ThreadingHTTPServer):
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
         self.patient_import = hc.PatientImport(self)
-        self.patient_import.refresh()
+        try:
+            self.patient_import.refresh()
+        except Exception:
+            # The first import is the same service boundary as later passes: unexpected input must
+            # not keep the login screen itself from starting. The service thread retries it.
+            self.record_service_error()
         self.write_status(force=True)
 
     def record_http_5xx(self):
@@ -748,6 +758,7 @@ class ChatServer(ThreadingHTTPServer):
                 "recent_errors": {
                     "http_5xx": self._http_5xx,
                     "handler_errors": self._handler_errors,
+                    "service_errors": getattr(self, "_service_errors", 0),
                 },
             }
 
@@ -766,13 +777,65 @@ class ChatServer(ThreadingHTTPServer):
             return False
         return True
 
+    def record_service_error(self):
+        """Count one failed background-service pass without patient data."""
+        with self._status_lock:
+            self._service_errors += 1
+
     def service_actions(self):
-        """Import new charts and sync background notifications even when nobody has the board open."""
+        """socketserver's accept-loop hook stays empty; database work never runs beside accept()."""
+
+    def run_service_pass(self):
+        """Run one import/notification pass; a failed step is counted and neither the other step nor later passes stop."""
         before = (self.patient_import.state or {}).get("state")
-        self.patient_import.refresh()
-        hc.background_sync(self)
+        try:
+            self.patient_import.refresh()
+        except Exception:
+            self.record_service_error()
+        try:
+            hc.background_sync(self)
+        except Exception:
+            self.record_service_error()
         after = (self.patient_import.state or {}).get("state")
-        self.write_status(force=after != before)
+        try:
+            self.write_status(force=after != before)
+        except Exception:
+            self.record_service_error()
+
+    def _service_loop(self):
+        while not self._service_stop.wait(SERVICE_TICK_SECONDS):
+            try:
+                self.run_service_pass()
+            except Exception:
+                # The passes guard their own steps; this backstop guards the loop itself.
+                self.record_service_error()
+
+    def start_service_thread(self):
+        """Run background actions independently of the HTTP accept loop."""
+        with self._service_thread_lock:
+            thread = self._service_thread
+            if thread is not None and thread.is_alive():
+                return thread
+            self._service_stop.clear()
+            thread = threading.Thread(target=self._service_loop, name="mcs-local-chat-service", daemon=True)
+            self._service_thread = thread
+            thread.start()
+            return thread
+
+    def stop_service_thread(self, timeout=2.0):
+        """Ask the background pass to stop; a long database operation is not allowed to hang shutdown."""
+        self._service_stop.set()
+        with self._service_thread_lock:
+            thread = self._service_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+
+    def serve_forever(self, poll_interval=0.5):
+        self.start_service_thread()
+        try:
+            return super().serve_forever(poll_interval)
+        finally:
+            self.stop_service_thread()
 
     def server_bind(self):
         TCPServer.server_bind(self)
@@ -793,6 +856,7 @@ class ChatServer(ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
     def server_close(self):
+        self.stop_service_thread()
         super().server_close()
         if self.socket_path is not None and self._socket_identity is not None:
             try:
@@ -849,6 +913,9 @@ class ChatHandler(BaseHTTPRequestHandler):
     def handle(self):
         started, served = time.monotonic(), 0
         while True:
+            gateway = getattr(self.server, "https_gateway", None)
+            if gateway is not None and gateway.stopped.is_set():
+                return
             served += 1
             # Decide before answering, so the last response of a connection says so.
             self._reusable = (self.verified_peer is not None and served < self.KEEPALIVE_REQUESTS
@@ -890,8 +957,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         # RFC 9110 §8.6: a 304 carries no Content-Length unless it equals the 200
         # answer's length. An empty body never does, so the header is omitted.
+        streamed = hasattr(data, "read")
         if status != 304:
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(data.length if streamed else len(data)))
         if getattr(self, "close_connection", True):
             self.send_header("Connection", "close")
         for name, value in headers:
@@ -912,7 +980,16 @@ class ChatHandler(BaseHTTPRequestHandler):
                              + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
         try:
-            self.wfile.write(data)
+            if streamed:
+                try:
+                    while chunk := data.read(262144):
+                        self.wfile.write(chunk)
+                finally:
+                    close = getattr(data, "close", None)
+                    if callable(close):
+                        close()
+            else:
+                self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
 
@@ -1642,8 +1719,12 @@ def main(argv=None):
                 stop_event.set()
 
             try:
-                with _install_sigterm(_stop_https):
-                    reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler, stop_event=stop_event)
+                server.start_service_thread()
+                try:
+                    with _install_sigterm(_stop_https):
+                        reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler, stop_event=stop_event)
+                finally:
+                    server.stop_service_thread()
             except (OSError, ValueError, RuntimeError) as exc:
                 exit_record(str(exc) if isinstance(exc, ValueError) and str(exc) in HTTPS_START_CODES
                             else "https_start_failed")
