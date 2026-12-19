@@ -1039,7 +1039,7 @@ function syncChatColumnTail(cs) {
   more.hidden = !cs.cursor || limitReached;
   more.disabled = busy;
   more.textContent = busy && cs.readKind === "page" ? "読込中…" : "さらに過去の投稿を表示";
-  more.onclick = () => {if (cs.cursor) {cs.focusAdded = "page"; chatReadColumn(cs, {page: true});}};
+  more.onclick = () => {if (cs.cursor) {cs.focusAdded = {kind: "page", from: document.activeElement}; chatReadColumn(cs, {page: true});}};
   let limitNote = posts.querySelector(".chat-post-limit");
   if (limitReached) {
     if (!limitNote) {
@@ -1126,7 +1126,7 @@ function syncChatColumnTail(cs) {
   repliesMore.hidden = !cs.repliesCursor || limitReached;
   repliesMore.disabled = busy;
   repliesMore.textContent = busy && cs.readKind === "replies" ? "読込中…" : "以前の返信を表示";
-  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = "replies"; chatReadColumn(cs, {replies: true});}};
+  repliesMore.onclick = () => {if (cs.repliesCursor) {cs.focusAdded = {kind: "replies", from: document.activeElement}; chatReadColumn(cs, {replies: true});}};
   let note = posts.querySelector(".chat-replies-note");
   const continued = Boolean(cs.repliesCursor && !limitReached);
   const truncated = !continued && cs.repliesTruncated && !cs.repliesContinuation;
@@ -1290,7 +1290,8 @@ async function chatPerformRead(cs, kind) {
     }
     const before = cs.items.length && first ? cs.items[0] : null;
     // The posts held before a page the reader asked for: the first one added takes focus after drawing.
-    const known = cs.focusAdded === kind ? new Set(cs.items.map(item => `${item.project_id}:${item.message_id}`)) : null;
+    const reader = cs.focusAdded?.kind === kind ? cs.focusAdded : null;
+    const known = reader ? new Set(cs.items.map(item => `${item.project_id}:${item.message_id}`)) : null;
     const askedCursor = cs.cursor, askedRepliesCursor = cs.repliesCursor;
     // A reader within 80px of the top is shown what arrived (renderChatPosts' top), whether the
     // new first page joins the window or restarts it; further down, a restarted window searches
@@ -1410,12 +1411,12 @@ async function chatPerformRead(cs, kind) {
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
     renderChatPosts(cs, {top: showTop});
-    if (known && !cs.el?.classList.contains("chat-col-hidden") && chatFocusInside(cs.el)) chatFocusAdded(cs, known);
+    if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     if (first) syncChatNewPill(cs);
     chatContinueSeek(cs);
   } catch (error) {
     if (!live()) return;
-    if (cs.focusAdded === kind) cs.focusAdded = null;
+    if (cs.focusAdded?.kind === kind) cs.focusAdded = null;
     if (error?.name === "AbortError") return;
     if (chatScopeSig() !== startScope) {chatScopeMoved(cs); return;}
     // A cursor that outlived its snapshot or scope is not a failure of the reader. Until the
@@ -1828,14 +1829,21 @@ function chatFocusColumn(cs, control = null) {
   if (control?.isConnected && !control.disabled && !control.hidden && cs.el.contains(control)) control.focus({preventScroll: true});
   else chatFocusHead(cs);
 }
-// After the reader asked for older posts or replies, focus moves to the first one added, in the column's
-// order (known: the posts held before); when none is shown (a filter hides them all), to the heading.
-// Focus moves for the reader only while it is nowhere (the page) or still inside the column they acted in:
-// a reader who went elsewhere before the answer keeps their place.
+// Closing a column moves focus only while it is nowhere (the page) or inside the column that closes.
 function chatFocusInside(node) {
   const active = document.activeElement;
   return !active || active === document.body || Boolean(node?.contains(active));
 }
+// The reader stayed where they asked from: focus is still on what had it when they pressed (the button),
+// or that control went away or was disabled while reading and focus fell to the page. A move anywhere
+// else, the same column's heading included, keeps the reader's place.
+function chatReaderStayed(from) {
+  const active = document.activeElement;
+  if (active === from) return true;
+  return (!active || active === document.body) && Boolean(from && (!from.isConnected || from.disabled));
+}
+// After the reader asked for older posts or replies, focus moves to the first one added, in the column's
+// order (known: the posts held before); when none is shown (a filter hides them all), to the heading.
 function chatFocusAdded(cs, known) {
   const card = [...cs.postsEl.querySelectorAll(".post")].find(node => node.dataset?.message && !known.has(node.dataset.message));
   if (!card) {chatFocusColumn(cs); return;}
@@ -3829,6 +3837,7 @@ async function showChats(options = {}) {
     if (!chatWorkspace.columns.includes(key) && chatPatientColumnCount() < CHAT_PATIENT_COLUMN_LIMIT) chatWorkspace.columns.push(key);
     if (chatWorkspace.columns.includes(key)) chatWorkspace.activeKey = key;
     else {
+      chatForgetColumn(key);
       chatWorkspace.notice = `患者の列は${CHAT_PATIENT_COLUMN_LIMIT}人までです。不要な列を閉じてから開いてください。`;
       chatWorkspace.feedCollapsed = false;
     }
