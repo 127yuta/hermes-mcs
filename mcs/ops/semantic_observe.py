@@ -17,6 +17,7 @@ Gates to watch:
 - pending drain rate vs new-arrival rate
 - failed job count staying at 0
 """
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -363,7 +364,7 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
         out["scheduler"] = scheduler
 
         def _audit(cp):
-            stream = budget.stream() if budget is not None else _nullcontext()
+            stream = budget.stream() if budget is not None else nullcontext()
             with stream:
                 return audit_history(ledger, checkpoint=cp)
 
@@ -532,7 +533,7 @@ def _recent_runs(c, days: int = 14, *, now=None, checkpoint=lambda: None,
     item count bounds row volume, the per-cell cap bounds one row, and the
     deadline bounds total time."""
     from stats_math import percentile
-    stream = budget.stream() if budget is not None else _nullcontext()
+    stream = budget.stream() if budget is not None else nullcontext()
     with stream:
         rows = c.execute(
             "SELECT content FROM artifacts WHERE kind=? "
@@ -575,14 +576,6 @@ def _recent_runs(c, days: int = 14, *, now=None, checkpoint=lambda: None,
     checkpoint()
     recent["usage_tokens"] = _complete_total(tokens, integer=True)
     return recent
-
-
-class _nullcontext:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *exc):
-        return None
 
 
 def _extract_recent(c, *, checkpoint=lambda: None) -> dict:
