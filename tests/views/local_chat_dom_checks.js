@@ -7429,7 +7429,7 @@ async function checkPrescriptionFlowRedesign() {
   // with one compact row per drug, the details in the per-row expander, and the state/diff/guidance rail.
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxForm") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, Event: sandbox.Event};
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, Event: sandbox.Event, hcPost: sandbox.hcPost};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
     staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
     patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
@@ -7575,6 +7575,42 @@ async function checkPrescriptionFlowRedesign() {
     flow.querySelector('[name="drug_name"]').value = "合成薬A";
     await flow.onsubmit({preventDefault() {}});
     assert.deepEqual(reviews, ["処方の登録を確認"], "one review dialog in the registration flow");
+
+    // ---- 9. Period confirmation completes the flow: a saved prescription whose lines all carry
+    // their start offers the pharmacist one reviewed confirmation; a missing start is guidance instead.
+    const confirmReviews = [], confirmWrites = [];
+    sandbox.reviewAction = async options => {confirmReviews.push(options); return true;};
+    sandbox.hcPost = async (op, body) => {confirmWrites.push({op, body}); return {record: {}};};
+    const unconfirmed = run("rxForm")(1, {prescription_id: 5, patient_id: 1, version: 2, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    const status = unconfirmed.querySelector(".rx-period-status");
+    assert.ok(status, "the period status area exists for a saved prescription");
+    const goConfirm = find(status, node => node.tagName === "button" && node.textContent.includes("服用期間を確定"));
+    assert.ok(goConfirm, "a fully-specified period offers the confirmation");
+    assert.equal(goConfirm.hidden, false, "the pharmacist sees the confirmation");
+    await goConfirm.onclick();
+    await settle();
+    assert.equal(confirmReviews.length, 1, "one review dialog in the confirmation flow");
+    assert.equal(confirmReviews[0].title, "保存済みの服用期間を確認");
+    assert.equal(confirmReviews[0].accept, "服用期間を確定");
+    assert.equal(confirmWrites.length, 1, "the acceptance writes the confirmation");
+    assert.equal(confirmWrites[0].op, "pharmacy/prescription.confirm-periods");
+    assert.deepEqual(JSON.parse(JSON.stringify(confirmWrites[0].body)), {id: 5, expected_version: 2});
+    assert.match(content(status), /服用期間を確定しました/);
+
+    // A line without its start is guidance, not a button; a confirmed prescription says so.
+    const partial = run("rxForm")(1, {prescription_id: 6, patient_id: 1, version: 1, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "", ended_on: ""}]}, () => {});
+    const partialStatus = partial.querySelector(".rx-period-status");
+    assert.match(content(partialStatus), /残り1件/);
+    assert.ok(!find(partialStatus, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")),
+      "no confirmation while a start is missing");
+    const confirmed = run("rxForm")(1, {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-19",
+      institution: "合成医院", entry_method: "manual", period_confirmed_at: 1, period_confirmed_by: 1, lines: [
+        {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
+    assert.match(content(confirmed.querySelector(".rx-period-status")), /確定済み/);
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
