@@ -350,14 +350,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
     doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
   };
+  // One source is read at a time: a second choice while one reads is not taken.
+  let doReading = false;
   const doFrom = async source => {
+    if (doReading) return;
     const actor = hc.actor;
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
     if (entered && !await reviewAction({title: `入力中の${entered}行を置き換えますか？`, fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入れた剤と薬剤を、前回の処方の内容に置き換えます。処方日は空欄になります。", accept: "置き換える"})) return;
     if (!form.isConnected || actor !== hc.actor) return;
+    if (doReading) return;
     const generation = edits;
     message.textContent = "前回の処方を読み込んでいます…";
+    doReading = true;
+    doButton.disabled = true;
     try {
       const [found, {patient}] = await Promise.all([
         api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id}), api("hc/patient", {patient: patientId})]);
@@ -393,6 +399,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       issued.focus();
     } catch {
       if (form.isConnected) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
+    } finally {
+      doReading = false;
+      showSources();
     }
   };
   doButton.onclick = async () => {
