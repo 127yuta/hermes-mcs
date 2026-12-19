@@ -2402,7 +2402,7 @@ async function checkChatReadWindow() {
   // there, so the window is replaced by the new first page and paging follows its cursor; the
   // saved tray of the previous generation is forgotten.
   assert.equal(read().generation, "g-synthetic-1", "the window belongs to the first generation");
-  run('chatSavedPosts.set("101:5", {row: chatColumnState.get("feed").items[1], savedAt: 0}); syncChatSavedBadge()');
+  run('chatSavedPosts.set("101:5", chatSaveRef(chatColumnState.get("feed").items[1])); syncChatSavedBadge()');
   firstPage = {items: [post(7, day + 70), post(6, day + 60), post(5, day + 50)], next_cursor: "n1", replies: []};
   run('pendingSnapshot({generation_id: "g-synthetic-2", generated_at: "2026-11-02T00:00:00Z"})');
   await run("refreshChatDeck()");
@@ -2411,7 +2411,7 @@ async function checkChatReadWindow() {
   assert.equal(run('chatColumnState.get("feed").items.map(r => r.message_id).join(",")'), "7,6,5",
     "a new generation replaces the window instead of unioning it");
   assert.equal(read().cursor, "n1", "paging continues from the new first page's cursor");
-  assert.equal(run("chatSavedPosts.size"), 0, "the saved tray of the previous generation is forgotten");
+  assert.equal(run("chatSavedPosts.size"), 1, "the saved references outlive the generation; they are checked when opened");
   await run('chatReadColumn(chatColumnState.get("feed"), {page: true})');
   for (let i = 0; i < 20 && !read().exhausted; i++) await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(cursors.join("|"), "c1|c2|n1", "the old generation's cursor is never sent again");
@@ -2745,67 +2745,141 @@ async function checkChatRepliesContinuation() {
 
 async function checkChatSavedTray() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
-  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
+  const saved = {api: sandbox.api, generation: run("state.generation")};
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; hc.actor = null; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  run('state.generation = "g-tray-1"; pendingSnapshot(null)');
   const day = 1793491200;
-  const post = (id, name) => ({project_id: 101, message_id: id, patient_name: name,
-    posted_at_ts: day + id, body_state: "full", body_text: `合成の本文 ${id}`, sender_name: "合成 職員",
+  // Chart A has two rooms (101 medical, 102 patient side); 103 is another person with the same
+  // name; 104 is a facility's shared room.
+  const names = {101: "合成 花子", 102: "合成 花子", 103: "合成 花子", 104: "合成 施設"};
+  const post = (id, project) => ({project_id: project, message_id: id, parent_id: null, patient_name: names[project],
+    posted_at_ts: day + id, body_state: "full", body_text: `合成の本文 ${id}`, sender_name: "合成 職員", profession: "看護師",
+    change_observed_at: null, deleted_observed_at: null,
     summary_lines: [], summary_zones: [{key: "condition", label: "🩺", total: 1, items: [{text: `状態 ${id}`}]}],
     confirmations: [], attachments: [], metadata_flags: [], patient_context: []});
-  sandbox.api = async kind => kind === "chats" ? {items: [post(2, "合成 花子"), post(1, "合成 花子")], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  sandbox.trayRows = [
+    {project_id: 101, project_ids: [101, 102], patient_name: names[101], message_count: 2},
+    {project_id: 103, patient_name: names[103], message_count: 1},
+    {project_id: 104, patient_name: names[104], is_group: true, group_name: "合成 施設", message_count: 1}];
+  // What a fresh read of each post returns now; an Error is a refused read.
+  const current = {"101:1": post(1, 101), "102:2": post(2, 102), "103:3": post(3, 103), "104:4": post(4, 104), "101:5": post(5, 101)};
+  const evidence = [];
+  sandbox.api = async (kind, values) => {
+    if (kind === "chats") return {items: [post(5, 101), post(4, 104), post(3, 103), post(2, 102), post(1, 101)], next_cursor: null, replies: []};
+    if (kind === "evidence") {
+      evidence.push(`${values.project}:${values.message}`);
+      const answer = current[`${values.project}:${values.message}`];
+      if (answer instanceof Error) throw answer;
+      return {message: {...answer}};
+    }
+    return {items: [], next_cursor: null};
+  };
   sandbox.location.hash = "";
-  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []; chatSavedPosts.clear()');
-  await run('setScreen("chats")');
-  for (let i = 0; i < 20 && !run('chatColumnState.get("feed").loaded'); i++) await new Promise(resolve => setTimeout(resolve, 0));
-  const feedEl = byId("timeline").querySelector(".chat-feed");
+  run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; chatWorkspace.epoch = null; state.chatCols = []; chatSavedPosts.clear()');
+  try {
+    await run('setScreen("chats")');
+    run("state.patients = trayRows.map(row => ({...row})); patientList()");
+    await flush();
+    const feedEl = byId("timeline").querySelector(".chat-feed");
+    const save = key => feedEl.querySelectorAll(".chat-save").find(node => node.dataset.key === key);
+    const tray = () => byId("chat-tray");
+    const row = key => tray().querySelector(`.chat-tray-row[data-key="${key}"]`);
+    const pick = key => row(key).querySelector(".chat-tray-pick");
+    const opener = feedEl.querySelector(".chat-saved-open");
+    const openTray = async () => {opener.focus(); opener.onclick(); await flush();};
 
-  // Every card offers the save toggle in its commands.
-  const saves = feedEl.querySelectorAll(".chat-save");
-  assert.equal(saves.length, 2, "each card can be saved");
-  saves[0].onclick();
-  saves[1].onclick();
-  assert.equal(run("chatSavedPosts.size"), 2, "saves register in memory");
-  assert.equal(saves[0].getAttribute("aria-pressed"), "true", "the toggle reflects the state");
-  const opener = feedEl.querySelector(".chat-saved-open");
-  assert.ok(opener, "the feed head opens the tray");
-  assert.match(content(opener), /保存 2/, "the opener counts the saved posts");
+    // Saving keeps a reference only: no text, no name.
+    for (const key of ["101:1", "102:2", "103:3", "104:4"]) save(key).onclick();
+    assert.equal(run("chatSavedPosts.size"), 4, "saves register in memory");
+    assert.equal(save("101:1").getAttribute("aria-pressed"), "true", "the toggle reflects the state");
+    assert.deepEqual(Object.keys(run('chatSavedPosts.get("101:1")')).sort(), ["changedAt", "generation", "message", "parent", "project", "savedAt"],
+      "a saved post is a reference: room, post, parent, generation and the observed-change mark");
+    assert.doesNotMatch(run("JSON.stringify([...chatSavedPosts.values()])"), /合成/, "no text or name is kept");
+    assert.match(content(opener), /保存 4/, "the opener counts the saved posts");
 
-  // The tray lists the saved posts and compares exactly two picks.
-  opener.onclick();
-  const tray = byId("chat-tray");
-  assert.ok(tray, "the tray opens");
-  const rows = tray.querySelectorAll(".chat-tray-row");
-  assert.equal(rows.length, 2, "the saved posts are listed");
-  assert.match(content(rows[0]), /状態 2/, "rows lead with their zone lines");
-  assert.match(content(rows[0]), /合成 花子/, "rows name their patient");
-  const compare = tray.querySelector(".chat-tray-compare");
-  assert.equal(compare.disabled, true, "comparison needs two picks");
-  const picks = tray.querySelectorAll(".chat-tray-pick");
-  picks[0].onclick();
-  assert.equal(compare.disabled, true, "one pick is not enough");
-  picks[1].onclick();
-  assert.equal(compare.disabled, false, "two picks enable the comparison");
-  compare.onclick();
-  const dialog = byId("chat-compare");
-  assert.ok(dialog, "the comparison opens");
-  const cards = dialog.querySelectorAll(".chat-compare-card");
-  assert.equal(cards.length, 2, "two cards side by side");
-  assert.match(content(cards[0]), /合成の本文/, "the full text leads the comparison");
-  assert.match(content(cards[0]), /状態/, "zone lines follow");
-  assert.equal(dialog.querySelectorAll(".chat-save").length, 0, "comparison cards are plain readings");
-  dialog.querySelector(".chat-switcher-close").onclick();
-  assert.ok(!byId("chat-compare").isConnected || !document.body.contains(byId("chat-compare")), "the comparison closes");
+    // Every opening reads each reference again; the tray says how long saves live.
+    await openTray();
+    assert.deepEqual([...evidence].sort(), ["101:1", "102:2", "103:3", "104:4"], "opening the tray reads every saved post again");
+    assert.match(content(tray()), /このタブだけ[\s\S]*閉じると消え/, "the tray says the saves live in this tab only");
+    assert.match(content(row("101:1")), /合成 花子[\s\S]*合成 職員[\s\S]*状態 1/, "rows show the patient, the sender and the zone line");
+    const compare = tray().querySelector(".chat-tray-compare");
+    assert.equal(compare.disabled, true, "comparison needs two picks");
+    // Only two posts of one patient's own chat compare: rooms of one chart yes; a same-named other
+    // person or a facility's shared room no.
+    pick("101:1").onclick(); pick("103:3").onclick();
+    assert.equal(compare.disabled, true, "a same-named other person never compares");
+    assert.match(content(tray()), /比較できません/, "the tray says why");
+    pick("103:3").onclick(); pick("104:4").onclick();
+    assert.equal(compare.disabled, true, "a facility's shared room never compares");
+    pick("104:4").onclick(); pick("102:2").onclick();
+    assert.equal(compare.disabled, false, "the two rooms of one chart compare");
+    evidence.length = 0;
+    compare.onclick();
+    await flush();
+    const dialog = byId("chat-compare");
+    assert.ok(dialog?.isConnected, "the comparison opens");
+    assert.deepEqual([...evidence].sort(), ["101:1", "102:2"], "the comparison reads both posts again");
+    const cards = dialog.querySelectorAll(".chat-compare-card");
+    assert.equal(cards.length, 2, "two cards side by side");
+    assert.match(content(cards[0]), /元の部屋: MCS ID 101[\s\S]*合成の本文 1/, "each card names its room and leads with the text");
+    assert.match(content(cards[1]), /元の部屋: MCS ID 102/);
+    for (const card of cards) {
+      assert.ok(card.querySelector(".chat-compare-original"), "each card opens the original post");
+      assert.ok(card.querySelector(".chat-compare-column"), "and the room's column");
+    }
+    dialog.querySelector(".chat-switcher-close").onclick();
+    assert.equal(document.activeElement, opener, "closing the comparison returns focus to where the tray was opened");
 
-  // Removing from the tray shrinks it; closing keeps the memory for the session.
-  opener.onclick();
-  const trayAgain = byId("chat-tray");
-  trayAgain.querySelectorAll(".chat-tray-row")[0].querySelectorAll("button").find(node => node.textContent === "外す").onclick();
-  assert.equal(run("chatSavedPosts.size"), 1, "dropping one shrinks the tray");
-  assert.match(content(feedEl.querySelector(".chat-saved-open")), /保存 1/, "the opener follows");
-  run("closeChatSavedTray()");
-  assert.equal(run("activeDialogs.size"), 0, "the tray does not leak as a modal");
-  run('setScreen("patients", {view: "mcs"})');
+    // A side that no longer holds is not compared; the valid side shows alone with the reason.
+    await openTray();
+    pick("101:1").onclick(); pick("102:2").onclick();
+    current["102:2"] = {...post(2, 102), body_state: "deleted", body_text: null};
+    tray().querySelector(".chat-tray-compare").onclick();
+    await flush();
+    assert.equal(byId("chat-compare").querySelectorAll(".chat-compare-card").length, 1, "only the valid side is shown");
+    assert.match(content(byId("chat-compare")), /削除された投稿/, "the other side says why");
+    run("closeChatCompare()");
+
+    // An edit, a deletion and a refused read mark the references unusable without old text.
+    current["101:1"] = {...post(1, 101), change_observed_at: day + 99, body_text: "合成の新しい本文 1"};
+    current["103:3"] = Object.assign(new Error("合成の拒否"), {code: "project_not_allowed"});
+    await openTray();
+    assert.match(content(row("101:1")), /変更されたため/, "an edited post asks to be checked again");
+    assert.equal(pick("101:1"), null, "an edited post cannot be picked");
+    assert.match(content(row("102:2")), /削除された投稿/);
+    assert.match(content(row("103:3")), /閲覧範囲の外/, "a refused read is out of scope");
+    assert.doesNotMatch(content(tray()), /合成の本文 2|合成の本文 3/, "no old text of an unusable post shows");
+    assert.ok(pick("104:4"), "a valid post can still be picked");
+
+    // 「すべて外す」 empties the tray.
+    tray().querySelector(".chat-tray-clear").onclick();
+    assert.equal(run("chatSavedPosts.size"), 0, "clearing all drops every reference");
+    assert.match(content(opener), /^[\s\S]*保存[\s\S]*$/);
+    assert.doesNotMatch(content(opener), /保存 \d/, "the opener follows");
+    run("closeChatSavedTray()");
+    assert.equal(run("activeDialogs.size"), 0, "the tray does not leak as a modal");
+
+    // A new generation keeps the references; closing the patient's column drops that patient's.
+    current["101:1"] = post(1, 101); current["103:3"] = post(3, 103);
+    for (const key of ["101:5", "103:3"]) save(key).onclick();
+    await openTray();
+    run('pendingSnapshot({generation_id: "g-tray-2", generated_at: "2026-11-07T00:00:00Z"})');
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(run("chatSavedPosts.size"), 2, "a new generation keeps the saved references");
+    assert.ok(!tray()?.isConnected, "an open tray closes on a new generation");
+    await run("openOrFocusChatColumn(101)");
+    await flush();
+    run("closeChatColumn(101)");
+    assert.deepEqual([...run("[...chatSavedPosts.keys()]")], ["103:3"], "closing a column drops its patient's saves");
+  } finally {
+    sandbox.api = saved.api;
+    run('closeChatSavedTray(); closeChatCompare(); chatSavedPosts.clear(); pendingSnapshot(null)');
+    run("state.generation = " + JSON.stringify(saved.generation));
+    await run('setScreen("patients", {view: "mcs"})');
+  }
 }
-
 
 
 // Column navigation and reading state (#1061-#1063). Re-selecting an open column moves focus
@@ -2983,7 +3057,7 @@ async function checkChatColumnNavigation() {
     // An operator change forgets closed columns' state and the saved tray; open columns read again.
     await open("#screen=chats&cols=101");
     assert.equal(run('chatColumnState.has("p103")'), true, "a column left out of the link keeps its state until something forgets it");
-    run('chatSavedPosts.set("101:1", {row: chatColumnState.get("p101").items[0], savedAt: 0}); syncChatSavedBadge()');
+    run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0])); syncChatSavedBadge()');
     let opened = reads(101).length;
     run("hc.actor = 7; chatCheckEpoch()");
     await flush();
@@ -2993,7 +3067,7 @@ async function checkChatColumnNavigation() {
     // The scope bar does the same; a column the new scope excludes is not read.
     await open("#screen=chats&cols=101,102,103");
     await open("#screen=chats&cols=101,102");
-    run('chatSavedPosts.set("101:1", {row: chatColumnState.get("p101").items[0], savedAt: 0})');
+    run('chatSavedPosts.set("101:1", chatSaveRef(chatColumnState.get("p101").items[0]))');
     opened = reads(101).length;
     const outside = reads(102).length;
     await run('applyScope("合成範囲")');
@@ -3016,7 +3090,7 @@ async function checkChatColumnNavigation() {
     posts.scrollTop = 50;
     posts.listeners.scroll({});
     assert.equal(run('chatColumnState.get("p101").anchor.message'), "101:4", "the anchor is the first post in view");
-    run('chatSavedPosts.set("101:5", {row: chatColumnState.get("p101").items[0], savedAt: 0})');
+    run('chatSavedPosts.set("101:5", chatSaveRef(chatColumnState.get("p101").items[0]))');
     const pagesOf = {"": [[9, 8, 7], "b1"], b1: [[6, 5], "b2"], b2: [[4, 3], null]};
     serve = values => {
       if (values.project !== 101) return plain(values);
@@ -3034,7 +3108,7 @@ async function checkChatColumnNavigation() {
     assert.equal(posts.scrollTop, 250, "the post is back at the same distance from the top");
     assert.equal(posts.querySelector(".chat-restore-note"), null);
     assert.equal(run('chatColumnState.has("p102")'), false, "a new generation forgets closed columns");
-    assert.equal(run("chatSavedPosts.size"), 0, "and the saved tray");
+    assert.equal(run("chatSavedPosts.size"), 1, "the saved references stay across a generation");
 
     // Not found within three pages: the newest posts and an honest note; the reader's own
     // scroll clears the note.

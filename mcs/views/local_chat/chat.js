@@ -943,7 +943,8 @@ function chatResetWindow(cs) {
 // - "scope" (scope or operator changed): every column's window, reading position, expansions,
 //   marks and names; closed columns' kept state; the saved tray. Shown columns read again.
 // - "generation" (a new snapshot): the cursors (void on the new generation), closed columns'
-//   state, the saved tray and the visit-change reads. Open columns keep their window until
+//   state and the visit-change reads. The saved tray holds references only and stays: its next
+//   opening reads them again; an open tray or comparison closes so no old content stays up. Open columns keep their window until
 //   their next first-page read replaces it and searches for the reader's post; reading
 //   position and expansions belong to the same staff and scope, so they stay.
 function chatForgetState(reason) {
@@ -971,11 +972,10 @@ function chatForgetState(reason) {
     }
     if (cs.postsEl) renderChatPosts(cs);
   }
-  chatSavedPosts.clear();
+  if (everything) chatSavedPosts.clear();
   closeChatSavedTray();
   closeChatCompare();
-  syncChatSaveButtons();
-  syncChatSavedBadge();
+  syncChatSaved();
   chatWorkspace.notice = null;
   if (everything && hc.mode === "chats") {
     for (const key of chatWorkspace.columns) {
@@ -1036,39 +1036,56 @@ async function refreshChatDeck() {
   }
 }
 
-// ---------- saved posts: a session tray for later reads and side-by-side comparison ----------
-// The tray is memory-only like every other reading state: nothing about patients touches
-// browser storage. Saving keeps the row as it was when saved, so a refresh never rewrites
-// what the reader set aside.
-const chatSavedPosts = new Map();  // "project:message" -> {row, savedAt}
+// ---------- saved posts: a session tray of references for later reads and comparison ----------
+// Saving keeps a reference only — the room, the post, its parent, the generation it was read
+// on and when the collector last observed a change to it — never the text or the patient's
+// name. Every opening reads the post again and checks the reference: an edit, a deletion, a
+// room outside the scope or a failed read marks it unusable instead of showing an old copy.
+// The tray lives in this tab's memory only: a scope or operator change, and closing the
+// column of the post's patient, drop it. A new generation keeps it; the next opening checks it.
+const chatSavedPosts = new Map();  // "project:message" -> {project, message, parent, generation, changedAt, savedAt}
 // The same post can sit in the feed and a patient column at once: every mounted toggle is
 // registered, so one click syncs them all. Disconnected buttons drop out of the registry.
 const chatSaveButtons = new Set();
 function chatSaveKey(row) {return `${row.project_id}:${row.message_id}`;}
+function chatSaveRef(row) {
+  return {project: row.project_id, message: row.message_id, parent: row.parent_id ?? null,
+    generation: state.generation ?? null, changedAt: row.change_observed_at ?? null, savedAt: Date.now()};
+}
 function syncChatSaveButtons() {
   for (const node of [...chatSaveButtons]) {
     if (!node.isConnected) chatSaveButtons.delete(node);
     else syncChatSaveButton(node);
   }
 }
-function chatToggleSave(row, button) {
-  const key = chatSaveKey(row);
-  if (chatSavedPosts.has(key)) chatSavedPosts.delete(key);
-  else chatSavedPosts.set(key, {row: {...row}, savedAt: Date.now()});
+function syncChatSaved() {
   syncChatSaveButtons();
   syncChatSavedBadge();
+}
+function chatToggleSave(row) {
+  const key = chatSaveKey(row);
+  if (chatSavedPosts.has(key)) chatSavedPosts.delete(key);
+  else chatSavedPosts.set(key, chatSaveRef(row));
+  syncChatSaved();
+}
+// Closing a patient's column drops the saved posts of that patient's rooms.
+function chatDropSavedFor(cs) {
+  const row = chatPatientRow(cs.project);
+  const rooms = new Set([cs.project, ...(row ? channelIds(row) : [])]);
+  for (const [key, ref] of [...chatSavedPosts]) if (rooms.has(ref.project)) chatSavedPosts.delete(key);
+  syncChatSaved();
 }
 function syncChatSaveButton(button) {
   const on = chatSavedPosts.has(button.dataset.key);
   button.setAttribute("aria-pressed", String(on));
   button.classList.toggle("active", on);
-  button.title = on ? "あとで確認から外す" : "あとで確認に保存";
-  button.replaceChildren(icon("bookmark"), el("span", on ? "保存済み" : "あとで確認", "sr-only"));
+  button.title = on ? "あとで確認から外す" : "あとで確認に一時保存";
+  button.replaceChildren(icon("bookmark"), el("span", on ? "一時保存済み" : "あとで確認", "sr-only"));
 }
 function chatSaveButton(row) {
   const button = el("button", null, "chat-save", {type: "button"});
   button.dataset.key = chatSaveKey(row);
-  button.onclick = () => chatToggleSave(row, button);
+  button.onclick = () => chatToggleSave(row);
   syncChatSaveButton(button);
   chatSaveButtons.add(button);
   return button;
@@ -1081,6 +1098,52 @@ function syncChatSavedBadge() {
     node.replaceChildren(icon("bookmark"), el("span", count ? `保存 ${count}` : "保存"));
     node.title = "あとで確認の投稿を開く";
   }
+}
+// Read a saved reference again (the single-post read the evidence links use) and decide whether
+// it still points at the same post. A different room, post or parent is never substituted.
+async function chatResolveSaved(ref) {
+  if (!scopeAllowsProject(ref.project)) return {ref, problem: "閲覧範囲の外のため表示できません。"};
+  try {
+    const row = (await api("evidence", {project: ref.project, message: ref.message}))?.message;
+    if (!row || row.project_id !== ref.project || row.message_id !== ref.message || (row.parent_id ?? null) !== ref.parent) {
+      return {ref, problem: "保存した投稿と一致しないため表示できません。"};
+    }
+    if (row.body_state === "deleted" || row.deleted_observed_at != null) return {ref, problem: "削除された投稿のため表示できません。"};
+    if ((row.change_observed_at ?? null) !== ref.changedAt) {
+      return {ref, problem: "保存した後に変更されたため、比較には使えません。投稿を開いて確かめてください。", row};
+    }
+    return {ref, row};
+  } catch (error) {
+    if (error?.code === "project_not_allowed") return {ref, problem: "閲覧範囲の外のため表示できません。"};
+    return {ref, problem: "投稿を取得できませんでした。"};
+  }
+}
+// Several references, at most three reads at once, answers in the references' order.
+async function chatResolveAllSaved(refs) {
+  const results = new Array(refs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < refs.length) {
+      const at = next++;
+      results[at] = await chatResolveSaved(refs[at]);
+    }
+  };
+  await Promise.all(Array.from({length: Math.min(3, refs.length)}, worker));
+  return results;
+}
+// Two posts compare only inside one patient's own chat: both rooms belong to the same loaded
+// patient row, and that row is not a facility's shared room. An unknown room never compares.
+function chatSavedComparable(a, b) {
+  if (!a?.row || !b?.row || a.problem || b.problem) return false;
+  if (a.ref.project === b.ref.project && a.ref.message === b.ref.message) return false;
+  const row = chatPatientRow(a.ref.project);
+  if (!row || row.is_group) return false;
+  const rooms = channelIds(row);
+  return rooms.includes(a.ref.project) && rooms.includes(b.ref.project);
+}
+function chatSavedName(row) {
+  const patient = chatPatientRow(row.project_id);
+  return patient ? patientTitle(patient) : row.patient_name || `MCS ID ${row.project_id}`;
 }
 
 // ---------- columns ----------
@@ -1547,6 +1610,7 @@ function closeChatColumn(project) {
   const active = document.activeElement;
   const focusNext = !active || active === document.body || cs.el?.contains(active);
   const neighborKey = chatWorkspace.columns[at] || chatWorkspace.columns[at - 1] || "feed";
+  chatDropSavedFor(cs);
   cs.el?.remove();
   chatColumnState.delete(key);
   const wasActive = chatWorkspace.activeKey === key;
@@ -1580,6 +1644,7 @@ function rekeyChatColumns() {
       // Both keys are open for the same chart: keep the canonical column, drop the duplicate.
       chatWorkspace.columns.splice(at, 1);
       chatCancelRead(cs);
+      chatStopVisitChanges(cs);
       cs.el?.remove();
       chatColumnState.delete(key);
       if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;
@@ -1756,75 +1821,121 @@ function chatTraySnippet(row) {
   const text = zone || (row.body_text || "").trim();
   return Array.from(text).slice(0, 60).join("") + (Array.from(text).length > 60 ? "…" : "");
 }
+const CHAT_SAVED_NOTE = "一時保存はこのタブだけに残り、タブを閉じると消えます。範囲や操作者を切り替えたときと、その患者の列を閉じたときにも消えます。本文は保存せず、開くたびに読み直して確かめます。";
 function openChatSavedTray() {
   if (chatTraySheet) {closeChatSavedTray(); return;}
   const opener = document.activeElement;
   const sheet = el("div", null, "chat-switcher chat-tray", {id: "chat-tray"});
   const panel = el("div", null, "chat-switcher-panel chat-tray-panel", {role: "dialog", "aria-label": "あとで確認の投稿"});
-  panel.append(el("h2", "あとで確認の投稿", "chat-switcher-title"));
+  panel.append(el("h2", "あとで確認の投稿", "chat-switcher-title"), el("p", CHAT_SAVED_NOTE, "chat-tray-note"));
   const list = el("div", null, "chat-tray-list");
   const picked = new Set();
+  const resolved = new Map();  // key -> {ref, row?, problem?}
+  const hint = el("p", null, "chat-tray-hint", {role: "status"});
   const compareButton = el("button", "2件を比較する", "button chat-tray-compare", {type: "button", disabled: true});
+  const clearAll = el("button", "すべて外す", "text-button chat-tray-clear", {type: "button"});
+  const empty = () => list.replaceChildren(el("p", "一時保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
   const syncCompare = () => {
-    compareButton.disabled = picked.size !== 2;
-    compareButton.textContent = picked.size ? `${picked.size === 2 ? "2件" : picked.size + "件"}を比較する` : "比較する投稿を2件選んでください";
+    const [a, b] = [...picked].map(key => resolved.get(key));
+    const ok = picked.size === 2 && chatSavedComparable(a, b);
+    compareButton.disabled = !ok;
+    hint.textContent = picked.size < 2 ? "比較する投稿を、同じ患者の個人のチャットから2件選んでください。"
+      : ok ? "" : "別の患者・施設の共有部屋・関係を確認できない部屋の投稿は比較できません。";
+    clearAll.hidden = !chatSavedPosts.size;
   };
-  if (!chatSavedPosts.size) list.append(el("p", "保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
-  for (const [key, entry] of chatSavedPosts) {
-    const row = entry.row;
-    const item = el("div", null, "chat-tray-row");
+  const drop = key => {
+    chatSavedPosts.delete(key);
+    picked.delete(key);
+    resolved.delete(key);
+    list.querySelector(`.chat-tray-row[data-key="${key}"]`)?.remove();
+    if (!chatSavedPosts.size) empty();
+    syncChatSaved();
+    syncCompare();
+  };
+  const fill = (item, key, result) => {
+    resolved.set(key, result);
+    const {row, problem} = result;
     const head = el("div", null, "chat-tray-row-head");
-    head.append(el("span", row.patient_name || `MCS ID ${row.project_id}`, "chat-tray-patient"),
-      el("time", postTime(row.posted_at_ts), "timestamp"));
-    item.append(head);
-    item.append(el("p", chatTraySnippet(row), "chat-tray-snippet"));
+    if (row) head.append(el("span", chatSavedName(row), "chat-tray-patient"), el("time", postTime(row.posted_at_ts), "timestamp"));
+    else head.append(el("span", `MCS ID ${result.ref.project}`, "chat-tray-patient"));
+    const nodes = [head];
+    if (problem) {
+      item.classList.add("invalid");
+      nodes.push(el("p", problem, "chat-tray-problem"));
+    } else {
+      if (row.sender_name) nodes.push(el("p", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-tray-sender"));
+      nodes.push(el("p", chatTraySnippet(row), "chat-tray-snippet"));
+    }
     const actions = el("div", null, "chat-tray-actions");
-    const open = el("button", "詳細を開く", "text-button", {type: "button"});
-    open.onclick = () => {closeChatSavedTray(); openDetail(row);};
-    const pick = el("button", "比較に選ぶ", "text-button chat-tray-pick", {type: "button"});
-    pick.setAttribute("aria-pressed", "false");
-    pick.dataset.key = key;
-    pick.onclick = () => {
-      // Two picks at most; a third replaces the oldest, so the pair is always the latest choice.
-      if (picked.has(key)) picked.delete(key);
-      else {
-        if (picked.size >= 2) picked.delete(picked.keys().next().value);
-        picked.add(key);
-      }
-      for (const node of list.querySelectorAll(".chat-tray-pick")) {
-        const on = picked.has(node.dataset.key);
-        node.setAttribute("aria-pressed", String(on));
-        node.classList.toggle("active", on);
-      }
-      syncCompare();
-    };
-    const drop = el("button", "外す", "text-button", {type: "button"});
-    drop.onclick = () => {
-      chatSavedPosts.delete(key);
-      picked.delete(key);
-      syncChatSavedBadge();
-      syncChatSaveButtons();
-      item.remove();
-      if (!chatSavedPosts.size) {
-        list.replaceChildren(el("p", "保存した投稿はありません。投稿の「あとで確認」で追加できます。", "state-note"));
-      }
-      syncCompare();
-    };
-    actions.append(open, pick, drop);
-    item.append(actions);
+    if (row) {
+      const open = el("button", "詳細を開く", "text-button", {type: "button"});
+      open.onclick = () => {closeChatSavedTray(); openDetail(row);};
+      actions.append(open);
+    }
+    if (!problem) {
+      const pick = el("button", "比較に選ぶ", "text-button chat-tray-pick", {type: "button"});
+      pick.setAttribute("aria-pressed", "false");
+      pick.dataset.key = key;
+      pick.onclick = () => {
+        // Two picks at most; a third replaces the oldest, so the pair is always the latest choice.
+        if (picked.has(key)) picked.delete(key);
+        else {
+          if (picked.size >= 2) picked.delete(picked.keys().next().value);
+          picked.add(key);
+        }
+        for (const node of list.querySelectorAll(".chat-tray-pick")) {
+          const on = picked.has(node.dataset.key);
+          node.setAttribute("aria-pressed", String(on));
+          node.classList.toggle("active", on);
+        }
+        syncCompare();
+      };
+      actions.append(pick);
+    }
+    const remove = el("button", "外す", "text-button", {type: "button"});
+    remove.onclick = () => drop(key);
+    actions.append(remove);
+    nodes.push(actions);
+    item.replaceChildren(...nodes);
+  };
+  const entries = [...chatSavedPosts];
+  if (!entries.length) empty();
+  for (const [key] of entries) {
+    const item = el("div", null, "chat-tray-row");
+    item.dataset.key = key;
+    item.append(el("p", "投稿を確かめています…", "state-note"));
     list.append(item);
   }
+  // Every opening checks every reference again; answers for a closed tray or another scope are dropped.
+  const scope = chatScopeSig();
+  void chatResolveAllSaved(entries.map(([, ref]) => ref)).then(results => {
+    if (chatTraySheet !== sheet || chatScopeSig() !== scope) return;
+    entries.forEach(([key], at) => {
+      const item = list.querySelector(`.chat-tray-row[data-key="${key}"]`);
+      if (item && chatSavedPosts.has(key)) fill(item, key, results[at]);
+    });
+    syncCompare();
+  });
   compareButton.onclick = () => {
-    if (picked.size !== 2) return;
-    const [a, b] = [...picked].map(key => chatSavedPosts.get(key));
+    const refs = [...picked].map(key => chatSavedPosts.get(key));
+    if (refs.length !== 2 || refs.some(ref => !ref)) return;
+    const back = sheet.opener;
     closeChatSavedTray();
-    openChatCompare(a, b);
+    openChatCompare(refs[0], refs[1], back);
+  };
+  clearAll.onclick = () => {
+    chatSavedPosts.clear();
+    picked.clear();
+    resolved.clear();
+    empty();
+    syncChatSaved();
+    syncCompare();
   };
   syncCompare();
-  panel.append(list, compareButton);
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
   close.onclick = () => closeChatSavedTray();
-  panel.append(close);
+  const footer = el("div", null, "chat-tray-footer", compareButton, clearAll, close);
+  panel.append(list, hint, footer);
   sheet.append(panel);
   sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSavedTray();});
   sheet.addEventListener("keydown", event => {if (event.key === "Escape") closeChatSavedTray();});
@@ -1832,24 +1943,24 @@ function openChatSavedTray() {
   setModal(panel, true);
   sheet.opener = opener;
   chatTraySheet = sheet;
-  panel.querySelector(".chat-tray-row button, .chat-switcher-close")?.focus({preventScroll: true});
+  close.focus({preventScroll: true});
 }
-function closeChatSavedTray() {
+function closeChatSavedTray({restore = true} = {}) {
   const sheet = chatTraySheet;
   if (!sheet) return;
   chatTraySheet = null;
   setModal(sheet.querySelector(".chat-tray-panel"), false);
   const opener = sheet.opener;
   sheet.remove();
-  if (opener?.isConnected) opener.focus({preventScroll: true});
+  if (restore && opener?.isConnected) opener.focus({preventScroll: true});
 }
-// Two saved posts next to each other: the full text is what a comparison reads, so originals
-// lead and the zone lines follow. The cards are the saved copies — a refresh cannot rewrite them.
-function chatCompareCard(entry) {
-  const row = entry.row;
+// One side of the comparison, read again just now: the original leads, the zone lines follow,
+// and the card names its room and offers the original post and the room's column.
+function chatCompareCard(row) {
   const card = el("article", null, "chat-compare-card");
   const head = el("div", null, "chat-compare-head");
-  head.append(el("strong", row.patient_name || `MCS ID ${row.project_id}`),
+  head.append(el("strong", chatSavedName(row)),
+    el("span", `元の部屋: MCS ID ${row.project_id}`, "chat-compare-room"),
     el("span", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-compare-sender"),
     el("time", postTime(row.posted_at_ts), "timestamp"));
   card.append(head);
@@ -1865,23 +1976,34 @@ function chatCompareCard(entry) {
     for (const text of zones.slice(0, 8)) list.append(el("li", text));
     card.append(list);
   }
+  const actions = el("div", null, "chat-compare-actions");
+  const original = el("button", "原文を開く", "text-button chat-compare-original", {type: "button"});
+  original.onclick = () => {const back = chatCompareSheet?.opener; closeChatCompare({restore: false}); openDetail(row, {opener: back});};
+  const room = el("button", "元の部屋の列を開く", "text-button chat-compare-column", {type: "button"});
+  room.onclick = () => {closeChatCompare({restore: false}); openOrFocusChatColumn(row.project_id);};
+  actions.append(original, room);
+  card.append(actions);
   return card;
 }
 let chatCompareSheet = null;
-function closeChatCompare() {
+function closeChatCompare({restore = true} = {}) {
   const sheet = chatCompareSheet;
   if (!sheet) return;
   chatCompareSheet = null;
   setModal(sheet.querySelector(".chat-compare-panel"), false);
+  const opener = sheet.opener;
   sheet.remove();
+  if (restore && opener?.isConnected) opener.focus({preventScroll: true});
 }
-function openChatCompare(a, b) {
-  closeChatCompare();
+// The pair is read again on opening. Only two valid posts of one patient's own chat compare;
+// when one side no longer holds, the other is shown alone with the reason.
+function openChatCompare(a, b, opener = document.activeElement) {
+  closeChatCompare({restore: false});
   const sheet = el("div", null, "chat-switcher chat-compare", {id: "chat-compare"});
   const panel = el("div", null, "chat-switcher-panel chat-compare-panel", {role: "dialog", "aria-label": "投稿の比較"});
   panel.append(el("h2", "投稿の比較", "chat-switcher-title"));
   const grid = el("div", null, "chat-compare-grid");
-  grid.append(chatCompareCard(a), chatCompareCard(b));
+  grid.append(el("p", "投稿を確かめています…", "state-note"));
   panel.append(grid);
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
   close.onclick = () => closeChatCompare();
@@ -1890,9 +2012,24 @@ function openChatCompare(a, b) {
   sheet.addEventListener("click", event => {if (event.target === sheet) closeChatCompare();});
   sheet.addEventListener("keydown", event => {if (event.key === "Escape") closeChatCompare();});
   document.body.append(sheet);
+  sheet.opener = opener;
   chatCompareSheet = sheet;
   setModal(panel, true);
   close.focus({preventScroll: true});
+  const scope = chatScopeSig();
+  return chatResolveAllSaved([a, b]).then(([left, right]) => {
+    if (chatCompareSheet !== sheet || chatScopeSig() !== scope) return;
+    const valid = [left, right].filter(side => !side.problem);
+    const nodes = [];
+    if (valid.length === 2 && !chatSavedComparable(left, right)) {
+      nodes.push(el("p", "2件が同じ患者の個人のチャットにあることを確かめられないため、比較できません。", "chat-compare-problem"));
+    } else {
+      for (const side of [left, right]) {
+        nodes.push(side.problem ? el("p", `比較できない投稿があります: ${side.problem}`, "chat-compare-problem") : chatCompareCard(side.row));
+      }
+    }
+    grid.replaceChildren(...nodes);
+  });
 }
 
 function updateChatMobileBar() {

@@ -769,3 +769,13 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .chat-switcher-search { display: flex; gap: 6px; }
 .chat-switcher-input { flex: 1; min-width: 0; font-size: max(1rem, 16px); }
 .chat-switcher-results { display: flex; flex-direction: column; gap: 4px; }
+/* Saved references (#1071): the tray says how long they live; an unusable reference says why. */
+.chat-tray-note, .chat-tray-hint { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); }
+.chat-tray-hint:empty { display: none; }
+.chat-tray-row.invalid { background: var(--bg-soft); }
+.chat-tray-problem, .chat-compare-problem { margin: 4px 0; font-size: var(--fs-sm); color: var(--warn-ink); }
+.chat-tray-sender { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--muted); }
+.chat-tray-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-block-start: 10px; }
+.chat-tray-footer .chat-tray-compare { margin: 0; }
+.chat-compare-room { color: var(--muted); }
+.chat-compare-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 8px; }
