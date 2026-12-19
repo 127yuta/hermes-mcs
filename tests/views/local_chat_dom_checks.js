@@ -5133,6 +5133,1255 @@ async function checkChatA1SavedOpenerLabel() {
   } finally {await a1Close(saved);}
 }
 
+// ---------- 波2a (A2-1〜A2-16, #1061〜#1071): the unit contract on screen, each run through collectCheck ----------
+// The fixtures answer in the S-1 shape: a column read names the rooms it read (project_ids, in unit
+// order) and its column_state, and every row its unit (unit_id, the unit's first room) and unit_kind.
+// The patient list is held back (its next page still out, or a search for another name) wherever the
+// check is about not depending on it. The deck's memory of what the server said is cleared before and
+// after each check, so the older-server checks that follow never see it.
+function a2Post(id, project, extra = {}) {
+  return a1Post(id, {project_id: project, unit_id: project, unit_kind: "patient", ...extra});
+}
+function a2Column(rooms, rows, extra = {}) {
+  return {items: rows, next_cursor: null, replies: [], replies_truncated: false, replies_next_cursor: null,
+    project_ids: rooms, column_state: rooms.length ? "ok" : "no_access", ...extra};
+}
+function a2ForgetUnits() {
+  a1Run('if (typeof chatServerUnits !== "undefined") chatServerUnits = null; if (typeof chatRoomUnits !== "undefined") chatRoomUnits.clear()');
+}
+const a2Columns = () => a1Run('chatWorkspace.columns.join(",")');
+const a2Hash = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, "")).get("cols");
+const a2Mounted = () => document.getElementById("timeline").querySelectorAll(".chat-col").length;
+const a2OpenRows = () => document.getElementById("chat-open-list").querySelectorAll(".chat-open-row").length;
+async function a2Close(saved) {
+  try {a1Run("closeChatCompare({restore: false})");} catch {}
+  await a1Close(saved);
+  a1Run("state.patients = []; state.patientPage = {q: \"\", cursor: null}");
+  a2ForgetUnits();
+}
+// Rooms 11 and 22 are one chart's two rooms as the server pairs them (paired.on); the feed carries
+// another patient only, so nothing but a column's own answer can name them.
+function a2PairApi(asked, paired) {
+  return async (kind, values) => {
+    // The list holds none of these rooms; the deck is told its next page is still out (state.patientPage).
+    if (kind === "patients") return {items: [], next_cursor: null};
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    asked.push(values?.project ?? "feed");
+    if (values?.project == null) return {items: [a2Post(1, 90, {patient_name: "合成 べつ"})], next_cursor: null, replies: []};
+    const rooms = paired.on && [11, 22].includes(values.project) ? [11, 22] : [values.project];
+    return a2Column(rooms, rooms.map(room => a2Post(room, room, {unit_id: rooms[0]})));
+  };
+}
+
+// A2-1 (#1061): a column's key and rooms come from the answer's project_ids alone. The patient list
+// has not reached the chart (its next page is still out), so only the server can say that rooms 11
+// and 22 are one patient: in either order, from a restored link, and on a phone that shows the
+// restored columns one at a time, the deck settles on one column keyed by the unit's first room.
+// Where the list disagrees with the answers, the key follows the answers and stays when the list
+// arrives again.
+async function checkChatA2OneColumnPerPatient() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns;
+  const asked = [], paired = {on: true};
+  const api = a2PairApi(asked, paired);
+  const incomplete = () => a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+  try {
+    a2ForgetUnits();
+    await a1Open(api);
+    incomplete();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "11 then 22: the chart's second room focuses the open column");
+    assert.equal(a2Mounted(), 2, "one patient column on the page");
+    assert.equal(a2Hash(), "11", "the link names the unit once");
+
+    await a2Close(saved);
+    await a1Open(api);
+    incomplete();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "22 then 11: a column opened by the second room takes the unit's key from its answer");
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the first room then focuses that column");
+    assert.equal(a2Mounted(), 2);
+
+    await a2Close(saved);
+    await a1Open(api);
+    incomplete();
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "a restored cols=22,11 settles on one column once both are read");
+    assert.equal(a2Mounted(), 2);
+    assert.equal(a2Hash(), "11", "the restored link is rewritten to the unit's key");
+
+    // A phone shows one column at a time: the restored pair waits unread; showing the second room's
+    // column reads it, and the pair becomes one column, listed once in 「開いている患者」.
+    await a2Close(saved);
+    sandbox.mobileColumns = () => true;
+    await a1Open(api);
+    incomplete();
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    await a1Run("focusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the shown room's answer merges the pair");
+    assert.equal(a2OpenRows(), 1, "「開いている患者」 lists the patient once");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection follows to the merged column");
+    sandbox.mobileColumns = mobile;
+
+    // The list pairs 11 and 22, the server reads them apart: each room keeps its own column.
+    await a2Close(saved);
+    paired.on = false;
+    await a1Open(api);
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", message_count: 2}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "rooms the server reads apart keep their own columns, whatever the list pairs");
+    a1Run("patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "the list drawn again does not merge them");
+
+    // The list lists the rooms apart, the server pairs them: one column.
+    await a2Close(saved);
+    paired.on = true;
+    await a1Open(api);
+    sandbox.a2Rows = [{project_id: 11, patient_name: "合成 花子", message_count: 1}, {project_id: 22, patient_name: "合成 花子", message_count: 1}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "rooms the server pairs share one column although the list lists them apart");
+    a1Run("patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "and the list drawn again does not split them");
+  } finally {
+    sandbox.mobileColumns = mobile;
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), the allowed remainder: while both columns of one patient are unread hidden columns (a
+// phone restoring cols=22,11 on the feed), nothing has named their rooms yet, so 「開いている患者」 lists
+// them twice. Neither is read until it is shown.
+async function checkChatA2UnreadPairListedTwice() {
+  const saved = a1Saved(), mobile = sandbox.mobileColumns;
+  const asked = [];
+  try {
+    a2ForgetUnits();
+    sandbox.mobileColumns = () => true;
+    await a1Open(a2PairApi(asked, {on: true}));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    sandbox.location.hash = "#screen=chats&cols=22,11";
+    await a1Run("restoreScreenFromHash()");
+    await a1Flush();
+    assert.deepEqual(asked.filter(project => project !== "feed"), [], "the hidden columns are not read");
+    assert.equal(a2Columns(), "feed,p22,p11", "both restored columns wait under their own keys");
+    assert.equal(a2OpenRows(), 2, "「開いている患者」 lists the unread pair twice until one is shown");
+  } finally {
+    sandbox.mobileColumns = mobile;
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), an older server: answers without project_ids or unit_id keep the patient list's way.
+// Two rooms opened before the list arrives are two columns; the list's pair row merges them.
+async function checkChatA2OlderServerUsesList() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "patients") return {items: [], next_cursor: null};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [a1Post(1, {project_id: 90})], next_cursor: null, replies: []};
+      return {items: [a1Post(values.project, {project_id: values.project})], next_cursor: null, replies: []};
+    });
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "without the list an older server's rooms stay apart");
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", message_count: 2}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the list's pair row merges them");
+    assert.equal(a2Hash(), "11");
+  } finally {await a2Close(saved);}
+}
+
+// A2-1 (#1061), the merge: room 11's column has read (alone, as the server then read it) when the
+// server pairs it with room 22, and the reader opens 22. Its column waits under its own key until its
+// answer names the unit; then the column that has read stays and the new one goes, handing over what
+// the reader had on it: the selection, the maximized view, the keyboard place and the visit flow's
+// bar. The saved post stays.
+async function checkChatA2MergeKeepsState() {
+  const saved = a1Saved();
+  const asked = [], paired = {on: false};
+  const pair = a2PairApi(asked, paired);
+  let gate = null;
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "chats" && values?.project === 22 && gate) await gate;
+      return pair(kind, values);
+    });
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "room 11 opens alone while the server reads it alone");
+    a1Col("p11").querySelector(".chat-save").onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "a post of room 11 is saved");
+    paired.on = true;
+    let release = null;
+    gate = new Promise(resolve => {release = resolve;});
+    void a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "room 22 waits under its own key until its answer names the unit");
+    a1Run('chatMaximize("p22")');
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 22, name: "合成 花子", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    assert.ok(a1Col("p22").querySelector(".chat-flow-bar"), "the flow's bar is on room 22's column");
+    a1Run('chatColumnState.get("p22").headEls.title.focus()');
+    release();
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the column that has read stays and the new one goes");
+    assert.equal(a1Run('chatColumnState.get("p11").loaded'), true, "the kept column keeps its window");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p11", "the selection moves to the kept column");
+    assert.equal(a1Run("chatWorkspace.maximized"), "p11", "so does the maximized view");
+    assert.ok(a1Col("p11").contains(document.activeElement), "and the keyboard place");
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "the saved post stays");
+    assert.notEqual(a1Run("chatFlow"), null, "the visit flow goes on");
+    assert.ok(a1Col("p11").querySelector(".chat-flow-bar"), "with its bar on the kept column");
+  } finally {
+    a1Run("chatFlow = null");
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), a failed column: a column whose first read failed holds nothing, and gives way to the
+// column of room 22 whose answer names the same unit. A column that holds a read window keeps it when
+// a later read (a refresh, a next page) failed: the window is what the reader was reading.
+async function checkChatA2FailedColumnYields() {
+  const saved = a1Saved();
+  const asked = [], paired = {on: false};
+  const pair = a2PairApi(asked, paired);
+  let fail = false;
+  const open = async () => {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (fail && kind === "chats" && values?.project === 11) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+      return pair(kind, values);
+    });
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+  };
+  try {
+    // The first read fails: nothing to keep.
+    fail = true;
+    await open();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && !chatColumnState.get("p11").items.length'), "room 11's first read failed");
+    paired.on = true;
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "one column for the patient");
+    assert.equal(a1Run('chatColumnState.get("p11").error'), null, "the column whose first read failed gave way");
+    assert.equal(a1Run('chatColumnState.get("p11").items.some(row => row.project_id === 22)'), true,
+      "the kept column is the one that read both rooms");
+
+    // A read window, then a failed refresh: the window stays.
+    await a2Close(saved);
+    fail = false;
+    paired.on = false;
+    await open();
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    fail = true;
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.ok(a1Run('Boolean(chatColumnState.get("p11").error) && chatColumnState.get("p11").items.length > 0'),
+      "room 11's column holds a window and its refresh failed");
+    a1Run('globalThis.a2Kept = chatColumnState.get("p11")');
+    paired.on = true;
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "one column for the patient");
+    assert.equal(a1Run('chatColumnState.get("p11") === a2Kept'), true, "the column with a read window is kept");
+  } finally {
+    a1Run("globalThis.a2Kept = null");
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), closing a stale column: rooms 11 and 22 open apart, then a new generation pairs them.
+// Room 11's column reads the pair; room 22's column is hidden and has not read again. Its close button
+// closes that column, never room 11's, and the visit flow on room 11 goes on with its saved post.
+async function checkChatA2CloseStaleColumn() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [], paired = {on: false};
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a21c-1"; pendingSnapshot(null)');
+    await a1Open(a2PairApi(asked, paired));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "the rooms open apart while the server reads them apart");
+    a1Col("p11").querySelector(".chat-save").onclick();
+    a1Run('setActiveChatColumn("p11")');
+    ioFire(a1Col("p22"), false);
+    await a1Flush();
+    paired.on = true;
+    a1Run('pendingSnapshot({generation_id: "g-a21c-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "room 11's column read the pair");
+    assert.equal(a1Run('chatColumnState.get("p22").stale'), true, "room 22's column waits, stale");
+    a1Run('chatFlow = {sig: chatScopeSig(), date: "2026-12-20", steps: [{visitId: 1, patientId: 1, project: 11, name: "合成 花子", time: "09:00", visitDate: "2026-12-20"}], at: 0}; syncChatFlowBars()');
+    a1Col("p22").querySelector(".chat-col-close").onclick();
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11", "the close button closes its own column");
+    assert.equal(a1Run("chatSavedPosts.size"), 1, "room 11's saved post stays");
+    assert.notEqual(a1Run("chatFlow"), null, "the visit flow on room 11 goes on");
+  } finally {
+    a1Run("chatFlow = null; pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-1 (#1061), a column's unit is the answer of its own generation: room 11's column read 11 and 22
+// as one patient, then hid. A new generation reads them apart; the hidden column has not read again,
+// so its old unit is not trusted, and opening room 22 opens its own column.
+async function checkChatA2StaleUnitNotTrusted() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [], paired = {on: true};
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a21s-1"; pendingSnapshot(null)');
+    await a1Open(a2PairApi(asked, paired));
+    a1Run('state.patients = []; state.patientPage = {q: "", cursor: "合成-次ページ"}');
+    await a1Run("openOrFocusChatColumn(11)");
+    await a1Flush();
+    assert.equal(a1Run('JSON.stringify(chatColumnState.get("p11").unit)'), "[11,22]", "the column read both rooms");
+    // The selected column always counts as shown: the reader moves to the feed, then the column scrolls away.
+    a1Run('setActiveChatColumn("feed")');
+    ioFire(a1Col("p11"), false);
+    await a1Flush();
+    paired.on = false;
+    a1Run('pendingSnapshot({generation_id: "g-a21s-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.equal(a1Run('chatColumnState.get("p11").stale'), true, "the hidden column waits to read the new generation");
+    await a1Run("openOrFocusChatColumn(22)");
+    await a1Flush();
+    assert.equal(a2Columns(), "feed,p11,p22", "room 22 opens its own column, not the stale one");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-2 (#1061, D-05): column_state tells the column's states apart. no_access keeps the column open
+// with the patient list's reason, worded as the collecting account's, never the reader's; unknown_room
+// closes the column and says so in the feed; ok with no posts keeps the usual words.
+async function checkChatA2ColumnStates() {
+  const saved = a1Saved();
+  const status = key => content(a1Col(key).querySelector(".empty"));
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+      if ([77, 78].includes(values.project)) return a2Column([], [], {column_state: "no_access"});
+      if (values.project === 79) return a2Column([79], [a2Post(1, 79)], {column_state: "unknown_room"});
+      return a2Column([values.project], []);
+    });
+    sandbox.a2Rows = [{project_id: 77, patient_name: "合成 七子", fetch_state: "forbidden", fetch_reason_label: "閲覧権限なし", message_count: 0}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Run("openOrFocusChatColumn(77)");
+    await a1Flush();
+    assert.ok(a1Col("p77"), "a room closed to the collection keeps its column open");
+    assert.match(status("p77"), /収集に使う MCS アカウント/, "the column says the collecting account cannot read the room");
+    assert.match(status("p77"), /閲覧権限なし/, "with the patient list's own reason");
+    assert.doesNotMatch(status("p77"), /保存済みの投稿はありません/, "a closed room is not shown as an empty one");
+    assert.doesNotMatch(status("p77"), /あなた|操作者/, "the words never blame the reader's permissions");
+    await a1Run("openOrFocusChatColumn(78)");
+    await a1Flush();
+    assert.match(status("p78"), /収集に使う MCS アカウント/, "without a list row the column still says why");
+    await a1Run("openOrFocusChatColumn(80)");
+    await a1Flush();
+    assert.match(status("p80"), /この患者の保存済みの投稿はありません/, "an empty room that is read keeps the usual words");
+    await a1Run("openOrFocusChatColumn(79)");
+    await a1Flush();
+    assert.ok(!a2Columns().split(",").includes("p79"), "a room the snapshot does not know closes its column");
+    assert.match(content(a1Col("feed").querySelector(".chat-deck-notice")), /MCS ID 79[\s\S]*見つからない/, "the feed says which column closed and why");
+  } finally {await a2Close(saved);}
+}
+
+// A2-3 (#1063): the reader's place is a reply older than the first replies window (read with
+// 「以前の返信を表示」). After a new generation the column restarts; parent pages never hold a reply,
+// so no parent page is read in search of it, and the column says at once that the place is lost.
+async function checkChatA2ReplyAnchorNoParentSearch() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const asked = [];
+  const reply = (id, ts) => a1Post(id, {parent_id: 1, posted_at_ts: a1Day + ts});
+  const first = () => ({items: [a1Post(10), a1Post(9), a1Post(8)], next_cursor: "c1",
+    replies: [reply(50, 95)], replies_truncated: true, replies_next_cursor: "r1"});
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a23-1"; pendingSnapshot(null)');
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      asked.push({cursor: values?.cursor ?? null, replies: values?.replies_cursor ?? null});
+      if (values?.replies_cursor) return {items: [], next_cursor: null, replies: [reply(52, 40)], replies_next_cursor: null};
+      if (values?.cursor) return {items: [a1Post(Number(values.cursor.slice(1)) + 1)], next_cursor: `c${Number(values.cursor.slice(1)) + 1}`, replies: []};
+      return first();
+    });
+    a1Col("feed").querySelector(".chat-replies-more").onclick();
+    await a1Flush();
+    assert.ok(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 52)'), "the earlier reply joined the window");
+    a1Run('(function(){const cs = chatColumnState.get("feed"); cs.anchor = {message: "101:52", delta: 0}; cs.scrollTop = 300;})()');
+    asked.length = 0;
+    a1Run('pendingSnapshot({generation_id: "g-a23-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.deepEqual(asked.filter(entry => entry.cursor), [], "no parent page is read to look for a reply");
+    assert.match(content(a1Col("feed").querySelector(".chat-col-posts")), /元の位置を復元できません/, "the lost place is said at once");
+    assert.equal(a1Run('chatColumnState.get("feed").seek'), null, "nothing is left searching");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-4 (#1064 #1065): the replies opened inside cards read through the deck's loader. Ten columns
+// with an open thread each, seven of them scrolled away: a new generation reads the shown columns'
+// threads within the three-read limit and none of the hidden ones; a hidden column reads its thread
+// when it is shown.
+async function checkChatA2InlineThreadsQueued() {
+  const saved = a1Saved(), generation = a1Run("state.generation");
+  const projects = Array.from({length: 10}, (_, at) => 101 + at);
+  const threads = [];
+  let inflight = 0, peak = 0;
+  try {
+    a2ForgetUnits();
+    a1Run('state.generation = "g-a24-1"; pendingSnapshot(null)');
+    await a1Open(async (kind, values) => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      try {
+        await tick();
+        if (kind === "thread") {
+          threads.push(values.project);
+          return {project_id: values.project, items: [a1Post(2, {project_id: values.project, parent_id: 1, body_text: `合成の返信 ${values.project}`})], next_cursor: null};
+        }
+        if (kind !== "chats") return {items: [], next_cursor: null};
+        if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+        return a2Column([values.project], [a2Post(1, values.project, {stored_replies: 1, reply_count: 1})]);
+      } finally {inflight -= 1;}
+    }, {cols: projects});
+    for (const project of projects) a1Col(`p${project}`).querySelector(".chat-inline-replies-toggle").onclick();
+    await a1Flush();
+    assert.deepEqual([...threads].sort(), projects, "every column opened its thread");
+    for (const project of projects.slice(3)) ioFire(a1Col(`p${project}`), false);
+    await a1Flush();
+    threads.length = 0;
+    peak = inflight;
+    a1Run('pendingSnapshot({generation_id: "g-a24-2", generated_at: "2026-12-20T00:00:00Z"})');
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.deepEqual(threads.filter(project => project > 103), [], "hidden columns read no thread on a new generation");
+    assert.ok(peak <= 3, `at most three reads run at once (peak ${peak})`);
+    assert.deepEqual([...threads].sort(), [101, 102, 103], "each shown column reads its open thread once");
+    ioFire(a1Col("p105"), true);
+    await a1Flush();
+    assert.deepEqual(threads.filter(project => project > 103), [105], "a hidden column reads its thread when shown");
+  } finally {
+    a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
+    await a2Close(saved);
+  }
+}
+
+// A2-4 (#1063): 「前回の訪問からの変化」 reads through the same three slots. Five columns open their
+// changes for a period at once: the two hidden ones wait until shown, and no more than three reads
+// run at a time.
+async function checkChatA2VisitChangesQueued() {
+  const saved = a1Saved();
+  const projects = [201, 202, 203, 204, 205];
+  const panels = [];
+  let inflight = 0, peak = 0;
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      try {
+        await tick();
+        if (kind === "panel") {
+          panels.push(values.project);
+          return {snapshot: {generation_id: "g-a24v"}, section: "changes", unit_kind: "patient",
+            panel: {title: "変化", head: [], items: [{text: `合成の変化 ${values.project}`, message_id: 1}], notes: [], page: 0, pages: 1}};
+        }
+        if (kind !== "chats") return {items: [], next_cursor: null};
+        if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+        return a2Column([values.project], [a2Post(1, values.project)]);
+      } finally {inflight -= 1;}
+    }, {cols: projects});
+    for (const project of projects.slice(3)) ioFire(a1Col(`p${project}`), false);
+    await a1Flush();
+    peak = inflight;
+    for (const project of projects) {
+      a1Run(`chatColumnState.get("p${project}").visitPeriod = "day"`);
+      a1Col(`p${project}`).querySelector(".chat-visit-toggle").onclick();
+    }
+    await a1Flush();
+    assert.deepEqual([...panels].sort(), [201, 202, 203], "the shown columns read their changes; the hidden ones wait");
+    assert.ok(peak <= 3, `at most three reads run at once (peak ${peak})`);
+    ioFire(a1Col("p205"), true);
+    await a1Flush();
+    assert.deepEqual(panels.filter(project => project > 203), [205], "a hidden column reads its changes when shown");
+  } finally {await a2Close(saved);}
+}
+
+// A2-5 (#1067): a reply that is new to the column but older than its newest reply arrived late. The
+// pill counts it apart from the new replies, as it lands inside the window, not at the top.
+async function checkChatA2LateReplies() {
+  const saved = a1Saved();
+  const reply = (id, ts) => a1Post(id, {parent_id: 1, posted_at_ts: a1Day + ts});
+  let replies = [reply(50, 25)];
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats"
+      ? {items: [a1Post(3), a1Post(2), a1Post(1)], next_cursor: null, replies: replies.map(row => ({...row})), replies_next_cursor: null}
+      : {items: [], next_cursor: null});
+    a1Run('chatColumnState.get("feed").scrollTop = 200');
+    replies = [reply(60, 40), reply(50, 25), reply(55, 22)];
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    const pill = a1Col("feed").querySelector(".chat-new-pill");
+    assert.ok(pill, "the refresh raises the pill");
+    assert.match(pill.textContent, /あとから届いた返信 1件/, "a reply older than the newest reply is counted as late");
+    assert.match(pill.textContent, /返信 1件/, "only the newer reply counts as a new reply");
+    assert.doesNotMatch(pill.textContent, /返信 2件/);
+  } finally {await a2Close(saved);}
+}
+
+// A2-7 (#1067): with a chosen period the panel's own unit_kind decides whether the room is a
+// facility's shared room. The room's row is not in the list, so only the answer can say so.
+async function checkChatA2PeriodSharedRoom() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "panel") return {snapshot: {generation_id: "g-a27"}, section: "changes", unit_kind: "shared",
+        panel: {title: "変化", head: [], items: [{text: "合成の変化 一", message_id: 1}, {text: "合成の変化 二", message_id: 2}], notes: [], page: 0, pages: 1}};
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+      return a2Column([55], [a2Post(1, 55, {unit_kind: "shared", patient_name: "合成 施設"})]);
+    }, {cols: [55]});
+    a1Run('chatColumnState.get("p55").visitPeriod = "day"');
+    a1Col("p55").querySelector(".chat-visit-toggle").onclick();
+    await a1Flush();
+    const visit = a1Col("p55").querySelector(".chat-visit");
+    assert.match(content(visit), /合成の変化 一/, "the period's changes are listed");
+    assert.equal(visit.querySelector(".chat-visit-count"), null, "a shared room's changes are not counted as the patient's");
+    assert.match(content(visit), /施設で共有しています/, "the panel says the room is shared");
+  } finally {await a2Close(saved);}
+}
+
+// A2-10 (#1068): 患者別 groups by the rows' unit_id and labels by unit_kind. The list is searched for
+// another name, so it knows none of these rooms: the chart's two rooms are still one group, the
+// shared room keeps its label, and a room of unknown kind is never called shared.
+async function checkChatA2PatientGroupsByUnit() {
+  const saved = a1Saved();
+  const rows = [a2Post(5, 55, {unit_kind: null, patient_name: "合成 種別不明"}), a2Post(4, 44, {unit_kind: "shared", patient_name: "合成 施設"}),
+    a2Post(3, 33, {patient_name: "合成 あお"}), a2Post(2, 22, {unit_id: 11, patient_name: "合成 あお"}), a2Post(1, 11, {patient_name: "合成 あお"})];
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    sandbox.a2Rows = [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+    const groups = a1Col("feed").querySelectorAll(".chat-group");
+    assert.equal(groups.length, 4, "one group per unit: the chart's two rooms are one group while the list is searched elsewhere");
+    const chart = groups.find(card => content(card).includes("投稿2"));
+    assert.ok(chart, "the chart's group holds both rooms' posts");
+    assert.match(content(groups.find(card => content(card).includes("合成 施設"))), /施設の共有部屋/, "the shared room keeps its label");
+    assert.doesNotMatch(content(groups.find(card => content(card).includes("合成 種別不明"))), /施設の共有部屋/, "a room of unknown kind is never called shared");
+  } finally {await a2Close(saved);}
+}
+
+// A2-11 (#1068): two people with the same name read apart in 患者別: each group names its MCS ids
+// and place under the name, from the list when it knows them and from the rows when it does not.
+async function checkChatA2SameNameGroups() {
+  const saved = a1Saved();
+  const rows = [a2Post(3, 33, {patient_name: "合成 あお"}), a2Post(2, 22, {unit_id: 11, patient_name: "合成 あお"}), a2Post(1, 11, {patient_name: "合成 あお"})];
+  const subs = () => a1Col("feed").querySelectorAll(".chat-group").map(card => content(card.querySelector(".chat-group-sub") || {textContent: "", children: []}));
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null});
+    sandbox.a2Rows = [{project_id: 11, project_ids: [11, 22], patient_name: "合成 あお", station_name: "合成 東ステーション", message_count: 2},
+      {project_id: 33, patient_name: "合成 あお", station_name: "合成 西ステーション", message_count: 1}];
+    a1Run("state.patients = a2Rows.map(row => ({...row})); patientList()");
+    await a1Flush();
+    a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+    let lines = subs();
+    assert.equal(lines.length, 2, "two same-named people are two groups");
+    assert.ok(lines.some(line => /MCS ID 11 \/ 22[\s\S]*合成 東ステーション/.test(line)), "the chart's group names its rooms and place");
+    assert.ok(lines.some(line => /MCS ID 33[\s\S]*合成 西ステーション/.test(line)), "the other person's group names theirs");
+    a1Run('state.patients = []; state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    lines = subs();
+    assert.ok(lines.some(line => /MCS ID 11 \/ 22/.test(line)), "without the list the rows still name the chart's rooms");
+    assert.ok(lines.some(line => /MCS ID 33/.test(line)));
+  } finally {await a2Close(saved);}
+}
+
+// A2-12 (#1068): the 患者別 range note says what it summed: the conditions applied with their counts,
+// and how to read further, parents and replies apart.
+async function checkChatA2PatientRangeNote() {
+  const saved = a1Saved();
+  const reply = a1Post(20, {parent_id: 2, posted_at_ts: a1Day + 25});
+  let answer = {items: [a1Post(3), a1Post(2)], next_cursor: "c1", replies: [reply], replies_next_cursor: null};
+  const note = () => content(a1Col("feed").querySelector(".chat-group-scope"));
+  const patientView = () => a1Col("feed").querySelectorAll(".chat-feed-view").find(node => node.dataset.feedView === "patient").onclick();
+  try {
+    a2ForgetUnits();
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    assert.match(note(), /過去の投稿の続きは投稿順の表示で/, "more parents: the note says where they are read");
+    assert.doesNotMatch(note(), /以前の返信/, "and does not promise earlier replies");
+    a1Run('chatSetFilters(chatColumnState.get("feed"), new Set(["reply"]))');
+    assert.match(note(), /読込み済みの範囲（投稿2件・返信1件）のうち、絞込み「返信」に当たる投稿0件・返信1件/, "a filtered grouping counts what it shows");
+    await a2Close(saved);
+    answer = {items: [a1Post(3), a1Post(2)], next_cursor: null, replies: [reply], replies_next_cursor: "r1"};
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    assert.match(note(), /以前の返信の続きは投稿順の表示で/, "more replies only: the note says so");
+    assert.doesNotMatch(note(), /過去の投稿/, "and does not promise more parents");
+    // 「判定できない投稿も表示」: the posts no condition can decide are shown, and counted apart from
+    // the matches.
+    await a2Close(saved);
+    answer = {items: [a1Post(3, {summary_zones: [{key: "action", label: "依頼", items: [{text: "合成の依頼"}]}], summary_state: "done"}), a1Post(2)],
+      next_cursor: null, replies: [], replies_next_cursor: null};
+    await a1Open(async kind => kind === "chats" ? {...answer} : {items: [], next_cursor: null});
+    patientView();
+    a1Run('{const cs = chatColumnState.get("feed"); chatSetFilters(cs, new Set(["action"])); cs.showUndecided = true; renderChatPosts(cs);}');
+    assert.match(note(), /絞込み「依頼」に当たる投稿1件・返信0件/, "the shown undecidable post is not counted as a match");
+    assert.match(note(), /判定できない投稿1件・返信0件/, "it is counted apart");
+  } finally {await a2Close(saved);}
+}
+
+// A2-16 (#1071, D-11): two saved posts compare when the server puts them in one patient's unit now
+// (unit_id, unit_kind "patient" of each post read again, evidence) and that is the unit they were saved
+// in. The list is searched for another name, so only the server can say it. A shared room, another
+// person, a unit with a room the ledger links as a facility's shared room, and a room of unknown kind
+// never compare; nor do two posts whose rooms were separated after saving, or any pair while the
+// ledger's links cannot be read. Each post read again names its unit's rooms (unit_project_ids) as the
+// server pairs them at that read, and each must hold the other's room. mode "base" runs the plain pairs,
+// "ledger" the ledger's links, "separated" a separation after saving, "split" a separation between the
+// two reads, "nounit" reads that name no unit, "mixed" a reference saved without a unit beside one with,
+// so that each shows its own failure.
+async function checkChatA2CompareByUnit(mode = "base") {
+  const saved = a1Saved();
+  const rows = [
+    a2Post(9, 306, {patient_name: "合成 入居者"}),
+    a2Post(8, 308, {unit_id: 305, unit_kind: null, patient_name: "合成 種別不明"}), a2Post(7, 307, {unit_id: 306, patient_name: "合成 入居者"}),
+    a2Post(6, 306, {patient_name: "合成 入居者"}), a2Post(5, 305, {unit_kind: null, patient_name: "合成 種別不明"}),
+    a2Post(4, 304, {unit_kind: "shared", patient_name: "合成 施設"}), a2Post(3, 303, {patient_name: "合成 さくら"}),
+    a2Post(2, 302, {unit_id: 301, patient_name: "合成 さくら"}), a2Post(1, 301, {patient_name: "合成 さくら"}),
+    // A row as an older server sent it: no unit.
+    a1Post(10, {project_id: 301, patient_name: "合成 さくら"})];
+  // How the server pairs the rooms now (unit -> its rooms, in unit order) and each unit's kind.
+  const unitRooms = {301: [301, 302], 303: [303], 304: [304], 305: [305, 308], 306: [306, 307]};
+  const unitOf = room => Number(Object.keys(unitRooms).find(unit => unitRooms[unit].includes(room)));
+  const unitKinds = {304: "shared", 305: null};
+  const evidence = [];
+  let separated = false, peopleFail = false;
+  const tray = () => document.getElementById("chat-tray");
+  const pick = key => tray().querySelector(`.chat-tray-row[data-key="${key}"]`).querySelector(".chat-tray-pick");
+  const pair = (a, b) => {
+    for (const node of tray().querySelectorAll(".chat-tray-pick")) if (node.getAttribute("aria-pressed") === "true") node.onclick();
+    pick(a).onclick();
+    pick(b).onclick();
+  };
+  const compare = () => tray().querySelector(".chat-tray-compare");
+  const hint = () => content(tray().querySelector(".chat-tray-hint"));
+  const reopen = async () => {
+    a1Run("closeChatSavedTray({restore: false})");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+  };
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") {
+        if (peopleFail) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+        // The ledger links unit 306 as a facility's shared room; the server names a unit by its first room.
+        return {items: [{patient_id: 9, project_id: 306, mcs_state: "in_scope", link_kind: "facility_group"}]};
+      }
+      if (kind === "evidence") {
+        evidence.push(`${values.project}:${values.message}`);
+        const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+        const {unit_id, unit_kind, ...plain} = row;
+        if (mode === "nounit") return {message: plain};
+        // A post read again names its unit as the server pairs the rooms at that read.
+        let unit = unitOf(row.project_id), rooms = unitRooms[unit];
+        // Separated after saving: room 302 is its own.
+        if (separated && row.project_id === 302) {unit = 302; rooms = [302];}
+        // Separated between the two reads: 302 was read paired, 301 alone. Both name unit 301.
+        if (mode === "split" && row.project_id === 301) rooms = [301];
+        return {message: {...plain, unit_id: unit, unit_project_ids: rooms, unit_kind: unit in unitKinds ? unitKinds[unit] : "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    // "mixed": the list pairs rooms 301 and 302, so only the unit rule (not the list) can refuse the pair.
+    sandbox.a2Rows = mode === "mixed" ? [{project_id: 301, project_ids: [301, 302], patient_name: "合成 さくら", message_count: 3}]
+      : [{project_id: 99, patient_name: "合成 べつ", message_count: 1}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); state.patientPage = {q: "合成 べつ", cursor: null}; patientList()');
+    await a1Flush();
+    for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 10, "every post is saved");
+    if (mode === "separated") {
+      // After saving, the ledger separated rooms 301 and 302: the posts read again name two units.
+      separated = true;
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, "posts separated after saving never compare");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      compare().onclick();
+      await a1Flush();
+      assert.equal(document.getElementById("chat-compare").querySelectorAll(".chat-compare-card").length, 0,
+        "the comparison does not show them side by side either");
+      return;
+    }
+    if (["split", "nounit", "mixed"].includes(mode)) {
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      if (mode === "mixed") {
+        pair("301:10", "302:2");
+        assert.equal(compare().disabled, true, "a reference saved without a unit never compares with one saved with a unit");
+        return;
+      }
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, mode === "split" ? "a pair separated between the two reads never compares"
+        : "posts read again without a unit never compare");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      return;
+    }
+    if (mode === "ledger") {
+      a1Col("feed").querySelector(".chat-saved-open").onclick();
+      await a1Flush();
+      pair("306:6", "306:9");
+      assert.equal(compare().disabled, true, "no room of a unit with a room the ledger links as a facility's shared room compares");
+      // The ledger's links cannot be read: no pair compares.
+      peopleFail = true;
+      await reopen();
+      pair("301:1", "302:2");
+      assert.equal(compare().disabled, true, "without the ledger's links no pair compares");
+      assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says the patient cannot be confirmed");
+      return;
+    }
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    assert.equal(evidence.length, 10, "the tray reads every saved post again");
+    pair("301:1", "302:2");
+    assert.equal(compare().disabled, false, "two posts of one patient's unit compare while the list is searched elsewhere");
+    compare().onclick();
+    await a1Flush();
+    assert.equal(document.getElementById("chat-compare").querySelectorAll(".chat-compare-card").length, 2, "the comparison shows both posts");
+    a1Run("closeChatCompare({restore: false})");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    pair("301:1", "303:3");
+    assert.equal(compare().disabled, true, "another person's post never compares");
+    pair("301:1", "304:4");
+    assert.equal(compare().disabled, true, "a facility's shared room never compares");
+    pair("306:6", "307:7");
+    assert.equal(compare().disabled, true, "a room the ledger links as a facility's shared room never compares");
+    pair("305:5", "308:8");
+    assert.equal(compare().disabled, true, "rooms of unknown kind never compare");
+    assert.match(hint(), /患者を確かめられないため比較できません/, "and the tray says why in its own words");
+  } finally {await a2Close(saved);}
+}
+
+// ---------- 波2b (A2-6〜A2-20, #1067・#1070・#1071): periods, the visit flow and the comparison, each run through collectCheck ----------
+// The visit-change checks answer the room's panel route in its own shape (page, pages, head) and record
+// every read, so a period that must not read can be checked. Every check restores the ledger switch.
+function a2bPanel(project, {pages = 1, page = 0, items = null} = {}) {
+  return {snapshot: {generation_id: "g-a2b"}, section: "changes", unit_kind: "patient", project_ids: [project],
+    panel: {title: "変化", head: [], items: items || [{text: `合成の変化 ${project}-${page}`, message_id: 1}], notes: [], page, pages}};
+}
+function a2bVisitApi(reads, answer = values => a2bPanel(values.project)) {
+  return async (kind, values) => {
+    if (kind === "panel" || kind === "hc/sheet-brief") {reads.push([kind, {...values}]); return answer(values, kind);}
+    if (kind !== "chats") return {items: [], next_cursor: null};
+    if (values?.project == null) return {items: [], next_cursor: null, replies: []};
+    return a2Column([values.project], [a2Post(1, values.project)]);
+  };
+}
+// A wall-clock time in Japan, as the datetime field writes it, and the epoch second it names.
+function a2bJstField(offsetSeconds) {
+  const text = new Date(Date.now() + offsetSeconds * 1000 + 9 * 3600e3).toISOString().slice(0, 16);
+  return {text, ts: Math.floor(Date.parse(`${text}:00+09:00`) / 1000)};
+}
+const a2bToggle = key => a1Col(key).querySelector(".chat-visit-toggle");
+
+// A2-6 (#1067): 「指定日時以降」. A date and time typed in Japan time reads the room's panel from that
+// second; with nothing typed, or a time still to come, nothing is read and the panel says why.
+async function checkChatA2bSincePeriod() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads), {cols: [101]});
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    assert.ok(select.options.some(option => option.value === "since"), "the periods offer 「指定日時以降」");
+    reads.length = 0;
+    select.value = "since";
+    select.onchange();
+    await a1Flush();
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    assert.deepEqual(reads, [], "nothing is read before a date and time are typed");
+    assert.match(content(visit()), /日時を入れてください/, "the panel asks for the date and time");
+    assert.ok(visit().querySelector(".chat-visit-since"), "the panel offers a date and time field");
+    // The panel is drawn again after each answer: the field is looked up each time.
+    const submit = async value => {
+      const form = visit().querySelector(".chat-visit-since");
+      form.querySelector("input").value = value;
+      await form.onsubmit({preventDefault() {}});
+      await a1Flush();
+    };
+    await submit("");
+    assert.deepEqual(reads, [], "an empty field is not read");
+    assert.match(content(visit()), /日時を入れてください/);
+    await submit(a2bJstField(2 * 86400).text);
+    assert.deepEqual(reads, [], "a time still to come is not read");
+    assert.match(content(visit()), /未来の日時は選べません/, "and the panel says why");
+    const past = a2bJstField(-2 * 86400);
+    await submit(past.text);
+    assert.equal(reads.length, 1, "a past time reads once");
+    assert.equal(reads[0][0], "panel", "through the room's panel route");
+    assert.equal(reads[0][1].since, past.ts, "from the second typed, read as Japan time");
+    assert.match(content(visit()), /起点: .*（指定日時以降）/, "the start names the chosen period");
+    assert.equal(a2bToggle("p101").textContent, "指定日時以降の変化", "the heading follows the period");
+  } finally {await a2Close(saved);}
+}
+
+// A2-8 (#1067): the panel's heading names its period and changes with it; across pages the count line
+// says which page of how many is shown (the panel carries no total of its own).
+async function checkChatA2bPeriodHeading() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads, values => a2bPanel(values.project, {pages: 2, page: values.page || 0})), {cols: [101]});
+    a1Run('chatColumnState.get("p101").visitPeriod = "day"');
+    a1Col("p101").querySelector(".chat-visit").sync();
+    assert.equal(a2bToggle("p101").textContent, "直近24時間の変化", "the closed panel's heading names the period");
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    assert.equal(a2bToggle("p101").textContent, "直近24時間の変化", "and so does the open one");
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    select.value = "week";
+    select.onchange();
+    await a1Flush();
+    assert.equal(a2bToggle("p101").textContent, "直近7日の変化", "changing the period changes the heading");
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    assert.match(content(visit().querySelector(".chat-visit-count") || {textContent: "", children: []}), /全2ページ中 1ページ目/,
+      "the first of two pages says so");
+    visit().querySelector(".chat-visit-pager").querySelectorAll("button").find(node => node.textContent === "次のページ").onclick();
+    await a1Flush();
+    assert.match(content(visit()), /合成の変化 101-1/, "the second page is shown");
+    assert.match(content(visit().querySelector(".chat-visit-count") || {textContent: "", children: []}), /全2ページ中 2ページ目/,
+      "and the count line names it");
+  } finally {await a2Close(saved);}
+}
+
+// A2-9 (#1067, D-08): without the ledger there is no visit to count from, but the periods still read the
+// room's own panel. The panel is offered, 「前回の訪問から」 is not, the default period reads the panel
+// route and the visit brief is never asked. Runs in both script sets; it names no pharmacy script.
+async function checkChatA2bPeriodsWithoutLedger() {
+  const saved = a1Saved(), ledger = a1Run("hc.enabled");
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads));
+    a1Run("hc.enabled = false");
+    await a1Run("openOrFocusChatColumn(101)");
+    await a1Flush();
+    assert.ok(a2bToggle("p101"), "a column offers its changes without the ledger");
+    assert.match(a2bToggle("p101").textContent, /の変化$/, "under a period's heading");
+    assert.doesNotMatch(a2bToggle("p101").textContent, /前回の訪問/, "never the visit's");
+    a2bToggle("p101").onclick();
+    await a1Flush();
+    const select = a1Col("p101").querySelector(".chat-visit-period");
+    assert.ok(select, "the period is chosen in the panel");
+    assert.deepEqual(JSON.parse(JSON.stringify(select.options.map(option => option.value))).includes("visit"), false,
+      "「前回の訪問から」 is not offered");
+    assert.ok(reads.length >= 1, "the default period reads");
+    assert.deepEqual(reads.map(([kind]) => kind).filter(kind => kind !== "panel"), [], "only the room's panel route, never the visit brief");
+    assert.match(content(a1Col("p101").querySelector(".chat-visit")), /合成の変化 101-0/, "and the changes are listed");
+  } finally {
+    a1Run(`hc.enabled = ${JSON.stringify(ledger)}`);
+    await a2Close(saved);
+  }
+}
+
+// The visit flow's harness: two visits of one patient on one day (A2-13), or two patients' visits
+// (A2-14). The schedule is read again at every step, so a check can change it between steps.
+function a2bFlowApi(date, visits, extra = {}) {
+  return async (kind, values) => {
+    if (kind in extra) return extra[kind](values);
+    if (kind === "people") return {items: [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}, {patient_id: 2, project_id: 202, mcs_state: "in_scope"}]};
+    if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+    if (kind === "hc/rounds") return {items: []};
+    if (kind === "chats") return {items: [], next_cursor: null, replies: []};
+    return {items: [], next_cursor: null};
+  };
+}
+function a2bVisit(id, patient, time, staff, date) {
+  return {visit_id: id, patient_id: patient, patient_name: patient === 1 ? "合成 一郎" : "合成 次郎", start_time: time, staff_id: staff,
+    staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, note: "", memo: null, series_id: null, round_id: null};
+}
+
+// A2-13 (#1070): 「訪問メモを開く」 names the step's own visit. Two visits of one patient on one day: from
+// the second step, the patient's 訪問・業務 lists that day and the second visit's row is open and focused.
+async function checkChatA2bMemoOpensItsVisit() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date)];
+  const asked = [];
+  try {
+    await a1Open(a2bFlowApi(date, visits, {
+      "hc/patient": () => ({patient: {patient_id: 1, name: "合成 一郎", status: "active"}, mcs: {project_id: 201}, team: []}),
+      "hc/visits": values => {asked.push({...values}); return {items: [visits[1], visits[0]].map(row => ({...row})), more: false, next_visit: null};},
+    }), {actor: 7});
+    await a1Run(`startChatFlow([{visitId: 21, patientId: 1, name: "合成 一郎"}, {visitId: 22, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow.at"), 1, "the flow is on the second visit");
+    a1Col("p201").querySelector(".chat-flow-memo").onclick();
+    await a1Flush();
+    const main = document.getElementById("panel-view");
+    const row = time => main.querySelectorAll(".hc-toggle").find(node => content(node).includes(time));
+    assert.ok(row("15:00") && row("09:00"), "the day's two visits are listed");
+    assert.equal(document.activeElement, row("15:00"), "the second visit's row has the focus");
+    assert.equal(row("15:00").getAttribute("aria-expanded"), "true", "and is open on its memo");
+    assert.equal(row("09:00").getAttribute("aria-expanded"), "false", "the other visit of the day stays closed");
+    assert.ok(asked.length && asked.every(values => values.on === date), "the history is read for the visit's day");
+  } finally {
+    a1Run("chatFlow = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-14 (#1070): a flow started from 「自分の担当」 ends when a later visit is no longer the operator's.
+// A flow started from 「本日の訪問」 does not depend on who visits, and goes on.
+async function checkChatA2bMineFlowEndsOnStaffChange() {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(31, 1, "09:00", 7, date), a2bVisit(32, 2, "10:00", 7, date)];
+  const startFrom = async kind => {
+    a1Col("feed").querySelector(".chat-flow-open").onclick();
+    await a1Flush();
+    const sheet = document.body.querySelector(".chat-flow");
+    sheet.querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === kind).onclick();
+    for (const id of ["31", "32"]) sheet.querySelectorAll(".chat-flow-pick").find(node => node.dataset.visit === id).onclick();
+    sheet.querySelector(".chat-flow-start").onclick();
+    await a1Flush();
+  };
+  try {
+    await a1Open(a2bFlowApi(date, visits), {actor: 7});
+    await startFrom("mine");
+    assert.equal(a1Run("chatFlow?.at"), 0, "the operator's flow opens its first visit");
+    visits[1].staff_id = 8;
+    visits[1].staff_name = "合成 職員8";
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow"), null, "a visit handed to another staff member ends the operator's flow");
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p201", "the reader stays on the column they were reading");
+    const ended = a1Col("p201").querySelector(".chat-flow-ended");
+    assert.ok(ended, "the column says why");
+    assert.match(content(ended), /担当が変わった/, "the reason names the change of staff");
+    assert.match(content(ended), /選び直して/);
+    a1Run("chatFlowEnded = null; syncChatFlowBars()");
+    // The day's flow is not about who visits: the same change goes on.
+    visits[1].staff_id = 7;
+    await startFrom("today");
+    visits[1].staff_id = 8;
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow?.at"), 1, "a flow of the day's visits goes on to the next patient");
+  } finally {
+    a1Run("chatFlow = null; chatFlowEnded = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-15 (#1071): a reply opened inside the card can be saved for later like any card. Saving keeps a
+// reference only. A thread closed and opened again shows the saved state of now, not of when it was drawn.
+async function checkChatA2bInlineReplySave() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "thread") return {project_id: values.project, items: [a1Post(51, {parent_id: 50, body_text: "合成の返信 51"})], next_cursor: null};
+      return kind === "chats" ? {items: [a1Post(50, {stored_replies: 1, reply_count: 1})], next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    const toggle = () => a1Col("feed").querySelector(".chat-inline-replies-toggle");
+    toggle().onclick();
+    await a1Flush();
+    const reply = () => a1Col("feed").querySelector(".chat-inline-reply");
+    assert.ok(reply(), "the reply opens inside the card");
+    const button = () => reply().querySelector(".chat-save");
+    assert.ok(button(), "the reply offers 「あとで確認」");
+    assert.equal(button().dataset.key, "101:51", "for the reply itself");
+    button().onclick();
+    assert.equal(button().getAttribute("aria-pressed"), "true", "the reply is saved");
+    assert.deepEqual(JSON.parse(a1Run('JSON.stringify(Object.keys(chatSavedPosts.get("101:51")).sort())')),
+      ["changedAt", "generation", "message", "parent", "project", "savedAt"], "as a reference only, no text and no name");
+    assert.equal(a1Run('chatSavedPosts.get("101:51").parent'), 50, "with the post it answers");
+    toggle().onclick();
+    a1Run('chatSavedPosts.delete("101:51"); syncChatSaved()');
+    toggle().onclick();
+    await a1Flush();
+    assert.equal(button().getAttribute("aria-pressed"), "false", "opened again, the reply shows it is no longer saved");
+  } finally {await a2Close(saved);}
+}
+
+// The comparison's harness: posts of one patient's two rooms (unit 301), saved from the feed, picked in
+// the tray and compared. Each post read again names its unit as the server pairs the rooms.
+async function a2bCompare(rows) {
+  await a1Open(async (kind, values) => {
+    if (kind === "people") return {items: []};
+    if (kind === "evidence") {
+      const row = rows.find(item => item.project_id === values.project && item.message_id === values.message);
+      return {message: {...row, unit_id: 301, unit_project_ids: [301, 302], unit_kind: "patient"}};
+    }
+    return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+  });
+  for (const node of a1Col("feed").querySelectorAll(".chat-save")) node.onclick();
+  a1Col("feed").querySelector(".chat-saved-open").onclick();
+  await a1Flush();
+  const tray = document.getElementById("chat-tray");
+  for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+  tray.querySelector(".chat-tray-compare").onclick();
+  await a1Flush();
+  return document.getElementById("chat-compare").querySelectorAll(".chat-compare-card");
+}
+const a2bZones = count => [{key: "condition", label: "状態", total: count, items: Array.from({length: count}, (_, at) => ({text: `合成の条件 ${at + 1}`}))}];
+
+// A2-17 (#1071): a side with more than eight condition lines shows eight and says how many more there are.
+async function checkChatA2bCompareMoreLines() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([a2Post(2, 302, {unit_id: 301, summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(10)}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(3)})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const ten = cards.find(card => content(card).includes("合成の条件 10") || content(card).includes("合成の条件 9") || card.querySelectorAll("li").length >= 8);
+    assert.ok(ten, "the side with ten lines is shown");
+    assert.match(content(ten), /ほか2件/, "ten lines show eight and say two more");
+    assert.doesNotMatch(content(cards.find(card => card !== ten)), /ほか\d+件/, "three lines show all three");
+  } finally {await a2Close(saved);}
+}
+
+// A2-20 (#1071): each side says what the comparison cannot show from it: the post's attachments, and a
+// post whose analysis is still to come or whose text is not fetched yet.
+async function checkChatA2bCompareStates() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([
+      a2Post(2, 302, {unit_id: 301, body_state: "preview", body_text: "", summary_state: "pending", summary_state_label: "要約 処理待ち", summary_lines: [], summary_zones: []}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(1), attachments: [{state: "stored", count: 2}]})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const withFiles = cards.find(card => content(card).includes("合成の条件 1"));
+    const pending = cards.find(card => card !== withFiles);
+    assert.ok(withFiles && pending, "each side is shown");
+    assert.match(content(withFiles), /添付 2件/, "the side with attachments says so");
+    assert.match(content(pending), /要約 処理待ち/, "the side still to be analysed says so, in the card's words");
+    assert.match(content(pending), /本文未取得/, "and that its text is not fetched yet");
+    assert.doesNotMatch(content(withFiles), /要約 |本文未取得/, "the analysed side says neither");
+    assert.doesNotMatch(content(pending), /添付/, "a post without attachments names none");
+  } finally {await a2Close(saved);}
+}
+
+// A2-20 (#1071): a post whose summary failed says so as its card does, never that it waits.
+async function checkChatA2bCompareFailedSummary() {
+  const saved = a1Saved();
+  try {
+    a2ForgetUnits();
+    const cards = await a2bCompare([
+      a2Post(2, 302, {unit_id: 301, summary_state: "failed", summary_state_label: "要約 作成失敗", summary_lines: [], summary_zones: []}),
+      a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(1)})]);
+    assert.equal(cards.length, 2, "the two posts compare");
+    const failed = cards.find(card => !content(card).includes("合成の条件 1"));
+    assert.match(content(failed), /要約 作成失敗/, "a failed summary is named as failed");
+    assert.doesNotMatch(content(failed), /解析待ち|処理待ち/, "never as waiting");
+  } finally {await a2Close(saved);}
+}
+
+// A2-15 (#1071): a reply saved from inside its card compares by the unit, like any post. The list
+// pairs rooms 301 and 302 (so the list alone would let them through); the reply of room 301 and the
+// post of room 302 compare only when the posts read again name one unit holding both rooms.
+async function checkChatA2bReplyCompareByUnit(mode) {
+  const saved = a1Saved();
+  const reply = a1Post(51, {project_id: 301, parent_id: 1, body_text: "合成の返信 51"});
+  const rows = [a2Post(2, 302, {unit_id: 301}), a2Post(1, 301, {stored_replies: 1, reply_count: 1})];
+  try {
+    a2ForgetUnits();
+    await a1Open(async (kind, values) => {
+      if (kind === "people") return {items: []};
+      if (kind === "thread") return {project_id: values.project, items: [{...reply}], next_cursor: null};
+      if (kind === "evidence") {
+        const row = [...rows, reply].find(item => item.project_id === values.project && item.message_id === values.message);
+        const {unit_id, unit_kind, ...plain} = row;
+        const rooms = mode === "separated" ? [row.project_id] : [301, 302];
+        return {message: {...plain, unit_id: rooms[0], unit_project_ids: rooms, unit_kind: "patient"}};
+      }
+      return kind === "chats" ? {items: rows, next_cursor: null, replies: []} : {items: [], next_cursor: null};
+    });
+    sandbox.a2Rows = [{project_id: 301, project_ids: [301, 302], patient_name: "合成 さくら", message_count: 3}];
+    a1Run('state.patients = a2Rows.map(row => ({...row})); patientList()');
+    await a1Flush();
+    a1Col("feed").querySelector(".chat-inline-replies-toggle").onclick();
+    await a1Flush();
+    a1Col("feed").querySelector(".chat-inline-reply").querySelector(".chat-save").onclick();
+    a1Col("feed").querySelectorAll(".chat-save").find(node => node.dataset.key === "302:2").onclick();
+    assert.equal(a1Run("chatSavedPosts.size"), 2, "the reply and the post are saved");
+    a1Col("feed").querySelector(".chat-saved-open").onclick();
+    await a1Flush();
+    const tray = document.getElementById("chat-tray");
+    for (const node of tray.querySelectorAll(".chat-tray-pick")) node.onclick();
+    const compare = tray.querySelector(".chat-tray-compare");
+    if (mode === "separated") {
+      assert.equal(compare.disabled, true, "rooms read apart never compare, whatever the list pairs");
+      assert.match(content(tray.querySelector(".chat-tray-hint")), /比較できません/);
+    } else {
+      assert.equal(compare.disabled, false, "a reply and a post of one unit compare");
+    }
+  } finally {await a2Close(saved);}
+}
+
+// A2-14 (#1070): each chosen visit keeps the list it was chosen from. Visits chosen under 「自分の担当」
+// stay the operator's even when the start is pressed under 「本日の訪問」; visits chosen under 「本日の
+// 訪問」 do not depend on who visits even when the start is pressed under 「自分の担当」.
+async function checkChatA2bFlowOriginPerStep(chosenUnder) {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(31, 1, "09:00", 7, date), a2bVisit(32, 2, "10:00", 7, date)];
+  const startedUnder = chosenUnder === "mine" ? "today" : "mine";
+  try {
+    await a1Open(a2bFlowApi(date, visits), {actor: 7});
+    a1Col("feed").querySelector(".chat-flow-open").onclick();
+    await a1Flush();
+    const sheet = document.body.querySelector(".chat-flow");
+    const tab = key => sheet.querySelectorAll(".chat-feed-view").find(node => node.dataset.kind === key).onclick();
+    tab(chosenUnder);
+    for (const id of ["31", "32"]) sheet.querySelectorAll(".chat-flow-pick").find(node => node.dataset.visit === id).onclick();
+    tab(startedUnder);
+    sheet.querySelector(".chat-flow-start").onclick();
+    await a1Flush();
+    assert.equal(a1Run("chatFlow?.at"), 0, "the flow opens its first visit");
+    visits[1].staff_id = 8;
+    a1Col("p201").querySelector(".chat-flow-next").onclick();
+    await a1Flush();
+    if (chosenUnder === "mine") {
+      assert.equal(a1Run("chatFlow"), null, "a visit chosen as the operator's ends the flow once handed to another staff member");
+      assert.match(content(a1Col("p201").querySelector(".chat-flow-ended")), /担当が変わった/);
+    } else {
+      assert.equal(a1Run("chatFlow?.at"), 1, "a visit chosen from the day's visits goes on whoever visits");
+    }
+  } finally {
+    a1Run("chatFlow = null; chatFlowEnded = null");
+    await a1Close(saved);
+  }
+}
+
+// A2-6 (#1067): the field's own rules: the browser's checks do not stand in for the panel's reasons
+// (novalidate), and a time before 1970 is refused with its reason and not read.
+async function checkChatA2bSinceFieldRules() {
+  const saved = a1Saved();
+  const reads = [];
+  try {
+    a2ForgetUnits();
+    await a1Open(a2bVisitApi(reads), {cols: [101]});
+    a1Run('chatColumnState.get("p101").visitPeriod = "since"; chatColumnState.get("p101").visitChangesOpen = true');
+    a1Col("p101").querySelector(".chat-visit").sync();
+    await a1Flush();
+    const visit = () => a1Col("p101").querySelector(".chat-visit");
+    const form = visit().querySelector(".chat-visit-since");
+    assert.ok(form, "the panel offers a date and time field");
+    assert.equal(form.noValidate, true, "the panel gives its own reasons, not the browser's");
+    reads.length = 0;
+    form.querySelector("input").value = "1969-12-31T08:00";
+    await form.onsubmit({preventDefault() {}});
+    await a1Flush();
+    assert.deepEqual(reads, [], "a time before 1970 is not read");
+    assert.match(content(visit()), /1970年より前/, "and the panel says why");
+  } finally {await a2Close(saved);}
+}
+
+// A2-13 (#1070): the visit stays the target until its day is drawn: a first read that failed and is read
+// again still lands on the visit. A visit not in its day's records opens no other row and says so.
+async function checkChatA2bMemoLandsAfterRetry(mode) {
+  const saved = a1Saved();
+  const date = a1Run("siteToday()");
+  const visits = [a2bVisit(21, 1, "09:00", 7, date), a2bVisit(22, 1, "15:00", 7, date), a2bVisit(23, 1, "18:00", 7, date)];
+  let failures = mode === "retry" ? 1 : 0;
+  try {
+    await a1Open(a2bFlowApi(date, visits, {
+      "hc/patient": () => ({patient: {patient_id: 1, name: "合成 一郎", status: "active"}, mcs: {project_id: 201}, team: []}),
+      // The day's records hold visits 21 and 22 only: 23 was moved since the flow read the schedule.
+      "hc/visits": () => {
+        if (failures-- > 0) throw Object.assign(new Error("合成の失敗"), {code: "snapshot_unavailable"});
+        return {items: [visits[1], visits[0]].map(row => ({...row})), more: false, next_visit: null};
+      },
+    }), {actor: 7});
+    const target = mode === "retry" ? 22 : 23;
+    await a1Run(`startChatFlow([{visitId: ${target}, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+    await a1Flush();
+    a1Col("p201").querySelector(".chat-flow-memo").onclick();
+    await a1Flush();
+    const main = document.getElementById("panel-view");
+    const row = time => main.querySelectorAll(".hc-toggle").find(node => content(node).includes(time));
+    if (mode === "retry") {
+      const problem = main.querySelector(".read-problem");
+      assert.ok(problem, "the first read failed and offers to read again");
+      await problem.querySelector("button").onclick();
+      await a1Flush();
+      assert.ok(row("15:00"), "the day is drawn after reading again");
+      assert.equal(document.activeElement, row("15:00"), "and still lands on the visit");
+      assert.equal(row("15:00").getAttribute("aria-expanded"), "true");
+    } else {
+      const missing = main.querySelector(".visit-target-missing");
+      assert.ok(missing, "a visit not in its day's records is said to be missing");
+      assert.equal(document.activeElement, missing, "the note has the focus");
+      assert.ok(main.querySelectorAll(".hc-toggle").every(node => node.getAttribute("aria-expanded") === "false"), "no other row is opened");
+    }
+  } finally {
+    a1Run("chatFlow = null");
+    await a1Close(saved);
+  }
+}
+
 async function checkChatCardTiers() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.mode = "chats"; state.project = null');
@@ -14688,6 +15937,9 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatReviewedMarker();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
+  await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));
+  await collectCheck("A2-6 checkChatA2bSincePeriod", checkChatA2bSincePeriod); await collectCheck("A2-8 checkChatA2bPeriodHeading", checkChatA2bPeriodHeading); await collectCheck("A2-9 checkChatA2bPeriodsWithoutLedger", checkChatA2bPeriodsWithoutLedger); await collectCheck("A2-13 checkChatA2bMemoOpensItsVisit", checkChatA2bMemoOpensItsVisit); await collectCheck("A2-14 checkChatA2bMineFlowEndsOnStaffChange", checkChatA2bMineFlowEndsOnStaffChange); await collectCheck("A2-15 checkChatA2bInlineReplySave", checkChatA2bInlineReplySave); await collectCheck("A2-17 checkChatA2bCompareMoreLines", checkChatA2bCompareMoreLines); await collectCheck("A2-20 checkChatA2bCompareStates", checkChatA2bCompareStates);
+  await collectCheck("A2-16r checkChatA2bReplyCompareByUnit separated", () => checkChatA2bReplyCompareByUnit("separated")); await collectCheck("A2-16q checkChatA2bReplyCompareByUnit same", () => checkChatA2bReplyCompareByUnit("same")); await collectCheck("A2-14m checkChatA2bFlowOriginPerStep mine", () => checkChatA2bFlowOriginPerStep("mine")); await collectCheck("A2-14t checkChatA2bFlowOriginPerStep today", () => checkChatA2bFlowOriginPerStep("today")); await collectCheck("A2-20f checkChatA2bCompareFailedSummary", checkChatA2bCompareFailedSummary); await collectCheck("A2-6v checkChatA2bSinceFieldRules", checkChatA2bSinceFieldRules); await collectCheck("A2-13r checkChatA2bMemoLandsAfterRetry retry", () => checkChatA2bMemoLandsAfterRetry("retry")); await collectCheck("A2-13m checkChatA2bMemoLandsAfterRetry missing", () => checkChatA2bMemoLandsAfterRetry("missing"));
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
