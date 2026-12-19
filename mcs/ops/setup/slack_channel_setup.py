@@ -34,6 +34,30 @@ def path(root):
     return root / 'data' / 'slack-channel-setup.json'
 
 
+def _check_binding(binding):
+    """The Slack connection a channel intent was planned for (shared with the summary channel intent)."""
+    if (set(binding) != {'team_id', 'application_id', 'profile'}
+            or not re.fullmatch(r'T[A-Z0-9]{8,}', binding['team_id'])
+            or not re.fullmatch(r'A[A-Z0-9]{8,}', binding['application_id'])
+            or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', binding['profile'])):
+        raise ValueError
+
+
+def _check_users(users):
+    if (not isinstance(users, list) or not users or len(users) > 100
+            or users != sorted(set(users))
+            or any(not re.fullmatch(r'[UW][A-Z0-9]{8,}', user) for user in users)):
+        raise ValueError
+
+
+def _check_create_receipt(receipt, request_id, channel_id, binding):
+    """The owner's proof that this request's bot created ``channel_id`` in the planned workspace."""
+    if (not isinstance(receipt, dict) or set(receipt) != {'request_id', 'channel_id', 'team_id', 'bot_id'}
+            or receipt['request_id'] != request_id or receipt['channel_id'] != channel_id
+            or receipt['team_id'] != binding['team_id'] or not re.fullmatch(r'B[A-Z0-9]{8,}', receipt['bot_id'])):
+        raise ValueError
+
+
 def _validate(root, state):
     try:
         if (not isinstance(state, dict) or type(state.get('version')) is not int or state['version'] != 1
@@ -77,17 +101,10 @@ def _validate(root, state):
                        for entry in history)):
             raise ValueError
         binding = planned['binding']
-        if (set(binding) != {'team_id', 'application_id', 'profile'}
-                or not re.fullmatch(r'T[A-Z0-9]{8,}', binding['team_id'])
-                or not re.fullmatch(r'A[A-Z0-9]{8,}', binding['application_id'])
-                or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', binding['profile'])
-                or planned['runtime_mode'] not in ('hermes', 'standalone')):
+        _check_binding(binding)
+        if planned['runtime_mode'] not in ('hermes', 'standalone'):
             raise ValueError
-        users = planned['users']
-        if (not isinstance(users, list) or not users or len(users) > 100
-                or users != sorted(set(users))
-                or any(not re.fullmatch(r'[UW][A-Z0-9]{8,}', user) for user in users)):
-            raise ValueError
+        _check_users(planned['users'])
         if set(planned['roles']) != {'patient', 'system'} or set(state['roles']) != {'patient', 'system'}:
             raise ValueError
         for role, name in (('patient', 'mcs'), ('system', 'mcslog')):
@@ -108,10 +125,7 @@ def _validate(root, state):
                 raise ValueError
             receipt = record.get('create_receipt')
             if channel_id is not None and original_id is None:
-                if (not isinstance(receipt, dict) or set(receipt) != {'request_id', 'channel_id', 'team_id', 'bot_id'}
-                        or receipt['request_id'] != state['request_id'] or receipt['channel_id'] != channel_id
-                        or receipt['team_id'] != binding['team_id'] or not re.fullmatch(r'B[A-Z0-9]{8,}', receipt['bot_id'])):
-                    raise ValueError
+                _check_create_receipt(receipt, state['request_id'], channel_id, binding)
             elif receipt is not None:
                 raise ValueError
             if set(record) - {'name', 'id', 'state', 'create_receipt', 'invite_state', 'create_error'}:

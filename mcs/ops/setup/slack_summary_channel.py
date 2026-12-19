@@ -58,15 +58,9 @@ def _validate(root, state):
                 or state['runtime_mode'] not in ('hermes', 'standalone')
                 or state.get('reason') is not None and not isinstance(state['reason'], str)):
             raise ValueError
-        binding, users = state['binding'], state['users']
-        if (set(binding) != {'team_id', 'application_id', 'profile'}
-                or not re.fullmatch(r'T[A-Z0-9]{8,}', binding['team_id'])
-                or not re.fullmatch(r'A[A-Z0-9]{8,}', binding['application_id'])
-                or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', binding['profile'])):
-            raise ValueError
-        if (not isinstance(users, list) or not users or len(users) > 100 or users != sorted(set(users))
-                or any(not re.fullmatch(r'[UW][A-Z0-9]{8,}', user) for user in users)):
-            raise ValueError
+        binding = state['binding']
+        channels._check_binding(binding)
+        channels._check_users(state['users'])
         record = state['record']
         if (set(record) - {'name', 'id', 'state', 'create_receipt', 'invite_state', 'create_error'}
                 or record['name'] != NAME
@@ -78,11 +72,10 @@ def _validate(root, state):
         if channel_id is None:
             if receipt is not None:
                 raise ValueError
-        elif (not re.fullmatch(_ID, channel_id) or not isinstance(receipt, dict)
-                or set(receipt) != {'request_id', 'channel_id', 'team_id', 'bot_id'}
-                or receipt['request_id'] != state['request_id'] or receipt['channel_id'] != channel_id
-                or receipt['team_id'] != binding['team_id'] or not re.fullmatch(r'B[A-Z0-9]{8,}', receipt['bot_id'])):
+        elif not re.fullmatch(_ID, channel_id):
             raise ValueError
+        else:
+            channels._check_create_receipt(receipt, state['request_id'], channel_id, binding)
         if state['state'] in ('verified', 'applied') and (
                 not channel_id or record['state'] != 'verified' or record.get('invite_state') != 'confirmed'):
             raise ValueError
