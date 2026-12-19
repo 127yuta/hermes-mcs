@@ -52,17 +52,7 @@ def _latest_receipt(db, kind, project_id, message_id):
                          (kind, project_id, message_id)).fetchone()
     except sqlite3.Error:
         return None
-    if row is None:
-        return None
-    try:
-        content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
-    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-        return None
-    if not isinstance(content, dict) or not isinstance(meta, dict):
-        return None
-    # A store without the model column (an imported snapshot) recorded no producer model.
-    model = row["model"] if "model" in row.keys() else None
-    return {"artifact_id": row["artifact_id"], "content": content, "meta": meta, "model": model}
+    return _receipt_from_row(row)
 
 
 def _receipt_not_invalidated(meta):
@@ -153,6 +143,7 @@ def _receipt_from_row(row):
         return None
     if not isinstance(content, dict) or not isinstance(meta, dict):
         return None
+    # A store without the model column (an imported snapshot) recorded no producer model.
     model = row["model"] if "model" in row.keys() else None
     return {"artifact_id": row["artifact_id"], "content": content, "meta": meta, "model": model}
 
@@ -494,8 +485,8 @@ def usable_summary_verification(db, project_id, message_id, revision, mode, *,
         policy=policy, registry=semantic_jev.REGISTRY_VERSION)
 
 
-def passed_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,
-                           bundle=None, fact_source=None):
+def _status_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, status, *,
+                            bundle, fact_source):
     if mode not in ("shadow", "assist", "enforce"):
         return False
     if bundle is None:
@@ -507,25 +498,20 @@ def passed_summary_current(db, project_id, message_id, fingerprint, policy, revi
             bundle = semantic_store.thread_bundle(db, project_id, row[0], [message_id])
         except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             return False
-    return _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, "PASS",
+    return _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, status,
                           bundle, fact_source) is not None
+
+
+def passed_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,
+                           bundle=None, fact_source=None):
+    return _status_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode,
+                                   "PASS", bundle=bundle, fact_source=fact_source)
 
 
 def verified_skipped_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,
                                      bundle=None, fact_source=None):
-    if mode not in ("shadow", "assist", "enforce"):
-        return False
-    if bundle is None:
-        try:
-            row = db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
-                             "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
-            if row is None:
-                return False
-            bundle = semantic_store.thread_bundle(db, project_id, row[0], [message_id])
-        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
-            return False
-    return _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, "SKIPPED",
-                          bundle, fact_source) is not None
+    return _status_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode,
+                                   "SKIPPED", bundle=bundle, fact_source=fact_source)
 
 
 def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bool:
