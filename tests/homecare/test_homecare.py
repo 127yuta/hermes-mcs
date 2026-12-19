@@ -714,7 +714,9 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
     change = {"actor": actor, "id": saved["prescription_id"], "expected_version": saved["version"],
               "values": {"lines": values["lines"]}}
     assert post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)[0] == 200
-    for op in (create, update):
+    preview = "pharmacy/prescription.preview"
+    assert post(server, payload, op=preview)[0] == 200
+    for op in (create, update, preview):
         assert post(server, b"x" * (chat.MAX_PRESCRIPTION_BODY + 1), op=op)[0] == 413
 
 
