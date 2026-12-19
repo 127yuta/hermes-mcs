@@ -107,3 +107,27 @@ def test_stamp_observation_states_reads_all_posts_in_one_batch(led, monkeypatch)
     states = confirmation_view.stamp_observation_states(led.db, [300, 301, 302], now=NOW)
     assert states == {300: "complete", 301: "not_fetched", 302: "not_fetched"}
     assert calls == [[300, 301, 302]]
+
+
+def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_limit(led, monkeypatch):
+    """有効なカードが多くても、カードの確認の照会は SQLite の変数上限を超えない。"""
+    import sqlite3
+
+    _patient(led)
+    mids = (400, 401, 402)
+    for mid in mids:
+        _msg(led, mid, ts=NOW - 100)
+    for mid in mids:
+        card_id, manifest_id = _card(led, mid=mid, shown=(mid,))
+        led.db.execute("UPDATE notification_cards SET card_key=? WHERE card_id=?", (f"card-{mid}", card_id))
+        led.db.execute(
+            """INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,receipt_ref,created_at)
+               VALUES(?,?,?,?,?,?)""",
+            (card_id, manifest_id, f"slack:team:user{mid}", f"cmd-{mid}", f"cmd-{mid}", NOW - 20))
+    led.db.commit()
+    monkeypatch.setattr(confirmation_view, "_BATCH", 2)
+    # Two card ids and the two timestamps fit; all three cards in one IN list would not.
+    led.db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 4)
+    found = confirmation_view.confirmations(led.db, list(mids), as_of=NOW)
+    assert {mid: [row["actor_ref"] for row in found[mid] if row["source"] == "card_ack"] for mid in mids} == {
+        mid: [f"slack:team:user{mid}"] for mid in mids}
