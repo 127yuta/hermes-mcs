@@ -452,6 +452,20 @@ def test_chats_reply_cursor_is_bound_to_scope_kind_and_generation(tmp_path):
     assert chat.response(snapshot, set(), "chats", "")["replies_next_cursor"] is None
 
 
+def test_chats_reply_card_tells_a_deleted_root_from_a_missing_one(tmp_path):
+    posts = [(1, 1, None, FEED_TS, "full"), (2, 1, None, FEED_TS + 1, "deleted"),
+             (10, 1, 1, FEED_TS + 10, "full"), (11, 1, 2, FEED_TS + 11, "full"), (12, 1, 999, FEED_TS + 12, "full")]
+    snapshot = _feed_snapshot(tmp_path, posts)
+    replies = {row["message_id"]: row for row in chat.response(snapshot, None, "chats", "")["replies"]}
+    stored, deleted = replies[10]["reply_card"], replies[11]["reply_card"]
+    assert stored["body_state"] == "full" and stored["snippet"] == "合成本文 1"
+    # A deleted root is named as deleted and never quotes its retained text.
+    assert deleted["body_state"] == "deleted" and deleted["snippet"] is None
+    assert replies[11]["parent_available"] is True
+    # A root the collection never stored has no card at all.
+    assert replies[12]["reply_card"] is None and replies[12]["parent_available"] is False
+
+
 def test_chats_is_a_snapshot_route_in_the_read_only_workspace():
     assert "chats" in chat.SNAPSHOT_ROUTES and "chats" in chat.SCOPED_VIEWS
 

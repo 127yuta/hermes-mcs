@@ -1522,8 +1522,9 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
 
 
 def _reply_parent_excerpts(db, reply_rows):
-    """One quoted line of context for a feed reply card: the root's author, time and opening
-    text. A root the collection never stored is reported as missing, not silently dropped."""
+    """One quoted line of context for a feed reply card: the root's author, time, opening text and
+    ``body_state``. A deleted root keeps its state but never quotes its retained text; a root the
+    collection never stored has no card (the reply's ``parent_available`` is false)."""
     pairs = {}
     for row in reply_rows:
         if row.get("parent_id") is not None:
@@ -1536,7 +1537,7 @@ def _reply_parent_excerpts(db, reply_rows):
                 f" FROM messages WHERE project_id=? AND message_id IN ({marks})", [pid, *sorted(ids)]):
             excerpts[(pid, r[0])] = {
                 "parent_id": r[0], "sender_name": r[1], "posted_at": r[2], "posted_at_ts": r[3],
-                "snippet": r[4], "body_state": r[5]}
+                "snippet": None if r[5] == "deleted" else r[4], "body_state": r[5]}
     return excerpts
 
 

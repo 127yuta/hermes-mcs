@@ -6,7 +6,8 @@
   "details": [
     "api/chats の閲覧記録は、親の投稿（items）と返信（replies）の両方の部屋を対象にします。",
     "api/chats の応答に replies_next_cursor を加えました。返信が30件を超えるとき、続きの位置を示します（続きがなければ null）。要求に replies_cursor を付けると、返信だけの続きを返します。そのとき items は空、next_cursor は null で、親の投稿は返しません。",
-    "replies_cursor は最初の応答と同じ範囲・部屋の組合せ・スナップショット世代に結び付いています。範囲や世代が変わったカーソル、親の投稿用のカーソルは cursor_scope_or_generation_changed で拒否します。cursor との同時指定、空の値、chats 以外の画面での指定は bad_arguments です。"
+    "replies_cursor は最初の応答と同じ範囲・部屋の組合せ・スナップショット世代に結び付いています。範囲や世代が変わったカーソル、親の投稿用のカーソルは cursor_scope_or_generation_changed で拒否します。cursor との同時指定、空の値、chats 以外の画面での指定は bad_arguments です。",
+    "返信の引用（reply_card）は親の投稿の状態（body_state）を返します。親が削除済みのときは状態だけを示し、保持している本文の書き出しは返しません（snippet は null）。親を一度も取得していないときは引用がなく（null）、parent_available が false になるため、削除済みと未取得を見分けられます。"
   ],
   "refs": [
     "mcs/ops/mcs_local_chat.py",
