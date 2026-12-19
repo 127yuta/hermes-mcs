@@ -355,8 +355,9 @@ def test_chats_project_filter_narrows_within_the_scope(snapshot):
 FEED_TS = 1797559300
 
 
-def _feed_snapshot(root, posts, patients=(1, 2)):
-    """A published synthetic ledger from ``(message_id, project_id, parent_id, posted_at_ts, state)`` rows."""
+def _feed_snapshot(root, posts, patients=(1, 2), revisions=()):
+    """A published synthetic ledger from ``(message_id, project_id, parent_id, posted_at_ts, state)`` rows and
+    ``message_revisions`` rows."""
     root.mkdir(parents=True, exist_ok=True)
     path = root / "ledger.db"
     store = ledger.Ledger(str(path))
@@ -369,6 +370,8 @@ def _feed_snapshot(root, posts, patients=(1, 2)):
                 "body_state,content_hash) VALUES(?,?,?,7,'合成 職員',?,?,?,?)",
                 [(mid, pid, parent, ts, f"合成本文 {mid}", state, f"{mid:064x}")
                  for mid, pid, parent, ts, state in posts])
+            store.db.executemany("INSERT INTO message_revisions(message_id,seq,content_hash,prev_content_hash,"
+                                 "body_state,observed_at) VALUES(?,?,?,?,?,?)", revisions)
         return ledger.publish_snapshot(str(path), str(root / "snapshots"))
     finally:
         store.close()
@@ -464,6 +467,31 @@ def test_chats_reply_card_tells_a_deleted_root_from_a_missing_one(tmp_path):
     assert replies[11]["parent_available"] is True
     # A root the collection never stored has no card at all.
     assert replies[12]["reply_card"] is None and replies[12]["parent_available"] is False
+
+
+def test_changes_panel_pages_past_eight_items_and_counts_from_the_given_moment(tmp_path):
+    """The chat column's change panel needs no new argument: api/panel already pages and takes ``since``."""
+    posts = [(mid, 1, None, FEED_TS + mid, "deleted") for mid in range(1, 11)]
+    # Ten deletions the collector observed one second apart (a revision after a full read).
+    revisions = [row for mid in range(1, 11) for row in ((mid, 1, f"{mid:064x}", None, "full", FEED_TS),
+                                                          (mid, 2, f"{mid:064x}", f"{mid:064x}", "deleted",
+                                                           FEED_TS + 100 + mid))]
+    snapshot = _feed_snapshot(tmp_path, posts, revisions=revisions)
+
+    def panel(**params):
+        query = "&".join(f"{key}={value}" for key, value in {"project": 1, "section": "changes", **params}.items())
+        return chat.response(snapshot, None, "panel", query)["panel"]
+
+    def shown(data):
+        return sorted(item["message_id"] for item in data["items"])
+
+    first, second = panel(since=FEED_TS, page=0), panel(since=FEED_TS, page=1)
+    assert (first["page"], first["pages"], second["page"]) == (0, 2, 1)
+    assert len(first["items"]) == 8 and shown(second) and set(shown(first)).isdisjoint(shown(second))
+    assert sorted(shown(first) + shown(second)) == list(range(1, 11))
+    # Just before, at and just after one observation: the moment itself counts as "since".
+    assert 5 in shown(panel(since=FEED_TS + 104, page=0)) and 5 in shown(panel(since=FEED_TS + 105, page=0))
+    assert 5 not in shown(panel(since=FEED_TS + 106, page=0))
 
 
 def test_chats_is_a_snapshot_route_in_the_read_only_workspace():
