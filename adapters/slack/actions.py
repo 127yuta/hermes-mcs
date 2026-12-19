@@ -20,7 +20,7 @@ from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query, valid_due)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING, UNCERTAIN_TEXT,
-                                 digest_messages, ja, preview_text, followup_waiting, split_body,
+                                 digest_messages, ja, preview_text, followup_ready, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
@@ -1013,9 +1013,7 @@ class Actions:
             result = await self._offload(
                 paths.read_result, self._dirs["cmd_results"],
                 rec.get("request_id") or cid)
-            if result is None or (rec.get("request_id") is not None
-                                  and result.get("request_id") != rec["request_id"]) \
-                    or followup_waiting(result):
+            if not followup_ready(rec, result):
                 continue
             if not self._reg.drop_followup(cid, expected=rec):
                 continue    # a concurrent sweep took it during the read
