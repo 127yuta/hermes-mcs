@@ -132,16 +132,21 @@ def _next_detail(prescriptions):
     latest_issued = latest["issued_on"]
     latest_rows = [row for row in prescriptions if row["issued_on"] == latest_issued]
     latest_lines = [line for row in latest_rows for line in row["lines"]]
-    expected, longest = _expected_after_detail(latest_lines, latest_issued)
-    if expected is None:
+    # Two prescriptions can share one issue day (two hospitals the same day): the expectation reads
+    # every line of that day, but the provenance belongs to the prescription the longest line came from —
+    # never the day's other prescription wearing an end date it did not write.
+    ends = [(item, row) for row in latest_rows for item in _counted_ends(row["lines"], latest_issued)]
+    if not ends:
         return None, None
+    longest, owner = max(ends, key=lambda pair: pair[0]["end"])
+    expected = longest["end"] + datetime.timedelta(days=1)
     counted_without_days = sum(1 for line in latest_lines
                                if (line["line_kind"] or "") in _COUNTED_KINDS
                                and not line["ended_on"] and type(line["days"]) is not int)
-    basis = {"prescription_id": latest["prescription_id"], "issued_on": latest["issued_on"],
-             "institution": latest.get("institution") or "", "end": longest["end"].isoformat(),
+    basis = {"prescription_id": owner["prescription_id"], "issued_on": latest["issued_on"],
+             "institution": owner.get("institution") or "", "end": longest["end"].isoformat(),
              "derivation": longest["derivation"], "days": longest["days"],
-             "period_confirmed": latest.get("period_confirmed_by") is not None,
+             "period_confirmed": owner.get("period_confirmed_by") is not None,
              "counted_without_days": counted_without_days,
              "first_runout": _first_runout(latest_lines, latest_issued)}
     return expected.isoformat(), basis

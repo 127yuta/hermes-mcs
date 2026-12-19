@@ -384,6 +384,12 @@ def test_brand_change_pairs_by_generic_name_only_with_a_working_dictionary():
         [_line("後発錠Y10mg", code="222222")],
         generics=other.get)
     assert rows[0].startswith("追加") and rows[1].startswith("今回の処方に記載なし"), rows
+    # the dictionary is the mhlw master: a code of another system is opaque to it, however the strings overlap
+    rows = copying.compare_lines(
+        [_line("先発錠X10mg", code="111111", system="receipt")],
+        [_line("後発錠Y10mg", code="222222")],
+        generics=generics.get)
+    assert rows[0].startswith("追加") and rows[1].startswith("今回の処方に記載なし"), rows
 
 
 def test_code_and_fold_stages_pair_spelling_variants():

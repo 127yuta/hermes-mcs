@@ -8232,7 +8232,7 @@ async function checkPrescriptionCopyShortcut() {
   // (choose the previous prescription, enter the issue date, confirm the registration).
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxDraftFrom") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, Event: sandbox.Event};
+  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, Event: sandbox.Event};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
     staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
     patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
@@ -8504,6 +8504,75 @@ async function checkPrescriptionFlowRedesign() {
       institution: "合成医院", entry_method: "manual", period_confirmed_at: 1, period_confirmed_by: 1, lines: [
         {drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-20", ended_on: "2026-12-03"}]}, () => {});
     assert.match(content(confirmed.querySelector(".rx-period-status")), /確定済み/);
+
+    // ---- 10. A stale comparison never paints next to newer input: typing invalidates the read in flight.
+    const raceAnswers = [];
+    const prevPost = sandbox.csrfPost;
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/comparison.preview") return new Promise(resolve => raceAnswers.push(resolve));
+      return prevPost(path, body);
+    };
+    const typeInto = (input, value) => {input.value = value; input.listeners.input({isComposing: false});};
+    const raceForm = run("rxForm")(1, null, () => {});
+    raceForm.querySelector('[name="institution"]').value = "合成医院";
+    const raceLine = find(raceForm, node => node.name === "drug_name");
+    raceLine.value = "合成薬A";
+    raceForm.listeners.input({target: raceLine});
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 1, "the first input starts a comparison read");
+    raceLine.value = "合成薬B";
+    raceForm.listeners.input({target: raceLine});
+    raceAnswers[0]({ok: true, data: {rows: ["追加 合成薬A"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.ok(!content(raceForm.querySelector(".rx-rail")).includes("追加 合成薬A"),
+      "the answer for the older lines never paints next to the newer input");
+    await runTimers();
+    await settle();
+    assert.equal(raceAnswers.length, 2, "the newer input starts its own read");
+    raceAnswers[1]({ok: true, data: {rows: ["追加 合成薬B"], basis: {prescription_id: 3, issued_on: "2026-11-19", institution: "合成医院"}}});
+    await settle();
+    assert.match(content(raceForm.querySelector(".rx-rail")), /追加 合成薬B/, "the current answer paints");
+    run("trackEditor")(raceForm, false);
+
+    // ---- 11. The usage reader keeps the exclusion display in step: an automatic prn kind grays
+    // the row, and editing the usage text restores it with the invalidated read.
+    const usageAnswers = [];
+    sandbox.csrfPost = (path, body) => {
+      if (path === "api/hc/pharmacy/usage.preview") return new Promise(resolve => usageAnswers.push(resolve));
+      if (path === "api/hc/pharmacy/comparison.preview") return Promise.resolve({ok: true, data: {rows: [], basis: null}});
+      return prevPost(path, body);
+    };
+    const kindForm = run("rxForm")(1, null, () => {});
+    const kindRow = kindForm.querySelector(".rx-line");
+    kindRow.dispatchEvent = () => {};
+    const kindUsage = kindRow.querySelector('[name="usage"]');
+    typeInto(kindUsage, "必要時服用");
+    kindUsage.listeners.blur();
+    assert.equal(usageAnswers.length, 1, "leaving the usage field starts the read");
+    usageAnswers[0]({ok: true, data: {read: {timings: [], line_kind: "prn", per_day: null, unread: []}}});
+    await settle();
+    assert.equal(kindRow.querySelector('[name="line_kind"]').value, "prn", "the read fills the kind");
+    assert.ok(kindRow.className.split(" ").includes("rx-excluded"), "the autofilled prn kind grays the row");
+    assert.match(content(kindRow), /計算に入りません/);
+    typeInto(kindUsage, "毎食後服用");
+    assert.ok(!kindRow.className.split(" ").includes("rx-excluded"),
+      "editing the usage text invalidates the automatic kind and its display");
+    assert.ok(!content(kindRow).includes("計算に入りません"), "the exclusion note leaves with the kind");
+    run("trackEditor")(kindForm, false);
+    sandbox.csrfPost = prevPost;
+
+    // ---- 12. The error link reaches into a closed detail: revealing the field opens the expander
+    // with the toggle state in step.
+    const revealRow = run("rxLineRow")({drug_name: "合成薬"});
+    const revealDetail = revealRow.querySelector(".rx-line-detail");
+    assert.equal(revealDetail.hidden, true, "the detail of a plain row starts closed");
+    const revealInput = find(revealDetail, node => node.name === "comment");
+    revealDetail.classList.add("rx-line-detail");  // the browser keeps classList in step with className; the harness does not
+    run("revealEditorField")(revealInput);
+    assert.equal(revealDetail.hidden, false, "revealing a detail field opens the expander");
+    const revealToggle = find(revealRow, node => (node.className || "").split(" ").includes("rx-detail-toggle"));
+    assert.equal(revealToggle.getAttribute("aria-expanded"), "true", "the toggle state follows the reveal");
   } finally {
     Object.assign(sandbox, prior);
     Object.assign(model, modelBefore);
@@ -11078,8 +11147,8 @@ async function checkPharmacyOfficeScreen() {
     };
     overdue = {overdue: {today: "2026-12-19", patients: [
       {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "遅く来ることが多い", days_past: 34},
-      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11,
-        pairs: 3, basis: {prescription_id: 41, issued_on: "2026-11-13", institution: "合成医院", end: "2026-12-09",
+      {patient_id: 1, name: "合成 花子", expected: "2026-12-11", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11,
+        pairs: 3, basis: {prescription_id: 41, issued_on: "2026-11-13", institution: "合成医院", end: "2026-12-10",
           derivation: "issue_day_substituted", days: 28}}],
       uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
@@ -11102,7 +11171,7 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
     // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
-      /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/9\(.+\)まで（開始日の入力がないため交付日から計算）/);
+      /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /傾向の補正は、過去3回分の見込みと処方日のずれの中央値です/);
     assert.ok(!content(section("休日準備")).includes("計算のもと"), "a row without a basis stays bare of provenance");
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),

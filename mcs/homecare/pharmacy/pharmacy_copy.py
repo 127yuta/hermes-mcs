@@ -11,6 +11,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
 import pharmacy_usage
+import drug_catalog
 import drug_map
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
@@ -217,7 +218,11 @@ def compare_lines(previous, current, generics=None):
             and old.get("drug_code") == line.get("drug_code")
 
     def same_generic(old, line):
+        # The dictionary is the mhlw medicine master: a code of any other system means nothing to it,
+        # however the strings happen to overlap.
         if not generics or not old.get("drug_code") or not line.get("drug_code"):
+            return False
+        if old.get("code_system") != drug_catalog.CODE_SYSTEM or line.get("code_system") != drug_catalog.CODE_SYSTEM:
             return False
         known = generics(old["drug_code"])
         return bool(known) and known == generics(line["drug_code"])

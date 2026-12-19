@@ -205,6 +205,7 @@ function rxUsage(row, line, group, updatePeriod) {
       else input.value = "";
     }
     automatic.clear();
+    row.syncExclusion?.();
     source.value = manual.size ? "manual" : "";
     message.textContent = manual.size ? "手入力の内訳を残しています。用法と照らし合わせてください。" : "";
   };
@@ -235,6 +236,7 @@ function rxUsage(row, line, group, updatePeriod) {
       if (read.unread?.length) parts.push(`読めなかった部分　${read.unread.join("、")}`);
       message.textContent = parts.join(" ");
       if (automatic.has(field("line_kind"))) row.periodRead = updatePeriod(true);
+      row.syncExclusion?.();
       row.dispatchEvent(new Event("input", {bubbles: true}));
     } catch {
       if (turn !== token) return;
@@ -297,6 +299,7 @@ function rxLineRow(line = {}, onRemove = node => node.remove()) {
     toggle.setAttribute("aria-expanded", String(open));
     toggle.textContent = open ? "詳細を閉じる" : "詳細";
   };
+  detail.reveal = () => { if (detail.hidden) toggle.onclick(); };
   if (hasDetail) toggle.onclick();
   const main = el("div", null, "rx-line-main",
     el("div", null, "rx-cell rx-cell-drug", nameField, picker),
@@ -307,6 +310,7 @@ function rxLineRow(line = {}, onRemove = node => node.remove()) {
   detail.append(group, rxInstructions(line), note);
   row.append(legend, main, state, detail);
   rxInput(row, "line_kind").addEventListener("input", syncExclusion);
+  row.syncExclusion = syncExclusion;
   syncExclusion();
   const updatePeriod = rxPeriod(row);
   rxUsage(row, line, group, updatePeriod);

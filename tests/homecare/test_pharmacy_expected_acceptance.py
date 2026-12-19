@@ -88,6 +88,20 @@ def test_provenance_travels_with_both_readings(world):
     assert reading2["basis"]["period_confirmed"] is False
 
 
+def test_same_day_prescriptions_attribute_the_end_to_the_owning_prescription(world):
+    """同じ交付日に2件あるとき、終了日の出典はその行を書いた処方のもの——もう片方の医院名を着ない。"""
+    db, actor, pid = world
+    long_owner = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成A院",
+                                           "lines": [_line("合成薬28日", 28, "2026-01-01")]}, actor=actor)
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成B院",
+                              "lines": [_line("合成薬7日", 7, "2026-01-01")]}, actor=actor)
+    reading = expected.expected_with_width(db, pid)
+    assert reading["expected"] == "2026-01-29", "the longest period of the day leads"
+    assert reading["basis"]["prescription_id"] == long_owner["prescription_id"]
+    assert reading["basis"]["institution"] == "合成A院", "the end date belongs to the prescription that wrote it"
+    assert reading["basis"]["end"] == "2026-01-28"
+
+
 def test_per_source_readings_split_institutions(world):
     """処方元ごとの見込み日: 2つの病院の処方が混ざっても、それぞれの系列で読める。"""
     db, actor, pid = world

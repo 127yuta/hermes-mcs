@@ -289,6 +289,7 @@ function rxRailDiff(patientId, form, exclude = null) {
     }
   };
   const schedule = () => {
+    token++;  // the input moved on: an answer for the older lines must not paint next to them
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
