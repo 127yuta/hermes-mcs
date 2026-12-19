@@ -38,6 +38,8 @@ def nursing_module(folder=None):
     def read(db, route, params, **context):
         if route == "ping":
             return {"synthetic": "pong"}
+        if route in ("refuse", "leak"):
+            raise ValueError("nursing_synthetic_refusal" if route == "refuse" else "nursing_undeclared_refusal")
         raise ValueError("bad_request")
 
     def write(db, op, body, **context):
@@ -60,6 +62,7 @@ def nursing_module(folder=None):
         tables={"nursing_case_notes": contract.Table(contract.MUTABLE_ROOT, audit="audited as nursing.case_note.*")},
         settings={"nursing.notes.max_per_visit": {"label": "合成の上限", "type": "int", "default": 3, "min": 1,
                                                   "max": 9, "admin_only": True, "implemented": True}},
+        errors=frozenset({"nursing_synthetic_refusal"}),
         api=api)
 
 
@@ -361,7 +364,7 @@ def test_the_configured_list_builds_the_same_composition(tmp_path, monkeypatch):
         db.close()
 
 
-# --- settings come from each module's declaration (#1017 F2) ------------------------------------------------------------
+# --- settings and error codes come from each module's declaration (#1017 F2, #1025 F5-1) -----------------------------
 
 def test_a_second_modules_settings_are_read_written_and_labelled_beside_pharmacy(tmp_path):
     registry = composed(nursing_migrations(tmp_path))
@@ -421,3 +424,35 @@ def test_a_setting_outside_the_modules_namespace_is_refused():
     with pytest.raises(ValueError, match="outside its namespace"):
         homecare_modules.Module("nursing", "合成職種", settings={"pharmacy.report.footer_note": {
             "label": "合成", "type": "str", "default": ""}})
+
+
+def test_a_modules_declared_error_code_reaches_the_browser_and_an_undeclared_one_stays_hidden(tmp_path):
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        with pytest.raises(ValueError) as raised:
+            homecare_api.read(db, "nursing/refuse", {}, registry=registry)
+        assert homecare_api.error_body(raised.value) == {"error": "nursing_synthetic_refusal"}
+        with pytest.raises(ValueError) as raised:
+            homecare_api.read(db, "nursing/leak", {}, registry=registry)
+        assert homecare_api.error_body(raised.value) == {"error": "bad_request"}
+        # The same code raised outside a registry that enables the module is not shown.
+        assert homecare_api.error_body(ValueError("nursing_synthetic_refusal")) == {"error": "bad_request"}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_an_error_code_declared_by_two_modules_is_refused(bundled):
+    clash = homecare_modules.Module("nursing", "合成職種", errors=frozenset({"pharmacist_required"}))
+    with pytest.raises(ValueError, match="two modules"):
+        if bundled:
+            homecare_modules.Registry([clash], bundled=[pharmacy_module.MODULE])
+        else:
+            homecare_modules.Registry([pharmacy_module.MODULE, clash])
+
+
+@pytest.mark.parametrize("codes", ["nursing_refusal", frozenset({"Nursing Refusal"}), frozenset({""})])
+def test_a_malformed_error_code_declaration_is_refused(codes):
+    with pytest.raises(ValueError, match="malformed error code"):
+        homecare_modules.Module("nursing", "合成職種", errors=codes)

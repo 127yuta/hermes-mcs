@@ -37,4 +37,7 @@ MODULE = Module(
     report_words=("薬剤師", "薬", "配薬", "服薬"),
     tables=pharmacy_tables.TABLES,
     settings=pharmacy_settings.SETTINGS,
+    # The browser sees these codes as they have always been spelled (#1025).
+    errors=frozenset({"prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
+                      "coverage_overlap", "source_merged"}),
     api=pharmacy_api)

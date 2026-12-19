@@ -279,6 +279,28 @@ def test_inner_team_functions_check_their_input(db):
 _PROFESSION = re.compile(r"薬剤師|薬局")
 
 
+PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
+                   "source_merged")
+
+
+@pytest.mark.parametrize("code", PHARMACY_ERRORS)
+def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_declaration(db, monkeypatch, code):
+    """The codes moved from the core list to the pharmacy declaration (#1025); their strings never change."""
+    assert set(PHARMACY_ERRORS) == REGISTRY.module("pharmacy").errors
+    assert not set(PHARMACY_ERRORS) & homecare_api.ERRORS
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError(code)
+
+    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "read", refuse)
+    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "write", refuse)
+    with pytest.raises(ValueError) as read_refusal:
+        homecare_api.read(db, "pharmacy/anything", {}, registry=REGISTRY)
+    with pytest.raises(ValueError) as write_refusal:
+        homecare_api.write(db, "pharmacy/anything", {}, registry=REGISTRY, allowed=None)
+    assert homecare_api.error_body(read_refusal.value) == homecare_api.error_body(write_refusal.value) == {"error": code}
+
+
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
                      for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js"))

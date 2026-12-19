@@ -4,6 +4,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 from itertools import islice
 import json
@@ -68,19 +69,32 @@ import homecare_suggestions as suggestions
 import homecare_tasks
 import homecare_urgent
 
-# Fixed, non-clinical codes the browser may see.
+# Fixed, non-clinical codes the browser may see; a module declares its own in ``Module.errors`` (#1025).
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "patient_not_linked", "patient_link_ambiguous", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
-                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
+                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
+
+
+def _module_errors(route):
+    """Mark a refusal whose code an enabled module declares, so ``error_body`` shows it like a core code."""
+    @functools.wraps(route)
+    def answer(*args, registry, **kwargs):
+        try:
+            return route(*args, registry=registry, **kwargs)
+        except ValueError as exc:
+            if str(exc) in registry.errors:
+                exc.module_error = True
+            raise
+    return answer
 
 
 def _no_items(_ids):
@@ -93,6 +107,7 @@ def _empty_list(*_args, **_kwargs):
 
 
 
+@_module_errors
 def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
          professional_posts=None, sheet_reader=None):
@@ -1163,6 +1178,7 @@ def _round_answer(db, registry, record):
 
 
 
+@_module_errors
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
           actor_context=None, room_posts=None, professional_posts=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
@@ -2289,8 +2305,9 @@ def error_body(exc):
         body = {"error": "invalid_fields", "fields": exc.fields}
     else:
         code = str(exc)
-        body = {"error": code if code in ERRORS else "bad_request"}
-        if code in ERRORS and getattr(exc, "fields", None):
+        known = code in ERRORS or getattr(exc, "module_error", False) is True
+        body = {"error": code if known else "bad_request"}
+        if known and getattr(exc, "fields", None):
             body["fields"] = exc.fields
     if getattr(exc, "batch_index", None) is not None:
         body["batch_index"] = exc.batch_index
