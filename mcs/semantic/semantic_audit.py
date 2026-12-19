@@ -91,6 +91,12 @@ def claim_answers_findings(answers, match_threshold: float) -> list:
     return findings
 
 
+def _claim_unevaluated(summary, reason):
+    """Record why the claim check could not run and report it as unevaluated (PENDING)."""
+    summary["_claim_audit_reason"] = reason
+    return [{"code": "support_unevaluated"}], False
+
+
 def audit_claims(jev_client, bundle: dict, summary: dict,
                  deadline: float, match_threshold: float = jev.MATCH_THRESHOLD,
                  per_request: int = 12) -> tuple[list, bool]:
@@ -102,18 +108,14 @@ def audit_claims(jev_client, bundle: dict, summary: dict,
     summary.pop("_claim_audit_reason", None)
     claims = summary.get("claims")
     if not isinstance(claims, list):
-        summary["_claim_audit_reason"] = "claims_invalid"
-        return [{"code": "support_unevaluated"}], False
+        return _claim_unevaluated(summary, "claims_invalid")
     if not claims:
-        summary["_claim_audit_reason"] = "claims_empty"
-        return [{"code": "support_unevaluated"}], False
+        return _claim_unevaluated(summary, "claims_empty")
     if jev_client is None:
-        summary["_claim_audit_reason"] = "client_unavailable"
-        return [{"code": "support_unevaluated"}], False
+        return _claim_unevaluated(summary, "client_unavailable")
     # per_request has semantic_policy's max_questions_per_request bound.
     if not _probability(match_threshold) or type(per_request) is not int or not 1 <= per_request <= 48:
-        summary["_claim_audit_reason"] = "options_invalid"
-        return [{"code": "support_unevaluated"}], False
+        return _claim_unevaluated(summary, "options_invalid")
     members = {m["message_id"]: m for m in bundle["members"]}
     ev_ctx = {}
     for f in summary.get("_facts", []):
@@ -333,6 +335,12 @@ FACT_SUPPORT_OPTIONS = {
 }
 
 
+def _fact_audit_incomplete(findings, verdicts):
+    """An unverifiable fact audit: never a silent PASS."""
+    return {"status": "INCOMPLETE", "evaluated": False,
+            "findings": findings, "fact_verdicts": verdicts}
+
+
 def audit_facts_v2(jev_client, doc: dict, source_text: str,
                    deadline: float, *,
                    match_threshold: float = jev.MATCH_THRESHOLD,
@@ -348,9 +356,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
     findings = []
     if (not isinstance(doc, dict) or not isinstance(source_text, str)
             or not _probability(match_threshold)):
-        return {"status": "INCOMPLETE", "evaluated": False,
-                "findings": [{"code": "fact_audit_input_invalid"}],
-                "fact_verdicts": {}}
+        return _fact_audit_incomplete([{"code": "fact_audit_input_invalid"}], {})
     evidence = {e["evidence_id"]: e for e in doc.get("evidence", [])
                 if isinstance(e, dict) and e.get("evidence_id")}
     facts = [f for f in doc.get("facts", []) if isinstance(f, dict)]
@@ -370,8 +376,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
     # an invalid batch size must not skip every fact (range() runs empty)
     if type(per_request) is not int or not 1 <= per_request <= 48:
         findings.append({"code": "fact_audit_unevaluated"})
-        return {"status": "INCOMPLETE", "evaluated": False,
-                "findings": findings, "fact_verdicts": {}}
+        return _fact_audit_incomplete(findings, {})
 
     from semantic_runtime import RuntimeGuardError
     verdicts = {}
@@ -395,8 +400,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
         pending.append((fact, quotes))
     if jev_client is None:
         findings.append({"code": "fact_audit_unevaluated"})
-        return {"status": "INCOMPLETE", "evaluated": False,
-                "findings": findings, "fact_verdicts": {}}
+        return _fact_audit_incomplete(findings, {})
     # Facts share one source: up to per_request facts ride in one request and
     # the source text is sent once, instead of one request (and one full
     # source copy) per fact.
@@ -443,8 +447,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
                     or not _probability(confidence)):
                 findings.append({"code": "fact_audit_unevaluated",
                                  "fact": fid})
-                return {"status": "INCOMPLETE", "evaluated": False,
-                        "findings": findings, "fact_verdicts": verdicts}
+                return _fact_audit_incomplete(findings, verdicts)
             verdicts[fid] = {"choice": choice, "confidence": confidence}
             if confidence < match_threshold:
                 findings.append({"code": "fact_low_confidence", "fact": fid})
@@ -454,8 +457,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
                 findings.append({"code": "fact_ambiguous", "fact": fid})
         if partial:
             findings.append({"code": "fact_audit_unevaluated", "fact": chunk[0][0]["fact_id"]})
-            return {"status": "INCOMPLETE", "evaluated": False,
-                    "findings": findings, "fact_verdicts": verdicts}
+            return _fact_audit_incomplete(findings, verdicts)
 
     # source -> facts coverage (shared Choice, identical semantics to
     # the legacy audit path).
@@ -466,8 +468,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
         match_threshold=match_threshold)
     findings.extend(coverage["findings"])
     if not coverage["evaluated"]:
-        return {"status": "INCOMPLETE", "evaluated": False,
-                "findings": findings, "fact_verdicts": verdicts}
+        return _fact_audit_incomplete(findings, verdicts)
     status = "PASS" if not findings else "NEEDS_REVIEW"
     return {"status": status, "evaluated": True, "findings": findings,
             "fact_verdicts": verdicts}
