@@ -1,0 +1,26 @@
+{
+  "category": "changed",
+  "title": "ケアボードの画面上部を日常操作と設定メニューに分けます",
+  "summary": "ケアボードの上部で、よく使う画面移動・患者の範囲・操作者を同じ行に並べ、低頻度の画面は「その他」にまとめました。操作者の表示を開くと操作者の切り替え、設定、システムの状態、ログイン中はログアウトを選べます。患者の見出しから範囲選択を外し、その分だけ患者名や生年月日、本文の表示に幅を使えます。",
+  "upgrade": "更新後にケアボードを読み直してください。追加の設定は不要です。",
+  "details": [
+    "画面幅が狭いときも患者の範囲は同じ場所にあり、患者のアイコンと選択中の範囲で判別できます。範囲の切り替えに失敗したときや範囲外の緊急があるときの案内は、メニューを圧迫せず下に表示します。",
+    "患者一覧は本文を狭める固定列ではなく、必要なときに開く一覧へ変えました。検索と絞り込みは患者一覧と患者ディレクトリで同じ操作順にそろえています。",
+    "共有PCでは操作者メニューの切り替え操作は従来どおり職員切替へ進み、個人端末ではログイン設定とログアウトを同じ場所から開けます。メニューはEscキー、外側のクリック、次の操作へ移ったときに閉じます。",
+    "データの取得や保存、閲覧と編集の権限、患者の範囲の既定値は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/patient_profile.css",
+    "mcs/views/local_chat/resident_session.js",
+    "mcs/views/local_chat/staff.js",
+    "tests/views/test_local_chat.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

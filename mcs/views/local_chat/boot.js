@@ -1,16 +1,24 @@
 "use strict";
 // Wire the MCS controls here. initHomecare resolves the session and screen before opening any record.
-function closeOtherMenu(restore = false) {
-  const menu = $("hc-modes").querySelector(".nav-other");
+function closeDetailsMenu(menu, restore = false) {
   if (!menu?.open) return false;
   menu.open = false;
   if (restore) menu.querySelector("summary").focus();
   return true;
 }
+function closeOtherMenu(restore = false) {
+  return closeDetailsMenu($("hc-modes").querySelector(".nav-other"), restore);
+}
+function closeAccountMenu(restore = false) {
+  return closeDetailsMenu($("hc-account"), restore);
+}
+function closeViewerMenu(restore = false) {
+  return closeDetailsMenu($("viewer-tools"), restore);
+}
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
   if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
-  if (closeOtherMenu(true)) return;
+  if ([closeOtherMenu(true), closeAccountMenu(true), closeViewerMenu(true)].some(Boolean)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
   else if ($("detail").classList.contains("open")) closeDetail();
@@ -18,6 +26,8 @@ document.addEventListener("keydown", event => {
 });
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
+  if (!event.target.closest(".hc-account")) closeAccountMenu();
+  if (!event.target.closest(".viewer-account")) closeViewerMenu();
 });
 // Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
 $("timeline-panel").addEventListener("focusin", ({target}) => {
@@ -74,18 +84,12 @@ const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
   if (!wideBoard) return;
   const mode = document.body.dataset.mode;
-  const head = $("page-head"), scope = $("hc-scope-bar"), actions = $("heading-actions");
-  const directory = document.body.dataset.directory;
-  const ledger = mode === "patients" && document.body.dataset.view !== "mcs";
-  const dock = mode === "today" || mode === "collab" || directory || (wideBoard.matches && ledger);
+  const head = $("page-head"), actions = $("heading-actions");
   const active = document.activeElement;
-  if (dock) {
-    if (scope.parentNode !== head) $("refresh").before(scope);
-  } else if (scope.parentNode === head) $("site-header").append(scope);
   if (wideBoard.matches && mode === "collab") {
-    if (actions.parentNode !== head) scope.before(actions);
+    if (actions.parentNode !== head) $("refresh").before(actions);
   } else if (actions.parentNode === head) $("read-only").before(actions);
-  if (document.activeElement !== active && (scope.contains(active) || actions.contains(active))) {
+  if (document.activeElement !== active && actions.contains(active)) {
     active.focus({preventScroll: true});
   }
 }

@@ -23,11 +23,6 @@ const shell = {
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
     shell.placeBoardControls?.();
-    if (!host && !listSheet?.matches) {
-      // The scope selector may just have moved into the site header.
-      if (globalThis.innerHeight <= 600) shell.fitReadingArea?.();
-      revealSidebarPatient();
-    }
   },
   setMode(mode, view = "") {
     shell.placePatients();
@@ -55,7 +50,7 @@ const shell = {
     $("panel-view").hidden = false; $("panel-view").replaceChildren(...nodes);
   },
   openList(open = true, opener = document.activeElement) {
-    // The phone sheet is modal: the page behind is inert, focus moves into the sheet and back to the opener.
+    // The patient drawer is modal: the page behind is inert, focus moves into the drawer and back to the opener.
     const wasOpen = document.body.classList.contains("list-open");
     if (open === wasOpen) return;
     if (open) state.listOpener = opener;
@@ -63,12 +58,12 @@ const shell = {
     $("patients-toggle").setAttribute("aria-expanded", String(open));
     setModal($("sidebar"), open);
     const inList = $("sidebar").contains(document.activeElement);
-    fitPatientViewport(open || (listSheet?.matches === false && inList));
+    fitPatientViewport(open);
     if (open) {
       // Opening the drawer is navigation. Only an explicit edit should call up a keyboard.
       if (!inList) (revealSidebarPatient() || $("close-list")).focus({preventScroll: true});
     } else {
-      if (listSheet?.matches !== false && (inList || !document.activeElement || document.activeElement === document.body)) {
+      if (inList || !document.activeElement || document.activeElement === document.body) {
         restoreFocus(state.listOpener, $("patients-toggle"));
       }
       state.listOpener = null;
@@ -87,7 +82,7 @@ function revealSidebarPatient() {
   }
   const list = $("patients"), row = list.querySelector(".selected");
   if (!row?.matches(".patient")) {
-    if (listSheet?.matches) sidebar.scrollTop = 0;
+    sidebar.scrollTop = 0;
     return null;
   }
   const area = list.getBoundingClientRect?.(), target = row.getBoundingClientRect?.();
@@ -104,7 +99,6 @@ function restoreFocus(opener, fallback) {
   const visible = opener?.isConnected && !opener.hidden && (!opener.getClientRects || opener.getClientRects().length);
   (visible ? opener : fallback)?.focus({preventScroll: true});
 }
-const listSheet = globalThis.matchMedia?.("(max-width: 899px)");
 let listViewport;
 function fitPatientViewport(active) {
   if (!active) {
@@ -124,7 +118,7 @@ function fitPatientViewport(active) {
     sidebar.style.setProperty("--list-height", area.height + "px");
   });
 }
-// On a tablet the same controls can stay docked beside the chart.
+// The drawer tracks the visible area while its controls have focus.
 $("sidebar").addEventListener("focusin", () => fitPatientViewport(true));
 $("sidebar").addEventListener("focusout", event => {
   if (!document.body.classList.contains("list-open") && !$("sidebar").contains(event.relatedTarget)) fitPatientViewport(false);
@@ -142,15 +136,6 @@ function revealPatientInput() {
   else if (input.bottom > bounds.bottom - 6) panel.scrollTop += input.bottom - bounds.bottom + 6;
 }
 if (globalThis.ResizeObserver) new ResizeObserver(revealPatientInput).observe($("sidebar"));
-listSheet?.addEventListener?.("change", () => {
-  if (!listSheet.matches) {
-    const fromClose = document.activeElement === $("close-list");
-    shell.openList(false);
-    if (!fromClose && $("sidebar").contains(document.activeElement)) return;
-    const selected = revealSidebarPatient();
-    if (fromClose) (selected || $("sidebar")).focus({preventScroll: true});
-  } else if ($("sidebar").contains(document.activeElement)) shell.openList(true, $("patients-toggle"));
-});
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
 function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
   const style = globalThis.getComputedStyle?.(panel);

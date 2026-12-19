@@ -118,7 +118,7 @@ body[data-mode="chats"] #timeline {
   overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; scroll-snap-type: x proximity;
 }
 .chat-col {
-  flex: 0 0 clamp(310px, 31vw, 420px); display: flex; flex-direction: column; min-height: 0;
+  flex: 1 0 clamp(310px, 31vw, 420px); display: flex; flex-direction: column; min-height: 0;
   scroll-snap-align: start;
 }
 .chat-col-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 8px; }

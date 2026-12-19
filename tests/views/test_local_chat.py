@@ -1298,3 +1298,71 @@ def test_local_chat_css_custom_properties_are_defined():
     defined = set(re.findall(r"(?m)^\s*(--[A-Za-z0-9-]+)\s*:", css))
     used = set(re.findall(r"var\((--[A-Za-z0-9-]+)", css))
     assert not (used - defined)
+
+
+def test_collab_feed_grid_areas_do_not_leak_to_other_sections():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    for cls, area in (("collab-composer", "create"), ("collab-search-form", "search"), ("feed-groups", "filters")):
+        assert re.search(rf"^\.feed-controls > \.{cls} {{ grid-area: {area};", css, re.M)
+        assert not re.search(rf"^\.{cls} {{[^}}]*grid-area:", css, re.M)
+
+
+def test_main_navigation_drops_icons_before_wrapping():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    match = re.search(r"@container main-navigation \(max-width: 65rem\) {([^}]|}(?!@))+", css)
+    assert match and ".hc-modes > button .icon" in match.group(0) and "display: none" in match.group(0)
+    base = re.search(r"^\.hc-modes > button, \.nav-other > summary \{([^}]+)}", css, re.M)
+    assert base and "padding: 5px 9px" in base.group(1)
+
+
+def test_patient_list_is_one_space_efficient_drawer_on_every_screen():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    body = re.search(r"^body {([^}]+)}", css, re.M)
+    assert body and "grid-template-columns: minmax(0, 1fr);" in body.group(1)
+    drawer = re.search(r"^\.sidebar {([^}]+)}", css, re.M)
+    assert drawer and "position: fixed" in drawer.group(1) and "visibility: hidden" in drawer.group(1)
+    assert "transform: translateX(-105%)" in drawer.group(1)
+    assert 'body[data-list-kind]:not([data-list-kind="none"]):not([data-directory]) .patients-toggle' in css
+    assert re.search(r"^\.patient-filters {[^}]*border: 1px solid var\(--line\)", css, re.M)
+
+
+def test_main_navigation_prioritizes_daily_work_and_keeps_module_screens_in_menu():
+    js = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    assert 'const primaryKeys = ["chats", "today", "patients", "collab", "visits"]' in js
+    assert "nav-extra" not in js
+    assert "for (const definition of extras) list.append(navButton(definition));" in js
+
+
+def test_scope_control_joins_the_main_menu_at_every_width():
+    root = Path(__file__).resolve().parents[2]
+    html = (root / "mcs/views/local_chat/index.html").read_text(encoding="utf-8")
+    js = (root / "mcs/views/local_chat/boot.js").read_text(encoding="utf-8")
+    css = (root / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    assert html.index('id="hc-modes"') < html.index('id="hc-scope-bar"') < html.index('id="hc-account"') < html.index('id="hc-actor"')
+    assert '<details id="hc-account" class="hc-account" hidden>' in html
+    assert html.index('id="hc-actor"') < html.index('id="account-settings"') < html.index('id="account-system"') < html.index('id="account-logout"')
+    assert 'id="staff-session"' not in html
+    assert html.index('id="hc-scope-bar"') < html.index('id="scope-outside"')
+    assert "const dock = wideBoard.matches;" not in js
+    assert '.app-bar .hc-scope-bar' in css
+    assert '.app-bar .scope-choice { min-width: 6rem; max-width: 8rem; }' in css
+
+
+def test_chat_columns_use_available_width_before_scrolling_horizontally():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
+    match = re.search(r"^\.chat-col {([^}]+)}", css, re.M)
+    assert match and "flex: 1 0 clamp(310px, 31vw, 420px)" in match.group(1)
+
+
+def test_directory_search_uses_free_width_and_link_filter_is_labelled():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    block = re.search(r"@container patient-directory \(max-width: 60rem\) {([^@]+)", css)
+    assert block and "grid-template-columns: minmax(0, 1fr) auto" in block.group(1)
+    assert '.directory-filter:not(:empty)::before' in css and 'content: "連携状態"' in css
+
+
+def test_patient_header_grid_has_a_real_patient_list_track():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/patient_profile.css").read_text(encoding="utf-8")
+    assert '"list name meta refresh edit"' in css
+    assert '"list name refresh edit" "meta meta meta meta"' in css
+    assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto" in css

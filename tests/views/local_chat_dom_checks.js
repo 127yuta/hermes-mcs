@@ -22,6 +22,7 @@ class Element {
     return node;
   }
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
+  get parentElement() {return this.parentNode || null;}
   get id() {return this._id ?? "";}
   set id(value) {this._id = value; nodes.set(value, this);}
   setAttribute(name, value) {this[name] = value;}
@@ -70,7 +71,7 @@ class Element {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
@@ -93,6 +94,20 @@ const sandbox = {document, Node: Element, URLSearchParams, Option, location: {},
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
+const scopeIcon = new Element("svg");
+scopeIcon.className = "scope-icon";
+document.getElementById("hc-scope-bar").append(scopeIcon);
+const accountMenu = new Element("div");
+accountMenu.className = "hc-account-menu";
+const actorRow = new Element("label");
+actorRow.className = "hc-actor";
+actorRow.append(document.getElementById("hc-actor"));
+accountMenu.append(actorRow, document.getElementById("account-settings"), document.getElementById("account-system"), document.getElementById("account-login"), document.getElementById("account-logout"));
+const accountSummary = new Element("summary");
+accountSummary.append(document.getElementById("hc-account-name"));
+document.getElementById("hc-account").append(accountSummary, accountMenu);
+document.getElementById("hc-tools").append(document.getElementById("hc-modes"), document.getElementById("hc-scope-bar"), document.getElementById("hc-account"));
+document.getElementById("site-header").append(document.getElementById("hc-tools"), document.getElementById("scope-outside"));
 document.getElementById("sidebar").append(document.getElementById("close-list"), document.getElementById("patient-browser"));
 document.getElementById("patient-browser").append(document.getElementById("patient-form"), document.getElementById("patients"));
 document.getElementById("patient-form").append(document.getElementById("patient-search"));
@@ -4385,14 +4400,31 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = ["チャット", "今日", "患者", "訪問", "施設", "事業所"];
+  const expectedModes = ["チャット", "今日", "患者", "連絡・タスク", "訪問"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
-  assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent), expectedModes);
-  // Module screens are their own buttons on wide pages (nav-extra) and the same screens sit under その他 on phones.
+  assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent.replace(/\u200b/g, "")), expectedModes);
+  assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");
+  const globalControls = byId("hc-tools").children;
+  assert.ok(globalControls.indexOf(byId("hc-modes")) < globalControls.indexOf(byId("hc-scope-bar")), "scope follows navigation");
+  assert.ok(globalControls.indexOf(byId("hc-scope-bar")) < globalControls.indexOf(byId("hc-account")), "operator and settings follow scope");
+  assert.equal(byId("hc-actor").closest("label").parentElement.className, "hc-account-menu", "operator choice lives in the account menu");
+  run('hc.resident = true; hc.user = {staff_id: 2, name: "合成 看護師"}; hc.device = {mode: "personal"}; updateAccountMenu()');
+  assert.equal(byId("hc-account-name").textContent, "合成 看護師");
+  assert.equal(byId("account-login").hidden, false, "personal devices keep login settings in the account menu");
+  assert.equal(byId("account-logout").hidden, false, "signed-in staff can always find logout in the account menu");
+  assert.equal(byId("account-logout").children.at(-1).textContent, "ログアウト");
+  run('hc.device = {mode: "shared"}; updateAccountMenu()');
+  assert.equal(byId("account-logout").children.at(-1).textContent, "職員切替", "shared terminals label the same lock action honestly");
+  assert.equal(byId("account-login").hidden, true, "shared terminals keep one staff-switch action rather than duplicate login settings");
+  run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
+  assert.ok(byId("hc-scope-bar").querySelector(".scope-icon"), "compact widths still identify the patient scope");
+  assert.equal(byId("scope-outside").parentElement, byId("site-header"), "exceptional scope status does not squeeze the menu");
+  assert.equal(byId("page-head").contains(byId("hc-scope-bar")), false, "the patient header keeps its width for patient identity");
+  // Module and master-data screens stay under その他 at every width, keeping the bar to daily work.
   const overflow = byId("hc-modes").children.find(node => node.tagName === "details");
-  const extraKeys = navButtons.filter(node => node.className === "nav-extra").map(node => node.screenKey);
-  assert.ok(!run('hcScreens.items["pharmacy.episode"]') || (overflow && extraKeys.includes("pharmacy.episode")), "module screens stay reachable");
-  if (overflow) assert.deepEqual(overflow.querySelectorAll("button").map(node => node.screenKey), extraKeys);
+  const extraKeys = overflow ? overflow.querySelectorAll("button").map(node => node.screenKey) : [];
+  assert.deepEqual(navButtons.map(node => node.screenKey), ["chats", "today", "patients", "collab", "visits"], "secondary screens never crowd the top-level bar");
+  assert.ok(!run('hcScreens.items["pharmacy.episode"]') || extraKeys.includes("pharmacy.episode"), "module screens stay reachable");
   const path = require("node:path");
   const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
   assert.doesNotMatch(markup, /hc-patient-view|統合一覧/);

@@ -15,6 +15,7 @@ function installStaff(rows) {
     // On the tailnet the signed-in staff member is verified by the server; the choice is shown, not made.
     hc.actor = hc.user?.staff_id ?? null; select.value = hc.actor == null ? "" : String(hc.actor); select.disabled = true;
   }
+  if (typeof updateAccountMenu === "function") updateAccountMenu();
 }
 const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
 
@@ -315,7 +316,7 @@ function loginSettings(close) {
   };
   exit.onclick = () => {
     close();
-    signOut({currentTarget: $("staff-session")});
+    signOut({currentTarget: $("account-logout")});
   };
   passkey.hidden = !hc.device.can_register;
   const advice = registered

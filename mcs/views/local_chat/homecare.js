@@ -597,7 +597,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       const items = people.map(entry);
       empty.before(...items);
       mounted.push(...items);
-      if (turn === 1 && !document.body.dataset.directory && !listSheet?.matches &&
+      if (turn === 1 && !document.body.dataset.directory && document.body.classList.contains("list-open") &&
           items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
@@ -1798,11 +1798,10 @@ function navBadge(key) {
   return badge;
 }
 const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary", collab: "task", chats: "chat"};
-// A button for the screen. `extra` marks a module screen: shown as its own button on wide pages, under その他 on phones.
-function navButton(definition, extra = false) {
-  const button = el("button", null, extra ? "nav-extra" : null);
+function navButton(definition) {
+  const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
-  button.textContent = definition.label;
+  button.textContent = definition.label.replace("・", "・\u200b");
   button.prepend(icon(primaryIcons[definition.key] || "notes"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
@@ -1816,14 +1815,12 @@ function navButton(definition, extra = false) {
 function renderScreenNav() {
   const box = $("hc-modes");
   box.replaceChildren();
-  const primaryKeys = ["chats", "today", "patients", "visits", "facilities", "office"];
+  const primaryKeys = ["chats", "today", "patients", "collab", "visits"];
   const visible = hcScreens.visible();
   // Short navigation (e.g. the viewer without a ledger) fits in the bar without an extra menu.
   const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  // Secondary screens share その他 beside the five primary places on smaller screens.
-  for (const definition of extras) box.append(navButton(definition, true));
   if (extras.length) {
     const other = el("details", null, "nav-other"), summary = el("summary", "その他");
     summary.prepend(icon("more"));
@@ -1835,6 +1832,48 @@ function renderScreenNav() {
   }
   markMode(hc.mode);
   if (!hc.navLoaded) refreshNavBadges();
+}
+
+function accountDisplayName() {
+  if (hc.user?.name) return hc.user.name;
+  if (hc.actor) {
+    const person = hc.staff.find(staff => staff.staff_id === hc.actor);
+    if (person) return person.name;
+  }
+  return "操作者";
+}
+
+function updateAccountMenu() {
+  const account = $("hc-account");
+  if (!account) return;
+  const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
+  account.hidden = !hc.enabled || viewer;
+  const name = accountDisplayName();
+  $("hc-account-name").textContent = name;
+  account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
+  const actor = $("hc-actor");
+  const row = actor?.closest("label");
+  if (row) row.hidden = Boolean(hc.resident);
+  const shared = typeof isSharedPC === "function" && isSharedPC();
+  $("account-login").hidden = shared || !(hc.resident && hc.user && hc.device);
+  const logout = $("account-logout");
+  logout.hidden = !(hc.resident && hc.user);
+  const logoutLabel = shared ? "職員切替" : "ログアウト";
+  if (logout.dataset.label !== logoutLabel) {
+    logout.dataset.label = logoutLabel;
+    logout.replaceChildren(icon("logout"), el("span", logoutLabel));
+  }
+}
+
+function installAccountMenu() {
+  const account = $("hc-account");
+  if (!account || account.dataset.wired) return updateAccountMenu();
+  account.dataset.wired = "1";
+  const close = () => {account.open = false;};
+  $("account-settings").onclick = () => {close(); return setScreen("office", {section: "settings"});};
+  $("account-system").onclick = () => {close(); return setScreen("office", {section: "system"});};
+  $("account-logout").onclick = event => {close(); return signOut(event);};
+  updateAccountMenu();
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 let pendingBadges = null;
@@ -2735,7 +2774,7 @@ async function initHomecare() {
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);
     if (!tools.hidden) {
       hc.actor = hc.user.staff_id;
-      $("viewer-name").replaceChildren(icon("user"), el("span", hc.user.name));
+      $("viewer-name").replaceChildren(icon("user"), el("span", hc.user.name), icon("chevron"));
       $("viewer-session").onclick = signOut;
       $("viewer-devices").onclick = () => showDeviceGuide(hc.user, {personal: session.personal_viewer === true});
     }
@@ -2744,8 +2783,6 @@ async function initHomecare() {
     loadSections();
     if (!hc.enabled) {
       hc.patientView = "mcs";
-      const actor = $("hc-actor").closest("label");
-      if (actor) actor.hidden = true;
       if (!await loadScopeBar()) return;
       watchScreenLinks();
       $("hc-tools").hidden = !hc.summary;
@@ -2767,6 +2804,8 @@ async function initHomecare() {
     if (!await loadScopeBar(places)) return;
     watchScreenLinks();
     $("hc-tools").hidden = false;
+    installAccountMenu();
+    updateAccountMenu();
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
@@ -2774,6 +2813,7 @@ async function initHomecare() {
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
+        updateAccountMenu();
         // Another operator: the chat deck forgets what the previous one read and saved.
         if (typeof chatCheckEpoch === "function") chatCheckEpoch();
         if (typeof startNotificationCenter === "function") startNotificationCenter();

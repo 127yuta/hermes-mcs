@@ -1,25 +1,20 @@
 /* The sheet and the editor share the patient's identity in the header. */
 .page-head:has(> #patient-edit:not([hidden])) {
-  display: grid; align-items: start; grid-template-columns: fit-content(35%) minmax(0, 1fr) fit-content(34%) auto auto;
-  grid-template-areas: "name meta scope refresh edit";
+  display: grid; align-items: start;
+  grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto;
+  grid-template-areas: "list name meta refresh edit";
 }
 .page-head:has(> #patient-edit:not([hidden])) > .page-title { grid-area: name; min-height: var(--control); align-content: center; overflow-wrap: anywhere; }
-.page-head:has(> #patient-edit:not([hidden])) > .page-meta { grid-area: meta; align-self: center; }
-.page-head:has(> #patient-edit:not([hidden])) > .hc-scope-bar { grid-area: scope; margin-left: 0; }
+.page-head:has(> #patient-edit:not([hidden])) > .page-meta {
+  grid-area: meta; align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .page-head:has(> #patient-edit:not([hidden])) > #refresh { grid-area: refresh; }
 .page-head:has(> #patient-edit:not([hidden])) > #patients-toggle { grid-area: list; }
 #patient-edit { grid-area: edit; }
-@media (max-width: 1149px) {
-  .page-head:has(> #patient-edit:not([hidden])) {
-    grid-template-columns: minmax(0, 1fr) fit-content(36%) auto auto;
-    grid-template-areas: "name scope refresh edit" "meta scope refresh edit";
-    row-gap: 0;
-  }
-}
 @media (max-width: 959px) {
   .page-head:has(> #patient-edit:not([hidden])) {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "list name refresh edit" "meta meta meta meta" "scope scope scope scope";
+    grid-template-areas: "list name refresh edit" "meta meta meta meta";
   }
 }
 @container patient-bar (max-width: 25rem) {

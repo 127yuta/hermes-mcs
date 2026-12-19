@@ -179,17 +179,17 @@ async function signOut(event) {
 function isSharedPC() {return hc.device?.mode === "shared";}
 
 function installDeviceButton() {
-  const control = $("staff-session");
-  const shared = isSharedPC();
-  const label = shared ? "職員切替" : "ログイン設定";
-  control.hidden = false;
-  $("hc-actor").closest("label").hidden = true;
-  control.replaceChildren(icon("user"), el("span", hc.user.name), el("strong", label));
-  control.title = shared ? "この職員をログアウトして画面をロック" : "パスキー・端末の追加・ログアウト";
-  if (!shared) control.setAttribute("aria-haspopup", "dialog");
-  control.onclick = shared ? switchStaff : () => showDeviceGuide(hc.user, {
-    personal: hc.personalViewer, manage: hc.staffAdmin, settings: true
-  });
+  const login = $("account-login");
+  if (!login) return;
+  login.hidden = isSharedPC();
+  login.replaceChildren(icon("user"), el("span", "ログイン設定"));
+  login.title = "パスキー・端末の追加・ログアウト";
+  login.onclick = () => {
+    const account = $("hc-account");
+    if (account) account.open = false;
+    return showDeviceGuide(hc.user, {personal: hc.personalViewer, manage: hc.staffAdmin, settings: true});
+  };
+  if (typeof updateAccountMenu === "function") updateAccountMenu();
 }
 
 const SHARED_WARN_MS = 30000;
