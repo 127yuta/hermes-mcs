@@ -2748,15 +2748,17 @@ function closeChatColumn(project) {
 }
 // fallback names the column that takes the selection when the closing column had it (a refused column
 // hands it to the feed, where the notice is); otherwise the right neighbour, else the left, else the feed.
+// Whether the visit flow is on this column: its step's room is one of the rooms the column read (or,
+// before an answer names them, the room the column was opened for).
+function chatFlowOn(cs) {
+  const stepRoom = chatFlow?.steps[chatFlow.at]?.project;
+  return Boolean(chatFlow && cs && stepRoom != null &&
+    (cs.unit?.length ? cs.unit.includes(stepRoom) : cs.project === stepRoom));
+}
 function chatCloseKey(key, {fallback = null} = {}) {
   const at = chatWorkspace.columns.indexOf(key);
   if (at < 0) return Promise.resolve();
-  // Whether the visit flow is on this column: its step's room is one of the rooms the column read (or,
-  // before an answer names them, the room the column was opened for).
-  const closing = chatColumnState.get(key);
-  const stepRoom = chatFlow?.steps[chatFlow.at]?.project;
-  const flowHere = Boolean(chatFlow && closing && stepRoom != null &&
-    (closing.unit?.length ? closing.unit.includes(stepRoom) : closing.project === stepRoom));
+  const flowHere = chatFlowOn(chatColumnState.get(key));
   chatWorkspace.columns.splice(at, 1);
   writeChatCols(chatColsOrder());
   const cs = chatColumn(key);
@@ -2802,6 +2804,9 @@ function chatForgetColumn(key) {
   chatDropSideReads(cs);
   chatStopVisitChanges(cs);
   chatDropSavedFor(cs);
+  // Forgetting a column ends what closing it ends: the visit flow on it and its patient's open detail.
+  if (chatFlowOn(cs)) chatFlow = null;
+  if (chatDetailIn(chatColumnRooms(cs), cs.el)) closeDetail();
   chatColumnState.delete(key);
 }
 // Kept for the sidebar rows: the first activation opens, the next one focuses — never closes.
