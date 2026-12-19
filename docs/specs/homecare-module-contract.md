@@ -13,7 +13,7 @@
 
 ## モジュールが宣言するもの
 
-`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。
+`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。符号の宣言のうち例外は `errors` だけである。
 
 | 宣言 | 用途 |
 | --- | --- |
@@ -30,6 +30,10 @@
 | `event_kinds` | 訪問以外の予定の種類 |
 | `unavailable_events` | `event_kinds` のうち、その時間は訪問に出られない予定として警告に使う種類 |
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と `SystemActor`（表示名と、書いてよい監査の種類。`.` で終わる符号はその下の種類すべて） |
+| `settings` | システム設定のキーと宣言（表示名・型・既定値・範囲・権限の印。形は `homecare_settings.py` の説明のとおり）。core の設定は `CORE_SCHEMA`、薬局は `pharmacy_settings.py` |
+| `errors` | モジュールの経路がブラウザへ返してよい固定のエラーコード。従来の文字列を変えないため名前空間の検査はせず、2つのモジュールが同じコードを宣言すると `Registry` が拒む |
+
+`Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は `homecare_catalog` を import しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 

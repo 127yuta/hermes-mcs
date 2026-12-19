@@ -1,4 +1,4 @@
-"""What a home-care module declares to the core: its migrations, qualifications and care-team roles."""
+"""What a home-care module declares to the core: its migrations, qualifications, care-team roles and settings."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,9 +6,11 @@ from pathlib import Path
 import re
 
 from homecare_schema_contract import Table
+from homecare_settings import CORE_SCHEMA
 from homecare_tables import TABLES as CORE_TABLES
 
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
+_ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,11 @@ class Module:
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
     # The module's tables and their schema-contract classification (#935); the lint is in homecare_schema_contract.
     tables: dict[str, Table] = field(default_factory=dict)
+    # The module's system settings (#1017): key -> declaration in the shape homecare_settings documents.
+    settings: dict[str, dict] = field(default_factory=dict)
+    # Fixed error codes the module's routes raise that the browser may see (#1025). These keep their historical
+    # unprefixed strings, so no namespace is required; the registry refuses one declared by two modules.
+    errors: frozenset[str] = frozenset()
     api: object = None
 
     def __post_init__(self):
@@ -76,7 +83,8 @@ class Module:
             raise ValueError(f"bad module name: {self.name}")
         declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
-                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors)
+                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
+                    self.settings)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -90,6 +98,11 @@ class Module:
             raise ValueError(f"{self.name} declares a system actor that may write nothing")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
+               for spec in self.settings.values()):
+            raise ValueError(f"{self.name} declares a setting without label, type and default")
+        if isinstance(self.errors, str) or any(not isinstance(code, str) or not _ERROR.match(code) for code in self.errors):
+            raise ValueError(f"{self.name} declares a malformed error code")
 
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
@@ -101,17 +114,27 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))},
-              tables=CORE_TABLES)
+              tables=CORE_TABLES, settings=CORE_SCHEMA)
 
 
 class Registry:
-    """The core plus the modules enabled on this installation, core first."""
+    """The core plus the modules enabled on this installation, core first.
 
-    def __init__(self, modules):
+    ``bundled`` are the modules this code ships whether enabled or not; their setting declarations stay known so a
+    disabled module's key answers ``module_disabled`` and its past changes keep their labels. A registry built
+    without them knows only the declarations of the modules it was given."""
+
+    def __init__(self, modules, *, bundled=()):
         names = [module.name for module in modules]
         if len(set(names)) != len(names) or CORE.name in names:
             raise ValueError("duplicate or reserved module")
         self.modules = (CORE, *modules)
+        known = {module.name: module for module in (*bundled, *self.modules)}
+        self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
+        errors = [code for module in self.bundled for code in module.errors]
+        if len(set(errors)) != len(errors):
+            raise ValueError("an error code is declared by two modules")
+        self.errors = frozenset(code for module in self.modules for code in module.errors)
         self.qualifications = {code: label for module in self.modules for code, label in module.qualifications.items()}
         self.roles = {code: role for module in self.modules for code, role in module.roles.items()}
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.

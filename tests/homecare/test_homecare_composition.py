@@ -14,6 +14,7 @@ import homecare_catalog
 import homecare_modules
 import homecare_records as records
 import homecare_schema_contract as contract
+import homecare_settings
 import homecare_store
 import homecare_team as team
 import homecare_visits as visits
@@ -37,6 +38,8 @@ def nursing_module(folder=None):
     def read(db, route, params, **context):
         if route == "ping":
             return {"synthetic": "pong"}
+        if route in ("refuse", "leak"):
+            raise ValueError("nursing_synthetic_refusal" if route == "refuse" else "nursing_undeclared_refusal")
         raise ValueError("bad_request")
 
     def write(db, op, body, **context):
@@ -57,6 +60,9 @@ def nursing_module(folder=None):
         event_kinds={"nursing.station_shift": "合成勤務"},
         meeting_kinds={"nursing.service_meeting": "合成の会議"},
         tables={"nursing_case_notes": contract.Table(contract.MUTABLE_ROOT, audit="audited as nursing.case_note.*")},
+        settings={"nursing.notes.max_per_visit": {"label": "合成の上限", "type": "int", "default": 3, "min": 1,
+                                                  "max": 9, "admin_only": True, "implemented": True}},
+        errors=frozenset({"nursing_synthetic_refusal"}),
         api=api)
 
 
@@ -356,3 +362,107 @@ def test_the_configured_list_builds_the_same_composition(tmp_path, monkeypatch):
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='nursing'").fetchone() is not None
     finally:
         db.close()
+
+
+# --- settings and error codes come from each module's declaration (#1017 F2, #1025 F5-1) -----------------------------
+
+def test_a_second_modules_settings_are_read_written_and_labelled_beside_pharmacy(tmp_path):
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        admin = first_staff(db, registry, ("nursing.nurse",), "合成 管理")["staff_id"]
+        snapshot = homecare_settings.read(db, registry, module="nursing")["settings"]
+        assert list(snapshot) == ["nursing.notes.max_per_visit"]
+        assert snapshot["nursing.notes.max_per_visit"]["value"] == 3
+        assert snapshot["nursing.notes.max_per_visit"]["module"] == "nursing"
+        assert "pharmacy.report.footer_note" in homecare_settings.read(db, registry)["settings"]
+        with homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 0}],
+                reason="合成の決定", admin=True, resident=True)
+        assert homecare_settings.value(db, registry, "nursing.notes.max_per_visit") == 5
+        with pytest.raises(ValueError, match="invalid_fields"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 10, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        item = homecare_settings.history(db, registry)["items"][0]
+        assert (item["key"], item["label"], item["before"], item["after"]) == ("nursing.notes.max_per_visit",
+                                                                              "合成の上限", 3, 5)
+    finally:
+        db.close()
+
+
+def test_a_disabled_bundled_modules_keys_stay_known_and_labelled(tmp_path):
+    nursing = nursing_module(nursing_migrations(tmp_path))
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        admin = first_staff(db, registry, ("nursing.nurse",), "合成 管理")["staff_id"]
+        with homecare_store.transaction(db):
+            homecare_settings.update_tx(db, registry, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 4, "expected_version": 0}],
+                reason="合成の決定", admin=True, resident=True)
+        pharmacy_only = homecare_modules.Registry([pharmacy_module.MODULE], bundled=[pharmacy_module.MODULE, nursing])
+        with pytest.raises(ValueError, match="module_disabled"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, pharmacy_only, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        assert "nursing.notes.max_per_visit" not in homecare_settings.read(db, pharmacy_only)["settings"]
+        assert homecare_settings.history(db, pharmacy_only)["items"][0]["label"] == "合成の上限"
+        # A registry given only the enabled modules knows nothing of the other module's keys.
+        unaware = homecare_modules.Registry([pharmacy_module.MODULE])
+        with pytest.raises(ValueError, match="unknown_setting"), homecare_store.transaction(db):
+            homecare_settings.update_tx(db, unaware, admin, [
+                {"key": "nursing.notes.max_per_visit", "value": 5, "expected_version": 1}],
+                reason="合成の決定", admin=True, resident=True)
+        assert homecare_settings.history(db, unaware)["items"][0]["label"] == "nursing.notes.max_per_visit"
+    finally:
+        db.close()
+
+
+def test_a_setting_outside_the_modules_namespace_is_refused():
+    with pytest.raises(ValueError, match="outside its namespace"):
+        homecare_modules.Module("nursing", "合成職種", settings={"pharmacy.report.footer_note": {
+            "label": "合成", "type": "str", "default": ""}})
+
+
+def test_a_modules_declared_error_code_reaches_the_browser_and_an_undeclared_one_stays_hidden(tmp_path):
+    registry = composed(nursing_migrations(tmp_path))
+    db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    try:
+        with pytest.raises(ValueError) as raised:
+            homecare_api.read(db, "nursing/refuse", {}, registry=registry)
+        assert homecare_api.error_body(raised.value) == {"error": "nursing_synthetic_refusal"}
+        with pytest.raises(ValueError) as raised:
+            homecare_api.read(db, "nursing/leak", {}, registry=registry)
+        assert homecare_api.error_body(raised.value) == {"error": "bad_request"}
+        # The same code raised outside a registry that enables the module is not shown.
+        assert homecare_api.error_body(ValueError("nursing_synthetic_refusal")) == {"error": "bad_request"}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_an_error_code_declared_by_two_modules_is_refused(bundled):
+    clash = homecare_modules.Module("nursing", "合成職種", errors=frozenset({"pharmacist_required"}))
+    with pytest.raises(ValueError, match="two modules"):
+        if bundled:
+            homecare_modules.Registry([clash], bundled=[pharmacy_module.MODULE])
+        else:
+            homecare_modules.Registry([pharmacy_module.MODULE, clash])
+
+
+@pytest.mark.parametrize("codes", ["nursing_refusal", frozenset({"Nursing Refusal"}), frozenset({""})])
+def test_a_malformed_error_code_declaration_is_refused(codes):
+    with pytest.raises(ValueError, match="malformed error code"):
+        homecare_modules.Module("nursing", "合成職種", errors=codes)
+
+
+def test_the_catalog_registry_knows_every_shipped_module_even_when_one_is_enabled():
+    registry = homecare_catalog.registry(["pharmacy"])
+    assert all(module in registry.bundled for module in homecare_catalog.AVAILABLE.values())
+
+
+def test_a_setting_declared_without_label_type_and_default_is_refused():
+    with pytest.raises(ValueError):
+        homecare_modules.Module("probe", "試験", None, settings={"probe.flag": {"type": "bool", "default": False}})

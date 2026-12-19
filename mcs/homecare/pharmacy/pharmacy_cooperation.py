@@ -11,6 +11,7 @@ import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+import pharmacy_settings
 
 JST = timezone(timedelta(hours=9))
 ENROLLMENT_FIELDS = ("patient_id", "status", "contracted", "contracted_on", "patient_explained", "professions_explained",
@@ -178,7 +179,7 @@ def save_enrollment_tx(db, values, *, actor, expected_version=None):
         # and reports carry it without retyping. An update can still clear or replace the value.
         if not row["backup_pharmacy_name"]:
             row["backup_pharmacy_name"] = homecare_settings.stored_value(
-                db, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
+                db, pharmacy_settings.SETTINGS, "pharmacy.cooperation.default_backup_pharmacy_name") or ""
         enrollment_id = db.execute(
             f"INSERT INTO pharmacy_cooperation_enrollments({','.join(row)},created_at,updated_at) VALUES"
             f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
