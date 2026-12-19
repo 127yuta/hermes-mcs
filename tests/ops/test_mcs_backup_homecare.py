@@ -394,14 +394,14 @@ def test_signed_wrong_homecare_inventory_is_rejected(world, monkeypatch):
 
 
 def _drop_added_tables(path):
-    """Shape a synthetic copy like a backup taken before pharmacy migration 0020 added its three tables."""
+    """Shape a synthetic copy like a backup taken before pharmacy migrations 0020 and 0021 added their tables."""
     db = sqlite3.connect(path)
     try:
         with db:
             for table in ("pharmacy_prescription_prep_members", "pharmacy_prescription_prep_groups",
-                          "pharmacy_prescription_mixes"):
+                          "pharmacy_prescription_mixes", "pharmacy_supply_adjustments"):
                 db.execute(f'DROP TABLE "{table}"')
-            db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number=20")
+            db.execute("DELETE FROM schema_migrations WHERE module='pharmacy' AND number IN (20, 21)")
     finally:
         db.close()
 
@@ -417,7 +417,7 @@ def test_homecare_inventory_counts_the_prescription_preparation_tables(world, mo
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
-        "pharmacy_prescription_mixes": 0}
+        "pharmacy_prescription_mixes": 0, "pharmacy_supply_adjustments": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
