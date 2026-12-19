@@ -641,6 +641,14 @@ def _report(result: str, detail: str, **extra) -> None:
                      tmp_prefix=".ureport.")
 
 
+def _journal_digest(state: dict, extra) -> str:
+    """32 hex chars over the stuck journal (applying + stages) and one
+    extra value; the bytes hashed match mcs_recover.py's keys."""
+    return hashlib.sha256(json.dumps(
+        [state.get("applying"), state.get("stages"), extra],
+        sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
 def _alert_key(state: dict, detail: str) -> str:
     """Dedup key of an unresolved recovery condition: the stuck journal
     (applying + stages, untouched by escalate) and the reason class
@@ -648,9 +656,7 @@ def _alert_key(state: dict, detail: str) -> str:
     stderr stay out). Identical in mcs_recover.py so both tools dedup
     against the same recovery_report.json."""
     reason = re.split(r"[:—(]", detail, maxsplit=1)[0].strip()
-    return hashlib.sha256(json.dumps(
-        [state.get("applying"), state.get("stages"), reason],
-        sort_keys=True, default=str).encode()).hexdigest()[:32]
+    return _journal_digest(state, reason)
 
 
 def _alert_due(result: str, key: str, now: float) -> tuple[bool, float]:
@@ -682,6 +688,4 @@ def _drainers_key(state: dict, head: str | None) -> str:
     the same key only ensures drainers run — the code they run has not
     changed, so bouncing them again every pass fixes nothing. Identical
     in mcs_recover.py (both tools share recovery_report.json)."""
-    return hashlib.sha256(json.dumps(
-        [state.get("applying"), state.get("stages"), head or None],
-        sort_keys=True, default=str).encode()).hexdigest()[:32]
+    return _journal_digest(state, head or None)
