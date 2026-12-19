@@ -137,6 +137,16 @@ def prescription(db, prescription_id):
     return _with_lines(db, [row])[0]
 
 
+def _unvoided(db, prescription_id, expected_version):
+    """The prescription at the version the operator saw; restore a voided one first, it is never changed."""
+    before = prescription(db, prescription_id)
+    if before["voided_at"] is not None:
+        raise ValueError("prescription_voided")
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    return before
+
+
 def _write_lines(db, prescription_id, lines):
     db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=?", (prescription_id,))
     db.executemany(f"INSERT INTO pharmacy_prescription_lines(prescription_id,position,{','.join(LINE_FIELDS)}) "
@@ -195,11 +205,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "copied_from" in values:
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    before = prescription(db, prescription_id)
-    if before["voided_at"] is not None:
-        raise ValueError("prescription_voided")  # restore it first; a voided prescription is not edited
-    if before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    before = _unvoided(db, prescription_id, expected_version)
     row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
@@ -253,11 +259,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     if bad:
         raise InvalidFields(bad)
     require_actor(db, actor)
-    before = prescription(db, prescription_id)
-    if before["voided_at"] is not None:
-        raise ValueError("prescription_voided")
-    if before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    before = _unvoided(db, prescription_id, expected_version)
     if superseded_by is not None:
         if type(superseded_by) is not int or superseded_by == prescription_id:
             raise InvalidFields(["superseded_by"])
@@ -320,11 +322,7 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     if type(expected_version) is not int:
         raise InvalidFields(["expected_version"])
     pharmacy_staff.require_pharmacist(db, actor, registry)
-    before = prescription(db, prescription_id)
-    if before["voided_at"] is not None:
-        raise ValueError("prescription_voided")
-    if before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    before = _unvoided(db, prescription_id, expected_version)
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)

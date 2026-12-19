@@ -4,7 +4,11 @@
   "summary": "構造化薬歴などの更新で、同じ確認と保存の手順を共通の処理にまとめました。画面の表示、入力エラーと競合の判定とその順序、保存内容と監査記録は変わりません。",
   "upgrade": "追加操作は不要です。",
   "details": [
-    "構造化薬歴の編集・確定・訂正は、訪問の版、記録の版、記録の状態の順に確かめる処理を共有し、本文の書換えも1つの処理で行います。"
+    "構造化薬歴の編集・確定・訂正は、訪問の版、記録の版、記録の状態の順に確かめる処理を共有し、本文の書換えも1つの処理で行います。",
+    "処方の編集・取消し・期間確認は、取消し済みかどうかを版より先に確かめる処理を共有します。"
   ],
-  "refs": ["mcs/homecare/pharmacy/pharmacy_records_reports.py"]
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py"
+  ]
 }
