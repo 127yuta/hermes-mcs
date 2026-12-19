@@ -13,7 +13,8 @@
     "`mcs drug formulary-add` の説明を「採用薬」から「添付文書の監視対象」に改めました。処方の入力で使う採用薬とは別のものです。",
     "語は全角・半角・ひらがな・カタカナの違いをそろえてから比べます。文字の語は品名・一般名・別名・カナの途中一致、英数字の語はさらに公式コード・薬価基準コード・一般名コードの先頭一致でも当たります。",
     "後発品の印は公式の医薬品マスター仕様（R08rec1 の項番17「後発品」：0=後発医薬品以外、1=後発医薬品）に従います。それ以外の値や検索専用ファイルが無いときは印を付けません。",
-    "検索の索引は、辞書の SHA と検索専用ファイルが変わったときだけ作り直します。"
+    "検索の索引は、辞書の SHA と検索専用ファイルが変わったときだけ作り直します。",
+    "バックアップの在宅の目録（件数を照合する表）に採用薬の表を加えました。この表が入る前に保存した目録は、この表を省いたまま照合でき、その場合はバックアップにもこの表が無いことを求めます（#1123 と同じ扱い）。"
   ],
   "refs": [
     "mcs/medications/drug_catalog.py",
@@ -27,7 +28,8 @@
     "mcs/homecare/pharmacy/pharmacy_staff.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/views/local_chat/pharmacy_drugs.js",
-    "mcs/views/local_chat/pharmacy_lines.js"
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/ops/backup/backup_evidence.py"
   ],
   "meaning_contract": "unchanged"
 }
