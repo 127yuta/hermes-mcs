@@ -465,7 +465,8 @@ function openCoopPatient(patientId) {
   return setScreen("patients", {patient: patientId, tab: "edit", section: "cooperation"});
 }
 // The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
-// and offers switching the range to 全体 before opening; access checks are unchanged.
+// and offers switching the range to 全体 before opening; access checks are unchanged. The opened page then offers the
+// way back: the earlier range and the list the row came from.
 function coopScopedOpen(label, allowed, open) {
   if (allowed) {
     const button = el("button", label, "hc-toggle", {type: "button"});
@@ -473,8 +474,23 @@ function coopScopedOpen(label, allowed, open) {
     return [button];
   }
   const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
-  all.onclick = async () => {if (await applyScope("all")) await open();};
+  all.onclick = async () => {
+    const back = {scope: hc.scope, screen: hc.mode};
+    if (!await applyScope("all")) return;
+    await open();
+    coopOfferScopeReturn(back);
+  };
   return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+}
+function coopOfferScopeReturn(back) {
+  const page = hc.page;
+  if (!page?.isConnected || hc.scope !== "all" || back.scope === "all") return;
+  const name = [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
+  const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
+  restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
+  restore.onclick = async () => {if (await applyScope(back.scope)) await setScreen(back.screen);};
+  page.prepend(el("div", null, "hc-notice state-note", {role: "status"},
+    el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore));
 }
 function coopPatientButton(row) {
   const cell = el("td");

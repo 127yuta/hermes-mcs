@@ -274,37 +274,53 @@ function rxSheetEntry(rx, expanded) {
   return entry;
 }
 // Rule-based date candidates for the next visit after a prescription arrived (#690).
-// The rules only offer; a person adopts anything in the schedule itself.
+// The rules only offer; a person adopts anything in the schedule itself. A candidate only opens that day's schedule.
+function scheduleDayButton(label, day, accessible = label) {
+  const button = el("button", label, "text-button", {type: "button"});
+  button.setAttribute("aria-label", accessible);
+  button.onclick = () => setScreen("visits", {date: day});
+  return button;
+}
 function rxVisitCandidates(rx) {
   const box = el("div", null, "rx-visit-candidates");
+  // The live region is in place before the read so the loading text is announced.
+  const status = el("p", "", "hc-quiet", {role: "status"}), result = el("div");
+  box.append(status, result);
   let turn = 0;
   const load = async () => {
     const now = ++turn;
-    box.replaceChildren(el("p", "訪問候補を読み込んでいます…", "hc-quiet", {role: "status"}));
+    status.textContent = "訪問候補を読み込んでいます…";
+    result.replaceChildren();
     try {
       const reply = await api("hc/pharmacy/visit-candidates", {prescription_id: rx.prescription_id});
       if (turn !== now || !box.isConnected) return;
+      status.textContent = "";
       const data = reply?.candidates;
       if (data?.prescription_id !== rx.prescription_id || data?.patient_id !== rx.patient_id) {
-        box.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
+        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, load));
         return;
       }
       const nodes = [];
       nodes.push(el("p", `服用開始の見込みは ${data.first_dosing_day ? longDay(data.first_dosing_day) : "未定"} です。決まった規則で出した空きの候補で、患者の都合や入院は考慮していません。採用は人が確かめてから行います。`, "hc-note"));
       if (data.patient_absent) nodes.push(el("p", "この期間は不在期間と重なります。訪問の予定は不在の記録を確かめてから入れてください。", "visit-caution"));
       const candidates = data.candidates || [];
-      if (!candidates.length) nodes.push(el("p", "担当の薬剤師に空きの候補はありませんでした。", "hc-quiet"));
-      else {
+      if (!candidates.length) {
+        const day = data.first_dosing_day && data.first_dosing_day > siteToday() ? data.first_dosing_day : siteToday();
+        nodes.push(el("p", "担当の薬剤師に空きの候補はありませんでした。", "hc-quiet"),
+          scheduleDayButton("予定表で別の日を探す", day, `予定表で別の日を探す（${longDay(day)}から）`));
+      } else {
         const list = el("ul", null, "hc-list");
         for (const candidate of candidates) {
-          list.append(el("li", [longDay(candidate.date), candidate.start || "時刻未定", staffLabel(candidate.staff_id)].join("　")));
+          list.append(el("li", null, "", [longDay(candidate.date), candidate.start || "時刻未定", staffLabel(candidate.staff_id)].join("　"), " ",
+            scheduleDayButton("この日で予定表を開く", candidate.date, `${longDay(candidate.date)}の予定表を開く`)));
         }
         nodes.push(list);
       }
-      box.replaceChildren(...nodes);
+      result.replaceChildren(...nodes);
     } catch (error) {
       if (turn !== now || !box.isConnected) return;
-      box.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
+      status.textContent = "";
+      result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
     }
   };
   load();

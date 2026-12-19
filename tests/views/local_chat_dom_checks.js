@@ -7136,6 +7136,123 @@ function checkPatientFiles() {
     Object.assign(site, prior);
   }
 }
+// The pharmacy office screen: nothing is dropped silently, a cut list says so, and every row names a prescription the
+// way the office reads it. Out-of-range rows keep the name hidden and offer the way back after switching to 全体.
+async function checkPharmacyOfficeScreen() {
+  const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  const prior = {api: sandbox.api, setScreen: sandbox.setScreen, applyScope: sandbox.applyScope};
+  const scope = run("({scope: hc.scope, resolved: hc.scopeResolved, mode: hc.mode, enabled: hc.enabled, modules: hc.meta.modules})");
+  const reads = [], moves = [], applied = [];
+  const section = title => find(main, node => node.tagName === "section" && node.children[0]?.children[0]?.textContent === title);
+  let overdue, prep, missing, usage;
+  try {
+    run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.mode = "pharmacy.office"; hc.scope = "mine"; hc.scopeResolved = {patients: [1, 2], projects: []}');
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, {...params}]);
+      if (kind === "hc/pharmacy/expected-overdue") return overdue;
+      if (kind === "hc/pharmacy/holiday-prep") return {prep: {...prep, start: params.start, end: params.end}};
+      if (kind === "hc/pharmacy/missing-starts") return missing;
+      if (kind === "hc/pharmacy/usage-review") return usage;
+      throw new Error(`unexpected ${kind}`);
+    };
+    overdue = {overdue: {today: "2026-12-19", patients: [
+      {patient_id: 2, name: "合成 古い", expected: "2026-11-15", adjusted: null, label: "", days_past: 34},
+      {patient_id: 1, name: "合成 花子", expected: "2026-12-10", adjusted: "2026-12-08", label: "早く来ることが多い", days_past: 11}]}};
+    prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
+    missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
+      {patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
+    usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, position: 2, issued_on: "2026-11-02", institution: "合成医院",
+      usage: "朝食後", read: {line_kind: "", per_day: 1, timings: []}, readable: true}], truncated: true, limit: 200};
+    run("showPharmacyOfficeScreen")({start: "2026-12-28", end: "2027-01-04"});
+    const status = find(section("休日準備"), node => node.role === "status");
+    assert.ok(status, "the holiday card has its live region before the read");
+    assert.equal(status.textContent, "休日準備を読み込んでいます…");
+    await settle();
+    assert.equal(find(section("休日準備"), node => node.role === "status"), status, "the same live region carries the result");
+    assert.equal(status.textContent, "");
+    const screen = content(main);
+    assert.match(screen, /次回処方の見込み日を過ぎた患者[\s\S]*休日準備[\s\S]*服用開始の未入力[\s\S]*用法の確認/);
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")),
+      /合成 古い[\s\S]*服用期間からの計算日[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
+    assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
+    assert.match(content(section("休日準備")), /見込み日を計算できない患者（1人）/);
+    assert.doesNotMatch(screen, /処方ID/);
+    assert.match(content(section("服用開始の未入力")), /11\/2[\s\S]*合成医院[\s\S]*医療機関の登録なし/);
+    assert.match(content(section("用法の確認")), /合成医院・2行目/);
+    assert.doesNotMatch(screen, /範囲外 患者/, "a row outside the chosen range keeps the name hidden");
+    assert.match(content(section("服用開始の未入力")), /患者ID 3[\s\S]*（選んだ範囲の外）/);
+    assert.ok(button(section("用法の確認"), "合成 花子"), "a row inside the range is named");
+    assert.match(content(section("用法の確認")), /新しい順に200件を表示中。ほかにもあります。/);
+    assert.doesNotMatch(content(section("服用開始の未入力")), /ほかにもあります/);
+    assert.match(content(section("用法の確認")), /内服・頓服などの種類が未入力の行[\s\S]*用法から読み取った内容（保存されません）/);
+    // The period stays when the screen opens again without one.
+    run("showPharmacyOfficeScreen")({}); await settle();
+    const periods = reads.filter(([kind]) => kind === "hc/pharmacy/holiday-prep").map(([, params]) => `${params.start}~${params.end}`);
+    assert.deepEqual(periods, ["2026-12-28~2027-01-04", "2026-12-28~2027-01-04"]);
+    // A reply that does not say whether it was cut is a failed read, not an empty list.
+    missing = {items: []}; prep = {patients: []};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    assert.match(content(section("服用開始の未入力")), /服用開始の未入力を読み込めませんでした/);
+    assert.doesNotMatch(content(section("服用開始の未入力")), /未入力はありません/);
+    assert.match(content(section("休日準備")), /休日準備を読み込めませんでした/);
+    // Switching to 全体 to open an out-of-range row offers the way back to the earlier range and list.
+    missing = {items: [{patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
+    run("showPharmacyOfficeScreen")({}); await settle();
+    sandbox.applyScope = async next => {applied.push(next); run(`hc.scope = ${JSON.stringify(next)}`); return true;};
+    sandbox.setScreen = async (key, options) => {moves.push([key, options]); run('hcMain(el("p", "合成の登録内容"))');};
+    await button(section("服用開始の未入力"), "全体に切り替えて開く").onclick();
+    const page = run("hc.page");
+    assert.match(content(page), /範囲を「全体」に切り替えて開きました[\s\S]*合成の登録内容/);
+    await button(page, "範囲を元に戻す").onclick();
+    assert.deepEqual(applied, ["all", "mine"]);
+    assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 3, tab: "edit", section: "prescriptions"}], ["pharmacy.office", null]]));
+  } finally {
+    Object.assign(sandbox, prior);
+    sandbox.__scope = scope;
+    run("hc.scope = __scope.scope; hc.scopeResolved = __scope.resolved; hc.mode = __scope.mode; hc.enabled = __scope.enabled; hc.meta.modules = __scope.modules");
+    delete sandbox.__scope;
+  }
+}
+// The one-page review and the visit candidates: a failed trend read says so and can be read again; a candidate only
+// opens that day's schedule.
+async function checkPharmacyExpectationAndCandidates() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  const prior = {api: sandbox.api, setScreen: sandbox.setScreen};
+  const sheet = {prescription_diff: {state: "none", evidence: [], items: []}, carryover: {state: "none", evidence: [], items: []},
+    expected_next: "2026-12-29"};
+  let width = null;
+  const readPart = async kind => {
+    if (kind === "hc/pharmacy/previsit-sheet") return {sheet};
+    if (kind === "hc/pharmacy/expected-next") {if (width instanceof Error) throw width; return {expected: width};}
+    throw new Error(`unexpected ${kind}`);
+  };
+  const moves = [];
+  try {
+    width = new Error("合成の失敗");
+    let review = run("previsitReview")(1, () => true, readPart); await settle();
+    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした/);
+    assert.ok(button(review.node, "もう一度読み込む"), "the failed trend read can be read again");
+    width = {expected: "2026-12-29", adjusted: "2026-12-27", label: "早く来ることが多い"};
+    review = run("previsitReview")(1, () => true, readPart); await settle();
+    assert.match(content(review.node), /見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い/);
+    assert.doesNotMatch(content(review.node), /読み込めませんでした|訪問前に準備内容を確認/);
+    sandbox.setScreen = (key, options) => {moves.push([key, options]);};
+    let candidates = [{date: "2026-12-22", start: "10:00", staff_id: null}];
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/pharmacy/visit-candidates");
+      return {candidates: {prescription_id: 5, patient_id: 1, first_dosing_day: "2099-01-05", candidates, patient_absent: false}};
+    };
+    let box = run("rxVisitCandidates")({prescription_id: 5, patient_id: 1}); await settle();
+    button(box, "この日で予定表を開く").onclick();
+    candidates = [];
+    box = run("rxVisitCandidates")({prescription_id: 5, patient_id: 1}); await settle();
+    assert.match(content(box), /空きの候補はありませんでした/);
+    button(box, "予定表で別の日を探す").onclick();
+    assert.equal(JSON.stringify(moves), JSON.stringify([["visits", {date: "2026-12-22"}], ["visits", {date: "2099-01-05"}]]));
+  } finally {Object.assign(sandbox, prior);}
+}
 function checkSheetPrescriptions() {
   const run = code => vm.runInContext(code, sandbox);
   if (!run("Boolean(hc.modules.pharmacy)")) return;
@@ -9851,7 +9968,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
