@@ -97,6 +97,8 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
     for patient, project in ((pid, 101), (other, 202)):  # third has no room at all
         db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,'link',?,0)",
                    (patient, project, actor))
+    db.execute("""INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at,hold_reason)
+                  VALUES(202,2,'patient',0,'identity_changed')""")
     db.commit()
     for patient in (pid, other):  # 見込み 2026-12-08: past on 12-19, inside the holiday period; no start, no kind
         historical(db, {"patient_id": patient, "issued_on": "2026-12-01", "institution": "合成医院",
@@ -114,7 +116,7 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
                 "missing-starts": read("missing-starts")["items"], "usage-review": read("usage-review")["items"]}
 
     names = {pid: "合成 患者", other: "別の 患者", third: "三人目 患者"}
-    for allowed, shown in ((None, {pid, other, third}), ({101}, {pid}), (set(), set())):
+    for allowed, shown in ((None, {pid, other, third}), ({101}, {pid}), ({101, 202}, {pid}), (set(), set())):
         for kind, items in rows(allowed).items():
             assert items, kind
             for row in items:

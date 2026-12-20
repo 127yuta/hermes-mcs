@@ -791,6 +791,17 @@ def _read_patient(db, params, ctx):
     # Keep the version pin for a stale write, never the hidden source or a staff note about it.
     history = [entry if (entry["project_id"] in scope or ctx.allowed is None and entry["link_id"] > 0)
                else {"link_id": entry["link_id"]} for entry in history]
+    # A staff member can still link an unlinked patient or review a hold. That
+    # workflow needs the identity and revision, never the clinical sections.
+    link_data = {
+        "mcs": {"project_id": project, **_link_shape(db, link, count_residents=(
+            link is not None and (ctx.allowed is None or link["project_id"] in ctx.allowed))), **channel},
+        "history": history,
+        "candidates": [] if link else links.candidates(db, patient_id, scope.values()),
+    }
+    if not links.patient_in_scope(db, patient_id, ctx.allowed):
+        keys = ("patient_id", "version") if channel.get("out_of_scope") else ("patient_id", "version", "name")
+        return {"patient": {key: row[key] for key in keys}, "clinical_restricted": True, **link_data}
     row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
@@ -801,18 +812,10 @@ def _read_patient(db, params, ctx):
     sections = None
     if params.get("register") == "1" or params.get("visits") == "1":
         sections = _register_sections(db, ctx, patient_id, visits_only=params.get("register") != "1")
-    return {"patient": row,
+    return {"patient": row, **link_data,
             **({"register": sections} if sections is not None else {}),
-            # A group room's resident count aggregates the room's other residents: it is only built
-            # while the room is inside the viewer's launch scope.
-            "mcs": {"project_id": project,
-                    **_link_shape(db, link, count_residents=(
-                        link is not None and (ctx.allowed is None or link["project_id"] in ctx.allowed))),
-                    **channel},
-            "history": history,
             "team": team.current(db, patient_id),
-            "absences": homecare_absences.for_patient(db, patient_id),
-            "candidates": [] if link else links.candidates(db, patient_id, scope.values())}
+            "absences": homecare_absences.for_patient(db, patient_id)}
 
 
 def _read_profile_fields(db, params, ctx):
@@ -2319,6 +2322,9 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
+    if not links.patient_in_scope(db, patient_id, allowed):
+        return {"patient": {"patient_id": patient_id}, "clinical_restricted": True,
+                "mcs": _sheet_channel(db, patient_id, mcs_patients(), [], allowed)}
     today = today or visits.site_today()
     patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
                "keypersons": homecare_keypersons.for_patient(db, patient_id),

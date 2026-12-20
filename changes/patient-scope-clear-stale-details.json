@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "閲覧範囲が変わった患者の投稿や処方を画面に残さない",
+  "summary": "閲覧範囲が変わったときは患者名、選択中の投稿と詳細を閉じます。再読込み中に別の患者を選んだ場合は、古い結果で新しい画面を消しません。",
+  "details": [
+    "事業所を絞った場合、未連携や紐付け保留中の患者には対応付けに必要な情報だけを返し、処方、訪問、アレルギー、添付などの臨床情報は開きません。",
+    "休日準備などで非表示にした患者名は、手元に残っていた一覧から補いません。単なる通信失敗では過去の投稿を再取得できます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/relationships.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_patient_scope_guard.py",
+    "tests/homecare/test_pharmacy_holiday_prep.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

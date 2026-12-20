@@ -14601,6 +14601,44 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
+  const valid = sandbox.api;
+  for (const failure of ["bad_scope", "project_not_allowed", "missing"]) {
+    for (const more of [true, false]) {
+      sandbox.api = valid;
+      await run('showHcPatient(1, "timeline")');
+      const view = run("hc.view");
+      sandbox.api = async () => {
+        if (failure === "missing") return {patient: {}, mcs: {project_id: null}};
+        throw Object.assign(new Error(), {code: failure});
+      };
+      byId("detail-content").append("合成の詳細");
+      if (more) await older.onclick();
+      else await run('showHcPatient(1, "timeline")');
+      assert.ok(run("hc.view") > view);
+      assert.equal(run("hc.patient"), null);
+      assert.equal(run("hc.patientIdentity"), null);
+      assert.equal(timeline.children.length, 0);
+      assert.equal(byId("detail-content").children.length, 0);
+      assert.equal(byId("heading-actions").children.length, 0);
+      assert.equal(byId("patient-name").textContent, "患者を確認できません");
+    }
+  }
+  sandbox.api = valid;
+  await run('showHcPatient(1, "timeline")');
+  sandbox.api = async () => {throw new Error("offline");};
+  await older.onclick();
+  assert.equal(run("hc.patient"), 1);
+  assert.match(content(timeline), /合成投稿 4/);
+  assert.equal(older.getAttribute("aria-disabled"), null);
+  let rejectPage;
+  sandbox.api = () => new Promise((resolve, reject) => {rejectPage = reject;});
+  const stale = older.onclick();
+  sandbox.api = valid;
+  await run('showHcPatient(1, "timeline")');
+  rejectPage(Object.assign(new Error(), {code: "bad_scope"}));
+  await stale;
+  assert.equal(run("hc.patient"), 1);
+  assert.match(content(timeline), /合成投稿 4/);
   await checkSheetPost(patient);
   await checkChartTabSwitch(patient);
 }
@@ -15269,6 +15307,17 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("服用開始の未入力")), /11\/2[\s\S]*合成医院[\s\S]*11\/1/);
     assert.doesNotMatch(content(section("服用開始の未入力")), /医療機関の登録なし/);
     assert.match(run("pharmacyRxLabel")({patient_id: 1, institution: ""}), /医療機関の登録なし/);
+    assert.doesNotMatch(run("pharmacyRxLabel")({patient_id: 1, institution: null}), /医療機関の登録なし/);
+    const ledger = run("ledgerPatient");
+    try {
+      sandbox.ledgerPatient = () => ({patient_id: 1, name: "合成 台帳名"});
+      assert.match(content(run("pharmacyPatientCell")({patient_id: 1})), /合成 台帳名/);
+      const hidden = content(run("pharmacyPatientCell")({patient_id: 1, name: null}));
+      assert.match(hidden, /患者ID 1/);
+      assert.doesNotMatch(hidden, /合成 台帳名/);
+    } finally {
+      sandbox.ledgerPatient = ledger;
+    }
     assert.match(content(section("用法の確認")), /合成医院・2行目/);
     assert.doesNotMatch(screen, /範囲外 患者/, "a row outside the chosen range keeps the name hidden");
     assert.match(content(section("服用開始の未入力")), /患者ID 3[\s\S]*（選んだ範囲の外）/);

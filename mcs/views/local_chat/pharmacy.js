@@ -49,14 +49,15 @@ function pharmacyPatientOpen(patientId, section) {
 }
 function pharmacyPatientCell(row, section = "prescriptions") {
   const cell = el("td");
-  const allowed = scopeAllowsPatient(row.patient_id);
+  const allowed = row.name !== null && scopeAllowsPatient(row.patient_id);
   const label = (allowed && (ledgerPatient(row.patient_id)?.name || row.name)) || `患者ID ${row.patient_id}`;
-  cell.append(...coopScopedOpen(label, allowed, pharmacyPatientOpen(row.patient_id, section)));
+  if (row.name === null) cell.textContent = label;
+  else cell.append(...coopScopedOpen(label, allowed, pharmacyPatientOpen(row.patient_id, section)));
   return cell;
 }
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
 function pharmacyRxLabel(row, position = null) {
-  const source = scopeAllowsPatient(row.patient_id) && (row.institution || "医療機関の登録なし");
+  const source = scopeAllowsPatient(row.patient_id) && row.institution !== null && (row.institution || "医療機関の登録なし");
   return [row.issued_on ? dayLabel(row.issued_on) : "処方日なし", source,
     position != null && `${position}行目`].filter(Boolean).join("・");
 }

@@ -95,11 +95,11 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
 def _hide_names_out_of_range(db, allowed, *row_lists, name_field="name"):
     """A scoped launch keeps every office-wide row (by patient id) but not the names of patients outside it.
 
-    A patient is inside when one of their linked MCS rooms is in ``allowed``, as the core's patient channel reads
+    A patient is inside when one of their usable MCS rooms is in ``allowed``, as the core's patient channel reads
     it; an unlinked patient is outside. ``allowed`` None is the whole office and changes nothing."""
     if allowed is None:
         return
-    inside = {row["patient_id"] for row in homecare_links.reserved_rows(db) if row["project_id"] in allowed}
+    inside = {row["patient_id"] for row in homecare_links.current_rows(db) if row["project_id"] in allowed}
     for rows in row_lists:
         for row in rows:
             if row["patient_id"] not in inside:

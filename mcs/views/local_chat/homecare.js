@@ -805,18 +805,25 @@ function openNewHcPatient() {
 function defaultPatientTab() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 }
+function patientScopeDenied(error) {
+  return ["bad_scope", "project_not_allowed"].includes(error?.code);
+}
+function invalidatePatient() {
+  ++hc.view;
+  hc.patientIdentity = hc.patientSection = hc.infoProject = hc.notice = null;
+  stopPatientReads();
+  hc.patient = null; closeDetail(); markPatient(null);
+  shell.heading("患者を確認できません");
+  const open = el("button", "患者の一覧を開く", "button hc-phone-only");
+  open.type = "button"; open.onclick = () => shell.openList(true, open);
+  hcMain(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"), open);
+}
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
-    stopPatientReads();
-    hc.patient = null; closeDetail(); markPatient(null);
-    shell.heading("患者を確認できません");
-    const open = el("button", "患者の一覧を開く", "button hc-phone-only");
-    open.type = "button"; open.onclick = () => shell.openList(true, open);
-    hcMain(el("p", "指定された患者は選んだ範囲に見つかりません。患者の範囲を確かめるか、一覧から選び直してください。", "state-note"), open);
-    return;
+    return invalidatePatient();
   }
   if (patientId == null) stopPatientReads();
   else startPatientReads({defer: patientId !== hc.patient});
@@ -833,8 +840,9 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty", {role: "status"}));
-  return drawPatient(patientId, tab, current, section, listed).catch(() => {
+  return drawPatient(patientId, tab, current, section, listed).catch(error => {
     if (!current()) return;
+    if (patientScopeDenied(error)) return invalidatePatient();
     if (!hc.patientIdentity) shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
@@ -940,11 +948,20 @@ function showPatientTimeline(patientId, room, current, first) {
     onclick: () => linked(room) && openPatientRoom(patientId, room, target).catch(fail)});
   $("patient-chips").prepend(action("context", "患者背景"), action("search", "投稿を検索"));
   if (room.kind === "facility_group") $("patient-chips").prepend(chip("施設で共有する部屋", "warn"));
+  async function readLinked(kind, params, signal) {
+    try {
+      return await patientApi(kind, scopeParams({patient: patientId, ...params}), signal);
+    } catch (error) {
+      if (current() && !signal?.aborted && patientScopeDenied(error)) invalidatePatient();
+      throw error;
+    }
+  }
   async function readPage(cursor) {
     if (!cursor) return first;
-    const data = await patientApi("hc/sheet-timeline", scopeParams({patient: patientId, project: room.project_id, cursor}));
+    const data = await readLinked("hc/sheet-timeline", {project: room.project_id, cursor});
     if (!current()) return null;
-    if (data.patient?.patient_id === patientId && linked(data.mcs)) return data.timeline;
+    if (data.patient?.patient_id !== patientId) return invalidatePatient();
+    if (linked(data.mcs)) return data.timeline;
     showNotice("MCSとの紐付けを確認できないため、患者情報に戻りました。");
     await openPatientTab(patientId, "sheet");
     return null;
@@ -953,7 +970,7 @@ function showPatientTimeline(patientId, room, current, first) {
   async function readPost(kind, {project, message, cursor, section, page}, signal) {
     const part = kind === "panel" ? section : kind;
     if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
-    const result = await patientApi("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}), signal);
+    const result = await readLinked("hc/sheet-post", {project, message, part, cursor, page}, signal);
     if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
       throw new Error("患者と投稿元を照合できませんでした。タイムラインを開き直してください。");
     }
@@ -975,7 +992,15 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
     tab === "profile" ? loadProfileFields() : null,
   ]);
   if (!current()) return;
-  if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
+  if (data.patient?.patient_id !== patientId) return invalidatePatient();
+  if (data.clinical_restricted) {
+    if (tab === "sheet") return drawPatient(patientId, "edit", current);
+    if (data.mcs?.out_of_scope || !data.patient.name) return invalidatePatient();
+    hc.patientIdentity = null;
+    shell.heading(data.patient.name, "MCS の対応付け", [], [], `患者ID ${patientId}`);
+    hcMain(relationshipSection("MCS の患者", data, current, mcsLink, {linked: true}));
+    return;
+  }
   const ids = channelIds(data.mcs);
   const room = ids.length && ids.every(scopeAllowsProject) ? data.mcs : null;
   if (tab === "profile" && !profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");

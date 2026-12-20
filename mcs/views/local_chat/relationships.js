@@ -19,6 +19,7 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
       return;
     }
     if (!current() || request !== turn || preserveEditors(box, reload, title)) return;
+    if (fresh.clinical_restricted || data.clinical_restricted) return showHcPatient(patientId, "edit");
     if (fresh.patient.version !== data.patient.version) {
       const read = () => showHcPatient(patientId, "edit");
       box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報を読み直してから操作してください。", null, read));

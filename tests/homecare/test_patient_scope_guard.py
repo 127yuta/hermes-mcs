@@ -96,6 +96,19 @@ def test_held_room_does_not_grant_clinical_access(db, linked):
         _read(db, "visits", {"patient": str(linked["inside"])}, {11})
 
 
+def test_register_and_sheet_keep_link_decisions_but_no_clinical_details(db, linked):
+    for subject in ("outside", "unlinked"):
+        pid = linked[subject]
+        for route in ("sheet", "patient"):
+            answer = _read(db, route, {"patient": str(pid), "register": "1", "profile": "1"}, {11})
+            assert answer["clinical_restricted"] and answer["patient"]["patient_id"] == pid
+            assert set(answer["patient"]) <= {"patient_id", "version", "name"}
+            assert not ({"team", "files", "modules", "recent_visits", "absences", "register"} & answer.keys())
+        assert "history" in answer and "candidates" in answer
+    inside = _read(db, "patient", {"patient": str(linked["inside"]), "register": "1"}, {11})
+    assert "pharmacy/prescriptions" in inside["register"]
+
+
 def test_file_serving_is_refused_outside_the_scope(db, linked, monkeypatch):
     pid_in, pid_out = linked["inside"], linked["outside"]
     actor = linked["actor"]
