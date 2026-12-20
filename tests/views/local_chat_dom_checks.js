@@ -3085,6 +3085,19 @@ async function checkChatLoader() {
     assert.equal(asked.at(-1), 203, "selecting it again reads it");
     await drain();
     assert.ok(run("chatReadStats.peak") <= 3);
+    // The header refresh only queues the mobile column. A failed draw still needs the retry.
+    run('connectionFailed(true); connectionRestored(); pageDrafts.set("demo", true); afterReconnect(true); pageDrafts.delete("demo")');
+    const recovered = byId("connection-band");
+    assert.match(content(recovered), /接続が戻りました/);
+    await run("refreshChatDeck()");
+    await flush();
+    await answer(203, null, new Error("synthetic read error"));
+    assert.equal(recovered.hidden, false, "a failed read leaves the recovery action available");
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(recovered.hidden, false, "queuing a refresh is not a successful read");
+    await answer(203, [post(30, 203)]);
+    assert.equal(recovered.hidden, true, "refreshing the visible column retires the banner");
     await run('setScreen("patients", {view: "mcs"})');
 
     fresh();
@@ -7780,8 +7793,20 @@ async function checkChatC5EntriesEverywhere() {
   try {
     await a1Open(c5Api(), {cols: [101]});
     // Folded feed: the collapse rule leaves the entries shown.
+    a1Run('setActiveChatColumn("feed")');
     a1Col("feed").querySelector(".chat-feed-fold").onclick();
     assert.ok(a1Col("feed").classList.contains("chat-col-collapsed"));
+    const previousRecovery = a1Run("connection.recovery");
+    try {
+      a1Run("connection.recovery = {}");
+      ioFire(a1Col("p101"), false, options => options.rootMargin === "0px");
+      assert.equal(a1Run('chatColumn("p101").near && !chatColumn("p101").inView'), true);
+      await a1Run('chatPerformRead(chatColumn("p101"), "first")');
+      assert.ok(a1Run("connection.recovery"), "an offscreen prefetch cannot finish recovery for the folded feed");
+      ioFire(a1Col("p101"), true, options => options.rootMargin === "0px");
+      await a1Run('chatPerformRead(chatColumn("p101"), "first")');
+      assert.equal(a1Run("connection.recovery"), null, "the visible patient read completes recovery with an active folded feed");
+    } finally {a1Run("connection").recovery = previousRecovery;}
     const kept = css.match(/\.chat-col-collapsed \.chat-col-head > :not\(([^)]*)\)/)?.[1].split(",").map(part => part.trim()) || [];
     assert.ok(kept.includes(".chat-deck-entries"), "a folded feed keeps its entries shown");
     opens("folded feed", "feed");
@@ -7796,7 +7821,44 @@ async function checkChatC5EntriesEverywhere() {
     chatBreakpoint.change(true);
     a1Run('setActiveChatColumn("p101")');
     assert.equal(a1Col("feed").inert, true, "the phone shows one column");
+    const phone = a1Col("p101");
+    const toggle = phone.querySelector(".chat-filter-toggle");
+    const filters = phone.querySelector(".chat-filters");
+    assert.equal(toggle.getAttribute("aria-controls"), filters.id);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(filters.hidden, true);
+    assert.equal(phone.querySelector(".chat-quick-filters").hidden, true);
+    assert.equal(filters.contains(entries("p101")), true);
+    assert.ok(filters.querySelector(".chat-density") && filters.querySelector(".chat-timeline-link"));
+    toggle.onclick();
+    assert.equal(filters.hidden, false);
     opens("phone", "p101");
+    const escape = {key: "Escape", preventDefault() {}, stopPropagation() {}};
+    filters.listeners.keydown(escape);
+    assert.equal(filters.hidden, true);
+    assert.equal(document.activeElement, toggle);
+    const expand = phone.querySelector(".chat-read-toggle");
+    const name = phone.querySelector(".chat-col-title-button");
+    assert.equal(expand.hidden, false);
+    const place = phone.querySelector(".chat-col-posts");
+    place.scrollTop = 132;
+    expand.click();
+    assert.equal(document.body.classList.contains("chat-reading"), true);
+    assert.equal(expand.textContent, "戻す");
+    assert.equal(document.activeElement, expand, "the moved control keeps keyboard focus");
+    assert.equal(phone.querySelector(".chat-read-refresh").hidden, false);
+    assert.equal(filters.contains(phone.querySelector(".chat-col-close")), true);
+    assert.equal(phone.querySelector(".chat-col-title-button"), name);
+    assert.equal(place.scrollTop, 132);
+    expand.click();
+    assert.equal(document.body.classList.contains("chat-reading"), false);
+    assert.equal(phone.querySelector(".chat-col-head").contains(phone.querySelector(".chat-col-close")), true);
+    expand.click();
+    chatBreakpoint.change(false);
+    assert.equal(document.body.classList.contains("chat-reading"), false);
+    assert.equal(expand.hidden, true);
+    assert.ok(phone.querySelector(".chat-col-head").contains(entries("p101")));
+    assert.equal(phone.querySelectorAll(".chat-density").length, 1);
   } finally {
     chatBreakpoint.change(false);
     await a1Close(saved);
@@ -11352,6 +11414,52 @@ async function checkConnectionBand() {
     assert.deepEqual(rereads, ["screen"]);
     assert.match(content(band()), /接続が戻りました。入力中の内容はそのまま残しています。/);
     assert.deepEqual(buttonTexts(band()), ["もう一度読み込む"]);
+    const prior = run("connection.recovery");
+    await run('api("counts")');
+    assert.equal(band().hidden, false, "background success is not a screen refresh");
+    run("connectionFailed(true); connectionRestored()");
+    run("screenReadSucceeded")(prior);
+    await runTimers();
+    assert.equal(band().hidden, false, "a late render cannot dismiss a later outage");
+    const form = new Element("form"), review = sandbox.reviewAction;
+    document.body.append(form);
+    run("trackEditor")(form, true, "合成");
+    try {
+      let asked = false;
+      sandbox.reviewAction = async () => {asked = true; run("connectionFailed(true)"); return true;};
+      await band().querySelector("button").onclick();
+      assert.ok(asked);
+      assert.ok(run("changedEditors").has(form), "a disconnect during confirmation must retain draft protection");
+      assert.deepEqual(rereads, ["screen"]);
+    } finally {
+      sandbox.reviewAction = review;
+      run("trackEditor")(form, false);
+      form.remove();
+    }
+    run("connectionRestored()");
+    await runTimers();
+    run("screenReadSucceeded(connection.recovery)");
+    assert.equal(band().hidden, true);
+    run("connectionFailed(true); connectionRestored(); screenReadSucceeded(connection.recovery)");
+    await runTimers();
+    assert.equal(band().hidden, true, "deferred recovery must not resurrect the notice");
+    assert.deepEqual(rereads, ["screen"], "the editor was not reloaded");
+    sandbox.hasEditors = () => false;
+    sandbox.readingSnapshot = () => true;
+    run("connectionFailed(true); connectionRestored()");
+    await runTimers();
+    assert.match(content(band()), /接続が戻りました/);
+    assert.doesNotMatch(content(band()), /入力中/, "reading a post is not editing it");
+    const hc = run("hc"), state = run("state");
+    const before = [hc.mode, hc.patientView, state.panel, state.query];
+    try {
+      [hc.mode, hc.patientView, state.panel, state.query] = ["patients", "mcs", "", ""];
+      await band().querySelector("button").onclick();
+      assert.deepEqual(rereads, ["screen", "screen"]);
+      assert.equal(band().hidden, false, "resolving navigation without drawing the patient timeline is not recovery");
+    } finally {[hc.mode, hc.patientView, state.panel, state.query] = before;}
+    run("screenReadSucceeded(connection.recovery)");
+    assert.equal(band().hidden, true, "rendering the current patient timeline finishes recovery");
     // A newer build only offers a reload, through the unsaved-input guard.
     sandbox.fetch = session("b2");
     await run('api("session")');
@@ -11368,13 +11476,99 @@ async function checkConnectionBand() {
     assert.match(content(band()), /新しい版/, "the reload offer stays while the server is away again");
   } finally {
     Object.assign(sandbox, saved);
-    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})`);
+    run(`hc.resident = ${residentBefore}; Object.assign(connection, {recovery: null, lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})`);
     timers.splice(0);
     document.body.dataset.mode = mode;
     band().hidden = true;
   }
 }
+async function checkStampOperatorSettings() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), old = {...hc};
+  const {fetch, reviewAction, checkResidentSession, newRequestKey} = sandbox;
+  const people = [
+    {staff_id: 1, name: "合成 甲", active: true, allowed: false},
+    {staff_id: 2, name: "合成 乙", active: false, allowed: true},
+    {staff_id: 3, name: "合成 丙", active: false, allowed: false},
+  ];
+  const reads = [], posts = [], checks = [], reviews = [];
+  const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
+  let answer = null, hold, fail = false;
+  const panel = () => run("stampOperatorSettings")(() => true);
+  const open = async box => {box.open = true; box.ontoggle(); await tick();};
+  try {
+    residentSession();
+    Object.assign(hc, {officeWide: true, readOnly: false, staffAdmin: true, stamps: "not_operator"});
+    // Keep the real request path, including the allowed write destinations and CSRF headers.
+    sandbox.fetch = async (route, options) => {
+      const reply = (status, result) => ({ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(result))});
+      assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
+      if (options.method !== "POST") {
+        reads.push(route);
+        return reply(200, view);
+      }
+      const data = JSON.parse(options.body);
+      posts.push([route, data]);
+      if (fail) return reply(409, {error: "settings_changed"});
+      await new Promise(resolve => {hold = resolve;});
+      people.find(person => person.staff_id === data.staff_id).allowed = data.allowed;
+      view.version = "revision-2";
+      return reply(200, {outcome: "applied", command_id: data.command_id});
+    };
+    sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); return true;};
+    sandbox.newRequestKey = () => "request-key";
+    sandbox.reviewAction = async review => {reviews.push(review); return answer;};
+    const box = panel();
+    assert.equal(reads.length, 0, "opening settings does not load the roster");
+    await open(box);
+    assert.deepEqual(reads, ["api/hc/stamp-operators?"]);
+    assert.doesNotMatch(content(box), /合成 丙/);
+    const inactive = box.querySelectorAll(".stamp-operator-row")[1];
+    assert.match(content(inactive), /合成 乙\s*（職員ID 2）\s*無効\s*登録済み\s*解除/);
+    assert.deepEqual(box.querySelectorAll("button").map(b => b.textContent), ["登録", "解除"]);
+    const enroll = box.querySelector("button");
+    await enroll.onclick();
+    assert.match(reviews[0].reason.label, /必須/);
+    answer = "  ";
+    await enroll.onclick();
+    assert.equal(posts.length, 0, "neither cancel nor whitespace approves a change");
+    answer = "  担当者変更  ";
+    const pending = enroll.onclick();
+    await tick();
+    await enroll.onclick();
+    assert.deepEqual(posts, [["api/hc/stamp-operators", {staff_id: 1, allowed: true,
+      version: "revision-1", command_id: "request-key", reason: "担当者変更", confirm_human: true}]]);
+    const again = panel();
+    await open(again);
+    assert.equal(reads.length, 1, "a reopened panel waits for any in-flight save");
+    hold();
+    await pending;
+    await tick();
+    assert.deepEqual(checks, [true]);
+    assert.equal(again.querySelector("button").textContent, "解除");
+    fail = true;
+    await again.querySelectorAll("button")[1].onclick();
+    assert.equal(posts[1][1].staff_id, 2);
+    assert.equal(posts[1][1].allowed, false);
+    assert.equal(posts[1][1].version, "revision-2");
+    assert.match(content(again), /別の変更/);
+    assert.equal(posts.length, 2, "a conflict only re-reads, never re-submits");
+    const stale = again.querySelector("button");
+    hc.user = {...hc.user, staff_id: 4};
+    await stale.onclick();
+    assert.equal(posts.length, 2, "a different login cannot act on the old list");
+    view.account_configured = false;
+    const unbound = panel();
+    await open(unbound);
+    assert.equal(unbound.querySelectorAll("button").length, 0);
+    assert.match(content(unbound), /共有のMCSアカウント/);
+  } finally {
+    Object.assign(hc, old);
+    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey});
+  }
+}
 async function checkLocalStampControls() {
+  await checkStampOperatorSettings();
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
   const post = {project_id: 101, message_id: 5, generation_id: "shown", body_state: "full"};
@@ -11390,7 +11584,7 @@ async function checkLocalStampControls() {
   unavailable({...post, stamps: {state: "observed", own_state: "unknown", self: "👀🙆"}}, /自分のスタンプを特定できません/);
   unavailable({...post, stamps: {state: "observed", own_state: "observed", archived: true}}, /アーカイブ済み/);
   unavailable({...observed, generation_id: null}, /取得時点/);
-  const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
+  const admin = run("hc.staffAdmin"), reader = run("hc.readOnly"), officeWide = run("hc.officeWide");
   try {
     run("hc.resident = false");
     const local = run("localStampControls")(observed);
@@ -11403,15 +11597,22 @@ async function checkLocalStampControls() {
     unavailable(observed, /操作者/);
     assert.match(content(run("localStampControls")(observed).querySelector("summary")), /操作者未登録/);
     assert.doesNotMatch(run("stampSystemStatus()"), /homecare:/);
-    run("hc.staffAdmin = true");
-    assert.match(run("stampSystemStatus()"), /homecare:1/);
+    assert.equal(run("localStampControls")(observed).querySelector("button"), null);
+    run("hc.staffAdmin = true; hc.officeWide = false");
+    assert.equal(run("localStampControls")(observed).querySelector("button"), null);
+    run("hc.officeWide = true");
+    assert.match(run("stampSystemStatus()"), /事業所の設定/);
+    assert.match(content(run("localStampControls")(observed).querySelector("button")), /送信者の設定/);
     run("hc.stamps = 'sending_disabled'");
-    unavailable(observed, /MCSアカウント/);
+    const disabled = run("localStampControls")(observed);
+    assert.match(content(disabled), /MCSアカウント/);
+    assert.match(content(disabled.querySelector("button")), /送信者の設定/);
+    assert.equal(disabled.querySelector(".stamp-controls"), null);
     run("hc.stamps = 'intake_unavailable'");
     unavailable(observed, /取込設定/);
     assert.equal(run("localStampControls")({...post, body_state: "deleted"}), null);
   } finally {
-    Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, stamps: true});
+    Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, officeWide, stamps: true});
   }
   // Compact cards expose the same picker as standard cards without opening the secondary controls.
   const cs = run('chatColumn("feed")'), oldDensity = cs.density;

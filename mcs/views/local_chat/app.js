@@ -26,6 +26,7 @@ const shell = {
   },
   setMode(mode, view = "") {
     shell.placePatients();
+    if (mode !== "chats") document.body.classList.remove("chat-reading");
     document.body.dataset.mode = mode; document.body.dataset.view = view;
     if (view !== "mcs") $("refresh").removeAttribute("aria-description");
     shell.placeBoardControls?.();
@@ -1748,7 +1749,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
   return read();
 
   async function read() {
-    const more = Boolean(cursor);
+    const more = Boolean(cursor), recovery = connection.recovery, view = hc.view;
     $("error").hidden = true;
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
@@ -1792,6 +1793,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
       older.hidden = !cursor;
       if (!more) {
         if (!$("patient-context").contains(document.activeElement)) showLatestPost();
+        if (active() && view === hc.view) screenReadSucceeded(recovery);
       }
       else if (restore) restore();
       else if (lastAdded) focusPostStart(lastAdded);

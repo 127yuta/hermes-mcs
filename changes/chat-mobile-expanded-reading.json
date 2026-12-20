@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "スマホのチャットで投稿欄を画面いっぱいに広げる",
+  "summary": "「広げる」で上下のメニューを隠して投稿を読めます。患者の切り替え、絞り込み、更新は引き続き使えます。「戻す」で元の表示に戻ります。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["通常表示の余白も縮めました。拡大はチャットを離れると解除され、患者の閲覧範囲やデータの取得条件は変わりません。"],
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/mcs.css", "mcs/views/local_chat/app.js"]
+}

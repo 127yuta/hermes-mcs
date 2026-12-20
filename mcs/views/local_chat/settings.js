@@ -352,6 +352,100 @@ async function showOfficeSettings() {
     models.onclick = () => setScreen("office", {section: "local-ai"});
     sections.unshift(card("ローカルAI", [el("p", "稼働状況の確認・モデル切替・性能比較", "hc-quiet"), models]));
   }
+  if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
   hcMain(officePage("settings", ...sections));
   return reload;
+}
+
+// A reopened settings screen must read after the previous write settles.
+let pendingStampSave = null;
+function stampOperatorSettings(current) {
+  const user = hc.user;
+  const valid = () => current() && user === hc.user && canManageStampOperators();
+  const status = el("p", "", "state-note", {role: "status"});
+  const list = el("div");
+  const panel = el("details", null, "stamp-operators",
+    el("summary", "スタンプ送信者の設定"),
+    el("p", "職員ごとにスタンプの送信を許可します。MCSの共有アカウント自体は変更しません。", "hc-quiet"),
+    status, list);
+  let busy = false, loaded = false;
+  async function load(note = "") {
+    if (!valid() || busy) return;
+    busy = true;
+    list.replaceChildren();
+    status.textContent = note + "職員を読み込んでいます。";
+    try {
+      if (pendingStampSave) {
+        await pendingStampSave.catch(() => {});
+        if (!valid()) return;
+      }
+      const data = await api("hc/stamp-operators");
+      if (!valid()) return;
+      if (typeof data.version !== "string" || !data.version || !Array.isArray(data.operators)) throw new Error();
+      const staff = data.operators.filter(person => person.active === true || person.allowed === true);
+      if (staff.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
+      const configured = data.account_configured === true;
+      const stopped = data.enabled === false ? "送信は停止中です。送信者を登録しても再開しません。" : "";
+      const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、薬局共有のMCSアカウントを確認・登録してください。";
+      status.textContent = note + setup + stopped + (staff.length ? "" : "対象の職員はいません。");
+      for (const person of staff) {
+        const identifier = "（職員ID " + person.staff_id + "）";
+        const title = person.name + identifier + (person.active ? "" : " 無効");
+        const label = el("span", person.name, "", el("span", identifier, "stamp-operator-detail"));
+        if (!person.active) label.append(el("span", " 無効", "stamp-operator-detail"));
+        const row = el("div", null, "stamp-operator-row", label,
+          el("span", person.allowed ? "登録済み" : "未登録", "hc-quiet"));
+        list.append(row);
+        if (!configured) continue;
+        const action = person.allowed ? "解除" : "登録";
+        const button = el("button", action, "button", {type: "button"});
+        button.setAttribute("aria-label", title + "のスタンプ送信を" + action);
+        button.onclick = async () => {
+          if (!valid() || busy || !list.contains(button)) return;
+          busy = true;
+          let message = "";
+          try {
+            const reason = await reviewAction({
+              title: "スタンプ送信者を" + action,
+              fields: [["職員", title], ["送信権限", person.allowed ? "登録済み → 未登録" : "未登録 → 登録済み"]],
+              description: stopped || "MCSの共有アカウント自体は変更しません。",
+              reason: {label: "変更の理由（必須）", limit: 200}, accept: action + "する",
+            });
+            if (!valid() || typeof reason !== "string" || !reason.trim()) return;
+            const command_id = newRequestKey();
+            if (!command_id) {status.textContent = "操作番号を作成できないため変更できません。"; return;}
+            list.replaceChildren();
+            status.textContent = "変更を保存しています。";
+            try {
+              pendingStampSave = opsPost("api/hc/stamp-operators", {
+                staff_id: person.staff_id, allowed: !person.allowed, version: data.version,
+                command_id, reason: reason.trim(), confirm_human: true,
+              });
+              const result = await pendingStampSave;
+              if (result.outcome !== "applied" || result.command_id !== command_id) throw new Error();
+              message = title + "を" + action + "しました。";
+            } catch (error) {
+              message = error?.message === "settings_changed" ? "別の変更がありました。最新の一覧を確認してください。" :
+                "保存結果を確認できません。最新の一覧を確認してください。";
+            } finally {pendingStampSave = null;}
+            if (user !== hc.user || !canManageStampOperators()) return;
+            if (person.staff_id === user.staff_id) {
+              hc.stamps = null;
+              syncStampControls(document);
+            }
+            if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を読み直してください。";
+          } finally {busy = false;}
+          await load(message);
+        };
+        row.append(button);
+      }
+      loaded = true;
+    } catch {
+      if (!valid()) return;
+      status.textContent = note + "職員一覧を取得できません。";
+      list.replaceChildren(el("button", "再読み込み", "button", {type: "button", onclick: () => load(note)}));
+    } finally {busy = false;}
+  }
+  panel.ontoggle = () => {if (panel.open && !loaded) load();};
+  return panel;
 }

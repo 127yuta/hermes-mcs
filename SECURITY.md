@@ -36,6 +36,7 @@
 - `health.heartbeat_url` を設定した場合だけ、未読収集の snapshot を取れた tick の health 書込み時に、その URL へ本文なし GET を1回送る。MCS は患者情報・患者件数・hostname・ファイルパスを足さない。運用者は URL 自体にもそれらを入れない。失敗は固定理由だけを `health.json` へ残す。送信先は明示した1 URLに限り、proxy 無効・redirect 拒否・短い timeout（`mcs/core/runtime/health_heartbeat.py`）。`http` は loopback のみで、通常の外部サービスは `https` を使う。URL の path/query は死活監視サービスの秘密になり得るため、ログ・設定変更 receipt・health へ URL を出さない
 - MCSスタンプの追加・変更・取消は、MCSアカウントと1人以上の操作者を明示した場合だけ既定で有効になる（`stamps.enabled=false`で無効）。
   `stamps.operators`には最大20人を指定できる。従来の`stamps.operator`は1人用で、両方を同時には使えない。
+  ケアボードで送信者を登録・解除できるのは、標準の職員台帳を使い、閲覧制限のない書き込み可能な常駐画面の管理者だけ。管理者の確認と理由を記録し、共有アカウントや送信停止の設定は変更しない。
   操作できるのは該当する経路で許可された操作者だけで、カードのスタンプ列の1回押し（理由は自動記録）またはフォームの確認画面を通して依頼する。
   保存済みの承認・投稿の版・患者範囲を照合し、同じセッションの`users/self`が返した本人IDと設定が一致した場合だけ送る。本人IDが取得できない場合、名簿や保存済みのIDで補わない。
   送信前に私有領域`data/stamp_operations/`へ記録を同期し、POSTは1回だけ試みる。

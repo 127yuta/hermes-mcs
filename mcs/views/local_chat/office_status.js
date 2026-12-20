@@ -184,10 +184,7 @@ function configSummaryCard(summary, notes) {
 function stampSystemStatus() {
   const problem = stampRestriction()?.message;
   if (!problem) return "利用可";
-  if (!hc.staffAdmin || !opsAvailable()) return problem;
-  if (hc.stamps === "not_operator" && Number.isSafeInteger(hc.user.staff_id)) {
-    return `利用不可。現在の職員を許可する場合は、stamps.operators に homecare:${hc.user.staff_id} を追加してください。`;
-  }
+  if (!canManageStampOperators()) return problem;
   if (hc.stamps === "sending_disabled") return "利用不可。stamps.enabled と mcs_account_user_id を確認してください。";
   if (hc.stamps === "intake_unavailable") return "利用不可。設定の読み込みとコマンド取込先（cmd_int）を確認してください。";
   return problem;
