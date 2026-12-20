@@ -11443,7 +11443,86 @@ async function checkConnectionBand() {
     band().hidden = true;
   }
 }
+async function checkStampOperatorSettings() {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc"), old = {...hc};
+  const {api, opsPost, reviewAction, checkResidentSession, newRequestKey} = sandbox;
+  const people = [
+    {staff_id: 1, name: "合成 甲", active: true, allowed: false},
+    {staff_id: 2, name: "合成 乙", active: false, allowed: true},
+    {staff_id: 3, name: "合成 丙", active: false, allowed: false},
+  ];
+  const reads = [], posts = [], checks = [], reviews = [];
+  const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
+  let answer = null, hold, fail = false;
+  const panel = () => run("stampOperatorSettings")(() => true);
+  const open = async box => {box.open = true; box.ontoggle(); await tick();};
+  try {
+    residentSession();
+    Object.assign(hc, {officeWide: true, readOnly: false, staffAdmin: true, stamps: "not_operator"});
+    sandbox.api = async route => {reads.push(route); return JSON.parse(JSON.stringify(view));};
+    sandbox.opsPost = async (route, data) => {
+      posts.push([route, JSON.parse(JSON.stringify(data))]);
+      if (fail) throw new Error("settings_changed");
+      await new Promise(resolve => {hold = resolve;});
+      people.find(person => person.staff_id === data.staff_id).allowed = data.allowed;
+      view.version = "revision-2";
+      return {outcome: "applied", command_id: data.command_id};
+    };
+    sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); return true;};
+    sandbox.newRequestKey = () => "request-key";
+    sandbox.reviewAction = async review => {reviews.push(review); return answer;};
+    const box = panel();
+    assert.equal(reads.length, 0, "opening settings does not load the roster");
+    await open(box);
+    assert.deepEqual(reads, ["stamp-operators"]);
+    assert.doesNotMatch(content(box), /合成 丙/);
+    const inactive = box.querySelectorAll(".stamp-operator-row")[1];
+    assert.match(content(inactive), /合成 乙\s*（職員ID 2）\s*無効\s*登録済み\s*解除/);
+    assert.deepEqual(box.querySelectorAll("button").map(b => b.textContent), ["登録", "解除"]);
+    const enroll = box.querySelector("button");
+    await enroll.onclick();
+    assert.match(reviews[0].reason.label, /必須/);
+    answer = "  ";
+    await enroll.onclick();
+    assert.equal(posts.length, 0, "neither cancel nor whitespace approves a change");
+    answer = "  担当者変更  ";
+    const pending = enroll.onclick();
+    await tick();
+    await enroll.onclick();
+    assert.deepEqual(posts, [["api/stamp-operators", {staff_id: 1, allowed: true,
+      version: "revision-1", command_id: "request-key", reason: "担当者変更", confirm_human: true}]]);
+    const again = panel();
+    await open(again);
+    assert.equal(reads.length, 1, "a reopened panel waits for any in-flight save");
+    hold();
+    await pending;
+    await tick();
+    assert.deepEqual(checks, [true]);
+    assert.equal(again.querySelector("button").textContent, "解除");
+    fail = true;
+    await again.querySelectorAll("button")[1].onclick();
+    assert.equal(posts[1][1].staff_id, 2);
+    assert.equal(posts[1][1].allowed, false);
+    assert.equal(posts[1][1].version, "revision-2");
+    assert.match(content(again), /別の変更/);
+    assert.equal(posts.length, 2, "a conflict only re-reads, never re-submits");
+    const stale = again.querySelector("button");
+    hc.user = {...hc.user, staff_id: 4};
+    await stale.onclick();
+    assert.equal(posts.length, 2, "a different login cannot act on the old list");
+    view.account_configured = false;
+    const unbound = panel();
+    await open(unbound);
+    assert.equal(unbound.querySelectorAll("button").length, 0);
+    assert.match(content(unbound), /共有のMCSアカウント/);
+  } finally {
+    Object.assign(hc, old);
+    Object.assign(sandbox, {api, opsPost, reviewAction, checkResidentSession, newRequestKey});
+  }
+}
 async function checkLocalStampControls() {
+  await checkStampOperatorSettings();
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
   const post = {project_id: 101, message_id: 5, generation_id: "shown", body_state: "full"};
@@ -11459,7 +11538,7 @@ async function checkLocalStampControls() {
   unavailable({...post, stamps: {state: "observed", own_state: "unknown", self: "👀🙆"}}, /自分のスタンプを特定できません/);
   unavailable({...post, stamps: {state: "observed", own_state: "observed", archived: true}}, /アーカイブ済み/);
   unavailable({...observed, generation_id: null}, /取得時点/);
-  const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
+  const admin = run("hc.staffAdmin"), reader = run("hc.readOnly"), officeWide = run("hc.officeWide");
   try {
     run("hc.resident = false");
     const local = run("localStampControls")(observed);
@@ -11472,15 +11551,22 @@ async function checkLocalStampControls() {
     unavailable(observed, /操作者/);
     assert.match(content(run("localStampControls")(observed).querySelector("summary")), /操作者未登録/);
     assert.doesNotMatch(run("stampSystemStatus()"), /homecare:/);
-    run("hc.staffAdmin = true");
-    assert.match(run("stampSystemStatus()"), /homecare:1/);
+    assert.equal(run("localStampControls")(observed).querySelector("button"), null);
+    run("hc.staffAdmin = true; hc.officeWide = false");
+    assert.equal(run("localStampControls")(observed).querySelector("button"), null);
+    run("hc.officeWide = true");
+    assert.match(run("stampSystemStatus()"), /事業所の設定/);
+    assert.match(content(run("localStampControls")(observed).querySelector("button")), /送信者の設定/);
     run("hc.stamps = 'sending_disabled'");
-    unavailable(observed, /MCSアカウント/);
+    const disabled = run("localStampControls")(observed);
+    assert.match(content(disabled), /MCSアカウント/);
+    assert.match(content(disabled.querySelector("button")), /送信者の設定/);
+    assert.equal(disabled.querySelector(".stamp-controls"), null);
     run("hc.stamps = 'intake_unavailable'");
     unavailable(observed, /取込設定/);
     assert.equal(run("localStampControls")({...post, body_state: "deleted"}), null);
   } finally {
-    Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, stamps: true});
+    Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, officeWide, stamps: true});
   }
   // Compact cards expose the same picker as standard cards without opening the secondary controls.
   const cs = run('chatColumn("feed")'), oldDensity = cs.density;

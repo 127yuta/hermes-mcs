@@ -38,6 +38,7 @@ import local_chat_files
 import local_chat_requests
 import local_chat_closing
 import local_chat_rounds
+import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
 import local_chat_system
 import local_chat_models
@@ -1311,6 +1312,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if allowed is not None:
                     session["resume"] = allowed
             self._json(200, session, compress=False)
+        elif route == "api/stamp-operators":
+            stamp_operators.read(self, query)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
@@ -1492,6 +1495,11 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, _query = found
+        if route == "api/stamp-operators":
+            body = self._read_json(MAX_BODY)
+            if body is not _NO_BODY:
+                stamp_operators.change(self, _query, body)
+            return
         if route not in REQUEST_OPS and not route.startswith("api/hc/"):
             self._send(404)
             return
