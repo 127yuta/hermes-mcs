@@ -110,7 +110,7 @@ def _empty_list(*_args, **_kwargs):
 
 # Register, linking and collaboration reads apply their own visibility rules.
 _SCOPE_AWARE_READS = frozenset({
-    "patient", "patients", "sheet", "linked", "link-candidates", "mcs-context", "scope",
+    "patient", "patients", "sheet", "patient-workspace", "linked", "link-candidates", "mcs-context", "scope",
     # The collab subsystem scopes its rows by project itself: task/message lists and the candidates
     # read answer with the in-scope rows only, which their tests pin.
     "tasks", "task", "patient-collab", "messages", "message", "professional-candidates",
@@ -604,6 +604,36 @@ def _read_sheet_post(db, params, ctx):
                 "snapshot": data["snapshot"], "warnings": data.get("warnings")}
 
 
+def _read_patient_workspace(db, params, ctx):
+    """The care-board chat workspace: the ledger sheet, module material and source-linked MCS review queues."""
+    patient_id, projects = _sheet_sources(db, params, ctx)
+    project = _id(params["project"]) if "project" in params else None
+    if project is not None and project not in projects:
+        raise ValueError("project_not_allowed")
+    result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
+    if result.get("clinical_restricted") is True:
+        return result
+    result["workspace_modules"] = {
+        module.name: module.api.chat_workspace(db, patient_id)
+        for module in ctx.registry.modules if getattr(module.api, "chat_workspace", None) is not None
+    }
+    result["review"] = None
+    if not projects or ctx.sheet_reader is None:
+        return result
+    with ctx.sheet_reader(projects) as (rooms, render):
+        channel = _sheet_channel(db, patient_id, rooms, result.get("recent_visits") or (), ctx.allowed)
+        result["mcs"] = channel
+        project = channel.get("project_id")
+        if project is None:
+            return result
+        data = render(channel, review=True)
+        result["review"] = data["review"]
+        result["snapshot"] = data["snapshot"]
+        if data.get("project_ids"):
+            result["review_project_ids"] = data["project_ids"]
+    return result
+
+
 def _read_sheet_brief(db, params, ctx):
     """Resolve the link and last visit again, independently of the basic sheet's response."""
     patient_id, projects = _sheet_sources(db, params, ctx)
@@ -1092,6 +1122,7 @@ READS = {
     "visits": homecare_registry.read(_read_visits),
     "days": homecare_registry.read(_read_days),
     "sheet": homecare_registry.read(_read_sheet),
+    "patient-workspace": homecare_registry.read(_read_patient_workspace),
     "sheet-brief": homecare_registry.read(_read_sheet_brief),
     "sheet-timeline": homecare_registry.read(_read_sheet_timeline),
     "sheet-post": homecare_registry.read(_read_sheet_post),

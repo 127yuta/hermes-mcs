@@ -1057,6 +1057,40 @@ def _signals(view, project):
     return patient_brief.open_signals(view.db, project)
 
 
+def care_review(view, allowed, project):
+    """The patient review queues of one linked channel, merged across its integrated rooms."""
+    require_project(project, allowed)
+    import patient_review_view
+
+    from mcs_util import load_config
+
+    projects = patient_channels.view_projects(view, allowed, project)
+    cfg = load_config()
+    records = [patient_review_view.review(view.db, pid, cfg=cfg) for pid in projects]
+    if len(records) == 1:
+        return {"snapshot": view.meta, "review": records[0]}
+    sections = []
+    for index, (key, label) in enumerate(patient_review_view.REVIEW_SECTIONS):
+        rows = []
+        total = 0
+        for record in records:
+            part = record["sections"][index]
+            rows.extend(part["items"])
+            total += part["total"]
+        rows.sort(key=lambda row: (row.get("posted_at_ts") or 0, row.get("message_id") or 0), reverse=True)
+        rows = rows[:patient_review_view.REVIEW_LIMIT]
+        sections.append({"key": key, "label": label, "items": rows, "total": total,
+                         "truncated": total > len(rows), "limit": patient_review_view.REVIEW_LIMIT})
+    status = []
+    for pid, record in zip(projects, records, strict=True):
+        status.extend(f"MCS ID {pid}: {line}" for line in record["status"])
+    as_of = [record.get("as_of") for record in records if record.get("as_of") is not None]
+    review = {"project_id": projects[0], "as_of": max(as_of) if as_of else None,
+              "analysis_incomplete": any(record["analysis_incomplete"] for record in records),
+              "status": status, "sections": sections}
+    return {"snapshot": view.meta, "project_ids": list(projects), "review": review}
+
+
 def counts(view, allowed, project):
     """Heading counts of one patient: open signals and request replies, each with whether it is confirmed."""
     require_project(project, allowed)

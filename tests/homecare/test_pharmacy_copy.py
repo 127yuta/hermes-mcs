@@ -590,3 +590,25 @@ def test_course_mix_uses_matched_members_in_ratio_order(monkeypatch):
     assert len(copying.compare_course(old, dict(old, lines=[a, dict(b, mix_no=2), dict(c, mix_no=1), d]))) == 4
     renumbered = [dict(row, mix_no=3 - row["mix_no"]) for row in (c, d, a, b)]
     assert copying.compare_course(old, dict(old, lines=renumbered)) == []
+
+
+def test_timeline_events_are_source_comparable_date_events(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    first = _rx(db, patient, actor, "2026-11-06")
+    second = _rx(db, patient, actor, "2026-11-20",
+                 lines=[rx_line("合成錠A", amount="6", single="2", per_day=3,
+                                usage="1日3回 朝昼夕食後", days=14)])
+    page = copying.timeline_events(db, patient)
+    assert (page["total"], page["truncated"], page["limit"]) == (2, False, 14)
+    assert [row["prescription_id"] for row in page["items"]] == [second["prescription_id"], first["prescription_id"]]
+    newest, oldest = page["items"]
+    assert newest["kind"] == "prescription" and newest["time_precision"] == "day"
+    assert isinstance(newest["order_ts"], float) and newest["issued_on"] == "2026-11-20"
+    assert newest["comparison_state"] == "ok"
+    assert newest["previous"]["prescription_id"] == first["prescription_id"]
+    assert newest["differences"] == ["変更 合成錠A（1回量 1錠 → 2錠、1日量 3錠 → 6錠）"]
+    assert newest["lines"] == [] and newest["body_line_count"] == 1
+    assert oldest["comparison_state"] == "first" and oldest["lines"][0].startswith("Rp1 合成錠A ")
+    with pytest.raises(ValueError, match="bad_request"):
+        copying.timeline_events(db, patient, limit=0)

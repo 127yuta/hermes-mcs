@@ -1,0 +1,194 @@
+"""患者ごとの確認事項を原文根拠つきで集約する読取り。臨床状態の推論はしない。"""
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+import json
+import re
+
+from mcs_queries import JST
+from patient_context import DETAIL_LABELS, LABELS
+import patient_context_view as views
+
+# The sections are review queues, not statements of the patient's current state. Every row keeps
+# the written quote and the post it came from.
+REVIEW_SECTIONS = (
+    ("adherence", "残薬・服薬"),
+    ("adverse", "副作用の申告"),
+    ("requests", "依頼・返答"),
+    ("followup", "次回確認事項"),
+    ("condition", "状態・測定"),
+)
+REVIEW_LIMIT = 20
+_ADHERENCE_KEYS = frozenset({
+    "residual_quantity", "missed_doses", "actual_dose", "actual_frequency", "self_management",
+    "supporter", "support_method", "medication_manager", "storage_status", "storage_place",
+})
+_ADHERENCE_WORDS = re.compile(r"残薬|飲み忘れ|服薬|服用|内服|一包化|配薬|お薬カレンダー|服薬カレンダー|持参薬")
+_CONDITION_CATEGORIES = frozenset({"observations", "symptoms", "course", "incidents"})
+_TEXT_LIMIT = 500
+_DETAIL_LIMIT = 240
+
+
+def _bounded(value, limit=_TEXT_LIMIT):
+    if isinstance(value, (dict, list, tuple)):
+        value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    if value is None:
+        return ""
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _time_value(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    try:
+        at = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=JST)
+    try:
+        return at.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _stamp(ts):
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        return "日時未取得"
+    try:
+        return datetime.fromtimestamp(ts, JST).strftime("%m/%d %H:%M")
+    except (ValueError, OverflowError, OSError):
+        return "日時未取得"
+
+
+def _details(item):
+    rows = []
+    for detail in item.get("details") or []:
+        if not isinstance(detail, dict):
+            continue
+        key, value = detail.get("key"), detail.get("value")
+        if not isinstance(key, str) or value in (None, ""):
+            continue
+        label = DETAIL_LABELS.get(key, (key,))[0]
+        rows.append({"key": key, "label": label, "value": _bounded(value, _DETAIL_LIMIT)})
+    return rows
+
+
+def _source_line(item):
+    who = " ".join(part for part in (item.get("profession"), item.get("sender")) if part) or "投稿者未取得"
+    message = item.get("message_id") or item.get("parent_message_id")
+    reference = f"投稿{message}" if type(message) is int and message > 0 else "原資料"
+    return f"{_stamp(_time_value(item.get('posted_at_ts')))} {who} {reference}"
+
+
+def _identity(project_id, item, text):
+    raw = json.dumps([
+        project_id, item.get("message_id"), item.get("parent_message_id"), item.get("source_key"),
+        item.get("category"), text,
+    ], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def _row(project_id, item):
+    text = _bounded(item.get("quote") or item.get("text"))
+    message = item.get("message_id") or item.get("parent_message_id")
+    return {
+        "id": _identity(project_id, item, text),
+        "project_id": project_id,
+        "message_id": message if type(message) is int and message > 0 else None,
+        "posted_at_ts": _time_value(item.get("posted_at_ts")),
+        "category": item.get("category"),
+        "category_label": LABELS.get(item.get("category"), (item.get("category") or "記載",))[0],
+        "text": text,
+        "details": _details(item),
+        "source": _source_line(item),
+        "source_kind": item.get("source") or "chat",
+    }
+
+
+def _key(row):
+    return (row.get("message_id"), row.get("category"), row.get("text"))
+
+
+def _limited(rows):
+    rows = sorted(rows, key=lambda row: (row.get("posted_at_ts") or 0, row.get("message_id") or 0), reverse=True)
+    return rows[:REVIEW_LIMIT], len(rows)
+
+
+def _request_row(project_id, item):
+    at = item.get("at")
+    ts = _time_value(item.get("posted_at_ts") if item.get("posted_at_ts") is not None else at)
+    text = _bounded(item.get("text"))
+    sender = item.get("sender") or "投稿者未取得"
+    message = item.get("message_id")
+    return {
+        "id": _identity(project_id, {"message_id": message, "category": "requests"}, text),
+        "project_id": project_id,
+        "message_id": message if type(message) is int and message > 0 else None,
+        "posted_at_ts": ts,
+        "category": "requests",
+        "category_label": "依頼",
+        "text": text,
+        "details": [],
+        "source": f"{_stamp(ts)} {sender} 投稿{message}" if type(message) is int and message > 0 else _stamp(ts),
+        "source_kind": "chat",
+        "state_label": item.get("reply"),
+        "reply_state": item.get("reply_state"),
+        "unverified": item.get("unverified") is True,
+        "reply_conflict": item.get("reply_conflict") is True,
+    }
+
+
+def review(db, project_id, *, cfg=None) -> dict:
+    """Source-linked review queues of one MCS room: medication adherence, adverse-event reports,
+    requests, written follow-ups, and condition/measurement mentions.
+
+    Rows are citations. They never mean that a request is clinically unfinished or that the patient
+    currently has a symptom; the reply wording keeps the same distinction as the existing reply view."""
+    ev = views.evidence(db, project_id, cfg=cfg)
+    queues = {key: [] for key, _label in REVIEW_SECTIONS}
+    seen = {key: set() for key, _label in REVIEW_SECTIONS}
+
+    def add(section, item):
+        row = _row(project_id, item)
+        marker = _key(row)
+        if not row["text"] or marker in seen[section]:
+            return
+        seen[section].add(marker)
+        queues[section].append(row)
+
+    for item in ev.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        category = item.get("category")
+        detail_keys = {detail.get("key") for detail in item.get("details") or [] if isinstance(detail, dict)}
+        written = f"{item.get('text') or ''}\n{item.get('quote') or ''}"
+        if category == "medication_management" and (detail_keys & _ADHERENCE_KEYS or _ADHERENCE_WORDS.search(written)):
+            add("adherence", item)
+        if category == "adverse_events":
+            add("adverse", item)
+        if category == "followup":
+            add("followup", item)
+        if category in _CONDITION_CATEGORIES:
+            add("condition", item)
+
+    talk = views.replies(db, project_id)
+    requests = []
+    for item in talk.get("items") or []:
+        if isinstance(item, dict):
+            requests.append(_request_row(project_id, item))
+    queues["requests"] = requests
+
+    import notify_views
+    now = (ev.get("snapshot") or {}).get("generated_at")
+    sections = []
+    for key, label in REVIEW_SECTIONS:
+        items, total = _limited(queues[key])
+        sections.append({"key": key, "label": label, "items": items, "total": total,
+                         "truncated": total > len(items), "limit": REVIEW_LIMIT})
+    return {"project_id": project_id, "as_of": ev.get("as_of"),
+            "analysis_incomplete": notify_views.analysis_incomplete(ev),
+            "status": notify_views.context_status_lines(db, project_id, ev, now=now),
+            "sections": sections}

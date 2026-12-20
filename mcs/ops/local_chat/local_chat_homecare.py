@@ -309,7 +309,7 @@ def sheet_reader(snapshot, allowed):
     def read(projects):
         with closing(View(snapshot)) as view:
             def render(link, *, timeline=False, cursor=None, section=None, page=None,
-                       part=None, source=None, message=None):
+                       part=None, source=None, message=None, review=False):
                 from patient_brief import VISIT_SECTIONS
                 project, since = link["project_id"], link["since"]
                 ids = tuple(link.get("project_ids", [project]))
@@ -319,6 +319,8 @@ def sheet_reader(snapshot, allowed):
                 scope = frozenset(ids)
                 if patient_channels.view_projects(view, scope, project) != ids:
                     raise ValueError("project_not_allowed")
+                if review:
+                    return local_chat_view.care_review(view, scope, project)
                 if timeline:
                     return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
                 if part is not None:
@@ -932,7 +934,8 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patient-organizations":
         ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post"):
+    if method == "GET" and route in ("patient", "sheet", "patient-workspace",
+                                     "sheet-brief", "sheet-timeline", "sheet-post"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
@@ -1002,6 +1005,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "patient-workspace": frozenset({"patient", "project", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
@@ -1164,7 +1168,7 @@ def clear_session_headers():
 
 # Only routes that combine or mutate MCS patient/room linkages need a synchronous import refresh.
 _MCS_IMPORT_ROUTES = frozenset({
-    "patients", "patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post",
+    "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
     "scope", "mcs-context", "participation", "professional-candidates",
     "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",

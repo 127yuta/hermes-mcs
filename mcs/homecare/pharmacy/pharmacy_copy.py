@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, time as day_time
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
@@ -18,6 +19,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
 import pharmacy_usage
+from site_time import JST
 import drug_catalog
 import drug_map
 
@@ -693,6 +695,56 @@ def select_comparison(db, rx):
     unchosen = reference(prescriptions.prescription(db, other["prescription_id"]))
     state = "unlinked" if key is None else "no_same_source"
     return {"previous": None, "state": state, "unchosen": unchosen}
+
+
+def _order_timestamp(day):
+    """The end of a date-only event's day, for ordering only; it is not a recorded time."""
+    try:
+        date = datetime.strptime(day, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+    return datetime.combine(date, day_time(23, 59, 59), tzinfo=JST).timestamp()
+
+
+def timeline_events(db, patient_id, *, limit=14):
+    """A patient's prescription history as date-precision events for a chronological care-board view.
+
+    Comparison rows use the same source and matching rules as the prescription detail, visit sheet and
+    copy preview. A date-only event carries an ``order_ts`` so a caller can interleave it with timed posts;
+    the timestamp is a display ordering aid, never a recorded time."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("bad_request")
+    events = []
+    total = db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=?", (patient_id,)).fetchone()[0]
+    for rx in prescriptions.for_patient(db, patient_id, limit=limit):
+        selection = select_comparison(db, rx)
+        previous = selection["previous"]
+        differences = compare_course(previous, rx) if previous is not None else []
+        body = _body_texts(rx)
+        events.append({
+            "kind": "prescription",
+            "prescription_id": rx["prescription_id"],
+            "version": rx["version"],
+            "issued_on": rx["issued_on"],
+            "received_at": rx["received_at"],
+            "order_ts": _order_timestamp(rx["issued_on"]),
+            "time_precision": "day",
+            "institution": rx["institution"],
+            "department": rx["department"],
+            "prescriber": rx["prescriber"],
+            "prescription_kind": rx["prescription_kind"],
+            "voided_at": rx["voided_at"],
+            "void_kind": rx["void_kind"],
+            "line_count": len(rx["lines"]),
+            "comparison_state": selection["state"],
+            "previous": reference(previous),
+            "unchosen": selection["unchosen"],
+            "differences": differences[:8],
+            "difference_count": len(differences),
+            "lines": body[:3] if selection["state"] != "ok" or not differences else [],
+            "body_line_count": len(body),
+        })
+    return {"items": events, "total": total, "truncated": total > len(events), "limit": limit}
 
 
 def newest_comparable(db, patient_id):
