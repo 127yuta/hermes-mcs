@@ -14213,7 +14213,23 @@ async function checkAdminUx() {
     const load = text(cards);
     assert.match(load, /45件\n目安超/);
     assert.doesNotMatch(load, /週40件超/);
-    assert.match(load, /週40件の確認（対象の種類の訪問だけを数えた件数）: 合成 薬剤師（41件）/);
+    assert.match(load, /今週（月〜日）/);
+    assert.match(load, /過ぎた日の予定も含みます/);
+    assert.doesNotMatch(load, /これからの予定/);
+    assert.match(load, /週40件の確認対象は未取得です/);
+    assert.match(load, /週40件を超えた職員　合成 薬剤師（職員ID 1）41件/);
+    const model = run("hc"), original = model.meta;
+    try {
+      model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}};
+      const description = kinds => text(run("staffOverview")({items: [], weekly_guide_kinds: kinds, over_weekly_guide: []}, "2027-01-03"));
+      const current = description(["synthetic.visit"]);
+      assert.match(current, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)/);
+      assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);
+      assert.match(current, /予定チェックとは数え方が異なる場合があります/);
+      assert.match(description([]), /週40件の確認はすべての訪問が対象です/);
+      assert.match(description(["synthetic.visit", "synthetic.unknown"]), /確認対象は未取得/);
+      assert.doesNotMatch(description(["synthetic.unknown"]), /synthetic\.unknown/);
+    } finally {model.meta = original;}
   } finally {Object.assign(sandbox, saved);}
   // A configuration error leads the system page; the cloud mode is said in words.
   const [head, sections] = run("systemDetails")({operation: {status: "ok", recorded_at: 100, observed_at: 160},
