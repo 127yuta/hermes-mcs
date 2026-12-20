@@ -77,6 +77,58 @@ def test_source_bound_vital_with_unrecorded_condition_is_visible(name, value, un
     assert result["unconfirmed"] == []
 
 
+@pytest.mark.parametrize("quote,name,value,unit", [
+    ("本人の採血日2026-10-01 Cr 1.0 mg/dL。", "Cr", "1.0", "mg/dL"),
+    ("看護師からの報告で、本人は2026-10-01に測定した体温36.5℃。", "体温", "36.5", "℃"),
+    ("報告：本人は2026-10-01に採血した結果 Cr1.0mg/dL。", "Cr", "1.0", "mg/dL"),
+])
+def test_explicit_measurement_survives_report_context(quote, name, value, unit):
+    result = _view([_single(1, name, value, unit, quote)])
+    assert result["series"] and not result["unconfirmed"]
+
+
+@pytest.mark.parametrize("day,action", [
+    ("2026-10-01", "投稿した先月の検査"),
+    ("2026年10月1日", "報告した昨日の採血結果"),
+])
+def test_reporting_action_does_not_date_the_lab(day, action):
+    quote = f"本人は{day}に{action} Cr1.0mg/dL。"
+    result = _view([_single(1, "Cr", "1.0", "mg/dL", quote, day=day)])
+    assert result["series"] == [] and result["unconfirmed"]
+
+
+@pytest.mark.parametrize("owner,reading", [
+    ("別患者さん", "体温36.5℃"),
+    ("他の利用者", "体温36.5℃"),
+    ("患者", "体温36.5℃は長男のもの"),
+    ("患者", "体温36.5℃（誤記）"),
+    ("患者", "体温36.5℃は誤り"),
+    ("患者", "体温36.5℃～37.0℃"),
+    ("患者", "体温36.5℃、SpO2 95%未満"),
+    ("患者", "体温36.5℃、SpO2 95%（訂正）"),
+    ("患者", "体温36.5℃、SpO2 95%は次女のもの"),
+    ("本人", "体温36.5℃、SpO2 95%以上"),
+])
+def test_uncertain_statement_cannot_support_even_the_first_reading(owner, reading):
+    quote = f"{owner}は2026-10-01に測定した{reading}。"
+    result = _view([_single(1, "体温", "36.5", "℃", quote)])
+    assert result["series"] == [] and result["unconfirmed"]
+
+
+@pytest.mark.parametrize("reading", ["95%以下", "95%未満", "95％以上", "＜95%", "90～95%"])
+def test_oxygen_bound_is_not_an_exact_reading(reading):
+    quote = f"患者は2026-10-01に測定したSpO2 {reading}。"
+    result = _view([_single(1, "SpO2", "95", "％" if "％" in reading else "%", quote)])
+    assert result["series"] == [] and result["unconfirmed"]
+
+
+@pytest.mark.parametrize("owner", ["患者", "患者さん", "ご本人", "利用者本人"])
+def test_elapsed_time_bound_does_not_qualify_the_temperature(owner):
+    quote = f"到着から2時間以上経過し、{owner}は2026-10-01に測定した体温36.5℃。"
+    result = _view([_single(1, "体温", "36.5", "℃", quote)])
+    assert result["series"] and not result["unconfirmed"]
+
+
 def test_same_explicit_measurement_lists_distinct_vitals_without_inventing_conditions():
     quote = "本人は2026-10-01に測定した体温36.5℃、SpO2 96%、脈拍72回/分。"
     items = [_single(1, name, value, unit, quote) for name, value, unit in (
