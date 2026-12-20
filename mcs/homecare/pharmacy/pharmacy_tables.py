@@ -50,4 +50,7 @@ TABLES = {
     "pharmacy_cooperation_import_state": Table(PROJECTION),
     # The pending-message queue is transient operational state: rows are imported, matched and cleared.
     "pharmacy_cooperation_pending_messages": Table(PROJECTION, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
+    "pharmacy_visit_episodes": Table(MUTABLE_ROOT, audit="audited as pharmacy.episode.*"),
+    "pharmacy_episode_events": Table(APPEND_ONLY),
+    "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
 }
