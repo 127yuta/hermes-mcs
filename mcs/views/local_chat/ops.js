@@ -28,22 +28,23 @@ function renderStampAttempt(box, attempt) {
   toggle.setAttribute("aria-label", `${toggle.textContent} ${box.dataset.subject}`);
 }
 
+function stampSendProblem() {
+  if (!hc.resident || hc.readOnly) return "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。";
+  if (!hc.user) return "スタンプ送信には職員のログインが必要です。";
+  if (hc.stamps === true) return "";
+  if (hc.stamps === "intake_unavailable") return "スタンプの送信準備ができていません。管理者に取込設定の確認を依頼してください。";
+  if (hc.stamps === "not_operator") return "スタンプの操作者に登録されていません。管理者に職員IDを伝えてください。";
+  if (hc.stamps === "sending_disabled") return "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。";
+  return "スタンプの送信可否を確認できません。画面を読み直してください。";
+}
+
 function localStampControls(row, room = null) {
-  if (!opsAvailable() || row.body_state === "deleted") return null;
-  if (hc.stamps !== true) {
-    if (hc.stamps === "intake_unavailable") {
-      return el("span", "スタンプ送信は現在使えません（コマンド取込みの準備ができていません）", "stamp-unavailable");
-    }
-    if (hc.stamps === "not_operator") {
-      return el("span", "スタンプの操作者として登録されていないため送信できません", "stamp-unavailable");
-    }
-    if (hc.stamps === "sending_disabled") {
-      return el("span", "スタンプの送信が無効か、MCSアカウントが未設定のため送信できません", "stamp-unavailable");
-    }
-    return null;
-  }
-  if (row.body_state !== "full") return el("span", stampErrors.stamp_target_invalid, "stamp-unavailable");
-  if (row.stamps?.state !== "observed") return el("span", "スタンプの取得後に送信できます", "stamp-unavailable");
+  if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
+  let problem = stampSendProblem();
+  if (!problem && row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
+  if (!problem && row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
+  if (!problem && row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
+  if (problem) return el("span", problem, "stamp-unavailable");
   const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary", "スタンプ");
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
   const key = `${row.project_id}/${row.message_id}`;

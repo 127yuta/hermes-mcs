@@ -605,8 +605,13 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .post-commands { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
 .stamp-picker { min-width: 0; font-size: var(--fs-sm); color: var(--ink); }
 .stamp-picker:has(details[open]), .stamp-picker:has(.stamp-status:not([hidden])) { flex-basis: 100%; }
-.stamp-picker summary { color: var(--accent); padding: 7px 6px; font-weight: 600; min-height: var(--control); width: fit-content; max-width: 100%; line-height: 1.55; }
-.stamp-picker summary:hover { text-decoration: underline; }
+.stamp-picker summary {
+  color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent);
+  border-radius: var(--radius-sm); padding: 6px 10px; font-weight: 600; min-height: var(--control);
+  width: fit-content; max-width: 100%; line-height: 1.55; cursor: pointer;
+}
+.stamp-picker summary:hover { text-decoration: underline; text-underline-offset: .15em; }
+.stamp-picker details[open] > summary { margin-bottom: 6px; }
 .stamp-controls { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 4px; }
 .stamp-button { padding-inline: 10px; }
 .stamp-cancel { color: var(--danger); }

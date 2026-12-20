@@ -181,6 +181,18 @@ function configSummaryCard(summary, notes) {
   return card("運用構成のサマリ", [kv(rows), cli]);
 }
 
+function stampSystemStatus() {
+  const problem = stampSendProblem();
+  if (!problem) return "利用可";
+  if (!hc.staffAdmin || !opsAvailable()) return problem;
+  if (hc.stamps === "not_operator" && Number.isSafeInteger(hc.user.staff_id)) {
+    return `利用不可。現在の職員を許可する場合は、stamps.operators に homecare:${hc.user.staff_id} を追加してください。`;
+  }
+  if (hc.stamps === "sending_disabled") return "利用不可。stamps.enabled と mcs_account_user_id を確認してください。";
+  if (hc.stamps === "intake_unavailable") return "利用不可。設定の読み込みとコマンド取込先（cmd_int）を確認してください。";
+  return problem;
+}
+
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
   const notes = [];
@@ -231,7 +243,7 @@ function systemDetails(data) {
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
     card("この画面で使える機能", [kv([["ケアボードの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
-      ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"], ["まとめ配信", hc.summary ? "有効" : "無効"],
+      ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", hc.routes ? "利用可" : "利用不可"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];

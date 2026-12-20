@@ -303,7 +303,7 @@ function chatHoistRequests(card, content) {
     return;
   }
 }
-// Compact density folds tier-2/3 (stamps, confirmations, fetch states, commands) into one
+// Compact density folds tier-2/3 (stamp counts, confirmations, fetch states, commands) into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
 // is a warning and never folds; neither does an observed edit or deletion of the post.
 function chatFoldTiers(card, content) {
@@ -323,7 +323,13 @@ function chatFoldTiers(card, content) {
     }
     if (footer.children.length === 0) footer.remove();
   }
-  if (commands) details.append(commands);
+  if (commands) {
+    // The stamp picker has its own disclosure. Keep it or the reason it is unavailable beside the reply link.
+    const stamp = commands.querySelector(".stamp-picker") || commands.querySelector(".stamp-unavailable");
+    if (stamp) keep.append(stamp);
+    if (commands.children.length) details.append(commands);
+    else commands.remove();
+  }
   if (details.children.length > 1) content.append(details);
   if (keep.children.length) content.append(keep);
 }

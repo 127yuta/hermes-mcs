@@ -10020,6 +10020,46 @@ async function checkLocalStampControls() {
   const post = {project_id: 101, message_id: 5, body_state: "full"};
   const controls = self => run("localStampControls")({...post, stamps: {state: "observed", self}}).querySelector(".stamp-controls");
   assert.match(content(run("localStampControls")({...post, stamps: {state: "not_fetched"}})), /取得後に送信できます/);
+  const observed = {...post, stamps: {state: "observed", self: ""}};
+  const unavailable = (row, expected) => {
+    const notice = run("localStampControls")(row);
+    assert.match(content(notice), expected);
+    assert.deepEqual(buttonTexts(notice), []);
+  };
+  unavailable({...post, stamps: {state: "observed", refresh_failed: true}}, /再取得に失敗/);
+  const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
+  try {
+    run("hc.readOnly = true");
+    unavailable(observed, /閲覧専用/);
+    run("hc.readOnly = false; hc.staffAdmin = false; hc.stamps = 'not_operator'");
+    unavailable(observed, /操作者/);
+    assert.doesNotMatch(run("stampSystemStatus()"), /homecare:/);
+    run("hc.staffAdmin = true");
+    assert.match(run("stampSystemStatus()"), /homecare:1/);
+    run("hc.stamps = 'sending_disabled'");
+    unavailable(observed, /MCSアカウント/);
+    run("hc.stamps = 'intake_unavailable'");
+    unavailable(observed, /取込設定/);
+    assert.equal(run("localStampControls")({...post, body_state: "deleted"}), null);
+  } finally {
+    Object.assign(run("hc"), {readOnly: reader, staffAdmin: admin, stamps: true});
+  }
+  // Compact cards expose the same picker as standard cards without opening the secondary controls.
+  const cs = run('chatColumn("feed")'), oldDensity = cs.density;
+  try {
+    cs.density = "compact";
+    const card = row => run("chatPost")({...post, body_text: "合成の本文", body_complete: true, ...row}, cs, {feed: true});
+    for (const row of [{}, {parent_id: 3, reply_card: null}]) {
+      const node = card({...row, stamps: {state: "observed", self: ""}});
+      assert.ok(node.querySelector(".chat-footer-keep").querySelector(".stamp-picker"));
+      assert.equal(node.querySelectorAll(".stamp-picker").length, 1);
+      assert.equal(Boolean(node.querySelector(".chat-tiers").querySelector(".stamp-picker")), false);
+      assert.deepEqual(buttonTexts(node.querySelector(".stamp-controls")), ["見ました", "承知", "感謝", "いいね", "完了"]);
+    }
+    const unavailable = card({stamps: {state: "not_fetched"}});
+    assert.ok(unavailable.querySelector(".chat-footer-keep").querySelector(".stamp-unavailable"));
+    assert.equal(Boolean(unavailable.querySelector(".stamp-picker")), false);
+  } finally {cs.density = oldDensity;}
   // The snapshot names one's own stamp by its emoji: that kind is not offered again, and it can be taken back.
   const viewed = buttonTexts(controls("👀"));
   assert.ok(viewed.includes("取り消し"), "own 見ました can be cancelled");
