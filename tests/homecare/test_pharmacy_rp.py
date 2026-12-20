@@ -460,3 +460,20 @@ def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
         rx.create(db, values, actor=actor)
     assert f"{section}.1.{field}" in exc.value.fields
     assert not rx.for_patient(db, pid)
+
+
+def test_copy_cannot_silently_flatten_an_rp_prescription(ledger):
+    db, actor, pid = ledger
+    group = {"group_no": 1, "kind": "separate", "positions": [1]}
+    made = rx.create(db, _new(pid, [_prn_line("合成頓用", 1)], prep_groups=[group]), actor=actor)
+    values = {"copied_from": made["prescription_id"], "patient_id": pid, "issued_on": "2026-12-08"}
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.create(db, {**values, "lines": [{"drug_name": "合成頓用", "line_kind": "prn", "times": 10}]},
+                  expected_source_version=made["version"], actor=actor)
+    with pytest.raises(records.InvalidFields) as error:
+        rx.create(db, {**values, "lines": made["lines"]}, actor=actor)
+    assert error.value.fields == ["mixes", "prep_groups"]
+    assert rx.for_patient(db, pid) == [made]
+    copied = rx.create(db, {**values, "lines": made["lines"], "prep_groups": made["prep_groups"], "mixes": []},
+                       expected_source_version=made["version"], actor=actor)
+    assert copied["lines"] == made["lines"] and copied["prep_groups"] == made["prep_groups"]

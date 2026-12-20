@@ -259,6 +259,9 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         if origin["patient_id"] != row["patient_id"]:
             # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
             raise ValueError("copy_not_allowed")
+        # A copy must not silently flatten a structured prescription on an older screen.
+        if _rp_form(origin):
+            _check_carry_over(origin, values)
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
