@@ -107,23 +107,31 @@ function usagePresetsPanel(current, readPart = api) {
       error.code === "invalid_fields" && error.fields?.includes("number") && body?.number != null ? `番号 ${body.number} はほかの用法で使っています。` :
         error.code === "invalid_fields" ? `内容を確認できませんでした。番号は1〜${RX_PRESET_MAX_NUMBER} の番号、用法は必須です。` : error.message;
   // Every change goes through here. A refusal is said in `note` (beside the form that sent it); a save is said at the top,
-  // since the list (and an open correction) is drawn again from a fresh read.
-  const write = async (op, body, done, note = message) => {
+  // since the list (and an open correction) is drawn again from a fresh read. An answer speaks only for what sent it:
+  // ``form`` is the correction it closes (never another one opened meanwhile), and ``live`` says whether its words
+  // still belong on screen (an import of a file chosen before another). The list is read again either way.
+  const write = async (op, body, done, {note = message, form = null, live = () => true} = {}) => {
     if (!hc.actor) {note.textContent = HC_ERRORS.actor_required; return null;}
     if (busy) return null;
     busy = true;
     try {
       const result = await hcPost(op, body, {quiet: true});
       if (!box.isConnected || !current()) return null;
-      note.textContent = "";
-      message.textContent = done(result.record || {});
+      const said = done(result.record || {});
+      if (live()) {note.textContent = ""; message.textContent = said;}
+      if (form && editForm === form) editing = null;
       await load();
       return result;
     } catch (error) {
       if (!box.isConnected) return null;
-      note.textContent = failure(error, body);
-      // The versions on screen are old: read again, and close a correction that was based on them.
-      if (error.code === "version_conflict") {conflicted = true; message.textContent = note.textContent; editing = null; editForm = null; await load();}
+      const speaks = live();
+      if (speaks) note.textContent = failure(error, body);
+      // The versions on screen are old: read again, and close the correction that was based on them.
+      if (error.code === "version_conflict") {
+        if (speaks) {conflicted = true; message.textContent = note.textContent;}
+        if (form && editForm === form) {editing = null; editForm = null;}
+        await load();
+      }
       return null;
     } finally {busy = false;}
   };
@@ -157,7 +165,7 @@ function usagePresetsPanel(current, readPart = api) {
       const now = data.items.find(item => item.preset_id === row.preset_id);
       const version = now && RX_PRESET_EDITED.every(key => JSON.stringify(now[key]) === JSON.stringify(row[key])) ? now.version : row.version;
       return write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: version, ...body},
-        () => {editing = null; return `「${body.text}」を保存しました。`;}, note);
+        () => `「${body.text}」を保存しました。`, {note, form: tr});
     };
     const cell = el("td", null, "rx-preset-edit-cell", form);
     cell.colSpan = RX_PRESET_COLUMNS.length;
@@ -229,15 +237,18 @@ function usagePresetsPanel(current, readPart = api) {
     if (form) form.focusForm(); else target?.focus();
     focusId = null;
   };
+  // Only the read started last is drawn: the first read answered after a save's read never brings the old list back.
+  let loadTurn = 0;
   const load = async () => {
+    const turn = ++loadTurn;
     try {
       const next = await readPart("hc/pharmacy/usage-presets");
-      if (!box.isConnected || !current()) return;
+      if (!box.isConnected || !current() || turn !== loadTurn) return;
       data = {...next, items: next.items || []};
       if (editing != null && !data.items.some(row => row.preset_id === editing && row.active)) editing = null;
       render();
     } catch (error) {
-      if (box.isConnected && current()) list.replaceChildren(readProblem("用法の候補を読み込めませんでした。", error, load));
+      if (box.isConnected && current() && turn === loadTurn) list.replaceChildren(readProblem("用法の候補を読み込めませんでした。", error, load));
     }
   };
   include.onchange = () => {showRemoved = Boolean(include.checked); if (data) render();};
@@ -249,8 +260,9 @@ function usagePresetsPanel(current, readPart = api) {
     event?.preventDefault?.();
     const body = fields.read(), wrong = fields.problem(body);
     if (wrong) {addNote.textContent = wrong; return null;}
-    const result = await write("pharmacy/usage-preset.create", body, () => `番号 ${body.number}「${body.text}」を足しました。`, addNote);
-    if (result && box.isConnected) {fields.fill(); fields.focus();}
+    const result = await write("pharmacy/usage-preset.create", body, () => `番号 ${body.number}「${body.text}」を足しました。`, {note: addNote});
+    // Cleared for the next one only as it was sent: a usage typed while this one saved stays.
+    if (result && box.isConnected && JSON.stringify(fields.read()) === JSON.stringify(body)) {fields.fill(); if (!adder.hidden) fields.focus();}
     return result;
   };
   const toggleAdder = open => {
@@ -287,7 +299,8 @@ function usagePresetsPanel(current, readPart = api) {
       accept.disabled = true;
       conflicted = false;
       const result = await write("pharmacy/usage-preset.import", body,
-        record => `取り込みました（新規 ${record.created ?? 0}件・上書き ${record.updated ?? 0}件・変更なし ${record.unchanged ?? 0}件）。`);
+        record => `取り込みました（新規 ${record.created ?? 0}件・上書き ${record.updated ?? 0}件・変更なし ${record.unchanged ?? 0}件）。`,
+        {live: () => turn === chosenFile});
       if (turn !== chosenFile) return result;
       if (result) closeReview();
       else if (box.isConnected && conflicted) {
