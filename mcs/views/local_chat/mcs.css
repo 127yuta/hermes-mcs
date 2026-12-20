@@ -123,7 +123,7 @@ body[data-mode="chats"] #timeline {
 }
 .chat-col-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 8px; }
 .chat-col-head h2 {
-  flex: 1; min-width: 0; margin: 0; font-size: var(--fs); font-weight: 700;
+  flex: 1 1 13em; min-width: 0; margin: 0; font-size: var(--fs); font-weight: 700;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-col-head .chip-link { flex-shrink: 0; }
@@ -134,7 +134,7 @@ body[data-mode="chats"] #timeline {
 .chat-col-close:hover { color: var(--ink); background: var(--bg-hover); }
 .chat-col-close .icon { width: 15px; height: 15px; }
 .chat-col-posts {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding: 2px 4px 12px 2px; scroll-padding-block-start: 6px;
 }
 .chat-previous { margin: 0 2px 6px; }
@@ -146,10 +146,10 @@ body[data-mode="chats"] #timeline {
 }
 .chat-previous .read-problem > div { flex: 1 1 20rem; }
 .chat-previous .read-problem button { margin-top: 0; }
-.chat-feed .chat-col-head h2::before { content: ""; }
+@media (min-width: 900px) { .chat-feed .chat-col-head h2 { flex-basis: max-content; } }
 .chat-invite {
-  flex: 0 0 clamp(240px, 22vw, 320px); display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 10px; padding: 18px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
+  flex: 0 0 11rem; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 6px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
   color: var(--muted); font-size: var(--fs-sm); text-align: center; align-self: flex-start; margin-top: 32px;
 }
 .chat-invite .text-button { color: var(--accent-ink); }
@@ -215,10 +215,10 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .chat-open-state { flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
 /* New posts arrived while reading: the pill offers the jump without moving the reader. */
 .chat-new-pill {
-  position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 8;
+  align-self: center; flex: none; max-inline-size: 100%; margin-block: 2px 6px;
   padding: 5px 16px; border: 0; border-radius: 999px; cursor: pointer;
   background: var(--accent); color: var(--bg); font-size: var(--fs-xs); font-weight: 700;
-  box-shadow: 0 2px 8px #102f3c33; white-space: nowrap;
+  box-shadow: 0 2px 8px #102f3c33; white-space: normal; overflow-wrap: anywhere;
 }
 .chat-new-pill:hover { filter: brightness(1.08); }
 .chat-save { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; cursor: pointer; color: var(--muted); padding: 4px; border-radius: 6px; }
@@ -264,8 +264,14 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
   body[data-mode="chats"] .chat-col { flex: 1 1 100%; min-width: 0; scroll-snap-align: none; }
   body[data-mode="chats"] .chat-invite { display: none; }
   body[data-mode="chats"] #timeline .post { padding: 11px 11px 10px; margin-bottom: 10px; }
-  .chat-col-title-button { cursor: pointer; border-bottom: 1px dashed var(--line-strong); }
-  .chat-col-title-button::after { content: " ▾"; font-size: var(--fs-xs); color: var(--muted); }
+}
+/* The deck tracks each column's own scroll offset. Keep that scroll port on
+   narrow screens too, even where single-column ledger pages use the document. */
+@media (max-width: 699px), (max-height: 600px) {
+  body[data-mode="chats"] { height: 100dvh; display: grid; overflow: hidden; }
+  body[data-mode="chats"] :is(.workspace, .content) { display: flex; }
+  body[data-mode="chats"] .chat-col { overflow-y: auto; }
+  body[data-mode="chats"] .chat-col-posts { min-block-size: min(12rem, 45dvh); overscroll-behavior: auto; }
 }
 /* The switcher sheet: bottom-anchored on mobile, the single explicit way to change patients. */
 .chat-switcher {
@@ -889,7 +895,14 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 /* Phone: the name takes the whole first row of the head; the controls wrap below it. */
 @media (max-width: 899px) {
   .chat-col-head .chat-col-title { flex: 1 0 100%; }
-  .chat-col-title-button { inline-size: 100%; }
+  .chat-col-title-button {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; align-content: center;
+    inline-size: 100%; cursor: pointer; min-block-size: 44px;
+  }
+  .chat-col-title-button::after {
+    content: "▾"; grid-column: 2; grid-row: 1 / span 2; align-self: center;
+    padding-inline: 8px; color: var(--muted);
+  }
 }
 /* Patient list in the deck: an open column is a quiet outline; the selected one keeps .selected. */
 .patient.open { border-color: var(--line-strong, #c8cdd6); }

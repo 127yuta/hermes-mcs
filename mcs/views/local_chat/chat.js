@@ -2011,7 +2011,7 @@ function syncChatNewPill(cs) {
       }
       syncChatNewPill(cs);
     };
-    cs.el.append(pill);
+    cs.postsEl.before(pill);
   }
   const diff = chatDiffTally(cs.pendingDiff), parts = [];
   // More arrived than one page holds: no number is claimed.
@@ -2609,6 +2609,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     for (const [mode, label] of [["time", "投稿順"], ["patient", "患者別"], ["change", "変化別"]]) {
       const button = el("button", label, "chat-feed-view", {type: "button"});
       button.dataset.feedView = mode;
+      if (mode === "time") button.title = "新しい投稿から表示";
       button.setAttribute("aria-pressed", String(cs.feedView === mode));
       if (cs.feedView === mode) button.classList.add("active");
       button.onclick = () => {
@@ -3933,20 +3934,20 @@ function updateChatMobileBar() {
 function updateChatHeading() {
   if (hc.mode !== "chats") return;
   const count = chatWorkspace.columns.length - 1;
-  shell.heading("チャット", count ? `新しい順 · すべての患者と ${count}人の列` : "新しい順 · 範囲内のすべての患者");
+  const scope = hc.enabled && hc.scope !== "all" ? "選択範囲内" : "";
+  shell.heading("チャット", [scope, count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
 }
 
 // The invite at the deck's end: the empty width is where patient columns open.
 function chatDeckInvite(deck) {
   const invite = el("div", null, "chat-invite");
-  const text = el("p", "「一覧」ボタンか、投稿の患者帯を押すと、その患者の列がここに並びます。");
-  const open = el("button", "一覧を開く", "text-button", {type: "button"});
+  const open = el("button", "患者の列を追加", "text-button", {type: "button", title: "一覧から患者を選ぶ"});
   open.prepend(icon("patients"));
   open.onclick = () => {
     shell.openList(true);
     $("patient-search")?.focus({preventScroll: true});
   };
-  invite.append(text, open);
+  invite.append(open);
   deck.append(invite);
 }
 

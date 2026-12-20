@@ -2774,6 +2774,9 @@ async function checkChatNewDiff() {
   for (let i = 0; i < 20 && !feedEl.querySelector(".chat-new-pill"); i++) await new Promise(resolve => setTimeout(resolve, 0));
   const pill = feedEl.querySelector(".chat-new-pill");
   assert.ok(pill, "the pill appears after a refresh with news");
+  const siblings = [...feedEl.children];
+  assert.equal(siblings[siblings.indexOf(pill) + 1], feedEl.querySelector(".chat-col-posts"),
+    "a multi-line update sits after the header controls and directly before the reading area");
   assert.match(pill.textContent, /新しい投稿 1件/, "new posts counted");
   assert.match(pill.textContent, /返信 1件/, "replies counted");
   assert.match(pill.textContent, /あとから届いた記録 1件/, "late records counted");
