@@ -387,9 +387,24 @@ function requestCreateButton(row) {
   const button = el("button", "依頼を作成", "text-button request-create");
   button.type = "button";
   button.setAttribute("aria-label", `依頼を作成（${row.parent_id ? "返信" : "投稿"} ${row.message_id}）`);
-  button.onclick = () => {
-    if (!inCurrentChannel(row.project_id)) return;
+  button.onclick = async () => {
+    if (!inCurrentChannel(row.project_id) || !opsAvailable() || button.disabled) return;
     closeDetail();
+    // The deck has no active patient. The request form and its return link need the owning channel.
+    if (hc.mode === "chats") {
+      const user = hc.user;
+      button.disabled = true;
+      try {
+        const opening = openLinkedPatient(row.project_id), turn = state.patientRequest;
+        await opening;
+        if (turn !== state.patientRequest || user !== hc.user) return;
+        if (hc.mode !== "patients" || !channelIds(currentChannel()).includes(row.project_id)) {
+          fail(new Error("元の投稿の部屋を確認できなかったため、依頼の作成を中止しました。"));
+          return;
+        }
+      } catch (error) {fail(error); return;}
+      finally {button.disabled = false;}
+    }
     requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id});
   };
   return button;

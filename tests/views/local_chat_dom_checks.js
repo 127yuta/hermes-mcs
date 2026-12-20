@@ -10549,6 +10549,43 @@ async function checkFeedbackConfirmNamesItsNotification() {
     ["api/ops/notification-retire.confirm", {notification_id: 7, payload, payload_hash: "d".repeat(64)}],
     ["api/ops/external.confirm", {payload, payload_hash: "d".repeat(64)}]]);
 }
+async function checkChatRequestSource() {
+  const run = code => vm.runInContext(code, sandbox);
+  const mode = run("hc.mode"), panel = document.getElementById("panel-view");
+  const {openLinkedPatient, api} = sandbox;
+  const room = {project_id: 101, project_ids: [101, 102], patient_name: "合成統合"};
+  const post = {project_id: 102, message_id: 23, body_state: "full", patient_name: "合成投稿先"};
+  const calls = [];
+  try {
+    residentSession();
+    const start = () => {
+      run('hc.mode = "chats"; state.project = null; state.openPatient = null');
+      panel.replaceChildren();
+      return sandbox.requestCreateButton(post);
+    };
+    sandbox.openLinkedPatient = async project => {
+      calls.push(project);
+      run('hc.mode = "patients"; ++state.patientRequest; state.project = 101');
+      run("state").openPatient = room;
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "requests") calls.push(params.project);
+      return {...room, items: []};
+    };
+    await start().onclick();
+    assert.deepEqual(calls, [102], "feed request opens the originating room");
+    assert.match(content(panel), /合成統合.*MCS ID 102/);
+    await button(panel, "依頼一覧へ戻る").onclick();
+    assert.deepEqual(calls, [102, 101], "the list belongs to the pair, never a null project");
+    const late = start().onclick();
+    run("++state.patientRequest");
+    await late;
+    assert.equal(panel.querySelector(".request-form"), null);
+  } finally {
+    Object.assign(sandbox, {openLinkedPatient, api});
+    run("hc").mode = mode;
+  }
+}
 async function checkRequestCreate() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -20233,7 +20270,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); await checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
-  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkChatRequestSource(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkModuleCheckRules();
