@@ -2934,6 +2934,11 @@
 - あとから緊急と分かった投稿の通知の件名は「【緊急MCS・あとから緊急と判明】」になります。
 - 根拠: mcs/views/local_chat/notifications.js、mcs/homecare/core/homecare_notifications.py、mcs/homecare/core/homecare_messages.py
 
+#### ケアボードでまとめ通知の対象外になる投稿を明記
+
+- 設定画面に、投稿がまとまるのはまとめ通知が有効な場合と明記しました。
+- 根拠: mcs/views/local_chat/ops.js
+
 #### ケアボードの操作不具合・権限境界・固定薬局名の既定値を修正
 
 - 巡回画面の「MCSの外で対応済み」で submitExternalDoneAction に status と frame を正しく渡すよう修正。
@@ -4452,6 +4457,17 @@
 
 - 訂正文から新しい値を自動で補うことはありません。
 - 根拠: mcs/patients/measurement_sources.py、tests/patients/test_measurement_sources.py
+
+#### 単位を省いた訂正と同じ投稿の別の測定値を区別
+
+- 要約、詳細、測定表、検査値の比較と患者の集計で共通の判定を使います。訂正後の値を自動で補ったり、原文を書き換えたりはしません。
+- 時刻の修正と別の項目に対する訂正を区別します。測定日や本人の値であることを確認する条件は変わりません。
+- 根拠: mcs/patients/measurement_sources.py、mcs/patients/rollup_builder.py、mcs/patients/rollup_vitals.py
+
+#### 原文にある単位から測定値の訂正を確認
+
+- 「正しくは」に続く数値や単位、時刻を読み分け、測定値を訂正する文と時刻だけを訂正する文を区別します。
+- 根拠: mcs/patients/measurement_sources.py、tests/patients/test_measurement_sources.py、tests/patients/test_rollup_measurement_time.py
 
 #### 測定表で血圧の上下や出典の部屋を確認
 
