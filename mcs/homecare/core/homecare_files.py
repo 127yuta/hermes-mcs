@@ -416,14 +416,6 @@ def prune_withdrawn(db, root, *, days=None, now=None):
     afterwards.  A read-only connection cannot take the write lock — SQLite never contends for one it
     cannot use — so the lock and the re-read go through a short read-write connection that writes nothing.
     """
-    if days is None:
-        days = _setting_int_strict(db, "core.security.output_retention_days", 30)
-        if days < 1:
-            # The schema declares min 1, so a non-positive value is corruption; clamping it to
-            # one day would delete nearly everything instead of protecting the content.
-            raise ValueError("output_retention_days below 1")
-    now = time.time() if now is None else now
-    cutoff = now - days * 86400
     row = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
     if row is None or not row["file"]:
         raise RuntimeError("homecare database without a file")
@@ -431,6 +423,15 @@ def prune_withdrawn(db, root, *, days=None, now=None):
     lockdb = connect_store(row["file"], (), migrate=False)
     try:
         with transaction(lockdb):
+            # A longer retention may have committed while this cleanup waited for the writer.
+            if days is None:
+                days = _setting_int_strict(lockdb, "core.security.output_retention_days", 30)
+                if days < 1:
+                    # The schema declares min 1, so a non-positive value is corruption; clamping it to
+                    # one day would delete nearly everything instead of protecting the content.
+                    raise ValueError("output_retention_days below 1")
+            now = time.time() if now is None else now
+            cutoff = now - days * 86400
             rows = lockdb.execute(
                 "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NOT NULL AND withdrawn_at<?", (cutoff,)).fetchall()
             live = {found["sha256"] for found in lockdb.execute(

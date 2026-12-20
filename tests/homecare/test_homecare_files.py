@@ -490,3 +490,23 @@ def test_check_ignores_temporary_and_hidden_files(db):
     (root / "partial.tmp").write_bytes(b"temp")
     (root / "partial.part").write_bytes(b"part")
     assert files.check(db, root) == {"missing_content": 0, "size_mismatch": 0, "orphan_content": 0}
+
+
+def test_prune_reads_retention_after_acquiring_the_writer(db, monkeypatch):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "合成"}, _jpeg(), actor=actor)
+    files.withdraw(db, written["file_id"], actor=actor)
+    now = time.time()
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (now - 31 * 86400, written["file_id"]))
+    root = files.root_for(db)
+    original = files.connect_store
+
+    def extend_retention(*args, **kwargs):
+        _retention_setting(db, "90", actor)
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "connect_store", extend_retention)
+        assert files.prune_withdrawn(db, root, now=now) == 0
+    assert (root / written["sha256"]).exists()
+    assert files.prune_withdrawn(db, root, now=now + 60 * 86400) == 1
