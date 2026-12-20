@@ -10666,6 +10666,14 @@ async function checkLocalStampSend() {
   sandbox.reviewAction = async ({fields}) => {
     assert.match(fields[0][1], /合成 花子.*MCS ID 101/);
     assert.equal(fields[1][0], "投稿 5");
+    if (fields[3][0] === "取り消す種類") {
+      assert.match(content(fields[3][1]), /見ました/);
+      assert.equal(fields.length, 4);
+    } else {
+      assert.equal(fields[3][0], "現在");
+      assert.equal(fields[4][0], "送信する種類");
+      assert.ok(fields[4][1].querySelector(".stamp-image"));
+    }
     return "合成の理由";
   };
   sandbox.api = realApi;

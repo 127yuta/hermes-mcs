@@ -188,8 +188,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
     title: action, accept: action,
     fields: [["患者", patientIdentity(row.project_id, postPatient(row, room))],
       [subject, [row.sender_name, postTime(row.posted_at_ts)].filter(Boolean).join("　")],
-      ["操作者", user.name], ["現在のスタンプ", previous ? stampValue(previous) : "なし"],
-      ...(kind ? [["送信するスタンプ", stampValue(stampKinds[kind][1])]] : [])],
+      ["操作者", user.name], [kind ? "現在" : "取り消す種類", previous ? stampValue(previous) : "なし"],
+      ...(kind ? [["送信する種類", stampValue(stampKinds[kind][1])]] : [])],
     description: "共有のMCSアカウントで操作します。理由と操作者が記録に残ります。",
     reason: {label: "理由（必須・200文字以内）", limit: 200},
   });
