@@ -525,7 +525,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                     f"{sum(counts.values())}件: " + "・".join(
                         f"{_signal_ja(k)} {n}" for k, n in sorted(counts.items())))
     section("要対応", todo)
-    notice_lines = _homecare_notice_lines(cfg, flt, actor)
+    # A caller-supplied room scope cannot be applied to ledger-wide rule counts.
+    notice_lines = _homecare_notice_lines(cfg, flt, actor) if allowed is None else None
     if notice_lines:
         section("台帳のお知らせ", notice_lines, fold=True)
     section(f"緊急度高 {len(urgent)}件", [
@@ -655,9 +656,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     ocr = (snapshot_data.get("health") or {}).get("ocr") or {}
     if ocr.get("unacknowledged_failed"):
         partial = "（上限到達・一部未確認）" if ocr.get("queue_status") == "partial" else ""
-        cov.append(f"・未確認OCR失敗: {ocr['unacknowledged_failed']}件{partial}")
+        cov.append(f"・未確認OCR失敗{scoped}: {ocr['unacknowledged_failed']}件{partial}")
     elif ocr.get("state") == "unreadable":
-        cov.append("・OCR失敗件数: 確認できず")
+        cov.append(f"・OCR失敗件数{scoped}: 確認できず")
     held = db.execute("SELECT count(*) FROM notify_outbox WHERE "
                       "state='failed' AND next_try IS NULL").fetchone()[0]
     if held:

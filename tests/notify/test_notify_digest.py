@@ -932,3 +932,24 @@ def test_narrowed_scope_hides_the_notice_section(led, tmp_path, monkeypatch, sco
     cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True, "scope": scope}}
     text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
     assert "台帳のお知らせ" not in text
+
+
+@pytest.mark.parametrize("allowed", [set(), {101}])
+def test_restricted_care_board_digest_never_counts_other_ledger_patients(led, monkeypatch, allowed):
+    from types import SimpleNamespace
+    import local_chat_view
+    import notify_morning_brief
+
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (cfg, "synthetic"))
+    def unexpected(*args):
+        raise AssertionError("a selected room scope must not read ledger-wide notices")
+    monkeypatch.setattr(notify_digest, "_homecare_notice_lines", unexpected)
+    monkeypatch.setattr(notify_morning_brief, "_ocr_counts", lambda *args: {
+        "state": "ok", "unacknowledged_failed": 3, "pending_failed": 3,
+        "exhausted_failed": 0, "queue_status": "complete"})
+    view = SimpleNamespace(db=led.db, meta={"generated_at": T})
+    result = local_chat_view.digest(view, allowed)
+    text = _notice_text(led, result["parts"])
+    assert "台帳のお知らせ" not in text
+    assert "未確認OCR失敗（全体）: 3件" in text
