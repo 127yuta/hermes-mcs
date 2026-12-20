@@ -1597,6 +1597,7 @@ async function hcOutput(body) {
   const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
   if (unknown) throw new Error("サーバーの応答を確かめられず、出力を確認できませんでした。");
   if (!ok) {
+    if (reply.status === 413) throw Object.assign(new Error("出力の上限を超えています。"), {code: "payload_too_large"});
     const data = await reply.json().catch(() => ({}));
     const error = new Error(HC_ERRORS[data.error] || "出力できませんでした。"); error.fields = data.fields || []; error.code = data.error;
     throw error;

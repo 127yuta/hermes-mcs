@@ -187,12 +187,14 @@ function dayOutputForm(date, selectAll = null) {
     await selectAll();
     if (staff.key === "all" && form.isConnected) fieldset.focus();
   };
+  const reload = el("button", "訪問一覧を読み直す", "button", {type: "button"});
+  reload.onclick = () => changeScheduleDay(date);
   const run = async format => {
-    if (busy) return;
+    if (busy || !reload.hidden) return;
     if (staff.key === "none") {message.textContent = none; return;}
     const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
     const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
-    const body = {report: "daily-visits", format, fieldset: fieldset.value,
+    const body = {report: "daily-visits", format, fieldset: fieldset.value, expected_visits: selected.visits,
       scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
     busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = true;
     message.textContent = format === "print" ? "印刷用の一覧を準備しています…" : "CSVを準備しています…";
@@ -212,8 +214,17 @@ function dayOutputForm(date, selectAll = null) {
         }
       }
       if (!current() && form.isConnected) message.textContent = "対象が変わったため、先ほどの一覧は開きません。出力の記録は残ります。";
-    } catch (error) {if (current()) message.textContent = error.message;}
-    finally {
+    } catch (error) {
+      if (!current()) return;
+      if (error.code === "version_conflict") {
+        message.textContent = "訪問一覧が変わったため、出力を中止しました。";
+        notes.hidden = form.hidden = true;
+        reload.hidden = false;
+        reload.focus();
+      } else if (error.code === "payload_too_large") {
+        message.textContent = "訪問が多すぎます。担当か患者の範囲を絞ってください。";
+      } else message.textContent = error.message;
+    } finally {
       busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = false;
     }
   };
@@ -223,7 +234,8 @@ function dayOutputForm(date, selectAll = null) {
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
   const notes = el("div", null, "output-notes");
   const pick = (key, name, shown = []) => {
-    staff = {key, name};
+    staff = {key, name, visits: shown.map(({visit_id, version}) => ({visit_id, version}))};
+    reload.hidden = true;
     target.replaceChildren(el("span", `担当　${name}`), el("span", `患者の範囲　${scopeLabel()}`));
     message.textContent = key === "none" ? none : "";
     all.hidden = key !== "none" || !selectAll;
@@ -239,7 +251,7 @@ function dayOutputForm(date, selectAll = null) {
     warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに患者IDは入りません。出力前に画面で患者IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
-  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message, all, notes);
+  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message, all, reload, notes);
   notes.append(el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
     el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};

@@ -9326,12 +9326,13 @@ async function checkDayScheduleAndOutput() {
   assert.deepEqual(posted[0], ["api/hc/staff-event.delete", {id: 9, expected_version: 1, actor: 1}]);
   // The print list is built on the page from rows, follows the staff filter, and opens the browser's print.
   const output = run('dayOutputForm("2026-06-16")');
-  output.pick(2, "合成 二");
+  output.pick(2, "合成 二", [{visit_id: 12, version: 4, patient_name: "合成 患者1"}]);
   assert.match(content(output.box), /個人情報/);
   posted = [];
   sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply({title: "その日の訪問の一覧", date: "2026-06-16", columns: ["時刻", "患者"], rows: [["10:00", "<b>合成 患者1</b>"]], count: 1});};
   await output.box.querySelectorAll("button").find(node => node.textContent === "印刷する").onclick(); await settle();
   assert.equal(posted[0][0], "api/hc/output");
+  assert.deepEqual(posted[0][1].expected_visits, [{visit_id: 12, version: 4}]);
   assert.deepEqual(posted[0][1].scope, {date: "2026-06-16", staff_id: 2});
   assert.equal(printed, 1);
   const sheet = document.body.children.find(node => node.className === "print-sheet");
@@ -9388,6 +9389,30 @@ async function checkDayScheduleAndOutput() {
   assert.equal(printed, 1, "a stale selection cannot open a print window");
   assert.match(content(output.box), /対象が変わったため/);
   run('hc.scope = "all"');
+  const csv = output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力");
+  const reload = output.box.querySelectorAll("button").find(node => node.textContent === "訪問一覧を読み直す");
+  for (const action of [button, csv]) {
+    posted = [];
+    output.pick("all", "全員", []);
+    sandbox.fetch = async (route, options) => {
+      posted.push(JSON.parse(options.body));
+      return reply({error: "version_conflict"}, false);
+    };
+    await action.onclick();
+    assert.deepEqual(posted[0].expected_visits, [], "an empty day must not silently include a new visit");
+    assert.match(content(output.box), /訪問一覧が変わった/);
+    assert.equal(reload.hidden, false);
+    assert.equal(document.activeElement, reload);
+    assert.equal(output.box.querySelector("form").hidden, true);
+    await action.onclick();
+    assert.equal(posted.length, 1);
+    assert.equal(printed, 1);
+    output.pick(2, "合成 二", [{visit_id: 13, version: 3}]);
+    assert.equal(reload.hidden, true);
+    sandbox.fetch = async () => ({...reply({}, false), status: 413});
+    await action.onclick();
+    assert.match(content(output.box), /担当か患者の範囲を絞って/);
+  }
   output.pick("none", "未定");
   posted = [];
   await output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力").onclick();
