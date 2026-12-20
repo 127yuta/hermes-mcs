@@ -743,23 +743,35 @@ function noticesCard(highCount = null) {
 }
 
 // A current Loop candidate becomes a request only through the room's request form, after a person confirms the match.
-async function adoptLoopCandidate(item, button, status) {
+async function adoptLoopCandidate(item, button, status, selected) {
+  const page = hc.page, user = hc.user, actor = hc.actor, scope = hc.scope, generation = state.generation;
+  let request = state.patientRequest, openingRoom = false;
+  const current = () => selected() && !closingSession && opsAvailable() && user === hc.user && actor === hc.actor
+    && scope === hc.scope && request === state.patientRequest && generation === state.generation
+    && (openingRoom || page === hc.page && button.isConnected);
   button.disabled = true;
   status.textContent = "";
   try {
     const data = await api("item", {id: item.item_id});
+    if (!current()) return;
     const detail = data.item || {}, candidate = detail.loop_candidate;
-    if (!candidate?.adoption_eligible) throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
-    const project = detail.project_id || item.project_id;
+    if (!candidate?.adoption_eligible || detail.project_id !== item.project_id || detail.message_id !== item.message_id) {
+      throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
+    }
+    const project = item.project_id;
     // The request form belongs to the patient's room: open it first, as opening a linked post does.
-    const opening = openLinkedPatient(project), request = state.patientRequest;
+    const opening = openLinkedPatient(project);
+    openingRoom = true;
+    request = state.patientRequest;
     await opening;
-    if (request !== state.patientRequest) return;
-    if (!inCurrentChannel(project)) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
-    requestFormPanel({mode: "create", project, sourceMessageId: detail.message_id || item.message_id, loop: candidate,
-                      evidence: detail.evidence});
+    if (!current()) return;
+    if (hc.mode !== "patients" || !channelIds(currentChannel()).includes(project)) {
+      throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
+    }
+    return leaveRequestPage(() => requestFormPanel({mode: "create", project, sourceMessageId: item.message_id, loop: candidate,
+      evidence: detail.evidence}));
   } catch (error) {
-    button.disabled = false;
+    if (!current()) return;
     if (button.isConnected) status.textContent = error.message || "未完了のやり取り候補を読み込めませんでした。";
     else fail(error);
   }
@@ -769,6 +781,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   shell.heading("今日の対応");
   todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
+  // A later choice on this screen supersedes the lookup, even before navigation starts.
+  let adoption = null;
+  function cancelAdoption() {
+    if (adoption) adoption.button.disabled = false;
+    adoption = null;
+  }
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
@@ -833,6 +851,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const history = closingHistory();
   closeButton.onclick = async () => {
     if (closeButton.disabled) return;
+    cancelAdoption();
     const result = await submitClosing(closeButton, closeStatus);
     if (result?.applied && history.panel.isConnected && history.panel.open) history.read();
   };
@@ -948,11 +967,15 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
         if (item.kind === "loop" && item.message_id) {
           const adopt = el("button", "このやり取りを依頼にする", "text-button", {type: "button"});
-          adopt.onclick = event => {
+          adopt.onclick = async event => {
             event.stopPropagation();
             if (adopt.disabled || actions.inert) return;
+            cancelAdoption();
+            const choice = {button: adopt};
+            adoption = choice;
             place.opened = todayItemKey(item);
-            adoptLoopCandidate(item, adopt, status);
+            try {await adoptLoopCandidate(item, adopt, status, () => adoption === choice);}
+            finally {if (adoption === choice) cancelAdoption();}
           };
           actions.append(adopt);
         }
@@ -967,6 +990,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           button.onclick = async event => {
             event.stopPropagation();
             if (button.disabled || actions.inert) return;
+            cancelAdoption();
             const controls = [...actions.querySelectorAll("button")].filter(control => !control.disabled);
             for (const control of controls) control.disabled = true;
             let result;
@@ -1004,7 +1028,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     roundStart.disabled = !count;
     remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
-  roundStart.onclick = () => showRoundScreen(pendingRound(), labels, actionLabels);
+  roundStart.onclick = () => {
+    cancelAdoption();
+    return showRoundScreen(pendingRound(), labels, actionLabels);
+  };
 
   async function load() {
     const page = await readItems();

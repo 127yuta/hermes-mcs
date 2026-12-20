@@ -12580,6 +12580,56 @@ async function checkStaleSnapshotBand() {
     for (const band of listBands()) band.remove();
   }
 }
+async function checkDelayedLoopAdoption(loop) {
+  const run = code => vm.runInContext(code, sandbox);
+  const {api, runOpsCommand, reviewAction} = sandbox, panel = document.getElementById("panel-view");
+  const other = {...loop, item_id: "d".repeat(32), project_id: 2, message_id: 200, patient_name: "合成 次郎",
+    external_target: {target_kind: "loop", loop_artifact_id: 10}};
+  let release;
+  sandbox.api = async (kind, params) => {
+    if (kind === "followups") return {...await api(kind, params), items: [other, loop]};
+    if (kind === "item" && params.id === other.item_id) {
+      await new Promise(resolve => {release = resolve;});
+      return {item: {...other, loop_candidate: {artifact_id: 10, description: "合成の依頼2", adoption_eligible: true}}};
+    }
+    return api(kind, params);
+  };
+  const click = control => control.onclick({stopPropagation() {}});
+  const begin = async () => {
+    await run('setScreen("today")');
+    const choices = panel.querySelectorAll("button").filter(control => control.textContent === "このやり取りを依頼にする");
+    click(choices[0]);
+    assert.ok(choices[0].disabled);
+    return choices;
+  };
+  try {
+    await begin();
+    await run("openMcs(1)");
+    release(); await settle();
+    assert.equal(run("state.project"), 1, "a late candidate cannot take the reader back to another patient");
+    assert.equal(panel.querySelector(".request-form"), null);
+    const choices = await begin();
+    await click(choices[1]);
+    release(); await settle();
+    assert.equal(run("state.project"), 1);
+    assert.equal(requestForm().title.value, "合成の訪問確認", "the later choice owns the form");
+    sandbox.reviewAction = async () => "合成の理由";
+    for (const label of ["確認した", "MCSの外で対応済み"]) {
+      const [adopt] = await begin();
+      let finish;
+      sandbox.runOpsCommand = () => new Promise(resolve => {finish = resolve;});
+      const recording = click(button(panel, label));
+      await settle();
+      release(); await settle();
+      assert.ok(panel.contains(adopt), "a late candidate cannot interrupt " + label);
+      assert.ok(adopt.disabled, "while the record is pending all card actions remain locked");
+      finish(null); await recording;
+      assert.equal(adopt.disabled, false);
+    }
+  } finally {
+    Object.assign(sandbox, {api, runOpsCommand, reviewAction});
+  }
+}
 async function checkLoopAdoptionCard() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -12604,6 +12654,7 @@ async function checkLoopAdoptionCard() {
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     return {items: [], next_cursor: null};
   };
+  await checkDelayedLoopAdoption(loop);
   await run("showToday()");
   const adopt = button(document.getElementById("panel-view"), "このやり取りを依頼にする");
   assert.ok(adopt, "loop cards expose the local adoption action");
