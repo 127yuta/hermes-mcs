@@ -5,7 +5,9 @@ from datetime import datetime
 import hashlib
 import json
 import re
+import sqlite3
 
+from clinical_dates import written_day
 from mcs_queries import JST
 from patient_context import DETAIL_LABELS, LABELS
 from patient_observation_view import _assertion_key
@@ -158,6 +160,46 @@ def _request_row(project_id, item):
     }
 
 
+def merge_measurements(parts):
+    """Keep the newest written days and count all verified records across rooms."""
+    rows = [row for part in parts for row in part["items"]]
+    rows.sort(key=lambda row: (row["day"], row["posted_at_ts"] or 0, row["message_id"]), reverse=True)
+    total = sum(part["total"] for part in parts)
+    return {"items": rows[:REVIEW_LIMIT], "total": total, "truncated": total > REVIEW_LIMIT,
+            "unconfirmed": sum(part["unconfirmed"] for part in parts),
+            "incomplete": any(part["incomplete"] for part in parts)}
+
+
+def _measurements(db, ev, cfg, incomplete):
+    try:
+        result = views.observations(db, ev, cfg=cfg)
+    except (sqlite3.Error, OSError):
+        return {"items": [], "total": 0, "truncated": False, "unconfirmed": 0, "incomplete": True}
+    checks = result["source_checks"]
+    context = ev["coverage"].get("context") or {}
+    incomplete = bool(incomplete or context.get("unscanned") or context.get("incomplete")
+                      or ev.get("unanalysed_posts") or not result["scope_valid"] or result["scope_rejected"]
+                      or checks["limited"] or checks["unavailable"])
+    rows = []
+    for group in result["series"]:
+        for record in group["records"]:
+            source = record["items"][0]
+            day = written_day(record["event_date_text"])
+            # An accepted series has one value per record, already checked against the source.
+            value = next(detail["value"] for detail in source["details"]
+                         if detail.get("key") == "value" and isinstance(detail.get("value"), str)
+                         and detail["value"].strip())
+            row = {"project_id": ev["project_id"], "message_id": _post_id(source),
+                   "day": day[1].isoformat(), "label": group["name"], "value": value,
+                   "unit": group["unit"], "condition": group.get("condition"),
+                   "date_kind": record.get("event_date_kind"), "posted_at_ts": _time_value(record["posted_at_ts"])}
+            if source["source"] == "attachment_ocr":
+                row.update(attachment_id=source["attachment_id"], page=source["page"])
+            rows.append(row)
+    return merge_measurements([{"items": rows, "total": len(rows), "incomplete": incomplete,
+                                "unconfirmed": len(result["unconfirmed"])}])
+
+
 def review(db, project_id, *, cfg=None) -> dict:
     """Source-linked review queues of one MCS room: medication adherence, adverse-event reports,
     requests, written follow-ups, and condition/measurement mentions.
@@ -205,7 +247,9 @@ def review(db, project_id, *, cfg=None) -> dict:
         items, total = _limited(queues[key])
         sections.append({"key": key, "label": label, "items": items, "total": total,
                          "truncated": total > len(items), "limit": REVIEW_LIMIT})
+    incomplete = notify_views.analysis_incomplete(ev)
     return {"project_id": project_id, "as_of": ev.get("as_of"),
-            "analysis_incomplete": notify_views.analysis_incomplete(ev),
+            "analysis_incomplete": incomplete,
+            "measurements": _measurements(db, ev, cfg, incomplete),
             "status": notify_views.context_status_lines(db, project_id, ev, now=now),
             "sections": sections}

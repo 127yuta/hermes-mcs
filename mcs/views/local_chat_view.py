@@ -1098,6 +1098,7 @@ def care_review(view, allowed, project):
     as_of = [record.get("as_of") for record in records if record.get("as_of") is not None]
     review = {"project_id": projects[0], "as_of": max(as_of) if as_of else None,
               "analysis_incomplete": any(record["analysis_incomplete"] for record in records),
+              "measurements": patient_review_view.merge_measurements([r["measurements"] for r in records]),
               "status": status, "sections": sections}
     return {"snapshot": view.meta, "project_ids": list(projects), "review": review}
 

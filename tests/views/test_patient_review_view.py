@@ -49,6 +49,8 @@ def test_review_queues_are_source_linked_citations(context_db, monkeypatch):
          "sender": "看護師 合成", "reply": "返信の記録なし", "reply_state": None, "unverified": False},
     ]})
     out = patient_review_view.review(context_db.db, 1, cfg={})
+    assert out["measurements"]["items"] == []
+    assert out["measurements"]["unconfirmed"] >= 1
     sections = {section["key"]: section for section in out["sections"]}
     assert list(sections) == ["adherence", "adverse", "requests", "followup", "condition"]
 
@@ -100,6 +102,10 @@ def test_care_review_merges_integrated_rooms_in_time_order_with_room_status(monk
     rows22 = [{"project_id": 22, "message_id": mid, "posted_at_ts": float(mid), "text": f"合成22-{mid}"}
               for mid in range(11, 26)]
     records = {11: _review_record(11, {"adherence": rows11}), 22: _review_record(22, {"adherence": rows22})}
+    for pid, rows in ((11, rows11), (22, rows22)):
+        items = [{**row, "day": "2026-10-02" if pid == 11 else "2026-10-01"} for row in rows]
+        records[pid]["measurements"] = {"items": items, "total": len(items), "truncated": False,
+                                        "unconfirmed": 1, "incomplete": pid == 22}
     monkeypatch.setattr(patient_channels, "view_projects", lambda view, allowed, project: (11, 22))
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(patient_review_view, "review", lambda db, pid, cfg=None: records[pid])
@@ -108,6 +114,10 @@ def test_care_review_merges_integrated_rooms_in_time_order_with_room_status(monk
     out = local_chat_view.care_review(view, None, 11)
     assert out["project_ids"] == [11, 22]
     review = out["review"]
+    measured = review["measurements"]
+    assert measured["total"] == 25 and measured["truncated"] and len(measured["items"]) == 20
+    assert measured["unconfirmed"] == 2 and measured["incomplete"]
+    assert [item["project_id"] for item in measured["items"]] == [11] * 10 + [22] * 10
     assert review["as_of"] is None
     assert review["status"] == ["MCS ID 11: 合成状態11", "MCS ID 22: 合成状態22"]
     adherence = next(section for section in review["sections"] if section["key"] == "adherence")
@@ -159,3 +169,47 @@ def test_review_separates_actions_and_preserves_reply_evidence(context_db, monke
     assert conflict["text_kind"] == "action" and conflict["action"] == "合成依頼" and conflict["quote"] is None
     assert conflict["reply_conflict"] and conflict["reply_events"] == events
     assert unknown["reply_evaluation"] == "unavailable" and unknown["reply_events"] == []
+
+
+def test_review_uses_verified_written_day(context_db, monkeypatch):
+    from test_observation_series_view import seed
+
+    _empty_replies(monkeypatch)
+    seed(context_db, 8, "本人は2026-10-01の空腹時の採血 Cr 1.0 mg/dL。")
+    out = patient_review_view.review(context_db.db, 1, cfg={})
+    row, = out["measurements"]["items"]
+    assert (row["project_id"], row["message_id"], row["day"]) == (1, 8, "2026-10-01")
+    assert (row["label"], row["value"], row["unit"]) == ("Cr", "1.0", "mg/dL")
+    assert row["condition"] == "空腹" and row["date_kind"] == "measured_on"
+
+
+def test_review_preserves_condition_when_original_unavailable(context_db, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError
+
+    _empty_replies(monkeypatch)
+    monkeypatch.setattr(patient_context_view, "observations", unavailable)
+    out = patient_review_view.review(context_db.db, 1, cfg={})
+    assert out["measurements"]["incomplete"] and not out["measurements"]["items"]
+    assert out["sections"][-1]["items"][0]["message_id"] == 4
+
+
+def test_measurements_keep_multiple_values_on_one_ocr_page(context_db, monkeypatch):
+    _empty_replies(monkeypatch)
+    source = {"source": "attachment_ocr", "message_id": 0, "parent_message_id": 9,
+              "attachment_id": 7, "page": 2}
+
+    def series(name, value, unit):
+        item = {**source, "details": [{"key": "value", "value": value}]}
+        return {"subject": "patient", "name": name, "unit": unit,
+                "records": [{"items": [item], "event_date_text": "2026年10月1日", "posted_at_ts": None}]}
+
+    checked = {"series": [series("体温", "36.5", "℃"), series("体重", "50", "kg")],
+               "unconfirmed": [], "scope_valid": True, "scope_rejected": 0,
+               "source_checks": {"limited": True, "unavailable": 0}}
+    monkeypatch.setattr(patient_context_view, "observations", lambda *args, **kwargs: checked)
+    result = patient_review_view.review(context_db.db, 1, cfg={})["measurements"]
+    assert result["total"] == 2 and result["incomplete"]
+    assert {row["label"] for row in result["items"]} == {"体温", "体重"}
+    assert all((row["message_id"], row["attachment_id"], row["page"], row["day"])
+               == (9, 7, 2, "2026-10-01") for row in result["items"])
