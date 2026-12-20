@@ -1348,6 +1348,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-sheet-fields .rx-field { flex: 0 1 9em; }
 .rx-sheet-fields .rx-field-date { flex-basis: 10em; }
 .rx-sheet-fields .rx-field-wide { flex: 1 1 15em; }
+.rx-sheet-fields .rx-kind-field { display: grid; gap: 2px; flex: 0 1 12em; min-width: 0; }
+.rx-kind-note { margin: 0; font-size: var(--fs-xs); }
+.rx-kind-note:empty { display: none; }
 .rx-drug > :is(td, th) { border-top: 1px solid var(--line); }
 .rx-drug > th { font-weight: 700; color: var(--ink); text-align: start; font-size: var(--fs-sm); }
 .rx-drug[aria-selected="true"] > :is(td, th) { background: var(--info-bg); }
@@ -1459,7 +1462,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-usage > .rx-c-period { grid-column: 1 / -1; grid-row: 3; }
   .rx-usage > .rx-c-prep { display: none; }
   .rx-detail > td, .rx-sheet > tr > td { grid-column: 1 / -1; }
-  .rx-sheet-fields .rx-field { flex: 1 1 100%; }
+  .rx-sheet-fields :is(.rx-field, .rx-kind-field) { flex: 1 1 100%; }
   .rx-usage-choices { position: static; width: auto; margin-top: 4px; box-shadow: none; }
   .rx-more { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .rx-more-name, .rx-more > :last-child { grid-column: 1 / -1; }

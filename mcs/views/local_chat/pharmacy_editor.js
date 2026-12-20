@@ -179,9 +179,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const prescriber = rxEnter(control("prescriber", record?.prescriber, "処方医", {maxLength: 60}));
   const kind = rxEnter(rxSelect("prescription_kind", RX_KINDS, record?.prescription_kind));
   kind.setAttribute("aria-label", "定期・臨時");
+  // An unchosen kind stays a valid record, which the readers treat as an estimate (#1122): say so next to 未入力.
+  const kindNote = el("p", "", "hc-quiet rx-kind-note", {role: "status"});
+  const syncKindNote = () => {kindNote.textContent = kind.value ? "" : "未選択です。区別のない処方は推定として扱われます。";};
+  for (const type of ["input", "change"]) kind.addEventListener(type, syncKindNote);
+  syncKindNote();
   grid.sheet.append(el("tr", null, "rx-sheet-row", el("td", null, "", {colSpan: 9}, el("div", null, "rx-sheet-fields",
     rxLabeled("処方日（必須）", issued, "rx-field rx-field-date"), rxLabeled("医療機関", institution, "rx-field rx-field-wide"),
-    rxLabeled("診療科", department), rxLabeled("処方医", prescriber), rxLabeled("定期・臨時", kind)))));
+    rxLabeled("診療科", department), rxLabeled("処方医", prescriber),
+    el("div", null, "rx-kind-field", rxLabeled("定期・臨時", kind), kindNote)))));
 
   // ---- The reception band: when it came in, the start of every rp, 前回Do and the original.
   const received = control("received_at", record?.prescription_id ? record.received_at : rxReceivedNow(), "受付日時（日本時間）", {type: "datetime-local"});
