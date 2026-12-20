@@ -234,6 +234,81 @@ def part_key(model: str, prompt: str, cap: int, schema: dict | None) -> str:
                          "prompt": prompt, "cap": cap, "schema": schema})
 
 
+def summary_owner(db, bundle, pid, mid, generation):
+    """Bind the summary and its saved parts to the same source revisions."""
+    from mcs_util import payload_hash
+
+    members = bundle.get("members") if isinstance(bundle, dict) else None
+    if not isinstance(members, list) or not members or not isinstance(generation, str):
+        return None
+    # The root is structural, not the selection role: a bundle built with target
+    # ids masks the root member's role to "target", so role cannot find it and
+    # every cross-pass verification of a cloud-produced summary would fail.
+    if not all(isinstance(m, dict) and type(m.get("message_id")) is int for m in members):
+        return None
+    roots = [m["message_id"] for m in members if m.get("parent_id") is None]
+    if len(roots) != 1:
+        return None
+    from inference_dependency_loss import source_binding
+    occurrences = []
+    for member_id in sorted(m["message_id"] for m in members):
+        binding = source_binding(db, pid, member_id)
+        if binding is None:
+            return None
+        occurrences.append((member_id, binding))
+    return {"semantic_target_id": mid, "semantic_thread_root": roots[0],
+            "semantic_source": payload_hash(occurrences),
+            "semantic_generation": generation, "semantic_phase": "summary"}
+
+
+def summary_reservation(db, artifact_id, reservation_id):
+    """Paid and accepted are separate checks. Financial success alone is insufficient."""
+    from types import SimpleNamespace
+    import cloud_client
+    import cloud_policy
+    import cloud_usage_record
+
+    evidence = cloud_policy.reservation_evidence(db, artifact_id)
+    reservation = evidence["reservation"]
+    try:
+        if (evidence.get("result", {}).get("answer_finish_reason_v1") == "length"
+                or cloud_usage_record._validation_failures(SimpleNamespace(db=db), reservation_id, reservation)):
+            raise ValueError("cloud_answer_rejected")
+    except cloud_client.CloudError as error:
+        raise ValueError("cloud_receipt_invalid") from error
+    return reservation
+
+
+def _request_fingerprint(prompt):
+    import cloud_client
+    from cloud_request_guard import _logical_request_fp
+    return _logical_request_fp({"instructions": cloud_client.SYSTEM, "input": prompt})
+
+
+def _paid_binding(key, content, reservation_id, logical_request):
+    """Bind the accepted part to the request actually sent, including any repair."""
+    from mcs_util import payload_hash
+    return payload_hash([key, content, reservation_id, logical_request])
+
+
+def _matches_request(meta, content, reservation, prompt):
+    sent = reservation.get("logical_request_fp")
+    if not isinstance(sent, str) or not sent:
+        return False
+    if "paid_part_binding" in meta:
+        return meta["paid_part_binding"] == _paid_binding(
+            meta["part_key"], content, reservation["reservation_id"], sent)
+    # Older rows saved a repaired part under the ordinary key. Reconstruct
+    # only the finite set of repair prompts the writer could have issued.
+    if not isinstance(prompt, str):
+        return False
+    if sent == _request_fingerprint(prompt):
+        return True
+    from semantic_llm import _FORMAT_REPAIR_REASON_PREFIXES, _format_repair_suffix
+    return any(sent == _request_fingerprint(prompt + _format_repair_suffix(code))
+               for code in (None, *_FORMAT_REPAIR_REASON_PREFIXES))
+
+
 class PartStore:
     """Stored answers of one target's summary parts under its fingerprint and policy.
 
@@ -257,7 +332,59 @@ class PartStore:
             (KIND_SUMMARY, KIND_CANDIDATE, KIND_REPAIR, self.project_id, self.message_id)).fetchone()
         return int(row[0] or 0) if row is not None else 0
 
-    def load(self, key: str):
+    def _paid_current(self, bundle, meta, content, part_id, prompt):
+        """True to reuse, False for a verified change, None for an unresolved receipt."""
+        import sqlite3
+        import cloud_client
+        import cloud_policy
+        import cloud_profile_contract
+        import cloud_usage_record
+        import semantic_transport
+        from semantic_chunk_cache import _provider_reservation_id
+
+        requests = meta.get("inference_requests")
+        if not isinstance(requests, list) or not requests or not all(isinstance(r, str) and r for r in requests):
+            return None
+        # The active producer's completed reservation comes last. Older ids
+        # can include failed attempts and earlier phases of the same job.
+        rid = requests[-1]
+        db = self.ledger.db
+        target = {"project_id": self.project_id, "message_id": self.message_id}
+        try:
+            aid = _provider_reservation_id(db, target, rid)
+            if aid is None or aid >= part_id:
+                return None
+            try:
+                reservation = summary_reservation(db, aid, rid)
+            except ValueError:
+                # A verified transition to local work is final. All other
+                # unresolved payments must stay held without another send.
+                row = db.execute("SELECT project_id,message_id,model,meta FROM artifacts WHERE artifact_id=?",
+                                 (aid,)).fetchone()
+                from mcs_util import strict_json
+                if row and cloud_usage_record._superseded_local_ended(db, strict_json(row["meta"]), row):
+                    return False
+                return None
+            owner = summary_owner(db, bundle, self.project_id, self.message_id,
+                                  semantic_transport.inference_generation())
+            provider = cloud_policy.model_provider(reservation["model"])
+            if (owner is None or reservation.get("owner") != owner
+                    or meta["provider_provenance"]["providers"] != [provider]
+                    or reservation["route"] != "semantic_backlog" or reservation["reservation_id"] != rid
+                    or any(reservation[k] != v for k, v in target.items()) or "effort" not in reservation
+                    or not _matches_request(meta, content, reservation, prompt)):
+                return None
+            contract = cloud_profile_contract.request_contract(provider, reservation["model"], reservation["effort"])
+            return semantic_transport.paid_answer_current(contract) if contract is not None else None
+        except sqlite3.Error as error:
+            from inference_dependency_loss import fatal_read_error
+            if fatal_read_error(error):
+                raise
+            return None
+        except (cloud_client.CloudError, ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError):
+            return None
+
+    def load(self, key: str, *, bundle=None, prompt=None):
         """Return the stored answer or split instruction for this request, if any."""
         import semantic_store
         from inference_version import is_current
@@ -265,7 +392,7 @@ class PartStore:
         import artifact_content
         floor = self._attempt_floor()
         rows = self.ledger.db.execute(
-            "SELECT content,meta,model FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "SELECT artifact_id,content,meta,model FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
             "AND artifact_id>? ORDER BY artifact_id DESC",
             (KIND_SUMMARY_CHUNK, self.project_id, self.message_id, floor))
         for row in rows:
@@ -285,8 +412,16 @@ class PartStore:
             if (content is None or not isinstance(content.get("claims"), list)
                     or not isinstance(content.get("limitations"), list)):
                 return None
-            providers = meta.get("provider_provenance", {}).get("providers")
+            proof = meta.get("provider_provenance")
+            providers = proof.get("providers") if isinstance(proof, dict) else None
             requests = meta.get("inference_requests")
+            if "paid_part_binding" in meta or providers and providers != ["local"]:
+                current = self._paid_current(bundle, meta, content, row["artifact_id"], prompt)
+                if current is None:
+                    import semantic_runtime as runtime
+                    raise runtime.LLMNotSent("cloud_unit_unresolved")
+                if not current:
+                    return None
             return {"claims": content["claims"], "limitations": content["limitations"],
                     "providers": providers if isinstance(providers, list) else [],
                     "requests": ([item for item in requests if isinstance(item, str)]
@@ -294,15 +429,15 @@ class PartStore:
                     "model": row["model"] if isinstance(row["model"], str) and row["model"] else None}
         return None
 
-    def save(self, key: str, claims: list, limitations: list, provider: str | None) -> None:
+    def save(self, key: str, claims: list, limitations: list, provider: str | None, *, prompt=None) -> None:
         """Record one answered part so a later pass resumes after it."""
-        self._save(key, {"claims": claims, "limitations": limitations}, provider)
+        self._save(key, {"claims": claims, "limitations": limitations}, provider, prompt=prompt)
 
     def save_split(self, key: str, size: int) -> None:
         """Keep the subdivision, never the rejected or incomplete response."""
         self._save(key, {"split_size": size}, None)
 
-    def _save(self, key: str, content: dict, provider: str | None) -> None:
+    def _save(self, key: str, content: dict, provider: str | None, *, prompt=None) -> None:
         import semantic_transport
         from inference_version import CURRENT_VERSION, VERSION_KEY
         if self.guard is not None:
@@ -314,6 +449,9 @@ class PartStore:
                                         "providers": [provider] if provider else [],
                                         "complete": bool(provider)},
                 **generation_meta()}
+        if provider and provider != "local" and meta["inference_requests"] and prompt is not None:
+            meta["paid_part_binding"] = _paid_binding(
+                key, content, meta["inference_requests"][-1], _request_fingerprint(prompt))
         if self.publication_mode is not None:
             meta["publication_mode"] = self.publication_mode
         self.ledger.artifact_add(

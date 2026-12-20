@@ -178,6 +178,16 @@ def inference_contract():
     return dict(provider.contract) if provider is not None else None
 
 
+def inference_generation():
+    return _inference_generation.get()
+
+
+def paid_answer_current(contract):
+    import cloud_profile_contract
+    return cloud_profile_contract.answer_current(load_config(), contract, route="semantic_backlog",
+                                                 purpose=_inference_purpose.get(), root=HOME)
+
+
 def inference_receipt():
     """Return the last completed cloud reservation for the active producer."""
     provider = _job_model.get()

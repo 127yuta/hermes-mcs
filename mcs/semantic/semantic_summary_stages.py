@@ -82,52 +82,37 @@ def _summary_provenance(producer, fp, policy, revision, summary, jev="unknown"):
 
 
 def _summary_cloud_producer_verified(db, bundle, pid, mid, generation, meta) -> bool:
-    """Match a cloud-only summary producer to its settled semantic reservation."""
+    """Require a settled summary reservation for each contributing cloud provider."""
     requests = meta.get("inference_requests")
-    members = bundle.get("members") if isinstance(bundle, dict) else None
-    if (not isinstance(requests, list) or not all(isinstance(item, str) for item in requests)
-            or not isinstance(members, list) or not members or not isinstance(generation, str)):
+    expected_owner = semantic_summary_chunks.summary_owner(db, bundle, pid, mid, generation)
+    if expected_owner is None or not isinstance(requests, list) or not all(isinstance(item, str) for item in requests):
         return False
-    # The root is structural, not the selection role: a bundle built with target
-    # ids masks the root member's role to "target", so role cannot find it and
-    # every cross-pass verification of a cloud-produced summary would fail.
-    roots = [m.get("message_id") for m in members if isinstance(m, dict) and m.get("parent_id") is None]
-    if len(roots) != 1:
-        return False
-    from inference_dependency_loss import source_binding
-    occurrences = []
-    for member in sorted((m for m in members if isinstance(m, dict)), key=lambda m: m.get("message_id")):
-        member_id = member.get("message_id")
-        if type(member_id) is not int:
-            return False
-        binding = source_binding(db, pid, member_id)
-        if binding is None:
-            return False
-        occurrences.append((member_id, binding))
-    expected_owner = {"semantic_target_id": mid, "semantic_thread_root": roots[0],
-                      "semantic_source": mcs_util.payload_hash(occurrences),
-                      "semantic_generation": generation, "semantic_phase": "summary"}
     import cloud_policy
     proof = meta.get("provider_provenance")
     providers = proof.get("providers") if isinstance(proof, dict) else None
-    if not isinstance(providers, list) or len(providers) != 1:
+    if (not isinstance(providers, list) or not providers
+            or any(not isinstance(p, str) or p not in cloud_policy.PROVIDERS for p in providers)
+            or len(set(providers)) != len(providers)):
         return False
+    missing = set(providers)
     try:
         rows = db.execute(
-            "SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
+            "SELECT artifact_id,json_extract(meta,'$.reservation_id') AS rid FROM artifacts "
+            "WHERE kind='cloud_usage_reserve' "
             "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) THEN "
             "json_extract(meta,'$.reservation_id') END IN (SELECT value FROM json_each(?)) "
             "ORDER BY artifact_id", (pid, mid, json.dumps(requests)))
         for row in rows:
             try:
-                reservation = cloud_policy.reservation_evidence(db, row["artifact_id"])["reservation"]
+                reservation = semantic_summary_chunks.summary_reservation(db, row["artifact_id"], row["rid"])
             except ValueError:
                 continue
             provider = cloud_policy._price_definition(
                 reservation["model"], reservation["price_version"])["provider"]
-            if (reservation["route"] == "semantic_backlog" and reservation.get("owner") == expected_owner
-                    and providers == [provider]):
-                return True
+            if reservation["route"] == "semantic_backlog" and reservation.get("owner") == expected_owner:
+                missing.discard(provider)
+                if not missing:
+                    return True
     except sqlite3.Error:
         return False
     return False

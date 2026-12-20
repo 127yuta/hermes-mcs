@@ -210,6 +210,32 @@ def test_cloud_summary_producer_requires_matching_settled_receipt(cloud):
     unknown = {"providers": [], "complete": False}
     assert producer([]) == producer([failed_id]) == unknown
     assert producer([failed_id, reservation_id]) == {"providers": ["anthropic"], "complete": True}
+    # A resumed summary may finish on another provider under the same owner.
+    import cloud_usage_record
+    import openai_client
+    second_cfg = {"cloud_llm": {
+        "mode": "on", "project_ids": [1], "provider": "openai",
+        "provider_budgets": {"openai": {"daily_cost_limit_usd": 25, "monthly_cost_limit_usd": 75}},
+        "semantic_backlog_until": "2999-01-01T00:00:00+09:00"}}
+    reserve = cloud_policy.usage_reserver(
+        led, second_cfg, route="semantic_backlog", project_id=1, message_id=member["message_id"],
+        unit_key="semantic:synthetic-resume", owner=owner)
+    second = reserve(openai_client.OpenAIClient("synthetic").body("synthetic continuation", 100, None), 2)
+    cloud_usage_record.record_result(led, second, {
+        "model": second["model"], "request_fp": second["request_fp"],
+        "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12,
+                  "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}},
+        "http_class": "http_200", "request_id": "req_synthetic_resume", "error_kind": None})
+    second_id = second["reservation_id"]
+    other_id = summary_receipt(led, dict(owner, semantic_generation="other"), "synthetic other")
+    provenance["providers"] = ["anthropic", "openai"]
+    assert producer([reservation_id]) == producer([second_id]) == unknown
+    assert producer([failed_id, other_id, second_id, second_id]) == unknown
+    assert producer([failed_id, reservation_id, second_id, second_id]) == {
+        "providers": ["anthropic", "openai"], "complete": True}
+    provenance["providers"] = ["anthropic", "anthropic"]
+    assert producer([reservation_id]) == unknown
+    provenance["providers"] = ["anthropic"]
     led.artifact_add("cloud_usage_result", "{}", project_id=1, message_id=member["message_id"],
                      meta={"reservation_id": reservation_id})
     assert producer([reservation_id]) == unknown

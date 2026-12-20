@@ -453,9 +453,17 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     model = semantic_transport.llm_model()
     local_per_part = chunks.facts_per_part(semantic_transport.LLM_SUMMARY_MAX_TOKENS)
     fixed_parts = single_part or parts is not None
-    pending = ([list(p) for p in parts] if parts is not None
-               else [list(range(len(facts)))] if single_part
-               else chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap())))
+
+    def plan():
+        if parts is not None:
+            return [list(p) for p in parts]
+        if single_part:
+            return [list(range(len(facts)))]
+        return chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap()))
+
+    pending = plan()
+    out_start = len(parts_out) if parts_out is not None else 0
+    local_only = False
     answers = []
     providers = []
     restored_parts = []
@@ -476,16 +484,19 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         cap = semantic_transport.summary_output_cap(local_llm_chars=len(prompt))
         schema = chunks.part_schema(part, CLAIM_SECTIONS, CLAIM_KINDS, FACT_STATUSES, POLARITIES)
         key = chunks.part_key(model, prompt, cap, schema)
-        stored = part_store.load(key) if part_store is not None else None
+        stored = part_store.load(key, bundle=bundle, prompt=prompt) if part_store is not None else None
+        saved_prompt = prompt
         if stored is None and part_store is not None and format_repair:
             # a format repair re-asks only the parts that never answered: a
             # part the first pass already answered in form is reused as is
-            plain = prompt[:len(prompt) - len(suffix)]
+            saved_prompt = prompt[:len(prompt) - len(suffix)]
             # Persist validated progress (including subdivisions) under the
             # original request so a normal retry can resume a spent repair.
             key = chunks.part_key(
-                model, plain, semantic_transport.summary_output_cap(local_llm_chars=len(plain)), schema)
-            stored = part_store.load(key)
+                model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
+            stored = part_store.load(key, bundle=bundle, prompt=saved_prompt)
+        if local_only and stored and stored.get("providers") not in (None, ["local"]):
+            stored = None
         if stored is not None and "split_size" in stored:
             if not fixed_parts and len(part) > 1:
                 pending[0:0] = chunks.split_part(part, stored["split_size"])
@@ -506,6 +517,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             subdivide(key, part, chunks.facts_per_part(cap))
             continue
         failure_before = semantic_transport.llm_failure_state()
+        cloud_part = part_store is not None and semantic_transport.inference_provider() != "local"
         try:
             with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
                     semantic_transport.trace_inference() as observed:
@@ -519,6 +531,23 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
                 subdivide(key, part)
                 continue
             return result(_oversize_stub(bundle, target_id))
+        if cloud_part and semantic_transport.inference_provider() == "local":
+            # The transport replaced cloud work. Never combine its restored
+            # parts with local replies. Keep the reply just obtained when
+            # the local plan asks for exactly this same part.
+            local_only = True
+            key = chunks.part_key(
+                model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
+            if restored_parts and any(p != "local" for p in providers):
+                answers.clear()
+                providers.clear()
+                restored_parts.clear()
+                if parts_out is not None:
+                    del parts_out[out_start:]
+                pending = plan()
+                if part not in pending:
+                    continue
+                pending.remove(part)
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
         if (not fixed_parts and response is None and failed and len(part) > 1
@@ -551,7 +580,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         if provider is not None:
             providers.append(provider)
         if part_store is not None:
-            part_store.save(key, answer["claims"], answer["limitations"], provider)
+            part_store.save(key, answer["claims"], answer["limitations"], provider, prompt=prompt)
         answers.append((part, answer["claims"], answer["limitations"]))
         if parts_out is not None:
             parts_out.append((list(part), hashlib.sha256(prompt.encode("utf-8")).hexdigest()))

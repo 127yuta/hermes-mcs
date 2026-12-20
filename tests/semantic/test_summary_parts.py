@@ -361,20 +361,42 @@ def test_part_store_ignores_chunks_from_other_modes_or_completed_attempts(tmp_pa
         db.close()
 
 
-def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp_path):
+def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp_path, monkeypatch):
+    import cloud_policy
+    import cloud_profile_contract
+    import semantic_runtime
     from semantic_summary_stages import _summarize_observed, _summary_row_receipt
     db, bundle = _bundle(tmp_path)
     try:
         rev = bundle["members"][0]["revision"]
         store = chunks.PartStore(db, 1, 1, "synthetic-fp", "synthetic-policy", rev, publication_mode="shadow")
         facts = _facts(2)
+        rid = "1" * 32
+        aid = db.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                              meta={"reservation_id": rid})
+        monkeypatch.setattr(semantic_transport, "inference_generation", lambda: "generation")
+        owner = chunks.summary_owner(db.db, bundle, 1, 1, "generation")
+        assert owner is not None
+        model = cloud_policy.PROVIDERS["anthropic"]
+        reservation = dict(reservation_id=rid, project_id=1, message_id=1, owner=owner,
+                           route="semantic_backlog", model=model, effort="medium")
+
+        def evidence(conn, artifact_id):
+            assert conn is db.db and artifact_id == aid
+            return {"reservation": reservation}
+
+        monkeypatch.setattr(cloud_policy, "reservation_evidence", evidence)
+        expected = cloud_profile_contract.request_contract("anthropic", model, "medium")
+        assert expected is not None
+        monkeypatch.setattr(semantic_transport, "paid_answer_current", lambda contract: contract == expected)
         first_provider = SimpleNamespace(
             selection={"provider": "anthropic", "max_tokens": 8192},
             model="synthetic-cloud",
-            completed_reservations=[{"reservation_id": "res-cloud-part-1"}])
+            completed_reservations=[{"reservation_id": rid}])
         token = semantic_transport._job_model.set(first_provider)
         try:
             def cloud_llm(prompt, max_tokens=None):
+                reservation["logical_request_fp"] = chunks._request_fingerprint(prompt)
                 semantic_transport._record_inference("anthropic")
                 return _answer(_numbers(prompt))
 
@@ -382,7 +404,7 @@ def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp
         finally:
             semantic_transport._job_model.reset(token)
         assert summary1 is not None and producer1["providers"] == ["anthropic"]
-        assert _summary_row_receipt(producer1)["requests"] == ["res-cloud-part-1"]
+        assert _summary_row_receipt(producer1)["requests"] == [rid]
 
         # Next pass has a fresh provider with no new paid calls; all parts come from PartStore.
         resumed_provider = SimpleNamespace(
@@ -395,10 +417,45 @@ def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp
                 raise AssertionError("cached part should have been restored")
 
             summary2, producer2 = _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+            monkeypatch.setattr(semantic_transport, "paid_answer_current", lambda contract: None)
+            with pytest.raises(semantic_runtime.LLMNotSent):
+                _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+
+            def unavailable(*args):
+                raise ValueError("cloud_receipt_invalid")
+
+            with monkeypatch.context() as held:
+                held.setattr(cloud_policy, "reservation_evidence", unavailable)
+                held.setattr(semantic_transport, "paid_answer_current", lambda contract: True)
+                with pytest.raises(semantic_runtime.LLMNotSent):
+                    _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+
+            with monkeypatch.context() as held:
+                held.setattr(semantic_transport, "paid_answer_current", lambda contract: True)
+                held.setitem(reservation, "logical_request_fp", "f" * 64)
+                with pytest.raises(semantic_runtime.LLMNotSent):
+                    _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+
+            changed = cloud_profile_contract.request_contract("anthropic", model, None)
+            assert changed and changed != expected
+            monkeypatch.setattr(semantic_transport, "paid_answer_current", lambda contract: contract == changed)
+            for field in ("semantic_source", "semantic_generation", "semantic_phase", "semantic_target_id"):
+                reservation["owner"] = {**owner, field: "other"}
+                with pytest.raises(semantic_runtime.LLMNotSent):
+                    _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+            reservation["owner"] = owner
+            calls = []
+
+            def replacement(prompt, **kwargs):
+                calls.append(prompt)
+                return cloud_llm(prompt, **kwargs)
+
+            _summarize_observed(replacement, bundle, 1, facts, {}, part_store=store)
+            assert len(calls) == 1
         finally:
             semantic_transport._job_model.reset(token)
         assert summary2 is not None and producer2["providers"] == ["anthropic"]
-        assert _summary_row_receipt(producer2)["requests"] == ["res-cloud-part-1"]
+        assert _summary_row_receipt(producer2)["requests"] == [rid]
     finally:
         db.close()
 
