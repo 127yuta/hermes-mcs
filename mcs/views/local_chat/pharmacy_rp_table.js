@@ -876,7 +876,8 @@ function rxGrid(record, options = {}) {
   function joinInto(rp, back) {
     const target = rps()[rps().indexOf(rp) - 1];
     grid.joinPrevious(rp);
-    (back?.isConnected ? back : target?.inputs.usage)?.focus();
+    // The field it came from went with the rp (its usage row) unless it was a drug, which moved into the target.
+    (back && !rp.contains(back) ? back : target?.inputs.usage)?.focus();
   }
   grid.openRowMenu = openRowMenu;
   grid.openRpMenu = openRpMenu;

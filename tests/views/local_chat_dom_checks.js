@@ -18001,7 +18001,8 @@ async function checkPrescriptionJoinKeepsFocus() {
     form.grid.openRpMenu(rp2, usage2);
     findAll(form, node => node.getAttribute?.("role") === "menuitem" && /前の剤とまとめる/.test(content(node)))[0].onclick();
     assert.equal(rxRps(form).length, 1);
-    assert.equal(document.activeElement, rp1.querySelector('[name="usage"]'), "the focus goes to the usage of the rp joined");
+    // Compared as a truth value: a failed comparison of two elements would print the whole fake DOM.
+    assert.ok(document.activeElement === rp1.querySelector('[name="usage"]'), "the focus goes to the usage of the rp joined");
   } finally {h.restore();}
 }
 
