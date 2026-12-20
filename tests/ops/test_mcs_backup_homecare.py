@@ -435,6 +435,29 @@ def test_homecare_inventory_counts_the_prescription_preparation_tables(world, mo
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
 
 
+@pytest.mark.parametrize("table", ["pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
+                                   "pharmacy_supply_adjustments", "patient_absences"])
+def test_inventory_rejects_missing_tables_after_their_migrations(world, monkeypatch, table):
+    _live, paired = _paired_homecare(world, monkeypatch)
+    db = sqlite3.connect(paired)
+    try:
+        db.execute(f'DROP TABLE "{table}"')
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(backup_evidence.BackupError, match="backup_homecare_schema_invalid"):
+        backup_evidence.homecare_inventory_snapshot(paired)
+
+
+def test_inventory_requires_integer_counts_and_migration_numbers(world, monkeypatch):
+    _live, paired = _paired_homecare(world, monkeypatch)
+    inventory = backup_evidence.homecare_inventory_snapshot(paired)
+    for field, key, value in (("counts", "patients", False), ("counts", "patients", 0.0),
+                              ("migrations", "core", float(inventory["migrations"]["core"]))):
+        changed = {**inventory, field: {**inventory[field], key: value}}
+        assert not backup_evidence.homecare_inventory_matches(paired, changed)
+
+
 def test_inventory_saved_before_the_added_tables_still_verifies_its_own_backup(world, monkeypatch, tmp_path):
     # #1123: a backup taken before 0020 carries an inventory without the three tables.
     _live, paired = _paired_homecare(world, monkeypatch)

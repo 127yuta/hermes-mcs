@@ -55,20 +55,34 @@ class HomecareInventory(TypedDict):
     counts: dict[str, int | None]
 
 
-HOMECARE_COUNT_TABLES = (
-    "schema_migrations",
-    "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
-    "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
-    "pharmacy_prescriptions", "pharmacy_prescription_lines",
-    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets",
-)
-# Tables added to HOMECARE_COUNT_TABLES after inventories were already being saved (#1123): an inventory
-# saved before may omit them, and then the backup must not hold them. Every other table is required.
-HOMECARE_COUNT_TABLES_ADDED = frozenset({
-    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets"})
-
+# A null count is valid only before the migration that introduced the table.
+# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
+_HOMECARE_TABLE_MIGRATIONS = {
+    "schema_migrations": ("core", 1),
+    "staff": ("core", 1),
+    "staff_qualifications": ("core", 1),
+    "patients": ("core", 1),
+    "care_team": ("core", 1),
+    "patient_mcs_links": ("core", 1),
+    "audit_events": ("core", 1),
+    "visits": ("core", 2),
+    "patient_absences": ("core", 8),
+    "patient_locations": ("core", 3),
+    "facilities": ("core", 5),
+    "pharmacy_prescriptions": ("pharmacy", 1),
+    "pharmacy_prescription_lines": ("pharmacy", 1),
+    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
+    "pharmacy_prescription_prep_members": ("pharmacy", 20),
+    "pharmacy_prescription_mixes": ("pharmacy", 20),
+    "pharmacy_adopted_drugs": ("pharmacy", 21),
+    "pharmacy_supply_adjustments": ("pharmacy", 22),
+    "pharmacy_usage_presets": ("pharmacy", 25),
+}
+HOMECARE_COUNT_TABLES = tuple(_HOMECARE_TABLE_MIGRATIONS)
+# Older inventories (#1123) may omit these keys only when the tables are absent.
+HOMECARE_COUNT_TABLES_ADDED = frozenset(
+    table for table, (module, number) in _HOMECARE_TABLE_MIGRATIONS.items()
+    if module == "pharmacy" and 20 <= number <= 22)
 
 
 def bundle_ceiling(policy) -> int:
@@ -1238,6 +1252,9 @@ def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
             raise BackupError("backup_homecare_schema_invalid")
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
+        for table, (module, introduced) in _HOMECARE_TABLE_MIGRATIONS.items():
+            if (table in tables) != (migrations.get(module, 0) >= introduced):
+                raise BackupError("backup_homecare_schema_invalid")
         counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                   if table in tables else None for table in HOMECARE_COUNT_TABLES}
         rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()
@@ -1267,7 +1284,9 @@ def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
     if not isinstance(expected, dict) or set(expected) != {"migrations", "counts"}:
         return False
     counts = expected["counts"]
-    if (not isinstance(counts, dict)
+    migrations = expected["migrations"]
+    if (not isinstance(migrations, dict) or any(type(n) is not int for n in migrations.values())
+            or not isinstance(counts, dict) or any(n is not None and type(n) is not int for n in counts.values())
             or not set(HOMECARE_COUNT_TABLES) - HOMECARE_COUNT_TABLES_ADDED <= set(counts) <= set(HOMECARE_COUNT_TABLES)):
         return False
     actual = homecare_inventory_snapshot(path, max_steps=max_steps, deadline=deadline)
