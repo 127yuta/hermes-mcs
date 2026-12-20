@@ -9131,6 +9131,44 @@ async function checkDayScheduleAndOutput() {
   // A disabled retry loses focus in browsers. Keep the day open, ignore a
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
+  // Crossing midnight must leave an open schedule alone, but 今日 follows the clock at activation.
+  // Switching in the seven-day strip must guard the same unsaved forms as 前日 and 翌日.
+  const realNow = run("Date.now"), review = sandbox.reviewAction, scope = run("hc.scope");
+  try {
+    run('hc.scope = "all"; Date.now = () => Date.UTC(2026, 5, 16, 14, 59)');
+    sandbox.api = async (kind, params) => kind === "hc/rounds" ? {items: [{round_id: 5, round_date: params.date,
+      staff_id: 1, staff_name: "合成 一", facility_name: "合成施設", start_time: "10:00", status: "planned",
+      visits: [visit(1, "10:00", 5)]}]} : scheduleApi(kind);
+    await run('showDay("2026-06-16")');
+    run("Date.now = () => Date.UTC(2026, 5, 16, 15, 1)");
+    assert.equal(run("hc.day"), "2026-06-16");
+    await page().querySelector(".day-today").onclick();
+    assert.equal(run("hc.day"), "2026-06-17");
+    assert.equal(page().querySelectorAll(".round-card").length, 1);
+    assert.equal(page().querySelectorAll(".visit-card").length, 2);
+    const draft = page().querySelector(".event-add").querySelector("form"), input = draft.querySelector('[name="title"]');
+    const edit = text => {input.value = text; draft.listeners.input({target: input});};
+    edit("合成入力"); edit("");
+    assert.equal(run("hasEditors")(page()), false, "the prefilled date is not a change");
+    edit("合成入力");
+    let prompts = 0;
+    sandbox.reviewAction = async () => {prompts++; return false;};
+    await page().querySelectorAll(".week-day")[2].onclick();
+    assert.equal(prompts, 1);
+    assert.equal(run("hc.day"), "2026-06-17");
+    assert.equal(page().querySelector(".event-add").querySelector("form"), draft);
+    assert.equal(input.value, "合成入力");
+    sandbox.reviewAction = async () => true;
+    await page().querySelectorAll(".week-day")[2].onclick();
+    assert.equal(run("hc.day"), "2026-06-18");
+    assert.notEqual(page().querySelector(".event-add").querySelector("form"), draft);
+  } finally {
+    sandbox.__realNow = realNow;
+    run("Date.now = __realNow; delete globalThis.__realNow");
+    run("hc").scope = scope;
+    sandbox.reviewAction = review;
+    sandbox.api = scheduleApi;
+  }
   // The day is usable even while its week is pending. Keep keyboard focus on the week
   // across this earlier paint unless the reader has already moved into the day.
   for (const move of [false, true]) {

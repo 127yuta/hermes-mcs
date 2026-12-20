@@ -3,6 +3,11 @@
 // The shared home-care shell owns session, permissions, scope and printing.
 
 // ---------- 訪問予定 ----------
+// Switching days, retrying a failed panel and refreshing a saved visit all rebuild the
+// same page. A separate event or round draft on that page must survive a cancelled change.
+function changeScheduleDay(date, options) {
+  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, options));
+}
 async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   const current = hcScreen();
   closeDetail(); markPatient(null);
@@ -20,7 +25,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   if (from > "9999-12-25" || date < from || date > shiftDay(from, 6)) from = date > "9999-12-25" ? "9999-12-25" : date;
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
   toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
-  const navigate = (next, key) => showDay(next, {from, focus: key, weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
+  const navigate = (next, key) => changeScheduleDay(next, {from, focus: key, weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty", {role: "status"});
@@ -60,12 +65,11 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   };
   await Promise.all([readDay(), readWeek()]);
 }
-function dayNav(date, navigate = next => showDay(next)) {
+function dayNav(date, navigate = next => changeScheduleDay(next)) {
   const bar = el("div", null, "day-nav", {role: "group", "aria-label": "訪問日を選択"});
-  const move = (target, cls) => leaveEditors(hc.page, () => navigate(target, cls));
   const step = (label, target, cls) => {
     const button = el("button", label, `button ${cls}`, {type: "button", disabled: !target});
-    button.onclick = () => move(target, cls);
+    button.onclick = () => navigate(target, cls);
     return button;
   };
   const input = el("input", null, "day-date", {type: "date", value: date, min: "0001-01-01", max: "9999-12-31", "aria-label": "表示する日"});
@@ -73,7 +77,7 @@ function dayNav(date, navigate = next => showDay(next)) {
   const change = () => {
     if (input.value && input.validity?.valid !== false && input.value !== date) {
       const next = input.value;
-      Promise.resolve(move(next, "day-date")).then(moved => {if (moved === false) input.value = date;});
+      Promise.resolve(navigate(next, "day-date")).then(moved => {if (moved === false) input.value = date;});
     } else input.value = date;
   };
   // Some browsers send a change after each digit of the year.
@@ -86,7 +90,7 @@ function dayNav(date, navigate = next => showDay(next)) {
   input.onchange = () => {if (!typing && input.value) change();};
   input.onblur = () => {if (typing || !input.value) {typing = false; change();}};
   bar.append(step("前日", date && date > input.min ? shiftDay(date, -1) : "", "day-prev"),
-    step("今日", siteToday(), "day-today"), step("翌日", date && date < input.max ? shiftDay(date, 1) : "", "day-next"), input);
+    step("今日", siteToday, "day-today"), step("翌日", date && date < input.max ? shiftDay(date, 1) : "", "day-next"), input);
   return bar;
 }
 function weekStrip(date, days, navigate) {
@@ -344,7 +348,7 @@ function roundCard(round) {
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
-  const actions = recordActions("巡回の操作", () => showDay(round.round_date));
+  const actions = recordActions("巡回の操作", () => changeScheduleDay(round.round_date));
   const send = (op, values, candidate, candidates) => {
     if (!round.visits_digest) {actions.message.textContent = "巡回の対象を確認できません。画面を更新してください。"; return;}
     const body = {id: round.round_id, expected_version: round.version, expected_digest: round.visits_digest};
@@ -448,8 +452,7 @@ function staffEventForm(date, record, saved) {
   const spec = [["staff_id", "職員（必須）", "staff"], ["kind", "種類（必須）", "select", kinds], ["event_date", "日付（必須）", "date"],
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
                 ["title", "予定名（必須）", "text"], ["note", "メモ", "textarea"]];
-  const form = recordForm("staff-event", spec, record, saved, {idField: "event_id"});
-  if (!record) form.querySelector('[name="event_date"]').value = date;
+  const form = recordForm("staff-event", spec, record, saved, {idField: "event_id", defaults: {event_date: date}});
   // A kind whose module is switched off stays on its row, shown and kept, so the rest of the row can still be saved.
   if (record && !(record.kind in kinds)) {
     const select = form.querySelector('[name="kind"]'), held = el("option", `${record.kind}（今は使えない種類）`);
@@ -475,7 +478,7 @@ function eventCard(event, date) {
   top.append(el("b", event.title, "visit-name"), el("span", kind, "visit-kind"));
   body.append(top, el("span", `${event.staff_name}・${time}`, "visit-line"));
   if (event.note) body.append(el("span", event.note, "visit-note"));
-  const actions = recordActions("職員の予定の操作", () => showDay(date));
+  const actions = recordActions("職員の予定の操作", () => changeScheduleDay(date));
   const id = `event-form-${event.event_id}`;
   const edit = el("button", "予定を編集", "text-button", {type: "button", "aria-expanded": "false", "aria-controls": id});
   const remove = el("button", "予定を削除", "text-button", {type: "button", "aria-haspopup": "dialog"});
@@ -492,7 +495,7 @@ function eventCard(event, date) {
     description: "職員の予定表からこの1件を削除します。", accept: "予定を削除"},
     saved: "職員の予定を削除しました。"
   });
-  holder.append(staffEventForm(date, event, () => showDay(date)));
+  holder.append(staffEventForm(date, event, () => changeScheduleDay(date)));
   actions.controls.append(el("div", null, "schedule-buttons", edit, remove), holder);
   box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, actions.box);
   return box;
@@ -744,7 +747,7 @@ function dayTools(date) {
   };
   const grid = addPanel("時間表", "day-grid", "day-grid");
   const form = addPanel("＋ 会議・研修・休み", "day-event", "card event-add");
-  form.append(staffEventForm(date, null, () => showDay(date)));
+  form.append(staffEventForm(date, null, () => changeScheduleDay(date)));
   return {box, grid};
 }
 
@@ -779,7 +782,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
   if (!data) {
-    list.append(readProblem("この日の訪問と職員の予定を読み込めませんでした。", null, () => showDay(date)));
+    list.append(readProblem("この日の訪問と職員の予定を読み込めませんでした。", null, () => changeScheduleDay(date)));
     board.append(list);
     return board;
   }
@@ -788,7 +791,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   board.append(list, route.card);
   // A failed rounds read still leaves individual visits visible.
   const events = data.events || [], roundsFailed = !roundsData, tools = dayTools(date);
-  const roundNote = roundsFailed ? [readProblem("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。", null, () => showDay(date))] : [];
+  const roundNote = roundsFailed ? [readProblem("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。", null, () => changeScheduleDay(date))] : [];
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
   const people = el("span", null, "chips day-staff", {role: "group", "aria-label": "この日の担当で絞り込む"});
   const entriesBox = el("div", null, "day-entries");
@@ -825,7 +828,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   if (data.items.length || events.length || staff.size) bar.append(counts, people);
   // A failed meetings read is null; a genuine empty day is an empty array and stays omitted.
   const meetingsSection = meetingsData?.items ? dayMeetingsSection(meetingsData.items)
-    : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => showDay(date));
+    : readProblem("この日のカンファレンス・会議を読み込めませんでした。", null, () => changeScheduleDay(date));
   list.append(bar, ...roundNote, tools.box, entriesBox, ...(meetingsSection ? [meetingsSection] : []));
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
@@ -845,7 +848,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => showDay(date), {allowMove: !(visit.round_id && partial)})})),
+      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
     entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);
@@ -865,7 +868,7 @@ function dayStaffStart(staff) {
   return hc.actor != null && staff.has(hc.actor) ? hc.actor : "all";
 }
 function routeCard(date) {
-  if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービスが未設定です。設定すると住所や位置を送信して、訪問の順番を調べられます。", "hc-quiet")]), pick() {}};
+  if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービス未設定", "hc-quiet")]), pick() {}};
   const form = el("form", null, "hc-inline route-form"), staffPick = field(["staff", "職員", "staff"], null, "route"), result = el("div", null, "route-result"), hint = el("p", null, "hc-quiet");
   let request = 0;
   hint.hidden = true;
