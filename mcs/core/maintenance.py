@@ -23,7 +23,7 @@ from time import monotonic
 
 import snapshots
 from snapshots import publish_snapshot as _publish_snapshot
-from mcs_util import HOME, config_read_state
+from mcs_util import HOME, config_read_state, positive
 from safe_io import atomic_write, fdopen_owned
 from maintenance_errors import MaintenanceError
 import local_backup
@@ -31,6 +31,7 @@ import history_retention
 import json_state
 from history_retention import PRUNE_BATCH, _quote, _tables
 import sql_deadline
+import stamp_read
 
 SNAPSHOT_DIR = os.path.join(HOME, "data", "snapshots")
 LOGFILE = os.path.join(HOME, "data", "mcs.log")
@@ -47,9 +48,9 @@ SNAPSHOT_MAX_AGE_S = 3600
 # the wait.
 SNAPSHOT_MIN_INTERVAL_S = 900
 # marker keys a human acts on right away (schema, patient display fields,
-# requests and command receipts): any move publishes without the wait
+# requests, command receipts and local stamp confirmations): any move publishes without the wait
 SNAPSHOT_URGENT_KEYS = frozenset({"", "patients@content", "requests@updated_at",
-                                  "command_receipts"})
+                                  "command_receipts", "artifacts@local_confirmation"})
 SNAPSHOT_SIG_NAME = ".publish-sig.json"
 # bookkeeping every tick writes, and the patient-list count cache the rollup
 # rewrites from tables the marker already watches; alone they never warrant a
@@ -378,8 +379,8 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
     of every rowid table (an index seek each, never a scan). Tick
     bookkeeping (runs) and the patient-list count cache are left out so an
     idle tick reads as unchanged.
-    In-place edits of requests (MAX(updated_at)) and patient display
-    fields (a digest of the small patients table) move it too; other
+    In-place edits of requests (MAX(updated_at)), patient display fields (a digest
+    of the small patients table) and local stamp confirmations move it too; other
     in-place updates reach readers through the snapshot_dirty flag
     (notification state) or the SNAPSHOT_MAX_AGE_S forced republish. None when unreadable —
     the tick then publishes (fail toward fresh); the commands worker leaves
@@ -396,13 +397,13 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
             if deadline is not None:
                 sql_deadline.stop_at(con, deadline, steps=1000, clock=monotonic)
 
-            def execute(sql):
+            def execute(sql, *args):
                 check_deadline()
                 if deadline is not None:
                     ms = int(min(5, max(0, deadline - monotonic())) * 1000)
                     con.execute(f"PRAGMA busy_timeout={ms}")
                     check_deadline()
-                return con.execute(sql)
+                return con.execute(sql, *args)
 
             execute("BEGIN")
             sig = {"": execute("PRAGMA schema_version").fetchone()[0]}
@@ -429,6 +430,14 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
                     check_deadline()
                     digest.update(json.dumps(row).encode())
                 sig["patients@content"] = digest.hexdigest()
+            # A local stamp may settle after its queued receipt was already published. Both changes
+            # are in place, so MAX(rowid) alone cannot tell the board when to reload that post.
+            if "artifacts" in sig:
+                instance = stamp_read.instance_metadata(execute)
+                if instance is not None:
+                    confirmed = instance[1].get(stamp_read.LOCAL_CONFIRMATION)
+                    if positive(confirmed):
+                        sig["artifacts@local_confirmation"] = confirmed
             check_deadline()
             return sig
     except (OSError, sqlite3.Error):

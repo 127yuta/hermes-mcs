@@ -25,10 +25,11 @@ from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
 from stamp_contract import REACTION_LABELS, STAMP_EMOJI, options, own_observation as _own
 import stamp_contract
+import stamp_read
 import mcs_account
 
 KIND = "mcs_stamp_operation_v1"
-INSTANCE_KIND = "mcs_stamp_instance_v1"
+INSTANCE_KIND = stamp_read.INSTANCE_KIND
 MAX_SCOPE_OPERATIONS = 512
 MAX_FORM_POSTS = 20
 INTENT_MAX_AGE_S = 1200  # One 10-minute collection interval plus bounded collection time.
@@ -496,6 +497,24 @@ def _approved(db, req):
         return False
 
 
+def _mark_local_confirmation(db, artifact_id):
+    """Report a confirmed local press on its receipt transaction, even without a notification card."""
+    from notify_card_state import mark_snapshot_dirty
+
+    # The receipt and the capture can both change in place. Only the instance's optional metadata
+    # changes here; never edit the namespace or try to repair an unreadable object during settlement.
+    instance = stamp_read.instance_metadata(db.execute)
+    if instance is not None:
+        instance_id, meta = instance
+        meta[stamp_read.LOCAL_CONFIRMATION] = artifact_id
+        db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind=?",
+                   (json.dumps(meta, separators=(",", ":")), instance_id, INSTANCE_KIND))
+    # Older, stamp-only databases may lack the notification publisher's dirty flag.
+    columns = {row[1]: row[5] for row in db.execute("PRAGMA table_info(notification_meta)")}
+    if "notify_dirty" in columns and columns.get("singleton") == 1:
+        mark_snapshot_dirty(db)
+
+
 def _save_outcome(ledger, artifact_id, value, state, error=None):
     settled = state in TERMINAL and value.get("state") != state
     value = {**value, "state": state, "error": error, "updated_at": time.time(),
@@ -520,6 +539,8 @@ def _save_outcome(ledger, artifact_id, value, state, error=None):
                 receipt["stamp_account_check"] = value["stamp_account_check"]
             ledger.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                               (canonical(receipt).decode(), req["command_id"]))
+            if settled and state == "confirmed" and req["cmd"] == "ops.mcs_reaction_local":
+                _mark_local_confirmation(ledger.db, artifact_id)
     return value
 
 
