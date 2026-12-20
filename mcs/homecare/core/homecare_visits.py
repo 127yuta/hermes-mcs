@@ -268,13 +268,14 @@ def next_planned(db, today):
 def done(db, patient_id, *, limit=3):
     """The latest visits that took place, newest first."""
     return [dict(row) for row in db.execute(
-        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, "
-        "v.visit_id DESC LIMIT ?", (patient_id, limit))]
+        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
+        "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 
 def started_at(visit) -> int:
-    """When a visit began, as epoch seconds; a visit without a start time counts from the start of its day."""
-    return int(datetime.fromisoformat(f"{visit['visit_date']}T{visit['start_time'] or '00:00'}").replace(
+    """Match done()'s start: actual when recorded, otherwise planned, then the start of the day."""
+    start = visit.get("actual_start_time") or visit["start_time"] or "00:00"
+    return int(datetime.fromisoformat(f"{visit['visit_date']}T{start}").replace(
         tzinfo=SITE_TIME).timestamp())
 
 

@@ -125,6 +125,18 @@ def test_actual_times_round_trip_on_a_done_visit_including_an_end_on_the_next_da
     assert _actual(untimed) == (None, None, None)  # not recorded; never filled from the plan
 
 
+def test_recent_visits_and_the_sheet_cutoff_use_the_actual_start_when_recorded(db):
+    actor, patient = _world(db)
+    for planned, actual in (("15:00", "09:00"), ("09:00", "13:00"), ("10:00", None), (None, None)):
+        _visit(db, actor, patient, status="done", start_time=planned, actual_start_time=actual)
+    recent = visits.done(db, patient, limit=4)
+    assert [row["start_time"] for row in recent] == ["09:00", "10:00", "15:00", None]
+    midnight = datetime.datetime.fromisoformat(DAY).replace(tzinfo=visits.SITE_TIME)
+    assert [visits.started_at(row) for row in recent] == [
+        int(midnight.timestamp()) + hour * 3600 for hour in (13, 10, 9, 0)]
+    assert visits.done(db, patient, limit=1) == recent[:1]
+
+
 def test_actual_times_go_through_the_versioned_update_and_its_audit(db):
     actor, patient = _world(db)
     made = _visit(db, actor, patient, status="done")

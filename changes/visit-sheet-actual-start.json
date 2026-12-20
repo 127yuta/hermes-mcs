@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の訪問からの変化を実際の開始時刻から表示",
+  "summary": "訪問の実際の開始時刻を記録している場合、ケアボードはその時刻を使って直近の訪問を選び、MCSの「前回の訪問からの変化」を表示します。同じ日に訪問の順番が予定と入れ替わっても、実施した順で確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["実際の開始が未入力の場合は従来どおり予定時刻を使い、両方が未入力なら当日の午前0時から表示します。予定や保存済みの訪問記録は変更しません。"],
+  "refs": ["mcs/homecare/core/homecare_visits.py", "tests/homecare/test_homecare_visit_actual_times.py"]
+}
