@@ -142,7 +142,7 @@ def update(db, keyperson_id, values, *, expected_version, actor):
         return update_tx(db, keyperson_id, values, expected_version=expected_version, actor=actor)
 
 
-def _check_contacts(db, patient_id, active, expected):
+def check_contacts(db, patient_id, active, expected):
     """Check the displayed order, contact details and preferred contact inside the write transaction."""
     if expected is None:
         return
@@ -160,7 +160,7 @@ def reorder_tx(db, patient_id, keyperson_ids, *, actor, expected_contacts=None):
         raise RuntimeError("keyperson write outside transaction")
     records.require_actor(db, actor)
     active = active_ordered(db, patient_id)
-    _check_contacts(db, patient_id, active, expected_contacts)
+    check_contacts(db, patient_id, active, expected_contacts)
     # Integers only (True is not 1 here), and exactly this patient's active rows, each once.
     if not isinstance(keyperson_ids, list) or any(not positive(item) for item in keyperson_ids) \
             or sorted(keyperson_ids) != sorted(row["keyperson_id"] for row in active):
@@ -197,7 +197,7 @@ def deactivate_tx(db, keyperson_id, *, expected_version, actor, expected_contact
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
     if expected_contacts is not None:
-        _check_contacts(db, before["patient_id"], active_ordered(db, before["patient_id"]), expected_contacts)
+        check_contacts(db, before["patient_id"], active_ordered(db, before["patient_id"]), expected_contacts)
     db.execute("UPDATE patient_keypersons SET active=0,version=version+1,updated_at=? WHERE keyperson_id=? AND version=?",
                (time.time(), keyperson_id, expected_version))
     before["roles"] = json.loads(before["roles"] or "[]")

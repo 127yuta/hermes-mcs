@@ -152,7 +152,16 @@ function profileContactChoice(form, entries) {
   sync();
 }
 
+function patientContactSnapshot(patient) {
+  return {preferred: patient.preferred_contact, order: keypersonEntries(patient).map(row => [row.keyperson_id, row.version])};
+}
+
 function patientEditor(patient, schema, current, section = "", restored = null) {
+  const expectedContacts = patient && patientContactSnapshot(patient);
+  function request(record, values, extra) {
+    if (record && values.preferred_contact === "keyperson") values.expected_contacts = expectedContacts;
+    return recordWrite("patient", record, values, extra);
+  }
   const keypersons = patient ? null : keypersonsEditor();
   const conditions = patientConditionsEditor(patient);
   const profile = profileEditor(schema, patient?.profile);
@@ -209,6 +218,13 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     if (latest.version === record.version && JSON.stringify(before) !== JSON.stringify(saved)) throw new Error("invalid version");
     const {additions, closed} = conditions.differences(latest.conditions, fields, before, saved, draft);
     const differences = patientDifferences(before, saved, draft, fields);
+    if (draft.preferred_contact === "keyperson" &&
+        JSON.stringify(expectedContacts.order) !== JSON.stringify(patientContactSnapshot(latest).order)) {
+      differences.node.append(el("p", "キーパーソンの情報または連絡順が変わりました。最新の連絡順を確認してください。", "state-note"));
+      const list = el("ol");
+      for (const row of keypersonEntries(latest)) list.append(el("li", null, null, keypersonNode(row)));
+      differences.node.append(list.children.length ? list : el("p", "現在、キーパーソンの登録はありません。"));
+    }
     if (additions.length) differences.node.append(el("p", "追加する病名　" + additions.map(row => row.name).join("・")));
     if (closed.length) differences.node.append(el("p", "別の画面で既往歴になったため、次の入力は反映できません。戻ると入力を残せます。　" +
       closed.join("／"), "state-note"));
@@ -250,7 +266,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     }
     await openPatientTab(saved.patient_id, "sheet");
   }, {groups: PATIENT_GROUPS, keypersons, additions: [conditions, profile], arrange, review: conditions.review,
-    compare: patient ? compare : null});
+    request, compare: patient ? compare : null});
   if (restored) {
     for (const [key] of PATIENT_FORM) form.querySelector(`[name="${key}"]`).value = restored.values[key];
     for (const [key, item] of profile.entries) item.fill(restored.values["profile-" + key]);

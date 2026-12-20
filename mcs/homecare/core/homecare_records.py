@@ -437,6 +437,7 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         values = dict(values)
         changes = values.pop("condition_changes", [])
         profile = values.pop("profile", {})
+        expected_contacts = values.pop("expected_contacts", None)
         if not isinstance(changes, list):
             raise InvalidFields(["condition_changes"])
         if not isinstance(profile, dict):
@@ -447,8 +448,12 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
-            if not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, record_id)):
+            active = homecare_keypersons.active_ordered(db, record_id)
+            homecare_keypersons.check_contacts(db, record_id, active, expected_contacts)
+            if not homecare_keypersons.contact_invariant_holds(active):
                 raise InvalidFields(["preferred_contact"])
+            if before["preferred_contact"] != "keyperson" and expected_contacts is None:
+                raise Conflict("version_conflict")
         if changes:
             import homecare_conditions
             homecare_conditions.edit_patient_tx(db, record_id, changes, actor=actor)
