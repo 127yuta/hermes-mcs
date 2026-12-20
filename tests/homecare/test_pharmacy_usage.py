@@ -41,8 +41,9 @@ def test_legacy_review_reads_only_stored_inputs_and_does_not_change_them(db):
     row, = pharmacy_api.read(db, "usage-review", {}, registry=REGISTRY)["items"]
     assert row["drug_name"] == "合成錠" and row["dose"] == "1回1錠" and row["usage"] == "1日3回 朝昼夕食後"
     assert "read" not in row and "readable" not in row
-    hidden, = pharmacy_api.read(db, "usage-review", {}, registry=REGISTRY, allowed=set())["items"]
-    assert all(hidden[key] is None for key in ("name", "drug_name", "usage", "dose"))
+    restricted = pharmacy_api.read(db, "usage-review", {}, registry=REGISTRY, allowed=set())
+    assert restricted["items"] == [] and restricted["truncated"] is False
+    assert restricted["limit"] == pharmacy_api.OFFICE_LIST_LIMIT
     assert db.total_changes == before
 
 
