@@ -17,6 +17,7 @@ import pharmacy_coverages as coverages
 import pharmacy_count_exceptions as count_exceptions
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_templates as templates
+import pharmacy_episodes as episodes
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
@@ -468,6 +469,27 @@ def _read_cooperation_template(db, params, ctx):
                                      months=_months(params.get("months")))}
 
 
+def _read_episodes(db, params, ctx):
+    if "visit" in params:
+        return {"episode": episodes.episode_of_visit(db, _id(params.get("visit")))}
+    patient = params.get("patient")
+    if patient in (None, ""):
+        raise ValueError("bad_request")
+    return page(lambda limit, offset: episodes.episodes_of_patient(
+        db, _id(patient), limit=limit, offset=offset), params, size=50)
+
+
+def _read_work_items(db, params, ctx):
+    def fetch(limit, offset):
+        return episodes.work_items(
+            db,
+            patient_id=_optional_id(params.get("patient")),
+            episode_id=_optional_id(params.get("episode")),
+            status=params.get("status") or None,
+            assignee=_optional_id(params.get("assignee")), limit=limit, offset=offset)
+    return page(fetch, params, size=50)
+
+
 READS = {
     "requirements": homecare_registry.read(_read_requirements),
     "building-candidates": homecare_registry.read(_read_building_candidates),
@@ -516,6 +538,8 @@ READS = {
     "cooperation/template": homecare_registry.read(_read_cooperation_template),
     "prescriptions": homecare_registry.read(_read_prescriptions),
     "prescription-copy": homecare_registry.read(_read_prescription_copy),
+    "episodes": homecare_registry.read(_read_episodes),
+    "work-items": homecare_registry.read(_read_work_items),
 }
 
 
@@ -528,6 +552,28 @@ def write(db, op, body, *, actor, registry=None):
         ctx = homecare_registry.context(registry=registry, actor=actor)
         return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
+
+def _write_episode_create(db, body, op, ctx):
+    return {"record": episodes.create_episode(db, body.get("values"), actor=ctx.actor)}
+
+
+def _write_episode_update(db, body, op, ctx):
+    return {"record": episodes.update_episode(db, _id(body.get("id")), body.get("values"),
+                                              expected_version=body.get("expected_version"), actor=ctx.actor)}
+
+
+def _write_work_item_create(db, body, op, ctx):
+    return {"record": episodes.create_work_item(db, body.get("values"), actor=ctx.actor)}
+
+
+def _write_work_item_update(db, body, op, ctx):
+    return {"record": episodes.update_work_item(db, _id(body.get("id")), body.get("values"),
+                                                expected_version=body.get("expected_version"), actor=ctx.actor)}
+
+
+def _write_work_item_assign(db, body, op, ctx):
+    return {"record": episodes.assign_work_item(db, _id(body.get("id")), body.get("staff_id"),
+                                                expected_version=body.get("expected_version"), actor=ctx.actor)}
 
 
 # ---- write op handlers: one function per op, gathered in WRITES below (#933) ----
@@ -963,6 +1009,11 @@ WRITES = {
     "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,
                                                    idempotent=True),
     "usage-preset.import": homecare_registry.write(_write_usage_preset_import),
+    "episode.create": homecare_registry.write(_write_episode_create),
+    "episode.update": homecare_registry.write(_write_episode_update),
+    "work_item.create": homecare_registry.write(_write_work_item_create),
+    "work_item.update": homecare_registry.write(_write_work_item_update),
+    "work_item.assign": homecare_registry.write(_write_work_item_assign),
 }
 
 
