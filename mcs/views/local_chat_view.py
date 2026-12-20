@@ -1424,9 +1424,8 @@ def search_all(view, allowed, query, *, limit=50):
             "scan_interrupted": True, "items": [], "coverage": coverage}
 
 
-def _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled):
+def _search_all_coverage(view, patient_sql, scope_sql, ocr_pending):
     """Best-effort counts of material the cross-patient search could not inspect."""
-    import attachment_ocr
     patient_columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     history_sql = " OR COALESCE(p.history_floor, 0) != -1" if "history_floor" in patient_columns else ""
     rooms_incomplete = view.db.execute(
@@ -1438,28 +1437,6 @@ def _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled):
         "AND (m.body_state IS NOT 'full' OR m.body_text IS NULL) "
         f"AND {patient_sql}"
         f"{scope_sql}").fetchone()[0]
-    ocr_pending = 0
-    if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        ocr_pending = view.db.execute(
-            "SELECT count(*) FROM attachments att "
-            "JOIN messages m ON m.message_id = att.message_id "
-            "JOIN patients p ON p.project_id = m.project_id "
-            "WHERE att.state IN ('downloaded', 'pruned') AND m.body_state IS NOT 'deleted' "
-            f"AND {patient_sql}"
-            f"{scope_sql} "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.kind = ? "
-            "AND a.project_id = m.project_id AND a.message_id = m.message_id AND json_valid(a.meta) "
-            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
-            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
-            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
-            "AND json_extract(a.content, '$.schema') = ? "
-            "AND json_extract(a.content, '$.runtime_contract') = ? "
-            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
-            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
-            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
-            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id))",
-            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT]).fetchone()[0]
     return {"range_complete": not (rooms_incomplete or body_unavailable or ocr_pending),
             "rooms_incomplete": rooms_incomplete, "body_unavailable": body_unavailable,
             "ocr_pending": ocr_pending}
@@ -1520,51 +1497,48 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
             "artifact_id": None,
         })
     ocr_truncated = False
+    ocr_pending = 0
     if ocr_enabled and table_exists(view.db, "artifacts") and table_exists(view.db, "attachments"):
-        # Each term must hit the text of one page (as _ocr_match_page reads it), never the artifact
-        # JSON around it: a term found only in a hash or a byte count would otherwise use up the
-        # candidate limit before the artifacts whose text really matches.
-        page_conds = " AND ".join("instr(mcs_fold(json_extract(pg.value, '$.text')), ?) > 0" for _ in terms)
-        # Currency is the reader's condition (attachment_ocr.current): the attachment still holds or
-        # held its text, only its newest artifact counts, and only a completed one. A stale complete
-        # artifact behind a newer failed one, or of a withdrawn attachment, must not be returned.
+        # Sort by the newest artifact's id without reading its untrusted content in SQL.
+        # Even a failed or malformed result supersedes all earlier text for that attachment.
         ocr_rows = view.db.execute(
-            "SELECT a.artifact_id, a.project_id, a.message_id, att.attachment_id, "
-            "m.sender_name, m.posted_at, m.posted_at_ts, p.patient_name "
-            "FROM artifacts a "
-            "JOIN messages m ON m.message_id = a.message_id AND m.project_id = a.project_id "
-            "JOIN patients p ON p.project_id = a.project_id "
-            "JOIN attachments att ON att.attachment_id = json_extract(a.content, '$.attachment_id') "
-            "AND att.message_id = a.message_id "
-            "AND json_extract(a.content, '$.input_sha256') = att.sha256 "
-            "AND json_extract(a.content, '$.input_bytes') = att.bytes "
-            "WHERE a.kind = ? AND json_valid(a.meta) "
-            "AND json_extract(a.meta, '$.attachment_id') = att.attachment_id "
-            "AND NOT EXISTS (SELECT 1 FROM artifacts newer WHERE newer.kind = a.kind "
-            "AND newer.project_id = a.project_id AND newer.message_id = a.message_id "
-            "AND newer.artifact_id > a.artifact_id AND json_valid(newer.meta) "
-            "AND json_extract(newer.meta, '$.attachment_id') = att.attachment_id) "
-            "AND att.state IN ('downloaded', 'pruned') "
-            "AND json_extract(a.content, '$.schema') = ? "
-            "AND json_extract(a.content, '$.runtime_contract') = ? "
-            "AND json_extract(a.content, '$.state') IN ('complete', 'empty') "
-            "AND m.body_state IS NOT 'deleted' "
-            f"AND {patient_sql} "
-            f"{scope_sql} AND EXISTS (SELECT 1 FROM json_each(a.content, '$.pages') pg WHERE {page_conds}) "
-            # Tie-breaks mirror the final ordering (message id first): a truncated candidate set
-            # must keep the rows the merged result would have preferred.
-            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, a.artifact_id DESC LIMIT ?",
-            [attachment_ocr.KIND, attachment_ocr.SCHEMA, attachment_ocr.RUNTIME_CONTRACT, *terms, limit + 1],
-        ).fetchall()
-        ocr_truncated = len(ocr_rows) > limit
-        for row in ocr_rows[:limit]:
-            # The reader's own check settles validity (engine, page hashes, patient scope).
-            document = attachment_ocr.current(view.db, row["attachment_id"], row["project_id"])
+            "SELECT att.attachment_id, m.project_id, m.message_id, m.sender_name, "
+            "m.posted_at, m.posted_at_ts, p.patient_name, "
+            "(SELECT a.artifact_id FROM artifacts a WHERE a.kind=? AND a.project_id=m.project_id "
+            "AND a.message_id=m.message_id AND CASE WHEN json_valid(a.meta) "
+            # Unary + removes column affinity, matching the reader's integer parameter.
+            "THEN json_extract(a.meta,'$.attachment_id') END = +att.attachment_id "
+            "ORDER BY a.artifact_id DESC LIMIT 1) AS artifact_id "
+            "FROM attachments att JOIN messages m ON m.message_id=att.message_id "
+            "JOIN patients p ON p.project_id=m.project_id "
+            "WHERE att.state IN ('downloaded', 'pruned') AND m.body_state IS NOT 'deleted' "
+            f"AND {patient_sql}{scope_sql} "
+            f"ORDER BY COALESCE(m.posted_at_ts, {UNKNOWN_TIME}) DESC, m.message_id DESC, artifact_id DESC",
+            (attachment_ocr.KIND,),
+        )
+        ocr_hits = 0
+        for row in ocr_rows:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise sqlite3.OperationalError("interrupted")
+            # Use the reader's validation for both coverage and hits, before applying the limit.
+            document = None
+            if row["artifact_id"] is not None:
+                try:
+                    document = attachment_ocr.current(view.db, row["attachment_id"], row["project_id"])
+                except (TypeError, ValueError, RecursionError, OverflowError):
+                    pass  # Unreadable stored fields do not invalidate other attachments or chat hits.
             if document is None or document["artifact_id"] != row["artifact_id"]:
+                ocr_pending += 1
+                continue
+            if ocr_truncated:
                 continue
             page_num, page_text = _ocr_match_page(document["pages"], terms)
             if not page_text:
                 continue
+            if ocr_hits == limit:
+                ocr_truncated = True
+                continue
+            ocr_hits += 1
             hits.append({
                 "source": "attachment_ocr",
                 "project_id": row["project_id"],
@@ -1577,6 +1551,8 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
                 "page": page_num,
                 "artifact_id": row["artifact_id"],
             })
+        if deadline is not None and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError("interrupted")
     hits.sort(key=lambda item: (item["posted_at_ts"] if type(item["posted_at_ts"]) in (int, float) else UNKNOWN_TIME,
                                 item["message_id"] or 0), reverse=True)
     truncated = chat_truncated or ocr_truncated or len(hits) > limit
@@ -1586,12 +1562,12 @@ def _search_all(view, allowed, query, *, limit=50, deadline=None):
     import sql_deadline
     sql_deadline.stop_at(view.db, coverage_deadline, steps=1000, clock=time.monotonic)
     try:
-        coverage = _search_all_coverage(view, patient_sql, scope_sql, ocr_enabled)
+        coverage = _search_all_coverage(view, patient_sql, scope_sql, ocr_pending)
     except sqlite3.OperationalError as error:
         if "interrupted" not in str(error).lower():
             raise
         coverage = {"range_complete": False, "rooms_incomplete": 0, "body_unavailable": 0,
-                    "ocr_pending": 0, "scan_interrupted": True}
+                    "ocr_pending": ocr_pending, "scan_interrupted": True}
     return {"snapshot": view.meta, "query": trimmed, "limit": limit, "truncated": truncated,
             "items": hits[:limit], "coverage": coverage}
 

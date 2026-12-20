@@ -147,6 +147,41 @@ def test_an_older_complete_artifact_behind_a_newer_failure_is_not_searched(view)
     assert local_chat_view.search_all(view, None, "OCRだけの語句")["items"] == []
 
 
+@pytest.mark.parametrize("damage", [
+    None, {"pages": ["broken"]}, {"pages": []}, {"state": []}, {"engine": "other"},
+    {"engine_version": "other"}, {"text_hash": "b" * 64}, {"attachment_id": 99},
+])
+def test_unreadable_latest_ocr_preserves_chat_and_counts_the_attachment_once(view, damage):
+    _add_ocr_artifact(view.db, "合成の本文", artifact_id=7)
+    _add_ocr_artifact(view.db, "合成の本文", artifact_id=8, extra=damage)
+    if damage is None:
+        view.db.execute("UPDATE artifacts SET content='{' WHERE artifact_id=8")
+    result = local_chat_view.search_all(view, {1}, "合成の本文")
+    assert [item["source"] for item in result["items"]] == ["chat"]
+    assert result["coverage"]["ocr_pending"] == 1
+    assert result["coverage"]["range_complete"] is False
+    outside = local_chat_view.search_all(view, {2}, "合成の本文")
+    assert outside["items"] == [] and outside["coverage"]["ocr_pending"] == 0
+
+
+def test_unreadable_matches_do_not_displace_a_valid_match_at_the_limit(view):
+    _add_ocr_artifact(view.db, "合成 OCRだけの語句", artifact_id=7)
+    view.db.execute("INSERT INTO attachments VALUES(12, 10, 1000, ?, 'pruned')", ("a" * 64,))
+    view.db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+                    (8, attachment_ocr.KIND, 1, 10,
+                     _artifact_content("合成 OCRだけの語句", extra={"attachment_id": 12, "engine": "other"}),
+                     json.dumps({"attachment_id": 12}), 1008.0))
+    result = local_chat_view.search_all(view, None, "OCRだけの語句", limit=1)
+    assert [item["artifact_id"] for item in result["items"]] == [7]
+    assert result["truncated"] is False and result["coverage"]["ocr_pending"] == 1
+
+
+def test_verified_empty_ocr_counts_as_searched(view):
+    _add_ocr_artifact(view.db, "", state="empty")
+    result = local_chat_view.search_all(view, None, "OCRだけの語句")
+    assert result["items"] == [] and result["coverage"]["range_complete"] is True
+
+
 def test_matches_only_in_artifact_metadata_do_not_use_up_the_candidate_limit(view):
     # 51+ newer artifacts on other messages whose hash holds "120" but whose text does not, and
     # one older artifact whose page text holds it: the text match must still be returned.
@@ -211,6 +246,23 @@ def test_an_interrupted_scan_is_not_reported_as_a_zero_match(view, monkeypatch):
     assert result["items"] == []
     assert result["truncated"] is True and result["scan_interrupted"] is True
     assert result["coverage"]["scan_interrupted"] is True
+    assert result["coverage"]["range_complete"] is False
+
+
+def test_ocr_validation_outlasting_the_deadline_interrupts_even_the_last_row(view, monkeypatch):
+    _add_ocr_artifact(view.db, "合成")
+    now = [1000.0]
+    current = attachment_ocr.current
+
+    def slow_read(*args):
+        document = current(*args)
+        now[0] += local_chat_view.SEARCH_ALL_SECONDS + 1
+        return document
+
+    monkeypatch.setattr(local_chat_view.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(attachment_ocr, "current", slow_read)
+    result = local_chat_view.search_all(view, None, "合成")
+    assert result["items"] == [] and result["scan_interrupted"] is True
     assert result["coverage"]["range_complete"] is False
 
 
