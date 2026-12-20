@@ -1978,7 +1978,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet, opener, onReaderClose})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {expandOriginal, hit, sheet, opener, onReaderClose})));
   }
 }
 function detailPosition(row, source = "") {

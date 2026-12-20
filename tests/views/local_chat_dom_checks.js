@@ -583,6 +583,15 @@ async function checkPostNavigation() {
   vm.runInContext("state.project = 101; document.getElementById('error').textContent = ''", sandbox);
   const open = {project_id: 101, message_id: 1, body_text: "合成の開いている投稿", body_state: "full", body_complete: true};
   sandbox.api = async kind => kind === "evidence" ? {message: open} : kind === "panel" ? {panel: {title: "合成の薬剤", items: []}} : {items: []};
+  const loadPost = sandbox.api;
+  for (const expandOriginal of [true, false]) {
+    sandbox.api = async () => {throw new Error("合成の取得失敗");};
+    await vm.runInContext("openDetail", sandbox)(open, {expandOriginal});
+    const reader = document.getElementById("detail-content");
+    sandbox.api = loadPost;
+    await reader.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(reader.querySelector(".post-original").open, expandOriginal, "retry keeps the requested original disclosure");
+  }
   await vm.runInContext("openDetail({message_id: 1})", sandbox);
   const detail = vm.runInContext("state.detailRequest", sandbox);
   const meds = button(document.getElementById("detail-content"), "この投稿の薬剤を表示");
