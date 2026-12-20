@@ -268,6 +268,8 @@ def test_unknown_kind_shrinkage_carries_the_wrong_partner_caution(db):
                   lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     text = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる相手が違うためかもしれません" in text
+    caution = copying.timeline_events(db, patient)["items"][0]["comparison_caution"]
+    assert caution and caution in text
     # when both kinds are filled in, the same diff carries no caution
     regular_prev = _rx(db, patient, actor, "2026-11-20", institution="合成A院", kind="regular", lines=many)
     regular_now = _rx(db, patient, actor, "2026-12-01", institution="合成A院", kind="regular",
@@ -275,6 +277,7 @@ def test_unknown_kind_shrinkage_carries_the_wrong_partner_caution(db):
     assert copying.review(db, regular_now["prescription_id"], "diff")["previous"]["prescription_id"] == regular_prev["prescription_id"]
     text = copying.copy_text(db, regular_now["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる相手が違うためかもしれません" not in text
+    assert not copying.timeline_events(db, patient)["items"][0]["comparison_caution"]
 
 
 def test_total_difference_survives_six_significant_digits():

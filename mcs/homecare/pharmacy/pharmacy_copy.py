@@ -664,7 +664,8 @@ def _previous(db, rx, key):
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
     return db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
         "AND prescription_kind<>'temporary' "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
@@ -687,14 +688,26 @@ def select_comparison(db, rx):
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key) if key is not None else None
-    if found is not None:
-        return {"previous": prescriptions.prescription(db, found["prescription_id"]), "state": "ok", "unchosen": None}
-    other = _previous(db, rx, None)
+    previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
+    other = _previous(db, rx, None) if previous is None else None
+    return _selection_result(key, previous, other)
+
+
+def _selection_result(key, previous, other):
+    if previous is not None:
+        return {"previous": previous, "state": "ok", "unchosen": None}
     if other is None:
         return {"previous": None, "state": "first", "unchosen": None}
-    unchosen = reference(prescriptions.prescription(db, other["prescription_id"]))
     state = "unlinked" if key is None else "no_same_source"
-    return {"previous": None, "state": state, "unchosen": unchosen}
+    return {"previous": None, "state": state, "unchosen": reference(other)}
+
+
+def _comparison_caution(previous, rx):
+    if not previous or len(rx["lines"]) >= len(previous["lines"]):
+        return ""
+    if not rx["prescription_kind"] or not previous["prescription_kind"]:
+        return "定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"
+    return ""
 
 
 def _order_timestamp(day):
@@ -715,10 +728,12 @@ def timeline_events(db, patient_id, *, limit=14):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("bad_request")
     events = []
-    total = db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=?", (patient_id,)).fetchone()[0]
-    for rx in prescriptions.for_patient(db, patient_id, limit=limit):
-        selection = select_comparison(db, rx)
-        previous = selection["previous"]
+    total, page = prescriptions.effective_history(db, patient_id, limit)
+    for rx, key, previous, other in page:
+        if rx["prescription_kind"] == "temporary":
+            selection = select_comparison(db, rx)
+        else:
+            selection = _selection_result(key, previous, other)
         differences = compare_course(previous, rx) if previous is not None else []
         body = _body_texts(rx)
         events.append({
@@ -739,6 +754,7 @@ def timeline_events(db, patient_id, *, limit=14):
             "comparison_state": selection["state"],
             "previous": reference(previous),
             "unchosen": selection["unchosen"],
+            "comparison_caution": _comparison_caution(previous, rx),
             "differences": differences[:8],
             "difference_count": len(differences),
             "lines": body[:3] if selection["state"] != "ok" or not differences else [],
@@ -784,10 +800,8 @@ def _diff_text(rx, selection):
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
     rows = compare_course(previous, rx)
-    caution = []
-    if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
-        caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]
-    return "\n".join(head + caution + (rows or ["前回から変わりはありません。"]))
+    caution = _comparison_caution(previous, rx)
+    return "\n".join(head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"]))
 
 
 def _selection(db, prescription_id, fmt, position):

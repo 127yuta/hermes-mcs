@@ -524,6 +524,45 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
 
 
+def effective_history(db, patient_id, limit):
+    """Return the newest effective rows and their comparison partners, loading each course once."""
+    get(db, "patient", patient_id)
+    page = list(db.execute(
+        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
+    ids = dict.fromkeys(row["prescription_id"] for row in page)
+    partners = {}
+    latest = {}
+    last = None
+    total = 0
+    # Scan headers only, including older courses beyond the page boundary.
+    for row in db.execute(
+            "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+            f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)):
+        total += 1
+        if row["prescription_kind"] == "temporary":
+            continue
+        key = row["source_key"]
+        if row["prescription_id"] in ids:
+            partners[row["prescription_id"]] = (key, latest.get(key), last)
+        if key is not None:
+            latest[key] = row["prescription_id"]
+        last = row
+    missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
+    if missing:
+        page.extend(db.execute(
+            f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+            f"AND prescription_id IN ({','.join('?' * len(missing))})", (patient_id, *missing)))
+    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, page)}
+    history = []
+    for i in ids:
+        key, prior, other = partners.get(i, (None, None, None))
+        history.append((courses[i], key, courses.get(prior), other))
+    return total, history
+
+
 def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor,
             expected_patient_id=None, expected_patient_version=None):
     """The checked void inside a caller's transaction; the row and its history stay."""
