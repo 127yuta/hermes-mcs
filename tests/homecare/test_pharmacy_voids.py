@@ -3,7 +3,9 @@ import json
 
 import pytest
 
+import homecare_api
 import homecare_catalog
+import homecare_conditions
 import homecare_records as records
 import homecare_store
 import pharmacy_api
@@ -120,6 +122,46 @@ def test_existing_prescription_checks_reviewed_patient_and_version(db, op, param
     assert prescriptions.for_patient(db, patient) == [current]
     assert prescriptions.for_patient(db, other) == [wrong]
     assert submit(expected_patient_version=2)["version"] == current["version"] + 1
+
+
+@pytest.mark.parametrize("op", ["create", "update", "confirm-periods"])
+def test_prescription_checks_allergies_seen_on_patient_screen(db, op):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    values = {"patient_id": patient, "issued_on": "2026-11-20",
+              "lines": [{"drug_name": "合成錠", "started_on": "2026-11-21"}]}
+    if op == "create":
+        body = {"values": values, "confirm_periods": True}
+    else:
+        current = prescriptions.create(db, values, actor=actor)
+        body = {"id": current["prescription_id"], "expected_version": current["version"]}
+        if op == "update":
+            body["values"] = {"note": "合成の訂正"}
+
+    def digest(pid):
+        row = homecare_api.read(db, "patient", {"patient": str(pid)}, registry=REGISTRY, mcs_patients=list)["patient"]
+        return row["allergies_digest"]
+
+    def submit(review):
+        return pharmacy_api.write(db, "prescription." + op, {**body, "expected_patient_version": 1,
+                                  "expected_allergies_digest": review}, actor=actor, registry=REGISTRY)["record"]
+
+    before = prescriptions.for_patient(db, patient)
+    other = digest(_patient(db, actor))
+    empty = digest(patient)
+    assert empty != other
+    for invalid in (other, None):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            submit(invalid)
+    homecare_conditions.record_none(db, patient, "side_effect", "2026-11-19", actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit(empty)
+    checked = digest(patient)
+    homecare_conditions.create_allergy(db, patient, {"kind": "allergy", "cause": "合成錠", "source": "other"}, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit(checked)
+    assert prescriptions.for_patient(db, patient) == before
+    assert submit(digest(patient))["version"] == 2
 
 
 def test_the_void_input_checks(db):

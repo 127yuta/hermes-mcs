@@ -768,6 +768,10 @@ def _prescription_result(db, record):
     return {"record": record, "effective_source_id": sources.key_of(db, record)}
 
 
+def _allergies_review(body):
+    return body.get("expected_allergies_digest", prescriptions.UNREVIEWED)
+
+
 def _write_prescription_create(db, body, op, ctx):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
@@ -780,6 +784,7 @@ def _write_prescription_create(db, body, op, ctx):
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
+                                         expected_allergies_digest=_allergies_review(body),
                                          expected_patient_version=body.get("expected_patient_version"))
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
@@ -819,6 +824,7 @@ def _prescription_review(body):
 def _write_prescription_update(db, body, op, ctx):
     with transaction(db):
         record = prescriptions.update_tx(db, _id(body.get("id")), body.get("values"),
+                                         expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         return _prescription_result(db, record)
 
@@ -875,6 +881,7 @@ def _write_prescription_copy_text(db, body, op, ctx):
 
 def _write_prescription_confirm_periods(db, body, op, ctx):
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
+                                                    expected_allergies_digest=_allergies_review(body),
                                                     actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
 
 

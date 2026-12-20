@@ -6,6 +6,7 @@ import math
 import re
 import time
 
+import homecare_conditions
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
@@ -215,13 +216,21 @@ def prescription(db, prescription_id):
     return _with_lines(db, [row])[0]
 
 
-def _review_patient(db, patient_id, expected_patient_version):
+# Earlier clients omit the check. A supplied null must not bypass it.
+UNREVIEWED = object()
+
+
+def _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest):
     if expected_patient_version is not None:
         require_same_version(get(db, "patient", patient_id), expected_patient_version)
+    if expected_allergies_digest is not UNREVIEWED:
+        current = homecare_conditions.allergies_for_patient(db, patient_id)
+        if expected_allergies_digest != homecare_conditions.allergies_digest(patient_id, current):
+            raise Conflict("version_conflict")
 
 
 def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
-                           *, restoring=False):
+                           *, restoring=False, expected_allergies_digest=UNREVIEWED):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
     before = prescription(db, prescription_id)
     if restoring and before["voided_at"] is None:
@@ -231,7 +240,7 @@ def _reviewed_prescription(db, prescription_id, expected_version, expected_patie
     require_same_version(before, expected_version)
     if expected_patient_id is not None and (not positive(expected_patient_id) or before["patient_id"] != expected_patient_id):
         raise Conflict("version_conflict")
-    _review_patient(db, before["patient_id"], expected_patient_version)
+    _review_patient(db, before["patient_id"], expected_patient_version, expected_allergies_digest)
     return before
 
 
@@ -254,7 +263,7 @@ def _write_lines(db, prescription_id, lines, prep):
 
 
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
-              expected_previous_key=None):
+              expected_previous_key=None, expected_allergies_digest=UNREVIEWED):
     """The checked prescription creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -263,7 +272,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     require_actor(db, actor)
     copied_from = values.get("copied_from")
     row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
-    _review_patient(db, row["patient_id"], expected_patient_version)
+    _review_patient(db, row["patient_id"], expected_patient_version, expected_allergies_digest)
     if copied_from is None and (expected_source_version is not None or expected_previous_key is not None):
         raise InvalidFields(["copied_from"])
     if copied_from is not None:
@@ -299,14 +308,15 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
 
 
 def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
-           expected_previous_key=None):
+           expected_previous_key=None, expected_allergies_digest=UNREVIEWED):
     with transaction(db):
         return create_tx(db, values, actor=actor, expected_source_version=expected_source_version,
-                         expected_patient_version=expected_patient_version, expected_previous_key=expected_previous_key)
+                         expected_patient_version=expected_patient_version, expected_previous_key=expected_previous_key,
+                         expected_allergies_digest=expected_allergies_digest)
 
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
-              expected_patient_id=None, expected_patient_version=None):
+              expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """The checked prescription replacement inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -314,7 +324,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "copied_from" in values:
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    expected_allergies_digest=expected_allergies_digest)
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
@@ -402,11 +413,12 @@ def draft(db, values, *, prescription_id=None):
 
 
 def update(db, prescription_id, values, *, expected_version, actor,
-           expected_patient_id=None, expected_patient_version=None):
+           expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """Replace a prescription's fields and lines; it stays with the patient it was recorded for."""
     with transaction(db):
         return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor,
-                         expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
+                         expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
+                         expected_allergies_digest=expected_allergies_digest)
 
 
 def for_patient(db, patient_id, *, limit=20, offset=0):
@@ -498,7 +510,7 @@ def restore(db, prescription_id, note, *, expected_version, actor,
 
 
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
-                       expected_patient_id=None, expected_patient_version=None):
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -507,7 +519,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     if type(expected_version) is not int:
         raise InvalidFields(["expected_version"])
     pharmacy_staff.require_pharmacist(db, actor, registry)
-    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    expected_allergies_digest=expected_allergies_digest)
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)
@@ -520,8 +533,9 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
-                    expected_patient_id=None, expected_patient_version=None):
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
-                                  expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
+                                  expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
+                                  expected_allergies_digest=expected_allergies_digest)

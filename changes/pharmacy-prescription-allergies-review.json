@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の保存前にアレルギー・副作用歴の変更を検出",
+  "summary": "確認後にアレルギー・副作用歴が変わった場合、処方の登録・訂正・服用期間の確定を止めます。「該当なし」の記録も照合します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["患者画面で確認した情報を保存時に照合します。照合情報を送らない旧版の操作は従来どおりです。"],
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/homecare/core/homecare_conditions.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_api.py", "tests/homecare/test_pharmacy_voids.py"]
+}

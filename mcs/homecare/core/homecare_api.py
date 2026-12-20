@@ -763,6 +763,7 @@ def _read_patient(db, params, ctx):
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
+    row["allergies_digest"] = homecare_conditions.allergies_digest(patient_id, row["allergies"])
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
     sections = None
