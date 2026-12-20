@@ -13667,6 +13667,12 @@ function checkPostReference(post, room) {
     sandbox.openQuickTaskDialog = data => presets.push(data);
     for (const control of sandbox.postCollabButtons(post, room).querySelectorAll("button")) control.click();
     assert.deepEqual(presets.map(preset => [preset.projectId, preset.mcsMessageId]), [[102, 23], [102, 23]]);
+    for (const preset of presets) {
+      const original = preset.source();
+      assert.equal(original.open, false);
+      assert.equal(original.querySelector(".post-body").textContent, post.body_text);
+      assert.ok(preset.defaultTitle.includes("#23") && !preset.defaultTitle.includes(post.body_text));
+    }
     const root = {project_id: 703, patient_name: "合成返信先"};
     const response = {...post, project_id: 703, parent_id: 42, patient_name: null};
     const named = sandbox.namedPost(response, root);

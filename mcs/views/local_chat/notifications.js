@@ -1854,7 +1854,8 @@ function postCollabButtons(row, room) {
   if (!projectId) return null;
   const patient = postPatient(row, room);
   const patientName = patient?.heading || patient?.patient_name || "";
-  const preview = String(row.body_text || "").trim().slice(0, 48);
+  // The reference is local to the dialog. Do not copy patient text into a shared title.
+  const source = () => postOriginal(row, postBody(row), true);
   const wrap = el("span", null, "post-collab-actions");
   const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "事業所内で連絡"), {
     type: "button",
@@ -1864,7 +1865,8 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      defaultTitle: preview ? `MCS投稿 #${row.message_id} の確認` : "",
+      source,
+      defaultTitle: row.body_text ? `MCS投稿 #${row.message_id} の確認` : "",
     }),
   });
   const taskBtn = el("button", null, "text-button", icon("task"), el("span", "タスク化"), {
@@ -1874,7 +1876,8 @@ function postCollabButtons(row, room) {
       projectId,
       mcsMessageId: row.message_id,
       patientName,
-      defaultTitle: preview ? `【MCS対応】${preview}` : `MCS投稿 #${row.message_id} への対応`,
+      source,
+      defaultTitle: `MCS投稿 #${row.message_id} への対応`,
     }),
   });
   wrap.append(msgBtn, taskBtn);

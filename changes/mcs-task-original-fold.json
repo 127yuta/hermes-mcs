@@ -1,0 +1,8 @@
+{
+  "category":"changed",
+  "title":"MCS投稿から連絡やタスクを作る画面でも原文を折りたたんで表示",
+  "summary":"「タスク化」の件名には原文の冒頭48文字を入れず、投稿番号を使います。「事業所内で連絡」と「タスク化」のどちらでも、入力中に「原文」を開いて投稿の内容を確認できます。",
+  "upgrade":"登録済みのタスクや連絡の内容は変わりません。",
+  "details":["原文を開いても、件名や本文には自動で転記しません。患者の部屋と投稿への参照は引き続き残ります。"],
+  "refs":["mcs/views/local_chat/notifications.js","mcs/views/local_chat/collab_composer.js"]
+}

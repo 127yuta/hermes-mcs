@@ -568,7 +568,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     const head = el("div", null, "review-header", el("h2", caption),
       context ? el("p", context, "review-subject") : null,
       preset.fromDirect ? el("p", "このタスクは事業所内で共有されます。", "compose-audience") : null);
-    form.append(el("div", null, "review-details", head, el("div", null, "review-content", editor.fields)),
+    form.append(el("div", null, "review-details", head, el("div", null, "review-content", preset.source?.(), editor.fields)),
       el("div", null, "review-actions", status, resend, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
     owner.onclose = () => {trackEditor(form, false); owner.remove();};

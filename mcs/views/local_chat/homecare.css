@@ -2594,6 +2594,8 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); padding-top: 6px; border-top: 1px solid var(--line); }
 .compose-dialog { width: min(48rem, calc(100% - 24px)); }
 .compose-dialog .review-actions { align-items: center; }
+.compose-dialog .post-original { margin-bottom: 12px; }
+.compose-dialog .post-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
 .compose-fields, .compose-title, .compose-address, .compose-notes, .collab-due-row {
   display: grid; gap: 7px 10px; grid-template-columns: minmax(0, 1fr); min-width: 0;
 }
