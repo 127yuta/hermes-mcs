@@ -1,8 +1,8 @@
 """Define MCS stamp tokens, aggregate validation and display vocabulary without I/O."""
-import math
 import re
 
 from mcs_util import positive, valid_text
+from site_time import observation_timestamp
 
 # Known display kinds do not restrict forward-compatible read tokens.
 STAMP_TYPES = {
@@ -65,9 +65,8 @@ def normalize_reactions(value) -> list[dict]:
 
 def own_observation(metadata):
     """Resolve a single supported own reaction or an observed absence before offering a write."""
-    at = metadata.get("reactions_observed_at")
-    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error")
-            or type(at) not in (int, float) or not math.isfinite(at) or at <= 0):
+    at = observation_timestamp(metadata.get("reactions_observed_at"))
+    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error") or at is None):
         return {"type": None, "state": "unknown", "observed_at": None}
     try:
         rows = normalize_reactions(metadata.get("reactions"))

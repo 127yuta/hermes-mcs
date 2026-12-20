@@ -8,7 +8,6 @@ under the collector's run lock. External attempt witnesses survive DB restoratio
 from __future__ import annotations
 
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +22,7 @@ from message_observations import decode_metadata, get_message_metadata
 import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
+from site_time import observation_timestamp
 from stamp_contract import REACTION_LABELS, STAMP_EMOJI, options, own_observation as _own
 import stamp_contract
 import stamp_read
@@ -162,14 +162,13 @@ def _validate_intent(req, *, allow_legacy_time=False):
     at = req.get("confirmed_at")
     # Only older chat envelopes predate confirmed_at. Explicit null is always invalid.
     if not allow_legacy_time or "confirmed_at" in req:
-        if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+        if observation_timestamp(at) is None:
             return "stamp_target_invalid"
     own = req.get("expected_own")
     if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
             or (own["type"] is not None and (not isinstance(own["type"], str)
                                              or own["type"] not in REACTION_LABELS))
-            or type(own["observed_at"]) not in (int, float)
-            or not math.isfinite(own["observed_at"]) or own["observed_at"] <= 0):
+            or observation_timestamp(own["observed_at"]) is None):
         return "stamp_observation_required"
     if req.get("op") == "cancel" and own["type"] is None:
         return "stamp_operation_invalid"
@@ -610,7 +609,7 @@ def _publish_state(value, now):
     due = value.get("publish_next_at")
     if due is None:
         eligible = True                     # old rows are due from creation time
-    elif type(due) in (int, float) and math.isfinite(due) and 0 <= due <= now + PUBLISH_BACKOFF_CAP_S:
+    elif type(due) in (int, float) and 0 <= due <= now + PUBLISH_BACKOFF_CAP_S:
         eligible = due <= now
     else:
         eligible, repaired = True, True
@@ -775,7 +774,7 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
     desired = req.get("reaction_type") if req["op"] == "add" else None
     path = scope / (req["command_id"] + ".json")
     attempted_at = prior.get("attempted_at") if prior else None
-    if type(attempted_at) not in (int, float) or not math.isfinite(attempted_at):
+    if observation_timestamp(attempted_at) is None:
         attempted_at = now
     witness = {"command_id": req["command_id"], "payload_hash": digest,
                "namespace": namespace, "scope": [req[k] for k in ("project_id", "message_id", "mcs_user_id")],

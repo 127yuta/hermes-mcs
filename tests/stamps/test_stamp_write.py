@@ -1089,6 +1089,15 @@ def test_validate_local_operation_accepts_a_wellformed_command():
     assert stamp_write.validate_local_operation(bare, base) == "stamp_operation_invalid"
 
 
+@pytest.mark.parametrize("invalid", [10**350, 253402214400, float("inf"), float("nan")])
+def test_unrepresentable_stamp_time_cannot_interrupt_processing(invalid):
+    meta = {"reactions_status": "observed", "reactions": [], "reactions_observed_at": invalid}
+    assert stamp_write._own(meta)["state"] == "unknown"
+    assert validate(_local_req(confirmed_at=invalid)) == "stamp_target_invalid"
+    assert validate(_local_req(expected_own={"type": None, "observed_at": invalid})) == "stamp_observation_required"
+    assert stamp_write._publish_state({"publish_next_at": invalid}, NOW) == (0, True, True)
+
+
 def test_only_legacy_chat_commands_may_omit_the_confirmation_time(scene):
     chat = _command(scene)
     local = _local_req()
