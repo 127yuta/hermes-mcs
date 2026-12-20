@@ -729,7 +729,8 @@ def test_the_day_list_reads_every_round_at_once(db):
         residents[unit] for unit in units]
     assert [visit["absence_kind"] for visit in by_unit[units[1]]["visits"]] == ["hospital", None]
     for row in by_unit.values():
-        children = homecare_rounds._children(db, homecare_rounds.round_row(db, row["round_id"]), None)
+        members = set(residents[row["unit_id"]])
+        children = homecare_rounds._children(db, homecare_rounds.round_row(db, row["round_id"]), None, patients=members)
         assert homecare_rounds._review_digest(db, DAY, children) == row["visits_digest"]
 
 
