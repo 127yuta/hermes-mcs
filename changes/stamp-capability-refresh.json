@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "チャットの更新時にスタンプの送信可否を再確認",
+  "summary": "スタンプの送信設定や操作者の登録が変わったとき、チャットの「更新」で送信ボタンや送信できない理由が切り替わります。閉じていた返信にも、開き直すと新しい設定が反映されます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ職員のログインを再確認したときも、依頼の下書きを残してスタンプ欄を更新します。送信には引き続き理由の入力と確認が必要です。"],
+  "refs": ["mcs/views/local_chat/resident_session.js", "mcs/views/local_chat/chat.js", "mcs/views/local_chat/ops.js"]
+}

@@ -369,7 +369,7 @@ function chatInlineReply(reply, root = null) {
 function chatInlineThread(row, cs, key) {
   const kept = cs.inlineThreads.get(key);
   if (kept && kept.generation === state.generation) {
-    for (const picker of kept.thread.querySelectorAll(".stamp-picker")) syncStampAttempt(picker);
+    syncStampControls(kept.thread);
     // A thread put back after closing: its save buttons left the registry while it was off the page.
     for (const button of kept.thread.querySelectorAll(".chat-save")) {
       chatSaveButtons.add(button);
@@ -1615,6 +1615,11 @@ function refreshChatDeck() {
 }
 async function chatPerformRefresh(screen) {
   if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
+  // Unlike a page reload, the deck keeps its session. The first snapshot probe already checks it.
+  if (state.generation && hc.resident && hc.user) {
+    await checkResidentSession();
+    if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
+  }
   // A generation published since the last periodic probe must be adopted before the columns read:
   // otherwise every answer is rejected as belonging to the generation the screen does not know yet.
   await checkSnapshotGeneration();

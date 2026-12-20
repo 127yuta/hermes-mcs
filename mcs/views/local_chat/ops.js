@@ -52,8 +52,34 @@ function stampRestriction() {
   return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を読み直してください。"};
 }
 
+// A permission change replaces just the stamp controls, including on a cached reply when it returns.
+const stampSources = new WeakMap();
 function localStampControls(row, room = null) {
   if (typeof hc === "undefined" || row.body_state === "deleted") return null;
+  const controls = buildStampControls(row, room);
+  stampSources.set(controls, {row, room, permission: hc.stamps});
+  return controls;
+}
+function syncStampControls(root) {
+  for (const controls of root.querySelectorAll(".stamp-picker, .stamp-unavailable")) {
+    const source = stampSources.get(controls);
+    if (!source) continue;
+    if (source.permission === hc.stamps) {
+      if (controls.dataset.stampKey) syncStampAttempt(controls);
+      continue;
+    }
+    const replacement = localStampControls(source.row, source.room);
+    const focused = controls.contains(document.activeElement);
+    if (replacement) controls.before(replacement);
+    controls.remove();
+    if (focused && replacement) {
+      const toggle = replacement.querySelector("summary");
+      if (!toggle) replacement.tabIndex = -1;
+      (toggle || replacement).focus({preventScroll: true});
+    }
+  }
+}
+function buildStampControls(row, room) {
   // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
   const restriction = stampRestriction();
   if (restriction) {

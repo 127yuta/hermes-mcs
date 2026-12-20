@@ -10562,6 +10562,55 @@ async function checkLocalStampSend() {
   run("stampAttempts.clear()");
   sandbox.reviewAction = previousReview;
   sandbox.api = previousApi;
+  await checkStampPermissionRefresh();
+}
+async function checkStampPermissionRefresh() {
+  const run = a1Run, staff = run("hc"), before = {...staff};
+  const {api} = sandbox, {querySelectorAll} = document, generation = run("state.generation");
+  const row = a1Post(55, {generation_id: "stamp-session", stamps: {state: "observed", self: ""}});
+  const thread = document.createElement("div"), entry = {thread, generation: row.generation_id};
+  const reopen = () => run("chatInlineThread")(row, {inlineThreads: new Map([["reply", entry]])}, "reply");
+  const feed = () => a1Col("feed");
+  let stamps = true;
+  try {
+    residentSession();
+    run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; hc.stamps = "intake_unavailable"; state.generation = "stamp-session"; pendingSnapshot(null)');
+    await a1Open(async kind => {
+      if (kind === "session") return {resident: true, login: "synthetic", user: {staff_id: 1}, csrf: "synthetic",
+        read_only: false, staff_admin: false, personal_viewer: false, homecare: true, stamps};
+      if (kind === "generation") return null;
+      if (kind === "chats") return {items: [row], next_cursor: null, replies: []};
+      return {items: [], next_cursor: null};
+    }, {actor: 1});
+    const timeline = document.getElementById("timeline");
+    document.querySelectorAll = selector => timeline.querySelectorAll(selector);
+    assert.match(content(feed()), /取込設定を確認/);
+    thread.append(run("localStampControls")(row));
+    await run("refreshChatDeck()");
+    await a1Flush();
+    assert.ok(feed().querySelector(".stamp-picker"), "refresh checks restored access even without a generation change");
+    reopen();
+    assert.ok(thread.querySelector(".stamp-picker"), "a closed reply also gets the current controls");
+    const card = feed().querySelector(".stamp-picker");
+    card.querySelector("summary").focus();
+    stamps = "not_operator";
+    assert.equal(await run("checkResidentSession({fresh: true})"), true);
+    assert.equal(feed().querySelector(".stamp-picker"), null);
+    assert.match(content(feed()), /操作者未登録/);
+    assert.equal(document.activeElement, feed().querySelector(".stamp-unavailable").querySelector("summary"));
+    reopen();
+    assert.equal(thread.querySelector(".stamp-picker"), null);
+    assert.match(content(thread), /操作者未登録/);
+    stamps = true;
+    await run("checkResidentSession({fresh: true})");
+    assert.ok(feed().querySelector(".stamp-picker"));
+  } finally {
+    document.querySelectorAll = querySelectorAll;
+    await a1Close({api: sandbox.api, actor: before.actor});
+    sandbox.api = api;
+    Object.assign(staff, before);
+    run("state").generation = generation;
+  }
 }
 function requestForm() {
   const view = document.getElementById("panel-view"), form = view.querySelector("form");
