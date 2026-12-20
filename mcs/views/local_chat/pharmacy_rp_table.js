@@ -561,12 +561,14 @@ function rxGrid(record, options = {}) {
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
-    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared, warning: rp.periodWarning.textContent,
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared,
+      calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = state => {
       rp.startFromBand = state.startFromBand;
       endCleared = state.endCleared;
       derived = Boolean(state.endDerived && ended.value);
+      periodNote.textContent = derived ? "開始日から計算" : "";
       rp.periodWarning.textContent = state.warning;
       if (state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
@@ -680,6 +682,9 @@ function rxGrid(record, options = {}) {
     edited();
     return row;
   };
+  function reviewRemainingInstructions(rp, departed) {
+    if (departed.some(row => row.wasNamed) && !named(rp).length) rp.rememberInstructions();
+  }
   grid.removeRow = (row, {undo = true} = {}) => {
     const rp = grid.rpOf(row);
     if (!rp) return;
@@ -689,7 +694,7 @@ function rxGrid(record, options = {}) {
     const rpIndex = rps().indexOf(rp);
     const shared = rp.values(), state = rp.carry();
     row.remove();
-    if (row.wasNamed && !named(rp).length) rp.rememberInstructions();
+    reviewRemainingInstructions(rp, [row]);
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
       if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
@@ -731,7 +736,8 @@ function rxGrid(record, options = {}) {
     if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
-    rp.refreshPeriod?.(true);
+    // Restore only an interrupted calculation. A saved blank end is intentional.
+    if (removed.state.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
     edited();
     removed.row.inputs.drug_name.focus();
     rxNotify(removed.row.inputs.drug_name);
@@ -781,10 +787,14 @@ function rxGrid(record, options = {}) {
     const shared = rp.values();
     const next = rpBody([{...shared}]);
     rowsOf(next).forEach(blank => blank.remove());
-    for (const moved of rows.slice(at)) next.insertBefore(moved, next.usageRow);
-    next.adopt(rp.carry());
+    const state = rp.carry(), departed = rows.slice(at);
+    for (const moved of departed) next.insertBefore(moved, next.usageRow);
+    next.adopt(state);
+    reviewRemainingInstructions(rp, departed);
     rp.after(next);
-    for (const body of [rp, next]) {body.applyKind(); body.refreshPeriod(true);}
+    rp.applyKind();
+    next.applyKind();
+    if (state.calculating) next.refreshPeriod(true);
     edited();
   };
   grid.moveRow = (row, target) => {
@@ -794,13 +804,17 @@ function rxGrid(record, options = {}) {
       const next = rpBody([{...rp.values()}]);
       rowsOf(next).forEach(blank => blank.remove());
       next.insertBefore(row, next.usageRow);
-      next.adopt(rp.carry());
+      const state = rp.carry();
+      next.adopt(state);
       fresh.before(next);
-      if (!next.inputs.ended_on.value) next.refreshPeriod(true);
+      if (state.calculating) next.refreshPeriod(true);
       target = next;
     } else target.insertBefore(row, target.usageRow);
     if (!rowsOf(rp).length) removeRp(rp);
-    else rp.applyKind();
+    else {
+      reviewRemainingInstructions(rp, [row]);
+      rp.applyKind();
+    }
     target.applyKind();
     edited();
   };

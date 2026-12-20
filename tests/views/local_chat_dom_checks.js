@@ -20873,6 +20873,26 @@ async function checkPrescriptionDrugSearch() {
     assert.ok(row.amountCheck, "a different master identity for the same code requires a dose check");
     row.amountCheck.onclick();
     assert.ok(!row.amountCheck);
+    {
+      const replace = run("rxLineRow")({drug_name: items[0].name, drug_code: items[0].code,
+        code_system: items[0].code_system, dosage: {amount: "2", unit: "錠"}});
+      const field = replace.inputs.drug_name;
+      replace.dispatchEvent = field.dispatchEvent = () => {};
+      type(field, "");
+      const confirm = replace.amountCheck;
+      assert.ok(confirm && confirm.disabled, "a blank drug cannot be confirmed");
+      confirm.onclick();
+      type(field, "見本錠S"); fire();
+      reads.at(-1)[2]({status: "active", items: [items[1]]});
+      await settle();
+      key(field, "ArrowDown"); key(field, "Enter");
+      assert.equal(replace.inputs.drug_code.value, items[1].code);
+      assert.equal(replace.inputs.amount.value, "2");
+      assert.equal(replace.amountCheck, confirm, "the new drug still needs review, even with the same unit");
+      assert.equal(confirm.disabled, false);
+      confirm.onclick();
+      assert.equal(replace.amountCheck, null);
+    }
     dose.value = "";
     await chooseAgain(items[0]);
     assert.ok(!row.amountCheck, "there is no dose to reconfirm");
@@ -20941,6 +20961,15 @@ async function checkPrescriptionDrugSearch() {
     key(otherName, "Enter");
     assert.equal(other.dataset.code, "");
     assert.equal(otherName.value, "規格");
+
+    // Whitespace separates adjacent numbers in a product's strength.
+    type(otherName, "合成錠"); fire();
+    const distinct = [{...items[0], name: "合成錠１　５mg"}, {...items[0], code: "690000011", name: "合成錠15mg"}];
+    reads.at(-1)[2]({status: "active", items: distinct});
+    await settle();
+    assert.ok(other.querySelector(".rx-choices").children.every(option => !option.disabled));
+    key(otherName, "ArrowDown"); key(otherName, "ArrowDown"); key(otherName, "Enter");
+    assert.equal(other.inputs.drug_code.value, distinct[1].code);
 
     // Keep the code for matching, never put it in the candidate, the restored entry or the confirmation.
     type(otherName, "同名");
@@ -25546,6 +25575,33 @@ async function checkPrescriptionCarryInstructions() {
       assert.equal(form.grid.collect().lines[0].direction.supplements[0].text, "右眼");
     }
     const oral = rxElectronicLine("合成錠", {amount: "3"});
+    for (const action of ["move", "split"]) {
+      const edit = await open(record([oral])), source = edit.grid.rps()[0];
+      const drug = edit.grid.rows()[0];
+      const blank = edit.grid.insertRow(source, null, action === "split" ? drug : null);
+      if (action === "split") edit.grid.split(drug);
+      else edit.grid.moveRow(drug, null);
+      assert.notEqual(edit.grid.rpOf(drug), source);
+      h.type(edit, "合成別薬", blank.inputs.drug_name);
+      blocked(edit, source).onclick();
+      assert.equal(source.checkInstructions(), null);
+    }
+    for (const action of ["undo", "split", "move"]) {
+      const first = {...oral, started_on: "2026-12-20", ended_on: null};
+      const edit = await open(record([first, {...first, drug_name: "合成錠B", drug_code: "690000002"}]));
+      const second = edit.grid.rows()[1];
+      if (action === "undo") {edit.grid.removeRow(second); edit.grid.undo();}
+      else if (action === "split") edit.grid.split(second);
+      else edit.grid.moveRow(second, null);
+      await settle();
+      assert.equal(edit.grid.rps().length, action === "undo" ? 1 : 2);
+      const lines = edit.grid.collect().lines;
+      assert.equal(lines.length, 2);
+      assert.ok(lines.every(line => line.started_on === first.started_on && line.days === 7 && line.ended_on === null), action);
+      h.type(edit, "6", edit.grid.rps()[0].inputs.days);
+      await settle();
+      assert.equal(edit.grid.rps()[0].inputs.ended_on.value, "2026-12-25", "editing days resumes calculation");
+    }
     const dosage = await open(record([oral])), row = dosage.grid.rows()[0], kind = rxRps(dosage)[0].inputs.form;
     h.type(dosage, "", kind);
     assert.ok(!row.amountCheck, "a blank form cannot approve a new amount basis");

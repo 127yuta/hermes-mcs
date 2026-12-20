@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date, timedelta
 from functools import lru_cache
 import time
-import unicodedata
 
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products as products
@@ -73,7 +72,8 @@ _FORM_NAMES = {"1": "内用", "4": "注射", "6": "外用"}
 @lru_cache(maxsize=32768)
 def _normalize_display(value):
     """Cache only dictionary display strings, never queries, ledger data or eligibility."""
-    return "".join(unicodedata.normalize("NFKC", value).lower().split()).translate(_KANA)
+    import drug_catalog
+    return "".join(drug_catalog.preserve_number_gaps(value).lower().split()).translate(_KANA)
 
 
 def _display_key(row, prescription=False):

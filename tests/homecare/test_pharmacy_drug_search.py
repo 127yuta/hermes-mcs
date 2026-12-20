@@ -249,6 +249,14 @@ def test_hidden_duplicate_blocks_only_within_current_search(db, search, tmp_path
     assert narrowed["items"][0]["ambiguous"] is False
 
 
+def test_display_keys_keep_separate_numbers_but_fold_width(db, search, tmp_path):
+    cfg = _cfg(tmp_path, [("900000691", "合成錠１　５mg"), ("900000692", "合成錠15mg"),
+                          ("900000693", "合成錠1  5ｍｇ")])
+    page = search.search(db, cfg, "合成錠", today=TODAY, prescription=True)
+    assert {item["code"]: item["ambiguous"] for item in page["items"]} == {
+        "900000691": True, "900000692": False, "900000693": True}
+
+
 def test_candidates_and_status_share_one_dictionary_read(db, search, tmp_path, monkeypatch):
     import drug_catalog
 
