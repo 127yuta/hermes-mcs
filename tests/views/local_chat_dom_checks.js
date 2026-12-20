@@ -9889,7 +9889,12 @@ async function checkFacilityBoard() {
   assert.match(text, /見本 次郎[\s\S]*入院中[\s\S]*確認項目 未確定（取得不足）/);
   assert.match(text, /見本 三郎[\s\S]*居室未登録[\s\S]*確認項目 未集計（MCSの部屋が未連携）/);
   assert.doesNotMatch(text.split("見本 三郎")[1], /確認項目 0件|確認項目なし/);
-  assert.match(text, /MCSの部屋が表示範囲の外の入居者　1人/);
+  assert.match(text, /MCS表示範囲外　1人/);
+  assert.ok(!view.querySelector(".board-help").open);
+  assert.equal(content(view.querySelector(".board-person")).split("201").length, 2);
+  const twin = run("facilityBoardView")({...sandbox.boardData, items: [sandbox.boardData.items[0],
+    {...sandbox.boardData.items[0], patient_id: 12}]});
+  assert.deepEqual(twin.querySelectorAll(".board-person").map(node => content(node).match(/患者ID (\d+)/)?.[1]), ["11", "12"]);
   const residentRows = () => view.querySelectorAll("tbody").flatMap(body => body.querySelectorAll("tr"));
   const rowsOf = () => residentRows().filter(row => !row.hidden);
   const [unitPick, waitingPick] = view.querySelectorAll("select");
@@ -9988,7 +9993,8 @@ async function checkFacilityBoard() {
   assert.equal(headingButtons(), 0);
   // An unlinked resident's row says what to do next and opens that chart's 登録内容.
   const guide = card.querySelector(".facility-row-guide");
-  assert.match(content(guide), /MCSの部屋が未連携[\s\S]*「登録内容」でMCSの部屋を対応付けると、確認項目を数えられます。[\s\S]*登録内容を開く/);
+  assert.equal(content(guide).trim(), "登録内容を開く");
+  assert.match(guide.querySelector("button").title, /MCSの部屋を対応付ける/);
   guide.querySelector("button").onclick();
   assert.deepEqual(moves.pop(), ["patients", {patient: 14, fromPatient: true, tab: "edit"}]);
   // With a planned round, the summary opens that day's visits.

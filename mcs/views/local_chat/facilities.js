@@ -328,7 +328,8 @@ function facilityBoardHelp(data) {
   if (states.has("incomplete")) notes.push("「取得不足」は一部または全部が未取得です。");
   if (states.has("unverified")) notes.push("「未確認」はその日の終わりまで取得できたか不明です。");
   if (data.open_computed !== false && data.totals?.uncounted) notes.push("未集計の方は確認項目の件数に含みません。");
-  return notes.length ? el("p", notes.join(""), "board-help") : null;
+  return notes.length ? el("details", null, "board-help", el("summary", "集計について"),
+    el("p", notes.join(""), "hc-quiet")) : null;
 }
 function facilityRowGuide(row, facility) {
   const cell = el("td", null, "board-day facility-row-guide");
@@ -337,20 +338,23 @@ function facilityRowGuide(row, facility) {
   // The next step lives in the chart's 登録内容, where the MCS room is matched to the patient.
   const guide = {unlinked: "患者情報の「登録内容」でMCSの部屋を対応付けると、確認項目を数えられます。",
                  on_hold: "患者情報の「登録内容」で対応付けを確認できます。"}[row.state];
-  cell.append(el("span", reason || acquisitionLabel("not_fetched"), "board-missing"));
+  if (!reason) cell.append(el("span", acquisitionLabel("not_fetched"), "board-missing"));
   if (guide && facility) {
-    cell.append(el("p", guide, "hc-quiet"));
-    const go = el("button", "登録内容を開く", "text-button", {type: "button"});
-    go.setAttribute("aria-label", `${row.display_name || row.name}の登録内容を開く`);
+    const go = el("button", "登録内容を開く", "text-button", {type: "button", title: guide});
+    go.setAttribute("aria-label", `${row.display_name || row.name}（患者ID ${row.patient_id}）の登録内容を開く`);
     go.onclick = () => openFacilityResident(facility, row.patient_id, "edit");
     cell.append(go);
   }
+  if (!cell.firstChild) cell.classList.add("board-day-empty");
   return cell;
 }
-function facilityBoardRow(row, facility = null) {
+function facilityBoardRow(row, facility = null, ambiguous = false) {
   const tr = el("tr"), name = el("th");
   tr.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
-  const person = el("button", null, "board-person", el("b", row.display_name || row.name), el("span", row.room_label ? `居室 ${row.room_label}` : "居室未登録"));
+  const title = row.display_name || row.name;
+  const person = el("button", null, "board-person", el("b", title));
+  if (title === row.name) person.append(el("span", row.room_label ? `居室 ${row.room_label}` : "居室未登録"));
+  if (ambiguous) person.append(el("span", `患者ID ${row.patient_id}`));
   person.type = "button";
   person.dataset.patientId = String(row.patient_id);
   person.setAttribute("aria-label", `${row.display_name || row.name}（患者ID ${row.patient_id}）の患者情報を開く`);
@@ -364,7 +368,7 @@ function facilityBoardRow(row, facility = null) {
   if (row.next_visit) name.append(el("div", `次回訪問 ${dayLabel(row.next_visit)}`, "board-status"));
   tr.append(name);
   if (row.days?.length) {
-    const subject = {...row, patient_name: row.display_name || row.name};
+    const subject = {...row, patient_name: ambiguous ? `${title}（患者ID ${row.patient_id}）` : title};
     tr.append(...row.days.map(day => boardDay(subject, day)));
   } else tr.append(facilityRowGuide(row, facility));
   return tr;
@@ -391,19 +395,25 @@ function facilityBoardView(data, facility = null) {
   box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined));
   const notes = el("div", null, "facility-board-notes");
   if (!computed) notes.append(el("p", "確認項目の件数はまだ集計されていません。0件ではありません。", "visit-caution"));
-  if (data.outside) notes.append(el("p", `MCSの部屋が表示範囲の外の入居者　${data.outside}人（この画面には表示しません）`, "hc-quiet"));
+  if (data.outside) notes.append(el("p", `MCS表示範囲外　${data.outside}人`, "hc-quiet"));
   if (data.not_selected) notes.append(el("p", `選択中の範囲の外の入居者　${data.not_selected}人`, "hc-quiet"));
   const help = facilityBoardHelp(data);
   if (help) notes.append(help);
   if (notes.firstChild) box.append(notes);
   const status = el("p", "", "hc-quiet", {role: "status"});
+  const identity = row => JSON.stringify([row.name, row.room_label || ""]).normalize("NFKC").replace(/\s/g, "");
+  const identities = new Map();
+  for (const row of rows) {
+    const key = identity(row);
+    identities.set(key, (identities.get(key) || 0) + 1);
+  }
   const sections = units.map(unit => {
     const members = rows.filter(row => (unit.patient_ids || []).includes(row.patient_id));
     const table = el("table", null, "patient-board facility-board-table");
     table.setAttribute("role", "table"); table.setAttribute("aria-label", `${unit.name}の入居者と直近7日の変化`);
     const body = el("tbody");
     body.setAttribute("role", "rowgroup");
-    const items = members.map(row => ({row, node: facilityBoardRow(row, facility)}));
+    const items = members.map(row => ({row, node: facilityBoardRow(row, facility, identities.get(identity(row)) > 1)}));
     body.append(...items.map(item => item.node));
     table.append(boardHeader(data.days, "入居者", "居室・確認項目"), body);
     const section = el("section", null, "facility-board-unit", el("h4", unit.name), el("p", facilityUnitSummary(unit, data.open_computed), "facility-board-unit-summary"),
