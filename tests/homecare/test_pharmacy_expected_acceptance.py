@@ -340,6 +340,22 @@ def test_a_detached_adjustment_never_blocks_the_series_next_correction(world):
                   actor=actor, registry=REGISTRY)
 
 
+def test_stale_correction_is_refused_even_on_the_same_day(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    values = {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+              "lines": [_line("合成薬", 14, "2026-01-01")]}
+    first, latest = [prescriptions.create(db, values, actor=actor) for _ in range(2)]
+    correction = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20", "reason": "合成"}
+    with pytest.raises(homecare_records.InvalidFields):
+        supply.adjust(db, {**correction, "basis_prescription_id": first["prescription_id"]},
+                      actor=actor, registry=REGISTRY)
+    assert not supply.uncancelled(db, [pid])
+    supply.adjust(db, {**correction, "basis_prescription_id": latest["prescription_id"]},
+                  actor=actor, registry=REGISTRY)
+    assert expected.expected_with_width_many(db, iter([pid]))[pid]["expected"] == "2026-01-20"
+
+
 def test_a_voided_or_temporary_basis_is_refused_at_write_time(world):
     """読取りで一度も効かない補正を残さない——無効化済み・臨時の基準は保存時に拒否する。"""
     import pharmacy_supply as supply
@@ -372,7 +388,8 @@ def test_adjustment_input_is_validated_and_needs_a_pharmacist(world):
         supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                            "reason": "合成", "basis_prescription_id": rx["prescription_id"]},
                       actor=office, registry=REGISTRY)
-    for broken in ({"kind": "bogus"}, {"adjusted_on": "not-a-date"}, {"reason": "  "}, {"reason": ""}):
+    for broken in ({"kind": "bogus"}, {"adjusted_on": "not-a-date"}, {"adjusted_on": "2026-W04-1"},
+                   {"adjusted_on": 20260115}, {"reason": "  "}, {"reason": ""}, {"reason": False}, {"reason": ["x"]}):
         values = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20",
                   "reason": "合成", "basis_prescription_id": rx["prescription_id"]} | broken
         with pytest.raises(homecare_records.InvalidFields):

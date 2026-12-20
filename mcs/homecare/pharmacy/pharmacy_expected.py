@@ -281,6 +281,6 @@ def expected_with_width_many(db, patient_ids):
     """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
     import pharmacy_supply  # deferred: supply does not depend on this module
     histories = _effective_many(db, patient_ids)
-    adjustments = pharmacy_supply.uncancelled(db, patient_ids)
+    adjustments = pharmacy_supply.uncancelled(db, histories)
     return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))
             for patient_id, rows in histories.items()}
