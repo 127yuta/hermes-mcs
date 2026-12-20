@@ -876,6 +876,11 @@ def homecare_file_rows(path, deadline=None):
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)) as probe:
         if deadline is not None:
             sql_deadline.stop_at(probe, deadline, clock=monotonic)
+        if not probe.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='patient_files'").fetchone():
+            versions = homecare_migrations(probe)
+            if versions is not None and versions["core"] < PATIENT_FILES_VERSION:
+                return []
+            raise sqlite3.DatabaseError("missing patient_files")
         return probe.execute("SELECT sha256,size FROM patient_files").fetchall()
 
 
@@ -924,7 +929,10 @@ def _referenced_file_hashes(db_path, *, deadline=None):
         _check_backup_deadline(deadline)
         return None
     _check_backup_deadline(deadline)
-    referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
+    referenced = {}
+    for sha, size in rows:
+        if not valid_hash(sha) or type(size) is not int or size < 0 or referenced.setdefault(sha, size) != size:
+            return None  # An incomplete inventory cannot authorize pruning.
     payload = "".join(f"{sha} {size}\n" for sha, size in sorted(referenced.items())).encode("ascii")
     header = hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n"
     _check_backup_deadline(deadline)
@@ -941,10 +949,12 @@ def _copy_one_file(sha, size, deadline):
         return "skipped_deadline"
     dest = os.path.join(FILES_BACKUP_DIR, sha)
     try:
-        if os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == size:
-            return "present"
-    except OSError:
+        homecare_content.read_verified(Path(FILES_BACKUP_DIR), sha, size)
+        return "present"
+    except ValueError:
         pass
+    if deadline is not None and monotonic() >= deadline:
+        return "skipped_deadline"
     source = os.path.join(HOMECARE_FILES_DIR, sha)
     if not os.path.isfile(source):
         return "missing_source"

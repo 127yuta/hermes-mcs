@@ -358,6 +358,10 @@ def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkey
     assert (files_backup / sha).is_file()
     counts = local_backup.daily_homecare_files_backup()
     assert counts["present"] == 1 and counts["copied"] == 0
+    (files_backup / sha).write_bytes(b"!" * size)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["present"] == 0 and counts["copied"] == 1
+    assert (files_backup / sha).read_bytes() == (files_live / sha).read_bytes()
     # pruning: a file no copy references is removed, a planted symlink's target survives
     orphan = files_backup / ("0" * 64)
     orphan.write_bytes(b"orphan")
@@ -372,6 +376,30 @@ def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkey
     assert not orphan.exists() and counts["pruned"] >= 1
     if link is not None:
         assert outside.read_text() == "keep me" and not link.exists()
+
+
+def test_pre_attachment_ledger_has_no_references_and_does_not_block_pruning(world):
+    homecare, _, _ = world
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute("CREATE TABLE schema_migrations(module, number, name, sha256, applied_at)")
+        for number, name, sql, digest in homecare_store._compiled_migrations(MODULES[0].migrations):
+            if number >= local_backup.PATIENT_FILES_VERSION:
+                break
+            db.executescript(sql)
+            db.execute("INSERT INTO schema_migrations VALUES ('core', ?, ?, ?, 1)", (number, name, digest))
+        db.commit()
+    assert local_backup._referenced_file_hashes(homecare) == {}
+
+
+@pytest.mark.parametrize("damage", [("bad", 1), ("0" * 64, -1), ("0" * 64, 2)])
+def test_bad_attachment_reference_cannot_authorize_pruning(world, damage):
+    homecare, _, _ = world
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", [("0" * 64, 1), damage])
+        db.commit()
+    assert local_backup._referenced_file_hashes(homecare) is None
+    assert not homecare.with_suffix(".db.files").exists()
 
 
 @pytest.mark.parametrize("compressed", [False, True])

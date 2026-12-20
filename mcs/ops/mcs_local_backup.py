@@ -188,8 +188,7 @@ def restore(name: str, *, destination: str) -> dict:
             migrations = _homecare_inventory(plain)
             # Read the references before placing the database. A failed read is
             # not an empty set of attachments. Older ledgers had no such table.
-            rows = (local_backup.homecare_file_rows(plain)
-                    if migrations["core"] >= local_backup.PATIENT_FILES_VERSION else [])
+            rows = local_backup.homecare_file_rows(plain)
             held_restore.publish_new(target, pinned, plain, "homecare.db", source_sha256, size)
             files = _restore_files(rows, target)
             return {"v": 1, "sha256": source_sha256, "migrations": migrations,
