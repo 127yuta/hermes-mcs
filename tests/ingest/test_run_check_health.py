@@ -540,10 +540,54 @@ def test_skipped_collection_health_keeps_last_unread_time(tmp_path, monkeypatch)
                  "collection_skipped": "account_mismatch"}, "partial")
         skipped = json.loads((tmp_path / "health.json").read_text())
         assert skipped["unread_at"] == first["unread_at"]
+        assert skipped["collection"] == "incomplete"
         later = first["unread_at"] + session_recovery.OUTAGE_CATCHUP_S + 60
         assert session_recovery.outage_since(later) == first["unread_at"]
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("status,extra", [
+    ("partial", {"collection_skipped": "account_mismatch", "errors": ["account_mismatch"]}),
+    ("failed", {}),
+    ("session_expired", {}),
+])
+def test_failed_unread_keeps_review_and_gaps_until_next_fetch(tmp_path, monkeypatch, status, extra):
+    db = _ledger(tmp_path)
+    path = tmp_path / "health.json"
+    monkeypatch.setattr(health_report, "HEALTH_FILE", str(path))
+    previous = {"collection": "incomplete", "incomplete_projects": [3], "frontier_waiting": 1,
+                "frontier_review": [7], "coverage_stalled": [9], "unread_at": 1000, "last_ok_at": 900}
+    path.write_text(json.dumps(previous))
+    try:
+        for run, update in ((status, extra), ("ok", {"jobs_only": True})):
+            run_check._write_health(db, {"errors": [], "notify": {}, "incomplete": [], **update},
+                                    run, cfg=OCR_DISABLED_CFG)
+            health = json.loads(path.read_text())
+            assert health["run_status"] == run and health["overall"] != "ok"
+            assert {key: health[key] for key in previous} == previous
+        run_check._write_health(db, {"errors": [], "notify": {}}, "ok", cfg=OCR_DISABLED_CFG)
+        fetched = json.loads(path.read_text())
+        assert fetched["collection"] == "ok" and fetched["unread_at"] == fetched["at"]
+        assert fetched["incomplete_projects"] == fetched["frontier_review"] == fetched["coverage_stalled"] == []
+        assert fetched["frontier_waiting"] == 0
+    finally:
+        db.close()
+
+
+def test_only_a_recorded_unread_check_can_supply_a_carried_success(monkeypatch):
+    previous = {}
+    monkeypatch.setattr(health_report, "prev_health", lambda: previous)
+    jobs = {"jobs_only": True}
+    assert health_report.collection(jobs)["collection"] == "incomplete"
+    previous.update(collection="ok", unread_at=None)
+    assert health_report.collection(jobs)["collection"] == "incomplete"
+    previous.update(unread_at=1000)
+    assert health_report.collection(jobs)["collection"] == "ok"
+    assert health_report.collection({"deferred_stages": ["fetch"]})["collection"] == "ok"
+    assert health_report.collection({}, "session_expired")["collection"] == "incomplete"
+    failed = health_report.collection({"incomplete": [5]}, "failed")
+    assert failed["collection"] == "incomplete" and failed["incomplete_projects"] == [5]
 
 
 def test_deferred_fetch_does_not_refresh_unread_or_clear_collection_gaps(monkeypatch):
