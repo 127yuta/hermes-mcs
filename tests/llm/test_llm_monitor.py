@@ -31,7 +31,7 @@ class MonitorTests(unittest.TestCase):
     def test_tenant_isolation(self):
         self.add(self.now)
         self.assertTrue(mon.owner(self.settings))
-        self.assertNotIn(b"do-not-store", (self.home / "data/llm-monitor/metrics.sqlite3").read_bytes())
+        self.assertNotIn(b"do-not-store", (self.home / "data/llm-monitor/calls.json").read_bytes())
         other = self.home / "other"
         (other / "data").mkdir(parents=True)
         with patch.dict(os.environ, MCS_ROOT=str(other)):

@@ -1,9 +1,11 @@
 """Tenant-local numeric telemetry. No prompts, case IDs, responses or request URLs."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+import fcntl
+import json
 import os
 from pathlib import Path
 import re
-import sqlite3
+import tempfile
 import time
 
 DAY = 86400
@@ -25,28 +27,34 @@ def name(settings, model):
     return None
 
 
+def _read(kind):
+    path = home() / "data" / "llm-monitor" / (kind + ".json")
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError("invalid metrics file")
+        with path.open("rb") as stream:
+            return json.loads(stream.read(2 * 1024**2))
+    except FileNotFoundError:
+        return []
+
+
 @contextmanager
-def database():
+def edit(kind, cutoff):
     folder = home() / "data" / "llm-monitor"
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder.is_symlink() or folder.stat().st_mode & 0o077:
         raise ValueError("private metrics directory required")
-    path = folder / "metrics.sqlite3"
-    if path.is_symlink():
-        raise ValueError("invalid metrics file")
-    with closing(sqlite3.connect(path, timeout=0.1)) as db, db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS calls(
-          hour INTEGER, model TEXT, n INTEGER, bad INTEGER, seconds REAL,
-          tokens INTEGER, ms REAL, PRIMARY KEY(hour,model));
-        CREATE TABLE IF NOT EXISTS samples(
-          at INTEGER PRIMARY KEY, pressure INTEGER, swap INTEGER, pending INTEGER,
-          observed INTEGER, model TEXT);
-        CREATE TABLE IF NOT EXISTS quality(
-          at INTEGER, model TEXT, n INTEGER, errors INTEGER, forbidden INTEGER,
-          recall REAL, precision REAL, p95 REAL, PRIMARY KEY(at, model));
-        """)
-        yield db
+    with (folder / (kind + ".lock")).open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rows = [row for row in _read(kind) if row[0] >= cutoff]
+        yield rows
+        with tempfile.TemporaryDirectory(dir=folder) as directory:
+            path = Path(directory) / "metrics"
+            path.write_text(json.dumps(rows[-14000:], allow_nan=False, separators=(",", ":")))
+            path.chmod(0o600)
+            if path.stat().st_size > 2 * 1024**2:
+                raise ValueError("metrics too large")
+            path.replace(folder / (kind + ".json"))
 
 
 def record(settings, model, record):
@@ -58,22 +66,22 @@ def record(settings, model, record):
     tokens, ms = record.get("predicted_n"), record.get("predicted_ms")
     if bad or not tokens or not ms:
         tokens, ms = 0, 0
-    with database() as db:
-        db.execute("""INSERT INTO calls VALUES(?,?,1,?,?,?,?)
-            ON CONFLICT(hour,model) DO UPDATE SET n=n+1,bad=bad+excluded.bad,
-            seconds=seconds+excluded.seconds,tokens=tokens+excluded.tokens,ms=ms+excluded.ms""",
-                   (now // 3600 * 3600, key, bad, record["seconds"], tokens, ms))
-        db.execute("DELETE FROM calls WHERE hour < ?", (now - 30 * DAY,))
+    bucket = [now // 3600 * 3600, key]
+    with edit("calls", now - 30 * DAY) as rows:
+        item = next((row for row in reversed(rows) if row[:2] == bucket), None)
+        if item is None:
+            item = bucket + [0] * 5
+            rows.append(item)
+        for index, value in enumerate((1, bad, record["seconds"], tokens, ms), 2):
+            item[index] += value
 
 
 def quality(settings, summary):
-    with database() as db:
+    with edit("quality", summary["recorded"] - 90 * DAY) as rows:
         for key in ("qwen", "inkling"):
             row = summary[key]
-            db.execute("INSERT OR REPLACE INTO quality VALUES(?,?,?,?,?,?,?,?)",
-                       (summary["recorded"], name(settings, settings[key]),
-                        *(row.get(k) for k in ("n", "errors", "forbidden", "recall", "precision", "p95"))))
-        db.execute("DELETE FROM quality WHERE at < ?", (summary["recorded"] - 90 * DAY,))
+            rows.append([summary["recorded"], name(settings, settings[key]),
+                         *(row.get(k) for k in ("n", "errors", "forbidden", "recall", "precision", "p95"))])
 
 
 def sample(now, pressure, swap, report, model):
@@ -81,11 +89,9 @@ def sample(now, pressure, swap, report, model):
     counts = [(queues.get(k) or {}).get("pending") for k in ("semantic_jobs", "extract_qc_jobs")]
     valid = (report.get("status") in ("ok", "degraded", "failed")
              and all(type(n) is int and n >= 0 for n in counts))
-    with database() as db:
-        db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?,?)",
-                   (int(now), pressure, swap, sum(counts) if valid else None,
-                    report.get("recorded_at") if valid else None, model))
-        db.execute("DELETE FROM samples WHERE at < ?", (now - 30 * DAY,))
+    with edit("samples", now - 30 * DAY) as rows:
+        rows.append([int(now), pressure, swap, sum(counts) if valid else None,
+                     report.get("recorded_at") if valid else None, model])
 
 
 def eta(rows):
@@ -117,10 +123,9 @@ def rates(rows):
 
 def snapshot(active, now=None):
     now = int(now or time.time())
-    with database() as db:
-        calls = db.execute("SELECT * FROM calls WHERE hour>=? ORDER BY hour DESC", (now - 7 * DAY,)).fetchall()
-        samples = db.execute("SELECT * FROM samples WHERE at>=? ORDER BY at", (now - 3600,)).fetchall()
-        scores = db.execute("SELECT * FROM quality ORDER BY at DESC,model LIMIT 20").fetchall()
+    calls = [r for r in reversed(_read("calls")) if r[0] >= now - 7 * DAY]
+    samples = [r for r in _read("samples") if r[0] >= now - 3600]
+    scores = [r for r in reversed(_read("quality")) if r[0] >= now - 90 * DAY][:20]
     series = [dict(at=row[0], model=row[1], **rates([row])) for row in calls[:48]]
     last = samples[-1] if samples and now - samples[-1][0] <= 600 else None
     delta = None
