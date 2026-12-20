@@ -10,6 +10,7 @@ from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_prescriptions as rx
+import pharmacy_previsit
 
 
 @pytest.fixture
@@ -184,6 +185,8 @@ def test_numeric_units_stay_separate_from_the_quantity(ledger, before, after, ol
 
 @pytest.mark.parametrize("before, after, expected", [
     ((2, "mg"), (2, "g"), "2mg → 2g"),
+    ((None, "mg"), (None, "錠"), "数量未入力（mg） → 数量未入力（錠）"),
+    ((None, "錠"), (None, ""), "数量未入力（錠） → （空）"),
     ((1.000001, "g"), (1.000002, "g"), "1.000001g → 1.000002g"),
     ((1, "25mL瓶"), (12, "5mL瓶"), "1 25mL瓶 → 12 5mL瓶"),
     ((0.0000001, "g"), (None, ""), "0.0000001g → （空）"),
@@ -201,6 +204,32 @@ def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, bef
     second = rx.create(db, values, actor=actor)
     assert copying.comparison(db, second)["prescription_diff"].endswith("\n" + change)
     assert copying.compare_lines([old, new], [new, old]) == []
+
+
+@pytest.mark.parametrize("field, label, before, after", [
+    ("usage", "用法", "朝・昼 1・11錠", "朝・昼 11・1錠"),
+    ("dose", "用量", "1 1/2錠", "11/2錠"),
+    ("dose", "用量", "１（２）錠", "１２錠"),
+])
+def test_numeric_boundaries_in_preview_copy_and_previsit(ledger, monkeypatch, field, label, before, after):
+    db, actor, pid = ledger
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    old, new = [_line("合成薬", 1, **{field: text}) for text in (before, after)]
+    rx.create(db, _values(pid, [old]), actor=actor)
+    values = dict(_values(pid, [new]), issued_on="2026-12-02")
+    preview = pharmacy_api.write(db, "prescription.preview", {"values": values}, actor=actor, registry=REGISTRY)
+    change = f"変更 合成薬（{label} {before} → {after}）"
+    assert preview["differences"] == [change]
+    saved = rx.create(db, values, actor=actor)
+    assert copying.copy_text(db, saved["prescription_id"], "diff", actor=actor)["text"].endswith("\n" + change)
+    assert pharmacy_previsit.sheet(db, pid)["prescription_diff"]["items"] == [change]
+    assert copying.compare_lines([old, new], [new, old]) == []
+
+
+def test_instruction_spacing_and_width_alone_do_not_change_the_numbers():
+    old = _line("合成薬", 1, dose="１　１／２錠", usage="朝・昼 １ ・ １１錠")
+    new = _line("合成薬", 1, dose="1  1/2 錠", usage="朝・昼1・11錠")
+    assert copying.compare_lines([old], [new]) == []
 
 
 def test_structured_usage_changes_even_with_the_same_instructions(ledger, monkeypatch):

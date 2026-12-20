@@ -4,6 +4,8 @@ from __future__ import annotations
 from decimal import Decimal
 import hashlib
 import json
+import re
+import unicodedata
 
 from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
@@ -206,6 +208,8 @@ def _compared(line, field):
         unit = "回" if field == "per_day" else "日"
         return f"{line[field]}{unit}" if line.get(field) is not None else ""
     if field == "daily":
+        if line.get("daily_quantity") is None and line.get("quantity_unit"):
+            return f"数量未入力（{line['quantity_unit']}）"
         return _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
     if field == "total":
         return _total(line)
@@ -214,6 +218,13 @@ def _compared(line, field):
     if field == "pack_exclusion":
         return _exclusion(line)
     return line.get(field)
+
+
+def _instruction_key(text):
+    """Keep numeric boundaries that drug-name folding erases, e.g. 1・11 and 11・1."""
+    text = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    parts = re.split(r"(?<=\d)([ ・()]+)(?=\d)", text)
+    return tuple(part.replace(" ", "") if index % 2 else drug_map.fold(part) for index, part in enumerate(parts))
 
 
 def compare_lines(previous, current, generics=None):
@@ -279,7 +290,7 @@ def compare_lines(previous, current, generics=None):
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
         if field in ("dose", "usage"):
-            return drug_map.fold(str(old.get(field) or "")) != drug_map.fold(str(line.get(field) or ""))
+            return _instruction_key(old.get(field)) != _instruction_key(line.get(field))
         return _shown(_compared(old, field)) != _shown(_compared(line, field))
 
     def exact(old, line):
