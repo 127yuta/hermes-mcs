@@ -11580,6 +11580,28 @@ async function checkSummaryScreen() {
       await link.onclick();
     }
     assert.deepEqual(opened.slice(-2), results);
+    for (const tool of [searchBox, find(panel, cls("summary-drug-search"))]) {
+      const input = tool.querySelector("input"), form = tool.querySelector("form");
+      const submit = () => form.onsubmit({preventDefault() {}});
+      const pending = [];
+      sandbox.api = (kind, {q}) => new Promise(resolve => pending.push({q, resolve}));
+      input.value = "変更前"; submit();
+      input.value = "変更後"; input.oninput?.({});
+      pending[0].resolve({items: [{text: "変更前の結果", excerpt: "変更前の結果"}]});
+      await tick();
+      assert.doesNotMatch(content(tool), /変更前の結果|検索しています/);
+      input.listeners.compositionstart();
+      submit();
+      assert.equal(pending.length, 1);
+      input.listeners.compositionend();
+      submit();
+      assert.equal(pending[1].q, "変更後");
+      pending[1].resolve({items: [{text: "変更後の結果", excerpt: "変更後の結果"}]});
+      await tick();
+      assert.match(content(tool), /変更後の結果/);
+      input.value = ""; input.oninput({});
+      assert.doesNotMatch(content(tool), /変更後の結果/);
+    }
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage; delete sandbox.searchAnswer;}
 }
 async function checkPatientScope() {
