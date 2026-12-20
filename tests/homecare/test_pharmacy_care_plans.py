@@ -5,6 +5,7 @@ import homecare_catalog
 import homecare_records
 import homecare_store
 import pharmacy_care_plans as care_plans
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -180,7 +181,7 @@ def test_care_plan_review_says_no_regular_prescription_when_only_temporary_exist
     db, pharmacist, clerical, pid = world
     prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-10", "institution": "合成病院",
                               "prescription_kind": "temporary",
-                              "lines": [{"drug_name": "合成頓服薬", "days": 3}]}, actor=pharmacist)
+                              "lines": [line("合成頓服薬", form="2", times=3)]}, actor=pharmacist)
     with homecare_store.transaction(db):
         plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
     answer = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)

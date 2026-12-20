@@ -8,6 +8,7 @@ import homecare_records
 import homecare_store
 import pharmacy_prescriptions as prescriptions
 import pharmacy_visit_candidates as candidates
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -28,9 +29,7 @@ def test_candidates_before_first_dosing_day(world):
     issued = datetime.date.today().isoformat()
     rx = prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": "合成医院", "department": "",
                                    "prescriber": "合成医", "note": "",
-                                   "lines": [{"drug_name": "合成薬", "code_system": "", "drug_code": "", "dose": "",
-                                              "usage": "", "days": 14, "started_on": future, "ended_on": "",
-                                              "timings": []}]}, actor=actor)
+                                   "lines": [line("合成薬", days=14, started_on=future)]}, actor=actor)
     rx_id = rx.get("prescription_id") or rx.get("record", {}).get("prescription_id")
     result = candidates.candidates(db, REGISTRY, rx_id)
     assert result["first_dosing_day"] == future
@@ -50,7 +49,7 @@ def test_only_pharmacists_and_the_current_team_are_offered(tmp_path):
     issued = datetime.date.today().isoformat()
     start = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()  # a week always holds working days
     rx = prescriptions.create(db, {"patient_id": pid, "issued_on": issued,
-                                   "lines": [{"drug_name": "合成薬", "days": 14, "started_on": start}]}, actor=clerk)
+                                   "lines": [line("合成薬", days=14, started_on=start)]}, actor=clerk)
     # without a team, the office's pharmacists are offered, never the clerk
     offered = {row["staff_id"] for row in candidates.candidates(db, REGISTRY, rx["prescription_id"])["candidates"]}
     assert offered and clerk not in offered

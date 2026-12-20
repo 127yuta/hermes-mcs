@@ -6,6 +6,7 @@ import homecare_records
 import homecare_store
 import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -24,9 +25,7 @@ def world(tmp_path):
 def _prescription(db, actor, pid, issued_on, days):
     return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
                                      "department": "", "prescriber": "合成医", "note": "",
-                                     "lines": [{"drug_name": "合成薬", "code_system": "", "drug_code": "",
-                                                "dose": "", "usage": "", "days": days, "started_on": issued_on,
-                                                "ended_on": "", "timings": []}]}, actor=actor)
+                                     "lines": [line("合成薬", days=days, started_on=issued_on)]}, actor=actor)
 
 
 def test_only_patients_due_in_period(world):
@@ -41,7 +40,7 @@ def test_only_patients_due_in_period(world):
 def test_uncomputable_patients_are_returned_apart_not_dropped(world):
     db, actor, pid, other = world
     # 日数のない処方だけの患者は見込み日を計算できない。処方のない患者は数えない。
-    prescriptions.create(db, {"patient_id": other, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    historical(db, {"patient_id": other, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     homecare_records.create(db, "patient", {"name": "処方なし 患者", "phone": "0"}, actor=actor, registry=REGISTRY)
     result = prep.due_during(db, "2026-12-28", "2027-01-04")
     assert result["patients"] == []
@@ -80,11 +79,11 @@ def test_overdue_returns_uncomputable_patients_apart(world):
     db, actor, pid, other = world
     third = homecare_records.create(db, "patient", {"name": "三人目 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     _prescription(db, actor, pid, "2026-12-01", 7)  # 見込み 2026-12-08 → 過ぎている
-    # 頓服だけの処方は日数があっても見込み日にならない。日数の無い処方も計算できない。
+    # 頓服だけの処方は回数があっても見込み日にならない。日数の無い処方も計算できない。
     prescriptions.create(db, {"patient_id": other, "issued_on": "2026-12-01",
-                              "lines": [{"drug_name": "合成頓服", "line_kind": "prn", "days": 5, "started_on": "2026-12-01"}]},
+                              "lines": [line("合成頓服", form="2", times=5, started_on="2026-12-01")]},
                          actor=actor)
-    prescriptions.create(db, {"patient_id": third, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    historical(db, {"patient_id": third, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     result = prep.overdue(db, "2026-12-19")
     assert [row["patient_id"] for row in result["patients"]] == [pid]
     assert result["uncomputable"] == [{"patient_id": other, "name": "別の 患者"}, {"patient_id": third, "name": "三人目 患者"}]
@@ -100,9 +99,9 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
                    (patient, project, actor))
     db.commit()
     for patient in (pid, other):  # 見込み 2026-12-08: past on 12-19, inside the holiday period; no start, no kind
-        prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-12-01",
-                                  "lines": [{"drug_name": "合成薬", "days": 7}]}, actor=actor)
-    prescriptions.create(db, {"patient_id": third, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+        historical(db, {"patient_id": patient, "issued_on": "2026-12-01",
+                        "lines": [{"drug_name": "合成薬", "days": 7}]}, actor=actor)
+    historical(db, {"patient_id": third, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-19")
 
     def rows(allowed):

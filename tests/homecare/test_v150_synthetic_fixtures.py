@@ -169,6 +169,8 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
         assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 30
         assert db.execute("SELECT count(*) FROM patient_residencies").fetchone()[0] >= 30
         assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 6
+        assert db.execute("SELECT count(*) FROM pharmacy_prescription_lines WHERE direction IS NOT NULL "
+                          "AND dosage IS NOT NULL AND drug_code IS NOT NULL").fetchone()[0] == 6
         assert db.execute("SELECT count(*) FROM patient_absences").fetchone()[0] == 2
         assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 86
 

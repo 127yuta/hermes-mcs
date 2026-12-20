@@ -21,6 +21,7 @@ import homecare_store
 import homecare_visits as visits
 import mcs_contract
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "evaluation" / "v150_homecare" / "facility_synthetic.json"
@@ -218,12 +219,9 @@ def load_facility_fixture(db, actor, *, ledger_db=None, fixture_path=FIXTURE_PAT
             "issued_on": prescription["issued_on"],
             "institution": prescription["institution"],
             "prescriber": "医師記号D-01",
-            "lines": [{
-                "drug_name": f"合成薬F-{index:02d}",
-                "usage": "朝食後",
-                "days": prescription["days"],
-                "started_on": prescription["issued_on"],
-            }],
+            "lines": [rx_line(f"合成薬F-{index:02d}", days=prescription["days"], started_on=prescription["issued_on"],
+                              code_system="yj", drug_code=f"9999999Z{index:04d}",
+                              usage="１日１回朝食後　服用", code="1011000400000000")],
         }, actor=actor)
         prescription_ids[f"{prescription['resident_id']}:{prescription['issued_on']}"] = made["prescription_id"]
 

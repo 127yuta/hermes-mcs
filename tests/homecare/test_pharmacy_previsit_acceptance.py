@@ -12,6 +12,7 @@ import homecare_visits as visits
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -94,15 +95,15 @@ def test_diff_evidence_pins_versions_so_a_corrected_record_is_reread(world):
     with homecare_store.transaction(db):
         prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成病院",
                                      "prescription_kind": "regular",
-                                     "lines": [{"drug_name": "合成薬A", "days": 14}]}, actor=actor)
+                                     "lines": [line("合成薬A", days=14)]}, actor=actor)
         second = prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成病院",
                                               "prescription_kind": "regular",
-                                              "lines": [{"drug_name": "合成薬A", "days": 14}]}, actor=actor)
+                                              "lines": [line("合成薬A", days=14)]}, actor=actor)
     sheet = previsit.sheet(db, pid)
     for source in sheet["prescription_diff"]["evidence"]:
         assert source["prescription_id"] and isinstance(source["version"], int) and source["version"] >= 1
     current = sheet["prescription_diff"]["evidence"][0]
     assert current["prescription_id"] == second["prescription_id"]
-    updated = prescriptions.update(db, second["prescription_id"], {"lines": [{"drug_name": "合成薬B", "days": 7}]},
+    updated = prescriptions.update(db, second["prescription_id"], {"lines": [line("合成薬B", days=7)]},
                                    expected_version=second["version"], actor=actor)
     assert updated["version"] != current["version"], "a corrected prescription no longer matches the pinned evidence"

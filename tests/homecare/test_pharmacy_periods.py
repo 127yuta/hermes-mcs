@@ -6,6 +6,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -41,7 +42,7 @@ def test_confirmations_are_pharmacist_only_and_edits_drop_them(db):
     clerk = records.create(db, "staff", {"name": "合成 事務", "qualifications": []}, actor=pharmacist, registry=REGISTRY)["staff_id"]
     patient = _patient(db, pharmacist)
     rx = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20",
-                                   "lines": [{"drug_name": "合成錠", "days": 14, "started_on": "2026-11-21"}]}, actor=pharmacist)
+                                   "lines": [line("合成錠", days=14, started_on="2026-11-21")]}, actor=pharmacist)
     assert rx["period_confirmed_at"] is None
     # office staff cannot confirm
     with pytest.raises(ValueError, match="pharmacist_required"):
@@ -62,7 +63,7 @@ def test_confirmations_are_pharmacist_only_and_edits_drop_them(db):
     assert kept["period_confirmed_by"] == pharmacist
     # editing a line's dates or days drops it
     dropped = prescriptions.update(db, rx["prescription_id"],
-                                   {"lines": [{"drug_name": "合成錠", "days": 7, "started_on": "2026-11-21"}]},
+                                   {"lines": [line("合成錠", days=7, started_on="2026-11-21")]},
                                    expected_version=kept["version"], actor=pharmacist)
     assert dropped["period_confirmed_by"] is None and dropped["period_confirmed_at"] is None
     # a voided prescription cannot be confirmed
@@ -79,8 +80,8 @@ def test_a_line_without_a_start_cannot_be_confirmed(db):
     pharmacist = _staff(db)
     patient = _patient(db, pharmacist)
     rx = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20",
-                                   "lines": [{"drug_name": "合成錠A", "days": 14, "started_on": "2026-11-21"},
-                                             {"drug_name": "合成錠B", "days": 14}]}, actor=pharmacist)
+                                   "lines": [line("合成錠A", days=14, started_on="2026-11-21"),
+                                             line("合成錠B", 2, days=14)]}, actor=pharmacist)
     with pytest.raises(records.InvalidFields) as refused:
         pharmacy_api.write(db, "prescription.confirm-periods", {"id": rx["prescription_id"], "expected_version": 1},
                            actor=pharmacist, registry=REGISTRY)
@@ -91,10 +92,10 @@ def test_a_line_without_a_start_cannot_be_confirmed(db):
 def test_the_missing_start_and_period_end_reads(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    missing = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠A"}]},
+    missing = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [line("合成錠A", days=14)]},
                                    actor=actor)
     prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-21",
-                                        "lines": [{"drug_name": "合成錠B", "started_on": "2026-11-21", "days": 14}]}, actor=actor)
+                                        "lines": [line("合成錠B", days=14, started_on="2026-11-21")]}, actor=actor)
     rows = pharmacy_api.read(db, "missing-starts", {})["items"]
     assert [row["prescription_id"] for row in rows] == [missing["prescription_id"]]
     assert pharmacy_api.read(db, "period-end", {"started_on": "2026-01-04", "days": "14"})["ended_on"] == "2026-01-17"
@@ -108,15 +109,15 @@ def test_office_lists_say_when_they_are_cut(db, monkeypatch):
     actor = _staff(db)
     patient = _patient(db, actor)
     monkeypatch.setattr(pharmacy_api, "OFFICE_LIST_LIMIT", 2)
-    made = [prescriptions.create(db, {"patient_id": patient, "issued_on": f"2026-11-0{day}", "institution": "合成医院",
-                                      "lines": [{"drug_name": "合成錠"}]}, actor=actor) for day in (1, 2)]
+    # 未分類行の一覧は、電子式導入前の記録で検証する。
+    values = {"patient_id": patient, "institution": "合成医院", "lines": [{"drug_name": "合成錠"}]}
+    made = [historical(db, {**values, "issued_on": f"2026-11-0{day}"}, actor=actor) for day in (1, 2)]
     for route in ("missing-starts", "usage-review"):
         reply = pharmacy_api.read(db, route, {})
         assert reply["truncated"] is False and len(reply["items"]) == 2
         assert reply["items"][0]["name"] == "合成 花子" and reply["items"][0]["institution"] == "合成医院"
         assert [row["issued_on"] for row in reply["items"]] == ["2026-11-02", "2026-11-01"]
-    made.append(prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-03", "lines": [{"drug_name": "合成錠"}]},
-                                     actor=actor))
+    made.append(historical(db, {**values, "issued_on": "2026-11-03"}, actor=actor))
     for route in ("missing-starts", "usage-review"):
         reply = pharmacy_api.read(db, route, {})
         assert reply["truncated"] is True and reply["limit"] == 2
