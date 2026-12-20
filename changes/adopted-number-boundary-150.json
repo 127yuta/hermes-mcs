@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "採用薬の照合で空白を挟む数字を区別",
+  "summary": "採用薬のCSV取り込みと一覧の絞り込みで、薬品名の「1 5mg」と「15mg」を区別できるようになりました。",
+  "upgrade": "追加操作は不要です。登録済みの採用薬は変更されません。",
+  "details": ["CSVの完全一致判定と一覧の絞り込みで、数字の間の空白を区切りとして扱います。通常の処方検索と候補の表示順は変わりません。"],
+  "refs": ["mcs/medications/drug_catalog.py", "mcs/homecare/pharmacy/pharmacy_adopted.py", "mcs/views/local_chat/pharmacy_drugs.js"]
+}

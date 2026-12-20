@@ -277,15 +277,21 @@ def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(),
     return {"items": items, "more": len(rows) - len(items)}
 
 
+def exact_name_key(name: str) -> str:
+    """Keep numeric whitespace boundaries without relaxing punctuation for CSV adoption."""
+    name = unicodedata.normalize("NFKC", name)
+    return search_fold(_NUMBER_BREAK.sub(lambda m: "\x00" if m[0].isspace() else m[0], name))
+
+
 def lookup_names(cfg, names) -> dict:
     """Group all exact product matches by normalized name, independent of search pagination."""
-    wanted = {search_fold(name) for name in names}
+    wanted = {exact_name_key(name) for name in names}
     matches = {}
     if wanted:
         dictionary, _ = _dictionary(cfg)
         if dictionary is not None:
             for row in _rows(dictionary):
-                key = search_fold(row.product.name)
+                key = exact_name_key(row.product.name)
                 if key in wanted:
                     matches.setdefault(key, []).append(_item(dictionary, row.product, row.generic_name))
     return matches

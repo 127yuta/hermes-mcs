@@ -20043,6 +20043,10 @@ async function checkPrescriptionDrugSearch() {
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxLineRow") !== "function") return;
   assert.equal(run("typeof adoptedDrugsPanel"), "function", "the adopted-drug screen is part of the pharmacy scripts");
+  const strengths = [{name: "合成A1 5mg", drug_code: "901001002"}, {name: "合成A15mg", drug_code: "901001003"}];
+  for (const [query, index] of [["15mg", 1], ["5mg", 0], ["合成Ａ１　５ｍｇ", 0]]) {
+    assert.deepEqual(strengths.filter(sandbox.rxAdoptedFilter(query)), [strengths[index]], query);
+  }
   const prior = {api: sandbox.api, csrfPost: sandbox.csrfPost, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout,
     Event: sandbox.Event, AbortController: sandbox.AbortController, TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder};
   const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf, meta: model.meta};

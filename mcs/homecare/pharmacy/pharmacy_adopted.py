@@ -8,7 +8,7 @@ import time
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict, audit, transaction
-from mcs_util import positive, search_fold
+from mcs_util import positive
 from pharmacy_staff import require_master_editor
 
 KIND_ADD = "pharmacy.adopted-drug.add"
@@ -164,7 +164,7 @@ def preview(cfg, lines):
     by_name = catalog.lookup_names(cfg, names) if active and names else {}
     resolved, ambiguous, missing, codes = [], [], [], []
     for number, text in texts:
-        exact = [by_code[text]] if text in by_code else by_name.get(search_fold(text), [])
+        exact = [by_code[text]] if text in by_code else by_name.get(catalog.exact_name_key(text), [])
         if len(exact) == 1:
             product = exact[0]
             resolved.append({"line": number, "text": text, "code": product["code"], "name": product["name"],

@@ -17,8 +17,9 @@ function rxDrugDetail(item, includeUnit = true) {
 const rxDrugDisplayKey = item => JSON.stringify([directoryKey(item.name), directoryKey(rxDrugDetail(item)), item.generic === true]);
 const RX_DRUG_AMBIGUOUS = "同名の薬があります。コードで絞り込んでください。";
 // Keep complete decimal numbers together, as in drug_catalog._text_key. Codes remain searchable in part.
-const rxDrugKey = text => directoryKey(text).replace(/[0-9]+(?:\.[0-9]+)?/g, number =>
-  "\x1e" + (number.includes(".") ? number.replace(/\.?0+$/, "") : number) + "\x1e");
+const rxDrugKey = text => directoryKey(String(text || "").normalize("NFKC").replace(/([0-9])\s+(?=[0-9])/g, "$1\x00"))
+  .replace(/[0-9]+(?:\.[0-9]+)?/g, number =>
+    "\x1e" + (number.includes(".") ? number.replace(/\.?0+$/, "") : number) + "\x1e");
 function rxAdoptedFilter(filter) {
   const words = filter.split(/\s+/).filter(Boolean).map(word => {
     const code = directoryKey(word);

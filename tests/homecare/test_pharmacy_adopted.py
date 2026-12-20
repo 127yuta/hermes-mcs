@@ -228,6 +228,13 @@ def test_csv_exact_names_are_not_cut_by_the_search_limit(adopted, tmp_path, pref
         assert [row["line"] for row in preview["resolved"]] == [1, 2, 3]
 
 
+def test_csv_keeps_separate_numbers_in_product_names(adopted, tmp_path):
+    products = [("900000511", "合成A1 5mg"), ("900000512", "合成A15mg")]
+    preview = adopted.preview(_cfg(tmp_path, products), ["合成Ａ１　５ｍｇ", "合成A15mg", "合成A1・5mg"])
+    assert [(row["line"], row["code"]) for row in preview["resolved"]] == [(1, "900000511"), (2, "900000512")]
+    assert adopted.preview(_cfg(tmp_path, products[:1], name="single.json"), ["合成A15mg"])["codes"] == []
+
+
 def test_csv_preview_resolves_codes_and_names_and_reports_the_rest_without_saving(db, adopted, tmp_path):
     cfg = _cfg(tmp_path)
     lines = ["900000501", "見本錠R", "見本錠Z 1mg", "", "見本軟膏L 0.1%", "900000501", "見本錠J 5mg"]
