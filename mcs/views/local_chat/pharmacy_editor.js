@@ -522,6 +522,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
     (following || save).focus();
   }
 
+  // Keep the last approved identity per row even when groups change position or a second edit follows a save.
+  const approvedDrugs = new WeakMap();
+  function carriedPrep(rows, input) {
+    const fields = [];
+    rows.forEach((row, index) => {
+      const was = approvedDrugs.get(row) || row.line, line = input.lines[index];
+      if (!was.drug_name || (was.drug_name === line.drug_name && (was.drug_code || null) === line.drug_code &&
+          (was.code_system || null) === line.code_system)) return;
+      const carried = rxPrepDetails({...line, drug_code: null, comment: line.comment === was.comment ? line.comment : ""}, index + 1, input);
+      if (!carried.length) return;
+      const label = drug => [drug.drug_name, drug.drug_code].filter(Boolean).join("　");
+      fields.push([`剤${line.rp_no}　${label(was)} → ${label(line)}`, carried.join("／")]);
+    });
+    return fields;
+  }
+
   // ---- Saving.
   const lock = state => {
     busy = state;
@@ -536,7 +552,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     lock(true);
-    let choice, plan;
+    let choice, plan, submitted;
     try {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
@@ -565,6 +581,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
         controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")),
           el("p", "下の表の服用期間で確定します。あとから日数や日付を変えると、確定し直しになります。", "hc-quiet"));
       }
+      const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+      submitted = rows.map((row, index) => [row, input.lines[index]]);
+      const carried = carriedPrep(rows, input);
+      const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
+      if (carry) {
+        details.push(...carried);
+        controls.unshift(el("p", "調剤指示を引き継がない場合は「戻る」で元の薬剤を行ごと外し、新しい行に入力してください。"),
+          el("label", null, "rx-confirm-periods", carry, el("span", "薬剤の変更後も上記の指示・コメントを引き継ぐ")));
+      }
       const release = plan.changes.size ? el("input", null, "", {type: "checkbox", name: "release_mixes", required: true}) : null;
       if (release) {
         for (const {mix, reason} of plan.changes.values()) {
@@ -577,7 +602,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       choice = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: current ? "変更を保存" : box ? "登録して服用期間を確定" : "処方を登録",
-        collect: () => release && !release.checked ? null : {confirm: box?.checked},
+        collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
         description: "剤ごとの薬剤、用量、用法、日数と服用期間を確かめてください。",
       });
       const unchanged = form.isConnected && actor === hc.actor && before === JSON.stringify(values());
@@ -602,6 +627,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       problems.show(rxProblems(form, error.fields));
       return;
     }
+    for (const [row, line] of submitted) approvedDrugs.set(row, line);
     grid.saved(plan);
     saved();
     doButton.hidden = true;

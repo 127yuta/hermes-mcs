@@ -20221,6 +20221,12 @@ async function checkPrescriptionKindDecision() {
     kind.listeners.change?.({target: kind}); kind.listeners.input?.({target: kind});
     assert.match(content(rp.querySelector(".rx-kind")), /手で変更/);
     h.type(form, "見本錠C 1mg", rp.querySelector('[name="drug_name"]'));
+    h.review(options => {
+      const carry = options.controls.map(node => node.querySelector('[name="carry_prep"]')).find(Boolean);
+      assert.ok(carry?.required, "a manual kind does not bypass preparation review on a replacement");
+      carry.checked = true;
+      return options.collect();
+    });
     await form.onsubmit({preventDefault() {}});
     await settle();
     const [, body] = h.updated()[0];
@@ -20453,6 +20459,31 @@ async function checkPrescriptionPrepFollows() {
     await settle();
     assert.equal(h.updated()[1][1].values.mixes.length, 0);
     assert.equal(h.updated()[1][1].values.lines[0].mixing, true, "a legacy mark is independent of a numbered mix");
+
+    const prior = rxPreviousRecord({period_confirmed_at: null});
+    prior.prep_groups.push({group_no: 2, kind: "crush", label: "合成粉砕", timings: [], note: "合成指示", positions: [1]});
+    prior.lines[0].mixing = true;
+    const replaced = h.run("rxForm")(1, prior, () => {});
+    const firstRow = replaced.grid.rows()[0];
+    h.type(replaced, "見本錠Z 5mg", firstRow.inputs.drug_name);
+    const beforeReplace = h.updated().length;
+    const carry = review => review.controls.map(node => node.querySelector('[name="carry_prep"]')).find(Boolean);
+    h.review(options => options.collect());
+    await replaced.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, beforeReplace, "a different drug cannot silently inherit the preparation");
+    const check = h.reviews.at(-1);
+    assert.ok(carry(check).required && !carry(check).checked);
+    assert.match(JSON.stringify(check.fields), /見本錠A 5mg.*見本錠Z 5mg.*混合.*一包化.*粉砕.*合成指示.*血圧/);
+    h.review(options => {carry(options).checked = true; return options.collect();});
+    await replaced.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, beforeReplace + 1);
+    assert.equal(h.updated().at(-1)[1].values.prep_groups[1].kind, "crush");
+    h.review(options => options.collect());
+    await replaced.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(carry(h.reviews.at(-1)), undefined, "saving the same drug again does not ask twice");
   } finally {h.restore();}
 }
 
