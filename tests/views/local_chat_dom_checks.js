@@ -25866,6 +25866,38 @@ async function checkPrescriptionCarryInstructions() {
       await settle();
       assert.equal(edit.grid.rps()[0].inputs.ended_on.value, "2026-12-25", "editing days resumes calculation");
     }
+    for (const calculating of [0, 1]) {
+      const first = {...oral, started_on: "2026-12-20", ended_on: null};
+      const edit = await open({...record([first, {...first, drug_name: "合成錠B",
+        drug_code: "690000002"}]), rp_numbers: [1, 2]});
+      const [a, b] = edit.grid.rps();
+      const active = [a, b][calculating];
+      h.type(edit, "7", active.inputs.days);
+      assert.ok(active.carry().calculating);
+      const drug = edit.grid.rows()[1];
+      edit.grid.moveRow(drug, a);
+      assert.ok(edit.grid.rpOf(drug) === b, "do not mix a saved blank end with a calculation in progress");
+      assert.equal(edit.grid.joinPrevious(b), false);
+      assert.equal(edit.grid.rps().length, 2);
+      await settle();
+      assert.equal(active.inputs.ended_on.value, "2026-12-26");
+      assert.equal([b, a][calculating].inputs.ended_on.value, "");
+    }
+    for (const manual of [false, true]) {
+      const edit = await open(record([{...oral, started_on: "2026-12-20", ended_on: null}]));
+      const group = edit.grid.rps()[0], drug = edit.grid.rows()[0];
+      h.type(edit, "7", group.inputs.days);
+      assert.ok(group.carry().calculating);
+      edit.grid.removeRow(drug);
+      await settle();
+      assert.equal(group.inputs.ended_on.value, "2026-12-26");
+      if (manual) h.type(edit, "2026-12-28", group.inputs.ended_on);
+      edit.grid.undo();
+      await settle();
+      assert.equal(edit.grid.rps().length, manual ? 2 : 1);
+      assert.equal(edit.grid.rpOf(drug) === group, !manual);
+      assert.equal(group.inputs.ended_on.value, manual ? "2026-12-28" : "2026-12-26");
+    }
     const dosage = await open(record([oral])), row = dosage.grid.rows()[0], kind = rxRps(dosage)[0].inputs.form;
     h.type(dosage, "", kind);
     assert.ok(!row.amountCheck, "a blank form cannot approve a new amount basis");

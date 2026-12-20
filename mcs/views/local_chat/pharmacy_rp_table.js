@@ -719,7 +719,10 @@ function rxGrid(record, options = {}) {
     undoBar.hidden = true;
     undoBar.replaceChildren();
     let rp = removed.rp;
-    const different = JSON.stringify(rp.values()) !== JSON.stringify(removed.shared);
+    const current = rp.values();
+    // A calculation finishing during the undo window is not an instruction edit.
+    if (removed.state.calculating && rp.carry().endDerived) current.ended_on = removed.shared.ended_on;
+    const different = JSON.stringify(current) !== JSON.stringify(removed.shared);
     const free = removed.placeholder?.isConnected && spare(removed.placeholder);
     if (different) {
       // A different form can turn a day into a single dose. Restore a separate Rp
@@ -761,6 +764,10 @@ function rxGrid(record, options = {}) {
     }
     if (given.route !== to.route || given.administration !== to.administration) {
       options.message?.("投与経路や投与方法が異なります。注射の指示を確認してください。");
+      return false;
+    }
+    if (from.carry().calculating !== target.carry().calculating) {
+      options.message?.("終了日の計算が終わってから移してください。");
       return false;
     }
     if (JSON.stringify(given) !== JSON.stringify(to)) {

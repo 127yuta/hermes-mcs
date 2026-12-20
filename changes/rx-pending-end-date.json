@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "薬を移動・復元するときに服用終了日を保持",
+  "summary": "終了日を計算中の剤と、終了日を空欄で保存した剤を誤ってまとめないようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "薬を削除した直後に計算が終わっても、「元に戻す」で空の剤が増えません。終了日を手で変更した場合は別の剤として復元します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}
