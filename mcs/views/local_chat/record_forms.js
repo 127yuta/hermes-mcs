@@ -120,6 +120,14 @@ function guardForm(form, label, onChange = null) {
     for (const input of inputs()) if (!initial.has(input)) initial.set(input, value(input));
     compare();
   };
+  // A form may save in stages. Only acknowledge the submitted values in the part that succeeded.
+  reset.captureSubmitted = () => {
+    const submitted = inputs().map(input => [input, value(input)]);
+    return (part = form) => {
+      for (const [input, sent] of submitted) if (part.contains(input)) initial.set(input, sent);
+      compare();
+    };
+  };
   reset();
   form.addEventListener("input", compare);
   form.addEventListener("change", compare);

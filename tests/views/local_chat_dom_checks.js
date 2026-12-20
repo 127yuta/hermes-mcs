@@ -8835,6 +8835,8 @@ async function checkPharmacyVisitActualTimes() {
       assert.equal(typeof options.verify, "function", "the visit update checks its answer");
       assert.equal(options.verify(answer), true);
       assert.equal(options.verify({record: {...answer.record, visit_id: 99}}), false, "another visit's answer is refused");
+      assert.equal(options.verify({record: {...answer.record, patient_id: 5}}), false);
+      assert.equal(options.verify({record: {...answer.record, actual_end_time: "13:57"}}), false);
       assert.equal(options.verify({record: {...answer.record, version: visit.version}}), false, "an answer without a newer version is refused");
       return answer;
     }
@@ -8975,6 +8977,68 @@ async function checkPharmacyVisitActualTimes() {
     assert.match(question.title, /実際の時刻/);
     assert.equal(writes.length, 1);
     assert.deepEqual(actualSent(writes[0].body.values), ["08:00", null, null]);
+    // Never mix an older record header with the times of a different patient or newer appointment.
+    const readVisit = sandbox.api, saveVisit = sandbox.hcPost, acceptVisit = sandbox.reviewAction;
+    const type = (form, name, value) => {
+      const input = actualField(form, name);
+      input.value = value;
+      input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    };
+    for (const change of [{patient_id: 5}, {visit_id: 42}, {version: 6, visit_date: "2026-12-18", staff_id: 3}]) {
+      let answer, reloads = 0;
+      sandbox.api = () => new Promise(resolve => {answer = resolve;});
+      const stale = run("visitRecordForm")(4, record, record, limits, async () => {reloads++;});
+      const check = button(stale, "下書きを確認");
+      type(stale, "patient_specific", "読み込み前の合成入力");
+      assert.equal(check.disabled, true);
+      answer({items: [{...visit, actual_start_time: "15:40", ...change}]}); await settle();
+      assert.equal(actualField(stale, "actual_start_time"), null);
+      assert.equal(check.disabled, true);
+      assert.match(content(stale), /記録との一致を確認できません/);
+      question = null;
+      await stale.onsubmit({preventDefault() {}});
+      assert.equal(question, null);
+      sandbox.reviewAction = async options => {question = options; return false;};
+      await button(stale, "画面を読み直す").onclick();
+      assert.match(question.title, /未保存/);
+      assert.equal(actualField(stale, "patient_specific").value, "読み込み前の合成入力");
+      assert.equal(reloads, 0);
+      sandbox.reviewAction = acceptVisit;
+      await button(stale, "画面を読み直す").onclick();
+      assert.equal(reloads, 1);
+    }
+    // Saving the visit alone moves only the actual-time baseline. A later input is not acknowledged.
+    const overnight = {...visit, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    sandbox.api = async () => ({items: [overnight]});
+    const partial = run("visitRecordForm")(4, record, record, limits, async () => {});
+    await settle();
+    type(partial, "patient_specific", "合成の変更");
+    type(partial, "actual_end_time", "00:45");
+    let release;
+    sandbox.hcPost = async (...args) => {
+      if (args[0] === "visit.update") await new Promise(resolve => {release = resolve;});
+      return saveVisit(...args);
+    };
+    recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
+    const saving = partial.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(question.fields.find(([key]) => key === "変更前の実際の時刻")[1], "実際 23:40〜翌 00:25");
+    type(partial, "actual_end_time", "00:55");
+    release(); await saving;
+    assert.match(content(partial), /実際の時刻は保存しました/);
+    type(partial, "patient_specific", record.patient_specific);
+    assert.ok(sandbox.hasEditors(partial), "typing while the visit was saving is still dirty");
+    type(partial, "actual_end_time", "00:25");
+    assert.ok(sandbox.hasEditors(partial), "reverting the saved visit to the original time is an edit");
+    type(partial, "actual_end_time", "00:45");
+    assert.equal(sandbox.hasEditors(partial), false, "only the confirmed time is now clean");
+    type(partial, "patient_specific", "合成の変更");
+    assert.ok(sandbox.hasEditors(partial), "the failed record write is not clean");
+    writes.length = 0; recordError = null;
+    sandbox.hcPost = saveVisit; sandbox.api = readVisit;
+    await partial.onsubmit({preventDefault() {}});
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.update"]);
+    assert.equal(sandbox.hasEditors(partial), false);
     // Clearing a done visit's times: the review says they go.
     question = null;
     const doneVisit = {...visit, kind: "core.other", note: "", round_id: null, series_id: null,

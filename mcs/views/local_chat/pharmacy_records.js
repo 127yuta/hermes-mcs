@@ -118,7 +118,7 @@ function chooseRecordVisit(patientId, data, reload) {
 const RECORD_WRITE_STALE = ["version_conflict", "not_found", "already_confirmed", "not_confirmed"];
 // The visit's actual times, with the visit form's fields. They are the visit's own (visit.update), so no record
 // keeps a copy. A record lists its visit without them, and its form reads the visit; only a done visit takes them.
-function recordVisitTimes(patientId, visit, ready) {
+function recordVisitTimes(patientId, visit, check, ready, readBack) {
   const box = el("div", null, "record-visit-times");
   const times = {box, row: null, editable: false};
   const show = row => {
@@ -135,12 +135,23 @@ function recordVisitTimes(patientId, visit, ready) {
   };
   const load = async () => {
     times.editable = false;
+    check.disabled = true;
     box.replaceChildren(el("p", "訪問の実際の時刻を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const row = (await api("hc/visits", {patient: patientId, visit: visit.visit_id}))?.items?.[0];
-      if (row?.visit_id !== visit.visit_id) throw new Error("訪問が見つかりませんでした。");
-      if (box.isConnected) show(row);
+      if (!box.isConnected) return;
+      // A record header and its visit are read separately. Do not combine two different versions.
+      if (row?.visit_id !== visit.visit_id || row.patient_id !== patientId || row.version !== visit.visit_version) {
+        box.replaceChildren(el("p", "訪問が変わったか、記録との一致を確認できません。入力は残しています。保存する前に画面を読み直してください。",
+          "state-note", {role: "alert"}), el("button", "画面を読み直す", "text-button",
+          {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
+        return;
+      }
+      check.disabled = false;
+      show(row);
     } catch (error) {
+      // A failed read still allows a text-only draft with the record's original visit version.
+      check.disabled = false;
       if (box.isConnected) box.replaceChildren(readProblem("訪問の実際の時刻を読み込めませんでした。", error, load));
     }
   };
@@ -156,11 +167,13 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   const title = correction ? "確定記録の訂正" : "訪問記録の下書き";
   const form = el("form", null, "pharmacy-note-form", {noValidate: true});
   const issues = formProblems(form);
-  const actions = recordActions(title, () => leaveEditors(form, reload));
+  const readBack = () => leaveEditors(form, reload);
+  const actions = recordActions(title, readBack);
   const fields = new Map();
   // The version this screen shows; saving the actual times moves it on, and the record is then checked against that.
   let visitVersion = record ? record.visit_version : visit.version, reset = null;
-  const times = recordVisitTimes(patientId, visit, () => reset?.captureAdded());
+  const check = el("button", correction ? "訂正内容を確認" : "下書きを確認", "button button-primary", {type: "submit"});
+  const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
   const context = el("p", recordVisitLabel(visit), "visit-context");
@@ -186,13 +199,13 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
   }
   const reason = el("textarea", null, "", {name: "reason", rows: 2, maxLength: 200, required: true});
   if (correction) actions.controls.append(reviewField("訂正の理由（必須）", reason, "200字まで"));
-  const check = el("button", correction ? "訂正内容を確認" : "下書きを確認", "button button-primary", {type: "submit"});
   actions.controls.append(check);
   form.append(actions.box);
   reset = guardForm(form, title);
   none.onchange = () => {if (!none.checked) issues.unmark(fields.get("leftover"));};
   form.onsubmit = event => {
     event.preventDefault();
+    if (check.disabled) return;
     const problems = [];
     const values = {leftover_none: Number(none.checked)};
     for (const [key, input] of fields) {
@@ -222,7 +235,10 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
       body.reason = reason.value.trim();
       summary.push(["訂正の理由", body.reason]);
     }
-    if (timesChanged) summary.push(["実際の時刻", visitActualText(actual) || "未入力"]);
+    if (timesChanged) {
+      if (!Object.hasOwn(visit, "actual_start_time")) summary.push(["変更前の実際の時刻", visitActualText(times.row) || "未入力"]);
+      summary.push(["実際の時刻", visitActualText(actual) || "未入力"]);
+    }
     const preview = [];
     if (record && recordChanged) {
       const before = el("details", null, "review-evidence", el("summary", "変更前の記録"), pharmacyRecordContents(record));
@@ -234,14 +250,18 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
     const review = {title: correction ? "記録を訂正しますか？" : "下書きを保存しますか？", fields: summary, controls: preview,
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
-    if (!timesChanged) return actions.submit({op, body, review, saved, clearDraft: reset});
+    const acknowledge = reset.captureSubmitted();
+    if (!timesChanged) return actions.submit({op, body, review, saved, clearDraft: acknowledge});
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
-      verify: ({record: row}) => row?.visit_id === visit.visit_id && Number.isSafeInteger(row.version) && row.version > visitVersion,
+      verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
+        Number.isSafeInteger(row.version) && row.version > visitVersion &&
+        Object.keys(actual).every(key => row[key] === actual[key]),
       review: recordChanged ? {...review, description: `訪問の実際の時刻を先に保存し、続けて記録を保存します。${review.description}`} :
         {title: "訪問の実際の時刻を保存しますか？", fields: summary, accept: "実際の時刻を保存",
           description: correction && reason.value.trim() ? "時刻だけの変更では、入力した訂正の理由は使いません。記録は変わりません。" : "記録は変わりません。"},
       onResult: async ({record: row}) => {
+        acknowledge(times.box);
         times.row = row; visitVersion = row.version;
         visit = {...visit, ...visitActualValues(row)};
         context.textContent = recordVisitLabel(visit);
@@ -257,13 +277,13 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
               stale ? "実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません。画面を読み直してください。" :
               `実際の時刻は保存しました。訪問記録は保存できませんでした（${error.message || "理由不明"}）。入力は残しています。もう一度保存すると記録だけを送ります。`;
             // A record that may be stored, or that changed meanwhile, is never resent from here: only read back.
-            if (lost || stale) actions.message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)}));
+            if (lost || stale) actions.message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
             else actions.controls.disabled = false;
             actions.message.focus();
             return;
           }
         }
-        reset();
+        acknowledge();
         showNotice(recordChanged ? `実際の時刻を保存しました。${saved}` : "実際の時刻を保存しました。", "done");
         await refreshAfterWrite(reload);
       }});
