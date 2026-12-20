@@ -174,6 +174,31 @@ def test_series_update_keeps_kind_and_staff_consistent_through_generation_and_au
     assert after == {key: rule[key] for key in before}
 
 
+def test_repeated_rule_edits_follow_only_the_last_automatic_version(db, world, monkeypatch):
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-06-01")
+    other = homecare_records.create(db, "staff", {"name": "合成 次担当"}, actor=actor, registry=REGISTRY)["staff_id"]
+    made = series.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        **_weekly("2026-06-01"), "end_date": "2026-06-29"}, actor=actor)
+    sid = made["series_id"]
+    ids = [r[0] for r in db.execute("SELECT visit_id FROM visits ORDER BY visit_date")]
+    assert len(ids) == 5
+    assert series.update(db, REGISTRY, sid, {"start_time": "12:00"}, expected_version=1, actor=actor)["moved"] == 5
+    protected = [
+        homecare_visits.update(db, REGISTRY, vid, values, actor=actor, expected_version=2)
+        for vid, values in zip(ids[:3], [{"status": "done", "actual_start_time": "12:05", "actual_end_time": "13:00"},
+                                          {"status": "cancelled"}, {"visit_date": "2026-06-17"}])]
+    assert series.preview(db, REGISTRY, pid, {"id": sid, "action": "generate"})["days"] == []
+    assigned = series.update(db, REGISTRY, sid, {"staff_id": other}, expected_version=2, actor=actor)
+    assert assigned["moved"] == 2 and assigned["created"] == 0
+    for vid in ids[3:]:
+        row = homecare_visits.visit(db, vid)
+        assert (row["staff_id"], row["start_time"], row["version"]) == (other, "12:00", 3)
+    assert series.update(db, REGISTRY, sid, {"kind": "pharmacy.delivery"}, expected_version=3, actor=actor)["moved"] == 2
+    assert [homecare_visits.visit(db, vid) for vid in ids[:3]] == protected
+    assert all(homecare_visits.visit(db, vid)["kind"] == "pharmacy.delivery" for vid in ids[3:])
+
+
 def test_generation_uses_the_batch_and_audit_links(db, world):
     actor, pid = world
     next_monday = (datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)).isoformat()

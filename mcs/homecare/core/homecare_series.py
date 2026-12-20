@@ -155,25 +155,29 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     # move the untouched future planned visits onto the new rule's shape
     today = visits.site_today()
     operations = []
-    for visit_row in _future(db, row, today):
-        if visit_row["version"] != 1:
-            continue
-        operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": 1,
+    for visit_row in _future(db, row, today, untouched=True):
+        operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": visit_row["version"],
                            "values": {"start_time": cleaned["start_time"], "staff_id": staff_id,
                                       "kind": kind}})
-    moved = 0
-    if operations:
-        batches.apply_tx(db, registry, "core.series", operations, actor=actor, source={"series_id": series_id})
-        moved = len(operations)
-    return {"moved": moved}
+    for start in range(0, len(operations), batches.MAX_OPERATIONS):
+        batches.apply_tx(db, registry, "core.series", operations[start:start + batches.MAX_OPERATIONS],
+                         actor=actor, source={"series_id": series_id})
+    return {"moved": len(operations)}
 
 
-def _future(db, rule, today):
+def _future(db, rule, today, *, untouched=False):
     """Only visits owned by this rule's patient, even if old rows have an incorrect series link."""
+    # The previous automatic edit also raised the version. Follow it only if this same series wrote
+    # the exact version still on the visit: a later hand edit, reassignment or undo stays independent.
+    automatic = (
+        "AND (v.version=1 OR EXISTS (SELECT 1 FROM visit_batch_items i JOIN visit_batches b USING(batch_id) "
+        "WHERE i.visit_id=v.visit_id AND i.after_version=v.version AND i.operation='update' "
+        "AND b.kind='core.series' AND b.status='confirmed' AND json_extract(b.source_json,'$.series_id')=v.series_id)) "
+        if untouched else "")
     return [dict(row) for row in db.execute(
-        "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits "
+        "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits v "
         "WHERE series_id=? AND patient_id=? AND status='planned' AND visit_date>=? "
-        "ORDER BY visit_date,start_time,visit_id", (rule["series_id"], rule["patient_id"], today))]
+        + automatic + "ORDER BY visit_date,start_time,visit_id", (rule["series_id"], rule["patient_id"], today))]
 
 
 def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
@@ -187,6 +191,16 @@ def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days
         excluded.update(r[0] for r in db.execute(
             "SELECT visit_date FROM visits WHERE series_id=? AND patient_id=? AND visit_date>=?",
             (series_id, rule["patient_id"], today)))
+        # A moved occurrence still accounts for the date on which this series created it.
+        # The new date may be in the past, and a later reassignment to another series is not a move.
+        # Keep SQLite on this series first, then look up the indexed creation event for each visit.
+        excluded.update(r[0] for r in db.execute(
+            "SELECT json_extract(a.after_json,'$.visit_date') FROM visits v CROSS JOIN audit_events a "
+            "WHERE v.series_id=? AND v.patient_id=? AND v.version>1 "
+            "AND a.kind='visit.create' AND a.entity_id=v.visit_id "
+            "AND json_extract(a.after_json,'$.series_id')=v.series_id "
+            "AND json_extract(a.after_json,'$.patient_id')=v.patient_id",
+            (series_id, rule["patient_id"])))
     dates = expand(rule["rule"], rule["weekday"], rule["start_date"], rule["end_date"],
                    horizon_days=horizon_days, today=today)
     return [d for d in dates if d >= today and d not in excluded]
