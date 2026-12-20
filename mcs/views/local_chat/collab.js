@@ -429,11 +429,16 @@ function mountNotificationsTab(container) {
 
   async function loadList({append = false, moreBtn = null} = {}) {
     if (!listBox.isConnected || waitingForQuery) return;
+    if (append && (!collabState.notifNextBefore || !listBox.contains(moreBtn))) return;
+    const revision = listBox.notificationRevision;
+    if (deferNotificationRefresh(listBox, loadList, revision)) return;
     const {req, signal} = beginCollabListFetch();
     const actor = hc.actor;
-    if (!append) readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
     let progressBar = null;
     if (!append) {
+      readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+      collabState.notifNextBefore = null;
+      listBox.querySelector(".load-more")?.remove();
       if (listBox.querySelectorAll(".notif-item").length > 0) {
         progressBar = buildRevalidateBar("通知一覧を更新しています…");
         listBox.prepend(progressBar);
@@ -456,6 +461,7 @@ function mountNotificationsTab(container) {
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
+      if (deferNotificationRefresh(listBox, loadList, revision)) return;
       const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
@@ -571,6 +577,7 @@ function mountNotificationsTab(container) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
+      if (deferNotificationRefresh(listBox, loadList, revision)) return;
       if (append) {
         setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");

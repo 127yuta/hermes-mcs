@@ -16662,6 +16662,48 @@ async function checkTenantCollabAndNotifications() {
     assert.deepEqual(queries.at(-1), [2, undefined]);
     assert.equal(panelView.querySelector(".collab-search-form").querySelector("input").value, "");
 
+    // A poll while the IME temporarily clears the search must not restore an unfiltered read-all.
+    {
+      const drawer = document.getElementById("notif-drawer");
+      run("notifState.open = true; notifState.query = '合成'; renderNotifDrawer()");
+      await tick();
+      const input = drawer.querySelector(".notif-drawer-search"), start = queries.length;
+      input.listeners.compositionstart?.();
+      input.value = "";
+      input.listeners.input({isComposing: true});
+      await run("loadNotifDrawer()");
+      assert.equal(queries.length, start, "a poll never reads unfinished text");
+      assert.equal(drawer.querySelector(".notif-bulk").disabled, true);
+      input.value = "合成確定";
+      input.listeners.compositionend();
+      timers.pop()?.(); await tick();
+      assert.deepEqual(queries.at(-1), [2, "合成確定"]);
+      run("closeNotifDrawer()");
+    }
+    // A refresh retires the old cursor immediately, even while keeping the cards visible.
+    {
+      const oldMore = panelView.querySelector(".load-more");
+      assert.ok(oldMore);
+      const updating = run("collabState.reloadList()");
+      assert.equal(panelView.querySelector(".load-more"), null);
+      await updating;
+      assert.ok(panelView.querySelector(".load-more"));
+    }
+    // A list response started before marking a notice read cannot revive that notice's controls.
+    {
+      const previousPost = sandbox.hcPost;
+      let done;
+      sandbox.hcPost = () => new Promise(resolve => {done = resolve;});
+      const refreshing = run("collabState.reloadList()");
+      const original = panelView.querySelector(".notif-item");
+      const writing = findBtn(original, "既読").onclick();
+      await refreshing;
+      assert.equal(panelView.querySelector(".notif-item") === original, true, "keep a pending action on its card");
+      done({updated: 1, read_at: 1800000000});
+      await writing;
+      sandbox.hcPost = previousPost;
+      await tick();
+    }
     // Use the account menu's change handler. A late result and an old query belong to the first operator.
     const choose = async id => {
       const select = document.getElementById("hc-actor");

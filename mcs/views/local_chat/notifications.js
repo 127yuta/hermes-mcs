@@ -929,6 +929,16 @@ document.addEventListener?.("visibilitychange", () => {
   }
 });
 
+// A refresh must not replace a card while its write is settling. Coalesce refreshes
+// on that card, and fetch again if the write finished after the read began.
+function deferNotificationRefresh(list, refresh, revision) {
+  const pending = [...list.querySelectorAll(".notif-item")].find(card => card.getAttribute("aria-busy") === "true");
+  if (pending) pending.refreshAfterWrite = refresh;
+  else if (revision !== list.notificationRevision) refresh();
+  else return false;
+  return true;
+}
+
 function notificationRows(data, actor, {sort = "newest"} = {}) {
   if (!Array.isArray(data?.items)) {
     throw new Error("通知の宛先を照合できませんでした。");
@@ -1160,12 +1170,15 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     lock(true);
     try {
       const saved = await write();
+      if (live() && card.parentNode) card.parentNode.notificationRevision = Symbol();
       if (actor === hc.actor) await collabChanged();
       if (live()) success(saved);
     } catch (err) {
       if (!live()) return;
       const review = ["outcome_unknown", "version_conflict", "not_found"].includes(err?.code);
-      status.replaceChildren(el("span", err?.message || "更新できませんでした。"));
+      const message = err?.message || "更新できませんでした。";
+      status.replaceChildren(el("span", message));
+      if (card.refreshAfterWrite) showNotice(message, "warn");
       if (review) {
         status.append(el("button", "再読み込み", "text-button", {
           type: "button", onclick: () => live() && onChanged?.(),
@@ -1177,6 +1190,8 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     } finally {
       card.removeAttribute("aria-busy");
       if (!busy) lock(false);
+      if (card.refreshAfterWrite && live()) card.refreshAfterWrite();
+      delete card.refreshAfterWrite;
     }
   };
   const change = () => onRemovedFromFilter
@@ -1500,7 +1515,8 @@ function syncDrawerHeaderChips() {
   const pin = drawer.querySelector(".notif-urgent-pin");
   if (pin) syncUrgentPin(pin, {unread: notifState.drawerFilter === "unread", urgent: notifState.unreadUrgent,
     newest: notifState.sort === "newest",
-    narrowed: Boolean(notifState.category || notifState.severity || notifState.query.trim())});
+    narrowed: Boolean(notifState.category || notifState.severity || notifState.query.trim() ||
+      drawer.querySelector(".notif-drawer-list")?.waitingForQuery)});
 }
 
 // Unread urgent notifications do not sink under newer ordinary ones: on the unread list in newest-first order a fixed
@@ -1523,7 +1539,10 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   const drawer = $("notif-drawer");
   if (!drawer || !notifState.open || !notifEnabled()) return;
   const list = drawer.querySelector(".notif-drawer-list");
-  if (!list) return;
+  if (!list || list.waitingForQuery) return;
+  if (append && (!notifState.nextBefore || !list.contains(moreBtn))) return;
+  const revision = list.notificationRevision;
+  if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
   const req = ++notifState.drawerRequest;
   const actor = hc.actor;
   const bulk = drawer.querySelector(".notif-bulk");
@@ -1555,6 +1574,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     const data = await api("hc/notifications", params);
     if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
     progressBar?.remove();
+    if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     const fetched = notificationRows(data, actor, {sort: notifState.sort});
     const newlyAdded = [];
     if (append) {
@@ -1636,6 +1656,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   } catch {
     progressBar?.remove();
     if (!notifState.open || req !== notifState.drawerRequest || hc.actor !== actor || !list.isConnected) return;
+    if (deferNotificationRefresh(list, loadNotifDrawer, revision)) return;
     if (append) {
       setButtonBusy(moreBtn, false);
       if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
@@ -1702,10 +1723,8 @@ function renderNotifDrawer() {
   const searchInput = el("input", null, "notif-drawer-search", {
     type: "search", placeholder: "通知を検索…", value: notifState.query, "aria-label": "通知を検索",
   });
-  let searchTimer = null;
   // Retire old cards and their read-all boundary immediately, even during the debounce.
   function resetPage() {
-    if (searchTimer != null) globalThis.clearTimeout?.(searchTimer);
     ++notifState.drawerRequest;
     notifState.items = [];
     notifState.nextBefore = null;
@@ -1713,15 +1732,17 @@ function renderNotifDrawer() {
     list.replaceChildren();
     syncDrawerHeaderChips();
   }
-  searchInput.addEventListener("input", () => {
-    notifState.query = searchInput.value;
+  function waitForQuery() {
+    list.waitingForQuery = true;
     resetPage();
-    const request = notifState.drawerRequest;
-    if (globalThis.setTimeout) searchTimer = setTimeout(() => {
-      if (searchInput.isConnected && request === notifState.drawerRequest) loadNotifDrawer();
-    }, 220);
-    else loadNotifDrawer();
-  });
+  }
+  searchInput.addEventListener("compositionstart", waitForQuery);
+  searchInput.addEventListener("input", waitForQuery);
+  bindDebouncedSearch(searchInput, () => list.waitingForQuery ? null : notifState.query, query => {
+    list.waitingForQuery = false;
+    notifState.query = query;
+    loadNotifDrawer();
+  }, {enabled: () => notifState.open && drawer.contains(searchInput)});
   const sevSelect = el("select", null, "notif-drawer-select", {"aria-label": "重要度で絞り込み"},
     new Option("すべての重要度", ""),
     new Option("緊急", "urgent"),
