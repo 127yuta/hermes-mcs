@@ -121,6 +121,32 @@ def test_every_word_must_hit_and_a_number_is_a_strength_or_a_code_head(tmp_path)
     assert drug_catalog.search(cfg, "見本 別物") == []
 
 
+def test_strength_with_unit_is_matched_before_ranking_and_limit(tmp_path):
+    other = [(f"9000002{n:02d}", f"見本錠{n}5mg") for n in range(1, 25)]
+    cfg = _cfg(tmp_path, _products_document(STRENGTHS + other + [("900000105", "見本錠5.00mg")]))
+    preferred = {"adopted": {code for code, _ in other} | {"900000105"}, "recent": {"900000101": 10}}
+    for query in ("見本 5mg", "見本　５．０ｍｇ", "見本錠5.00mg", "見本 5"):
+        page = drug_catalog.search_page(cfg, query, preferred=preferred)
+        assert _codes(page["items"]) == ["900000105", "900000102"]
+        assert page["more"] == 0
+    assert _codes(drug_catalog.search(cfg, "見本 2.50mg")) == ["900000101"]
+    assert drug_catalog.search(cfg, "見本 5g") == []
+
+
+def test_search_units_of_identically_named_products_and_compound_strengths(tmp_path):
+    document = _products_document([("900000111", "見本液"), ("900000112", "見本液"),
+                                   ("900000113", "見本液"), ("900000114", "見本液")])
+    for entry, unit in zip(document["entries"], ("5mg/10mL1瓶", "5mg/20mL1瓶", "15mg/10mL1瓶", "0.5％1瓶")):
+        entry["products"][0]["unit"] = unit
+    cfg = _cfg(tmp_path, document)
+    assert _codes(drug_catalog.search(cfg, "見本液 10")) == ["900000111", "900000113"]
+    assert _codes(drug_catalog.search(cfg, "見本液 5mg/10mL")) == ["900000111"]
+    assert _codes(drug_catalog.search(cfg, "見本液 ５ｍｇ ２０ｍＬ")) == ["900000112"]
+    assert _codes(drug_catalog.search(cfg, "見本液 0.50%")) == ["900000114"]
+    assert drug_catalog.search(cfg, "見本液 5%") == []
+    assert len(drug_catalog.lookup_names(cfg, ["見本液"])["見本液"]) == 4
+
+
 def test_a_number_shorter_than_four_digits_is_a_strength_never_a_code_head(tmp_path):
     cfg = _cfg(tmp_path, _products_document([("100000401", "試験錠1mg"), ("100000402", "試験錠2mg"),
                                              ("600000403", "試験錠3mg")]))

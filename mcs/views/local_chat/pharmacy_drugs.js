@@ -9,8 +9,24 @@ const RX_CATALOG_STATES = {active: "承認済みの辞書", unapproved: "未承�
   unconfigured: "未設定（候補は出ません）", invalid: "読めません（候補は出ません）"};
 const RX_ADOPTED_EDITORS = "採用薬を変えられるのは管理者・薬剤師・事務です。";
 
+const rxDrugLabel = item => item.unit ? `${item.name}（${item.unit}）` : item.name;
 function rxDrugDetail(item) {
-  return [item.generic_name, RX_FORM_NAMES[item.form_code], item.code].filter(Boolean).join("・");
+  return [item.unit, item.generic_name, RX_FORM_NAMES[item.form_code], item.code].filter(Boolean).join("・");
+}
+// Keep complete decimal numbers together, as in drug_catalog._text_key. Codes remain searchable in part.
+const rxDrugKey = text => directoryKey(text).replace(/[0-9]+(?:\.[0-9]+)?/g, number =>
+  "\x1e" + (number.includes(".") ? number.replace(/\.?0+$/, "") : number) + "\x1e");
+function rxAdoptedFilter(filter) {
+  const words = filter.split(/\s+/).filter(Boolean).map(word => {
+    const code = directoryKey(word);
+    return {text: rxDrugKey(word), code: /^[0-9]{1,3}$/.test(code) ? null : code};
+  });
+  return row => {
+    if (!words.length) return true;
+    const fields = [row.name, row.generic_name, row.unit].map(rxDrugKey);
+    const code = directoryKey(row.drug_code);
+    return words.every(word => fields.some(text => text.includes(word.text)) || (word.code && code.includes(word.code)));
+  };
 }
 function rxDrugMarks(item) {
   const marks = el("span", null, "chips rx-choice-marks");
@@ -19,7 +35,7 @@ function rxDrugMarks(item) {
   if (item.generic === true) marks.append(chip("後発", "muted"));
   return marks;
 }
-// A listbox option: the name and its marks, then the generic name, form and code on a second line.
+// A listbox option: the name and its marks, then the unit, generic name, form and code.
 function rxDrugChoice(item, id) {
   const option = id ? {role: "option", tabIndex: -1, "aria-selected": "false", id} : {};
   return el("button", null, "text-button rx-choice", {type: "button", ...option},
@@ -31,8 +47,9 @@ function rxDrugCount(data) {
   const more = data.more ? `ほかに ${data.more} 件。規格や剤形を足すと絞れます。` : "";
   return `候補${data.items.length}件${lead}。${more}上下キーで選び、Enterで決めます。`;
 }
-function rxAdoptedState(code, adopted) {
-  return code ? `マスターのコード　${code}${adopted === "1" ? "・採用薬" : adopted === "0" ? "・未採用" : ""}` : "";
+function rxAdoptedState(code, adopted, unit) {
+  if (!code) return "";
+  return [unit, `マスターのコード　${code}`, adopted === "1" ? "採用薬" : adopted === "0" ? "未採用" : ""].filter(Boolean).join("・");
 }
 
 function rxAdoptedEntry() {
@@ -67,7 +84,7 @@ function adoptedDrugsPanel(current, readPart = api) {
   const add = el("button", "＋ 薬を採用する", "button button-primary", {type: "button", "aria-expanded": "false"});
   const csv = el("button", "一覧から取り込む（CSV）", "button", {type: "button", onclick: () => file.click()});
   const tools = el("div", null, "rx-adopted-tools",
-    el("label", null, "hc-field rx-adopted-query", el("span", "採用薬を探す（名前・一般名・コードの一部）"), query),
+    el("label", null, "hc-field rx-adopted-query", el("span", "採用薬を探す（名前・一般名・単位・コードは4桁以上）"), query),
     el("label", null, "rx-timing", include, el("span", "外した薬も表示")), el("span", null, "rx-adopted-actions", csv, add));
   const adder = el("section", null, "rx-adopted-add", {"aria-label": "薬を採用する"});
   const review = el("section", null, "rx-adopted-review", {"aria-label": "取り込みの確認"});
@@ -105,15 +122,15 @@ function adoptedDrugsPanel(current, readPart = api) {
   };
 
   const render = () => {
-    const key = directoryKey(filter);
-    const rows = data.items.filter(row => (include.checked || !row.removed_at) &&
-      (!key || [row.name, row.generic_name, row.drug_code].some(text => directoryKey(text).includes(key))));
+    const matches = rxAdoptedFilter(filter);
+    const rows = data.items.filter(row => (include.checked || !row.removed_at) && matches(row));
     const table = rowTable(["薬剤名", "一般名・剤形", "コード", "後発", "入れた人・日", ""], {label: "採用薬の一覧", className: "hc-table rx-adopted-rows"});
     if (!rows.length) {
       table.body.append(emptyRow(data.items.length ? "条件に合う採用薬はありません。" : "採用薬はまだありません。「＋ 薬を採用する」から入れられます。", 6));
     }
     for (const row of rows) {
-      const name = el("div", null, "rx-adopted-name", el("strong", row.name));
+      const label = rxDrugLabel(row);
+      const name = el("div", null, "rx-adopted-name", el("strong", label));
       if (row.in_master === false) name.append(chip("マスターから消えた", "warn"));
       if (row.removed_at) name.append(chip("外した", "muted"));
       if (row.in_master === false) {
@@ -121,11 +138,11 @@ function adoptedDrugsPanel(current, readPart = api) {
           "今の医薬品マスターに無い薬です。外すか、後継の薬を採用してください。", "rx-adopted-gone"));
       }
       const action = row.removed_at && row.in_master === false ? "" : row.removed_at ?
-        el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${row.name}をもう一度採用する`,
-          onclick: () => writeOnce(action, "pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${row.name}をもう一度採用しました。`)}) :
-        el("button", "外す", "text-button", {type: "button", "aria-label": `${row.name}を外す`,
+        el("button", "もう一度採用する", "text-button", {type: "button", "aria-label": `${label}をもう一度採用する`,
+          onclick: () => writeOnce(action, "pharmacy/adopted-drug.add", {code: row.drug_code}, () => `${label}をもう一度採用しました。`)}) :
+        el("button", "外す", "text-button", {type: "button", "aria-label": `${label}を外す`,
           onclick: () => writeOnce(action, "pharmacy/adopted-drug.remove", {id: row.adopted_id, expected_version: row.version},
-            () => `${row.name}を外しました。処方の候補では先頭に出なくなります。`)});
+            () => `${label}を外しました。処方の候補では先頭に出なくなります。`)});
       table.body.append(plainRow([name, [row.generic_name, RX_FORM_NAMES[row.form_code]].filter(Boolean).join("・"), row.drug_code,
         row.generic === true ? chip("後発", "muted") : "", `${row.adopted_by_name || `職員ID ${row.adopted_by}`}・${fmt(row.adopted_at, {year: "numeric", month: "2-digit", day: "2-digit"})}`,
         action]));
@@ -177,7 +194,7 @@ function adoptedDrugsPanel(current, readPart = api) {
         const choice = rxDrugChoice(item, "");
         choice.disabled = Boolean(item.adopted);
         choice.onclick = () => {
-          if (latest()) return writeOnce(choice, "pharmacy/adopted-drug.add", {code: item.code}, () => `${item.name}を採用しました。`);
+          if (latest()) return writeOnce(choice, "pharmacy/adopted-drug.add", {code: item.code}, () => `${rxDrugLabel(item)}を採用しました。`);
         };
         found.append(choice);
       }

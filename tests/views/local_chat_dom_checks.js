@@ -18160,6 +18160,7 @@ async function checkPrescriptionDrugSearch() {
     assert.match(first, /採用/);
     assert.match(first, /後発/);
     assert.match(first, /見本ジピン・内用・6200000J1/);
+    assert.match(first, /錠・見本ジピン/);
     assert.match(second, /最近/);
     assert.doesNotMatch(second, /採用|後発/);
     assert.match(second, /見本エス・外用・6200000S1/);
@@ -18180,6 +18181,7 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(document.activeElement, dose, "Enter moves on to the dose");
     assert.equal(row.querySelector(".rx-choices").children.length, 0);
     assert.match(row.querySelector(".rx-code").textContent, /マスターのコード　6200000J1・採用薬/);
+    assert.match(row.querySelector(".rx-code").textContent, /錠・マスターのコード/);
 
     // A cancelled IME edit must not detach the confirmed code.
     name.listeners.compositionstart();
@@ -18191,6 +18193,7 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.dataset.code, items[0].code);
     assert.equal(timers.size, 0);
     type(name, "見本錠S");
+    assert.equal(row.dataset.masterUnit, "", "free input no longer shows the previous product unit");
     assert.equal(row.dataset.code, "");
     fire();
     const beforeEnter = prevented;
@@ -18240,6 +18243,9 @@ async function checkPrescriptionDrugSearch() {
         form_code: "1", generic: null, in_master: false, adopted_at: 1796000000, adopted_by: 2, adopted_by_name: "合成 五月",
         removed_at: 1796100000, removed_by: 2, version: 2}],
       catalog: {status: "active", as_of: "2026-12-03", search_file: "stale"}};
+    const sameName = ["10mL1瓶", "20mL1瓶", "110mL1瓶"].map((unit, index) =>
+      ({...listing.items[0], adopted_id: 5 + index, drug_code: index === 2 ? "900000010" : "90000000" + index, name: "見本液", unit}));
+    listing.items.push(...sameName);
     const panelReads = [];
     let searchFails = true, saved = false;
     sandbox.api = async (kind, params) => {
@@ -18257,6 +18263,19 @@ async function checkPrescriptionDrugSearch() {
     const panel = run("adoptedDrugsPanel")(() => true);
     await settle();
     assert.deepEqual(panelReads, ["hc/pharmacy/adopted-drugs"]);
+    const query = panel.querySelector('[name="adopted_query"]');
+    const filtered = value => {
+      type(query, value);
+      if (timers.size) fire();
+      return content(panel.querySelector(".rx-adopted-list"));
+    };
+    const foundUnit = filtered("見本液　１０．０ｍＬ");
+    assert.match(foundUnit, /見本液（10mL1瓶）/);
+    assert.doesNotMatch(foundUnit, /20mL1瓶|110mL1瓶/);
+    assert.doesNotMatch(filtered("見本液 10"), /110mL1瓶/, "a short number cannot match a code");
+    assert.match(filtered("00000001"), /見本液（20mL1瓶）/, "codes still support substring filtering");
+    listing.items.splice(-sameName.length);
+    filtered("");
     let text = content(panel);
     assert.match(text, /見本錠J 5mg/);
     assert.match(text, /マスターから消えた/);

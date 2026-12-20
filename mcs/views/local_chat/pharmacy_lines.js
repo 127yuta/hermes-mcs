@@ -97,12 +97,13 @@ function drugPicker(row, name, line) {
     choices.replaceChildren();
     name.removeAttribute("aria-activedescendant");
     name.setAttribute("aria-expanded", "false");
-    current.textContent = rxAdoptedState(row.dataset.code, row.dataset.adopted);
+    current.textContent = rxAdoptedState(row.dataset.code, row.dataset.adopted, row.dataset.masterUnit);
   };
   const select = item => {
     row.dataset.code = item.code || "";
     row.dataset.system = item.code_system || "";
     row.dataset.name = item.name || "";
+    row.dataset.masterUnit = item.unit || "";
     row.dataset.form = item.form_code == null ? "" : String(item.form_code);
     // Only a candidate from the ledger-aware search knows whether the office adopted it.
     row.dataset.adopted = item.adopted === true ? "1" : item.adopted === false ? "0" : "";

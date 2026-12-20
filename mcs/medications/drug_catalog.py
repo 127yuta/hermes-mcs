@@ -53,7 +53,7 @@ def _products(dictionary):
         yield from _entry_products(entry)
 
 
-# A number in a name (a strength) and a digits-only word: never a substring of a name.
+# Number boundaries also matter within words: 5mg must not find 15mg or 2.5mg.
 _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _CODE_WORD = re.compile(r"[a-z0-9]+")
 _SEP = "\x1f"
@@ -63,13 +63,23 @@ _CODE_HEAD_DIGITS = 4
 _INDEX: list = [None, ()]
 
 
+def _decimal(number: str) -> str:
+    """Ignore trailing fractional zeros without rounding or rewriting codes."""
+    return number.rstrip("0").rstrip(".") if "." in number else number
+
+
+def _text_key(text: str) -> str:
+    """Mark each complete number in folded search text, including both parts of e.g. 5mg/10mL."""
+    return _NUMBER.sub(lambda match: "\x1e" + _decimal(match[0]) + "\x1e", text)
+
+
 class _Row(NamedTuple):
     product: drug_map.Product
     generic_name: str | None
     name: str            # folded product name: the default order and the head match
     kana: str            # folded whole kana from the search file, else ""
-    text: str            # folded names, aliases, generic name and kana, joined by _SEP
-    numbers: frozenset   # the strength numbers in the product name
+    text: str            # text keys of names, aliases, generic name, kana and unit, joined by _SEP
+    numbers: frozenset   # the numbers in the product name and unit
     codes: tuple         # official, drug-price and general-name codes, folded
     generic: bool | None
 
@@ -97,11 +107,12 @@ def _rows(dictionary) -> tuple:
         hint = hints.rows.get(code) if hints is not None else None
         kana = drug_map.fold(hint[1]) if hint else ""
         name = drug_map.fold(product.name)
+        unit = drug_map.fold(product.unit)
         generic_name = generic_names.get(code)
-        words = texts[code] | {name, kana, drug_map.fold(generic_name or "")}
+        words = texts[code] | {name, unit, kana, drug_map.fold(generic_name or "")}
         rows.append(_Row(product, generic_name, name, kana,
-                         _SEP.join(sorted(w for w in words if w)),
-                         frozenset(_NUMBER.findall(name)),
+                         _SEP.join(sorted(_text_key(w) for w in words if w)),
+                         frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
                          tuple(sorted(codes[code] | ({hint[0].casefold()} if hint and hint[0] else set()))),
                          hint[2] if hint else None))
     rows.sort(key=lambda row: (row.name, row.product.medicine))
@@ -111,16 +122,16 @@ def _rows(dictionary) -> tuple:
 
 
 def _words(query) -> tuple:
-    """The query split on spaces before folding; (kind, folded word) for each distinct word."""
+    """Keep the folded word for code/head matches and its numeric key for text matches."""
     if not drug_map.valid_text(query) or not drug_map.fold(query):
         raise ValueError("drug_catalog_query")
     words = []
     for part in query.split():
         word = drug_map.fold(part)
-        if word and all(word != w for _, w in words):
+        if word and all(word != w for _, w, _ in words):
             kind = ("number" if _NUMBER.fullmatch(word)
                     else "code" if _CODE_WORD.fullmatch(word) else "text")
-            words.append((kind, word))
+            words.append((kind, word, _decimal(word) if kind == "number" else _text_key(word)))
     if not words:
         raise ValueError("drug_catalog_query")
     return tuple(words)
@@ -128,13 +139,13 @@ def _words(query) -> tuple:
 
 def _matches(row: _Row, words) -> bool:
     """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
-    for kind, word in words:
+    for kind, word, key in words:
         coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
                  and any(code.startswith(word) for code in row.codes))
         if kind == "number":
-            if word not in row.numbers and not coded:
+            if key not in row.numbers and not coded:
                 return False
-        elif word not in row.text and not coded:
+        elif key not in row.text and not coded:
             return False
     return True
 
@@ -170,7 +181,7 @@ def _search(cfg, query, limit, preferred):
     hits = [row for row in _rows(dictionary) if _matches(row, words)]
     if ranks is not None:
         adopted, recent = ranks
-        heads = tuple(word for kind, word in words if kind != "number")
+        heads = tuple(word for kind, word, _ in words if kind != "number")
 
         def rank(row):
             code = row.product.medicine
@@ -185,9 +196,9 @@ def _search(cfg, query, limit, preferred):
 def search(cfg, query, *, limit=20) -> list[dict]:
     """Products where every space-separated word hits; nothing without an approved dictionary.
 
-    A text word matches a name, alias, generic name or kana; a letter/digit word also
+    A text word matches a name, alias, generic name, kana or unit; a letter/digit word also
     the head of an official, drug-price or general-name code; a digits-only word only
-    a strength number of the name or, from four digits, a code head. Ordered by product name."""
+    a number of the name or unit or, from four digits, a code head. Ordered by product name."""
     dictionary, rows, _, _ = _search(cfg, query, limit, None)
     return [_item(dictionary, row.product, row.generic_name) for row in rows]
 

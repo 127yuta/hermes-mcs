@@ -105,6 +105,7 @@ def listing(db, cfg):
         item = known.get(row["drug_code"]) if row["code_system"] == catalog.CODE_SYSTEM else None
         row["in_master"] = None if state["status"] != "active" else item is not None
         row["generic_name"] = item["generic_name"] if item else None
+        row["unit"] = item["unit"] if item else None
         row["form_code"] = item["form_code"] if item else None
         row["generic"] = item["generic"] if item else None
     return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file")}}

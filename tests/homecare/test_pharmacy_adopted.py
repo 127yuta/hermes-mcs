@@ -133,12 +133,14 @@ def test_listing_shows_removed_rows_and_marks_a_drug_gone_from_the_master(db, ad
     by_code = {row["drug_code"]: row for row in listed["items"]}
     assert set(by_code) == {"900000501", "900000505"}
     assert by_code["900000501"]["removed_at"] is not None and by_code["900000501"]["in_master"] is True
+    assert by_code["900000501"]["unit"] == "錠" and by_code["900000505"]["unit"] is None
     assert by_code["900000505"]["in_master"] is False and by_code["900000505"]["name"] == "見本軟膏L 0.1%"
     assert by_code["900000505"]["adopted_by_name"] == "合成 事務" and by_code["900000505"]["version"] == gone["version"]
     assert listed["catalog"]["status"] == "active"
     # without an approved dictionary nothing is known to be gone, and the screen is told why
     unknown = adopted.listing(db, _cfg(tmp_path, approved=False, name="unapproved.json"))
     assert {row["in_master"] for row in unknown["items"]} == {None}
+    assert {row["unit"] for row in unknown["items"]} == {None}
     assert unknown["catalog"]["status"] == "unapproved"
 
 
