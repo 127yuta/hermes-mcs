@@ -663,7 +663,7 @@ def _write_report_confirm(db, body, op, ctx):
     with transaction(db):
         return {"record": records_reports.confirm_report_tx(
             db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"), actor=ctx.actor,
-            expected_record_version=body.get("expected_record_version"))}
+            expected_digest=body.get("expected_digest"), expected_record_version=body.get("expected_record_version"))}
 
 
 def _write_report_provided(db, body, op, ctx):

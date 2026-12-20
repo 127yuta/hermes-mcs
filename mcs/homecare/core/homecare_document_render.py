@@ -4,7 +4,15 @@
 職種固有の概念を持たず、画面内の印刷とHTMLへ同じ行を渡し、下書きを用紙にも明記する。
 確定版の表示値は凍結された写しから渡し、このレンダラは現在の設定で再計算しない（呼出側の責務）。
 """
+import hashlib
 import html
+import json
+
+
+def review_digest(identity, rendered):
+    """Bind a review to the document identity, displayed fields and draft watermark."""
+    reviewed = json.dumps([identity, rendered["fields"], rendered["watermark"]], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(reviewed.encode()).hexdigest()
 
 
 def document(title, fields, *, draft, missing="未登録"):

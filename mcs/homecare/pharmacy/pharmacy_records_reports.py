@@ -10,7 +10,7 @@ import time
 import homecare_records as records
 import homecare_settings
 import homecare_visits
-from pharmacy_document import document
+from homecare_document_render import document, review_digest
 import pharmacy_settings
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -225,12 +225,16 @@ def _for_write(db, report_id, expected_version):
     return _report(db, report_id, expected_version)
 
 
-def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None):
+def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None,
+                      expected_digest=None):
     require_pharmacist(db, actor, registry)
     row = _for_write(db, report_id, expected_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     _source(db, row["record_id"], row["patient_id"], expected_record_version)
+    # Name and footer come from the live ledger and can change without a new report version.
+    if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
+        raise Conflict("version_conflict")
     now = time.time()
     db.execute("UPDATE pharmacy_reports SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (actor, now, now, report_id))
@@ -299,4 +303,5 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
     changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())
-    return {**rendered, **identity, "source_changed": changed, "source_version": source["version"]}
+    return {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
+            "digest": review_digest(identity, rendered)}

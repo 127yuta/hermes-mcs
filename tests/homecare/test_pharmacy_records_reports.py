@@ -351,3 +351,40 @@ def test_expected_next_rejects_a_patient_id_that_is_not_a_positive_integer(world
     with pytest.raises(ValueError) as exc:
         pharmacy_api.read(db, "expected-next", {"patient_id": value}, registry=REGISTRY)
     assert str(exc.value) == "bad_request"
+
+
+def test_report_confirmation_checks_the_name_and_footer_seen_by_the_pharmacist(world):
+    import homecare_settings
+    import pharmacy_api
+
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
+                                        actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", actor=clerk)
+
+    def read():
+        return pharmacy_api.read(db, "report-document", {"id": report["report_id"]}, registry=REGISTRY)["document"]
+
+    def confirm(doc):
+        return pharmacy_api.write(db, "report.confirm", {
+            "id": report["report_id"], "expected_version": doc["version"], "expected_record_version": doc["source_version"],
+            "expected_digest": doc["digest"]}, actor=pharmacist, registry=REGISTRY)["record"]
+
+    original = read()
+    with homecare_store.transaction(db):
+        db.execute("UPDATE patients SET name=? WHERE patient_id=?", ("合成 新氏名", pid))
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        confirm(original)
+    renamed = read()
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, REGISTRY, pharmacist, [
+            {"key": "pharmacy.report.footer_note", "expected_version": 0, "value": "合成の注記"}],
+            admin=True, resident=True, reason="合成変更")
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        confirm(renamed)
+    current = read()
+    assert current["version"] == 1 and current["status"] == "draft"
+    assert len({original["digest"], renamed["digest"], current["digest"]}) == 3
+    assert confirm(current)["status"] == "confirmed"
