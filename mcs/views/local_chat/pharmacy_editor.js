@@ -71,6 +71,7 @@ function rxProblems(form, serverFields = [], askDate = false) {
   grid.rps().forEach((rp, r) => {
     const get = name => rp.inputs[name];
     const mark = (input, hint) => issue(input, hint, `剤${r + 1}　`);
+    if (rp.usageCheck && !rp.usageCheck.checked) mark(rp.usageCheck, "用法を読み直すか、入力した内訳を確認してください。");
     const kind = rp.kind;
     for (const row of grid.rowsOf(rp)) {
       if ([...row.more.comment.value.trim()].length > 200) mark(row.more.comment, "コメントは200字以内で入力してください。");
@@ -162,7 +163,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const usedSources = new Set(options.used || []);
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, changed: () => changed(), edited: () => {edits++;}, leave: () => note.focus(),
+  const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;}, leave: () => note.focus(),
     message: text => {message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;

@@ -18963,6 +18963,77 @@ async function checkPrescriptionDoAsksForTypedHeading() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionUsageRecovery() {
+  const h = rxWorkspaceHarness();
+  try {
+    const editing = line => h.run("rxForm")(1, {prescription_id: 27, patient_id: 1, version: 3, issued_on: "2026-12-01",
+      institution: "合成医院", lines: [{rp_no: 1, drug_name: "合成薬A", kind_source: "usage", usage_read: "rule", ...line}]}, () => {});
+    const save = async form => {await form.onsubmit({preventDefault() {}}); await settle();};
+    const failed = () => ({ok: false, data: {}});
+    const read = fields => () => ({ok: true, data: {read: {...h.emptyRead, ...fields}}});
+    h.writes["pharmacy/usage.preview"] = failed;
+    const form = editing({line_kind: "prn", usage: "頓用", times: 10});
+    const rp = rxRps(form)[0];
+    h.type(form, "1錠", form.grid.rows()[0].inputs.dose);
+    await save(form);
+    assert.equal(h.updated().length, 0);
+    assert.equal(h.reviews.length, 0, "losing a count stops the save before approval");
+    assert.ok(rp.usageCheck && !rp.detail.hidden);
+    assert.match(content(rp), /用法を読み取れませんでした/);
+    h.writes["pharmacy/usage.preview"] = read({line_kind: "prn"});
+    rp.querySelector(".rx-usage-review").querySelector("button").onclick();
+    await rp.usageRead;
+    assert.equal(rp.usageCheck, null);
+    assert.equal(form.querySelector(".form-problems").hidden, true);
+    await save(form);
+    assert.equal(h.updated().at(-1)[1].values.lines[0].times, 10);
+
+    h.writes["pharmacy/usage.preview"] = failed;
+    const injection = editing({line_kind: "injection", usage: "注射", route: "intravenous", administration: "合成の指示",
+      total_quantity: 2.5, total_unit: "mL"});
+    const dose = rxRps(injection)[0];
+    h.type(injection, "合成注射", dose.inputs.usage);
+    await save(injection);
+    assert.equal(h.updated().length, 1);
+    h.type(injection, "injection", dose.inputs.line_kind);
+    dose.usageCheck.checked = true;
+    dose.usageCheck.onchange();
+    await save(injection);
+    const sent = h.updated().at(-1)[1].values.lines[0];
+    assert.equal(sent.route, "intravenous");
+    assert.equal(sent.total_quantity, 2.5);
+    assert.equal(sent.administration, "合成の指示");
+
+    const original = {usage: "毎朝", dose: "1日2mg", line_kind: "regular", daily_quantity: 2, quantity_unit: "mg"};
+    h.writes["pharmacy/usage.preview"] = read({line_kind: "regular", daily_quantity: 8, quantity_unit: "g"});
+    for (const manual of [false, true]) {
+      const next = editing(original), drug = next.grid.rows()[0];
+      if (manual) h.type(next, "包", drug.more.quantity_unit);
+      h.type(next, "1日8g", drug.inputs.dose);
+      await save(next);
+      const line = h.updated().at(-1)[1].values.lines[0];
+      assert.equal(line.daily_quantity, manual ? 2 : 8);
+      assert.equal(line.quantity_unit, manual ? "包" : "g");
+      assert.equal(line.usage_read, manual ? "manual" : "rule");
+    }
+
+    // A preset names its kind even if the parser does not recognise its text after a dose correction.
+    h.writes["pharmacy/usage.preview"] = read({});
+    h.answers["hc/pharmacy/usage-candidates"] = {items: [{preset_id: 17, number: 17, text: "不眠時", line_kind: "prn",
+      timings: [], per_day: null, interval_days: null, source: "preset"}], more: 0};
+    const fresh = h.run("rxForm")(1, null, () => {}), prn = rxRps(fresh)[0];
+    h.type(fresh, "合成薬B", fresh.grid.rows()[0].inputs.drug_name);
+    prn.inputs.usage.focus(); h.press(fresh, "ArrowDown"); await settle();
+    h.press(fresh, "ArrowDown"); h.press(fresh, "Enter"); await settle();
+    assert.equal(prn.kind, "prn");
+    h.type(fresh, "10", prn.inputs.times);
+    h.type(fresh, "1錠", fresh.grid.rows()[0].inputs.dose);
+    fresh.querySelector('[name="issued_on"]').value = "2026-12-01";
+    await save(fresh);
+    assert.equal(h.created().at(-1)[1].values.lines[0].times, 10);
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, fourth pass and second-model review) 2026-12-20: a candidate chosen again replaces the breakdown the
 // usage before filled (a typed value stays); a failed read takes back the kind the usage before gave.
 async function checkPrescriptionCandidateReplacesFilled() {
@@ -19703,6 +19774,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAsksForTypedHeading", checkPrescriptionDoAsksForTypedHeading);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCandidateReplacesFilled", checkPrescriptionCandidateReplacesFilled);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionNumberEnterTwice", checkPrescriptionNumberEnterTwice);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionJoinKeepsFocus", checkPrescriptionJoinKeepsFocus);
