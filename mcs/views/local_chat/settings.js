@@ -134,6 +134,10 @@ function settingsHistoryCard(initial, settings, current) {
   };
   async function loadFirst() {
     if (!current()) return;
+    if (box.contains(document.activeElement)) {
+      const heading = box.closest(".card")?.querySelector("h3");
+      if (heading) {heading.tabIndex = -1; heading.focus({preventScroll: true});}
+    }
     box.replaceChildren(el("p", "履歴を読み込んでいます…", "hc-quiet is-loading", {role: "status"}));
     try {
       const first = await readSettingsHistory();
@@ -146,24 +150,27 @@ function settingsHistoryCard(initial, settings, current) {
     moreBox.replaceChildren();
     if (!hasMore) return;
     const btn = el("button", "さらに前の履歴を表示", "button", {type: "button"});
-    btn.onclick = async () => {
-      btn.disabled = true;
+    bindReadButton(btn, async () => {
       status.classList.add("is-loading");
       status.textContent = "履歴を読み込んでいます…";
       try {
         const next = await readSettingsHistory(offset);
         if (!current()) return;
-        appendItems(next.items || []);
+        const start = body.children.length, focused = document.activeElement === btn;
+        appendItems(next.items);
         status.textContent = "";
         setupMore(Boolean(next.more), next.offset || offset + 50);
+        if (focused) {
+          const row = body.children[start] || moreBox.firstElementChild || table;
+          row.tabIndex = -1; row.focus();
+        }
       } catch (error) {
         if (!current()) return;
-        btn.disabled = false;
         status.textContent = error.message || "履歴を読み込めませんでした。";
       } finally {
         status.classList.remove("is-loading");
       }
-    };
+    }, current);
     moreBox.append(btn);
   };
   function show(page) {

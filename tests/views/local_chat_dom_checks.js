@@ -10013,6 +10013,10 @@ async function checkSettingsHistory() {
     const failed = vm.runInContext("settingsHistoryCard({error:true}, {}, () => true)", sandbox);
     await failed.querySelector("button").onclick();
     assert.match(content(failed), /合成再読/);
+    assert.equal(document.activeElement, failed.querySelector("h3"));
+    const paged = vm.runInContext("settingsHistoryCard({items:[{key:'test'}], more:true}, {}, () => true)", sandbox);
+    await paged.querySelector("button").onclick();
+    assert.equal(document.activeElement, paged.querySelector("tbody").children[1]);
   } finally {sandbox.api = api;}
   await checkOfficeReloads();
 }
@@ -12363,6 +12367,34 @@ async function checkPrescriptionCopyShortcut() {
     assert.equal(body.values.lines[0].comment, "血圧が低いときは連絡");
     assert.equal(JSON.stringify(body.values.prep_groups), JSON.stringify(original.prep_groups));
     assert.equal(JSON.stringify(body.values.mixes), JSON.stringify(original.mixes));
+
+    // The saved prescription remains saved, but a later patient's chart must not receive its confirmation.
+    const previousNotice = h.model.notice, post = sandbox.csrfPost;
+    let reloads = 0, respond;
+    const next = h.run("rxDraftFrom")(original, async () => {reloads++;});
+    await button(next, "下書きを作る").onclick();
+    await settle();
+    const draft = next.querySelector("form");
+    draft.querySelector('[name="issued_on"]').value = "2026-12-19";
+    sandbox.csrfPost = async (...args) => {
+      const result = await post(...args);
+      if (args[0].endsWith("prescription.create")) await new Promise(resolve => {respond = resolve;});
+      return result;
+    };
+    try {
+      const saving = draft.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(typeof respond, "function");
+      h.model.patient = 2;
+      h.model.view++;
+      h.model.notice = {text: "合成 次の患者", tone: "done"};
+      respond(); await saving; await settle();
+      assert.equal(reloads, 0);
+      assert.equal(h.model.notice.text, "合成 次の患者");
+      assert.equal(h.created().length, 2);
+    } finally {
+      h.model.notice = previousNotice;
+    }
   } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
 }
 
@@ -13614,7 +13646,7 @@ async function checkTodayScreen() {
     if (kind === "hc/followup-marks") await new Promise(resolve => {releaseMarks = resolve;});
     return markedApi(kind);
   };
-  const showing = run("showToday()");
+  const showing = run("showToday({focusNotices: true})");
   await new Promise(setImmediate);
   const earlyList = byId("panel-view").querySelector(".today-items");
   assert.match(content(earlyList), /記録を照合中/);

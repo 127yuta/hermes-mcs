@@ -1184,7 +1184,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     after.append(...nextSources.slice(0, 3));
     if (nextSources.length > 3) after.append(el("details", null, "hc-details",
       el("summary", `ほかの処方元（${nextSources.length - 3}か所）`), ...nextSources.slice(3)));
-    await afterSave(save, message, () => onSaved(current, {remaining}));
+    // A successful write still closes the old draft, but never refreshes a different chart.
+    await afterSave(save, message, () => {
+      if (approved.active()) return onSaved(current, {remaining});
+    });
     lock(false);
   };
   form.onsubmit = event => {event.preventDefault(); return submit();};

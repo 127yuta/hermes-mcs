@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "別の患者の保存通知が残る問題を修正",
+  "summary": "処方の保存中に患者や表示範囲を切り替えても、前に開いた患者の登録通知が次の画面に出なくなります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "起動時の遅い応答で施設の候補が重複する問題を修正しました。",
+    "設定履歴の再読み込みや「今日の対応」の記録照合後も、キーボードで操作を続けられます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/facilities.js",
+    "mcs/views/local_chat/settings.js",
+    "mcs/views/local_chat/today.js"
+  ]
+}

@@ -810,6 +810,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   host.prepend(staleBand());
   hcMain(host);
+  const initialFocus = document.activeElement;
   snapshotNote();
   const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
     .map(kind => [kind, itemKindLabel(kind)]));
@@ -1150,7 +1151,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
   if (focusNotices && jump) {
     await notices.loaded;
-    if (host.isConnected && notices.isConnected) jump.onclick();
+    if (host.isConnected && notices.isConnected && (document.activeElement === initialFocus ||
+        !document.activeElement || document.activeElement === document.body)) jump.onclick();
     return;
   }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {

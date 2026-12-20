@@ -2116,7 +2116,7 @@ function renderNavBadges(key = null) {
   }
 }
 
-let scopeRequest = 0;
+let scopeRequest = 0, facilityOptionsRevision = 0;
 function scopeNote(text = "", quiet = false) {
   const note = $("scope-outside");
   note.textContent = text;
@@ -2166,6 +2166,7 @@ async function loadScopeBar(facilities = null) {
   $("hc-scope-bar").hidden = !hc.enabled && requested === "all";
   if (!hc.enabled && requested === "all") return true;
   const unavailable = hc.enabled && !facilities;
+  ++facilityOptionsRevision;
   const options = scopeChoices(facilities?.items || []);
   select.replaceChildren(...options);
   syncScopeName(options.some(option => option.value === requested) ? requested : "");
@@ -2222,6 +2223,7 @@ async function applyScope(scope) {
     if (request !== scopeRequest) return false;
     if (!proceed) {scopeNote(); return false;}
   }
+  if (scope !== hc.scope || hc.patient != null && resolved && !resolved.patients.includes(hc.patient)) showNotice(null);
   hc.scope = scope; hc.scopeResolved = resolved;
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
@@ -3090,8 +3092,9 @@ async function initHomecare() {
       const opening = restoreScreenFromHash();
       if (earlyDeck) {
         // Append only. A scope change during the read must keep its selection and status.
+        const revision = facilityOptionsRevision;
         const choices = readPlaces().then(rows => {
-          if (closingSession) return;
+          if (closingSession || revision !== facilityOptionsRevision) return;
           if (rows) $("hc-scope").append(...facilityScopeChoices(rows.items || []));
           else if (hc.scope === "all" && $("hc-scope").value === "all") scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
         });

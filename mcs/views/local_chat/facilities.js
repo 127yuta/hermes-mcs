@@ -31,6 +31,7 @@ async function showFacilities(selected = null, section = "") {
     if (change === scopeRequest && select.value === hc.scope) {
       const options = scopeChoices(data.items);
       if (options.some(option => option.value === hc.scope)) {
+        ++facilityOptionsRevision;
         select.replaceChildren(...options);
         select.value = hc.scope;
         syncScopeName(hc.scope);
