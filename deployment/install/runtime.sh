@@ -1481,7 +1481,11 @@ elif [ "$RUNTIME_MODE" = standalone ] && [ "$_configured" -eq 1 ] && [ "$_migrat
 elif [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = hermes ]; then
     printf '\n    切替に関する確認:\n'
     printf '    - Hermesのgatewayとプラグイン接続が有効であることを確認してください。\n'
-    printf '    - 独立モードのhostは停止済みです。同じBot認証情報の接続がHermes側で有効になるまで通知は届きません。\n'
+    if [ "$SKIP_SERVICES" -eq 1 ]; then
+        printf '    - --no-services のため、独立モードのhostは停止していません。同じBot認証情報で二重に接続しないよう、Hermes側の接続を有効にする前に services で停止してください。\n'
+    else
+        printf '    - 独立モードのhostは停止済みです。同じBot認証情報の接続がHermes側で有効になるまで通知は届きません。\n'
+    fi
 fi
 # The leftover hermes llama registration is a machine-state debt of its own,
 # independent of any connection setup or migration history: it loads at every
