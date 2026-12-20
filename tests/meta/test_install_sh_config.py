@@ -428,6 +428,14 @@ def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp
     assert '接続情報の登録が必要です' in result.stdout
     assert '基本設定がまだの場合は' in result.stdout
     assert 'Slack専用チャンネル' not in result.stdout
+    # A later run no longer switches, but the bot credentials are still
+    # missing: the debt probe keeps the setup guidance until init stores them.
+    again = _run(env, None, '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert '切り替えました' not in again.stdout
+    assert '接続情報の登録が必要です' in again.stdout
+    assert '基本設定がまだの場合は' in again.stdout
+    assert 'Slack専用チャンネル' not in again.stdout
 
 
 def test_standalone_never_installs_beside_a_lingering_hermes_plist(tmp_path):

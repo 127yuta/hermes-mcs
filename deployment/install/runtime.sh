@@ -973,17 +973,39 @@ else
             _prev_model_dir="$(model_prev_dir)"
             if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ]; then
                 _moved_any=0
+                # The MCS-managed server of the previous mode keeps its loaded
+                # launch definition — and its KeepAlive relaunch path — until a
+                # reload this run may defer while it serves.
+                _mig_keep_old=0
+                if loaded ai.mcs.llamaserver \
+                        && launchctl print "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null \
+                           | grep -F -q -- "$_prev_model_dir/"; then
+                    _mig_keep_old=1
+                fi
                 while IFS='|' read -r _mig_file _mig_url _mig_sha _mig_size; do
                     [ -n "$_mig_file" ] || continue
                     if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _mig_sha="$MODEL_SHA256_OVERRIDE"; fi
                     _mig_src="$_prev_model_dir/$_mig_file"
                     _mig_dst="$MODEL_DIR/$_mig_file"
-                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] \
+                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ "$_mig_src" -ef "$_mig_dst" ]; then
+                        # A link kept for a server that still named the old
+                        # path; it is released once that server no longer runs.
+                        if [ "$_mig_keep_old" -eq 0 ]; then rm -f "$_mig_src"; fi
+                    elif [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] \
                             && [ ! -e "$_mig_dst" ] && [ ! -L "$_mig_dst" ]; then
                         _mig_got="$(shasum -a 256 < "$_mig_src" 2>/dev/null | awk '{print $1}')"
                         if [ -n "$_mig_got" ] && [ "$_mig_got" = "$_mig_sha" ]; then
                             mkdir -p "$MODEL_DIR"
-                            if mv "$_mig_src" "$_mig_dst"; then
+                            if [ "$_mig_keep_old" -eq 1 ]; then
+                                # A hard link shares the verified bytes without
+                                # taking the old path from a loaded server whose
+                                # KeepAlive relaunch still names it; across
+                                # volumes nothing moves and the file downloads.
+                                if ln "$_mig_src" "$_mig_dst" 2>/dev/null; then
+                                    _moved_any=1
+                                    ok "前の保存先の AI モデルを共有しました（稼働中のサーバーのため元の場所も残します）: $_mig_file"
+                                fi
+                            elif mv "$_mig_src" "$_mig_dst"; then
                                 _moved_any=1
                                 ok "前の保存先から AI モデルを移動しました: $_mig_file"
                             else
@@ -1330,19 +1352,26 @@ _configured="$CONFIG_CONFIGURED"
 # live configuration rather than the per-run switch flag: a switch interrupted
 # after its commit — or a setup the operator deferred — owes exactly the same
 # pieces on every later run, and the connectors fail closed while they are
-# missing. Probe failure only loses the reminder, so it reads as no debt.
+# missing. The bot credentials live outside the configuration, so every
+# transport a destination uses (cards, patient, system or まとめ配信) is also
+# checked for loadable credentials — presence only, no value is printed.
+# Probe failure only loses the reminder, so it reads as no debt.
 _standalone_scope_debt() {
     [ "$RUNTIME_MODE" = standalone ] || return 1
-    "$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" >/dev/null 2>&1 <<'PYDEBT'
+    "$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" "$MCS_ROOT" >/dev/null 2>&1 <<'PYDEBT'
 import sys
 sys.path.insert(0, sys.argv[1])
 import _mcs_path
 from mcs_util import load_config_checked
-from mcs_config import validate_standalone, validate_standalone_scope
+from mcs_config import transport_enabled, validate_standalone, validate_standalone_scope
+from settings_cli import _standalone_credentials
 cfg = load_config_checked(sys.argv[2], wait=False)
 if not isinstance(cfg, dict):
     raise SystemExit(1)
-raise SystemExit(0 if (validate_standalone(cfg) or validate_standalone_scope(cfg)) else 1)
+owed = bool(validate_standalone(cfg) or validate_standalone_scope(cfg)) or any(
+    transport_enabled(cfg, transport) and not _standalone_credentials(sys.argv[3], transport)
+    for transport in ("slack", "discord"))
+raise SystemExit(0 if owed else 1)
 PYDEBT
 }
 # A switch to standalone keeps the carried-over settings but still owes the

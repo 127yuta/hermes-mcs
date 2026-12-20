@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="9c077cf8f854627ceae88fecda4dc0f659fe076c95694a8a75bd63b1c28137da"
+INSTALL_RUNTIME_SHA256="b0cfde8e3c1a100682e7eecb1ce349b842b50c5077239c4096a08706fd1415bb"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -932,9 +932,12 @@ select_model_profile() {
         # The hardware ladder below only chooses the first model for a machine.
         _smp_pick=""
         _smp_active="$(sed -n 's|.*<string>-m</string><string>\([^<]*\)</string>.*|\1|p' "$LLAMA_PLIST" 2>/dev/null | awk 'NR == 1' | sed -e 's|&quot;|"|g' -e 's|&apos;|'"'"'|g' -e 's|&lt;|<|g' -e 's|&gt;|>|g' -e 's|&amp;|\&|g')"
-        # Only a model inside this mode's MODEL_DIR counts: after a mode switch
-        # the old agent still names the previous home, whose bytes are elsewhere.
-        if [ -n "$_smp_active" ] && [ "${_smp_active%/*}" = "$MODEL_DIR" ]; then
+        # A model inside this mode's MODEL_DIR counts, and so does one the agent
+        # still names in the other mode's directory after a switch: stage 4
+        # moves that choice over instead of falling to the hardware default.
+        if [ -n "$_smp_active" ] && { [ "${_smp_active%/*}" = "$MODEL_DIR" ] \
+                || { [ "${_smp_active%/*}" = "$(model_prev_dir)" ] \
+                     && { [ -f "$_smp_active" ] || [ -f "$MODEL_DIR/${_smp_active##*/}" ]; }; }; }; then
             _smp_pick="$(profile_key_for_first_file "${_smp_active##*/}")"
         fi
         if [ -z "$_smp_pick" ]; then
@@ -1065,14 +1068,22 @@ model_prev_dir() {
     if [ "$RUNTIME_MODE" = standalone ]; then printf '%s\n' "$HERMES_HOME/models"
     else printf '%s\n' "$MCS_ROOT/models"; fi
 }
-# <file>: waiting in the other mode's directory for stage 4 to move it. Only the
-# steps before stage 4 (preflight, plan, notes) ask this; the checksum is left
-# to the move itself, which falls back to the download on a mismatch.
+# <file> <sha256> <bytes>: waiting in the other mode's directory for stage 4 to
+# move it. Only the steps before stage 4 (preflight, plan, notes) ask this. A
+# file of another size is a different build and still needs the download, so
+# the preflight keeps budgeting and probing for it; hashing every pinned
+# gigabyte here would slow each preflight, so the full checksum stays with the
+# move itself (except for the explicit override, which is the test path).
 model_file_movable() {
     _mfm_prev="$(model_prev_dir)"
     [ "$_mfm_prev" != "$MODEL_DIR" ] && [ -d "$_mfm_prev" ] && [ ! -L "$_mfm_prev" ] \
         && [ -f "$_mfm_prev/$1" ] && [ ! -L "$_mfm_prev/$1" ] \
-        && [ ! -e "$MODEL_DIR/$1" ] && [ ! -L "$MODEL_DIR/$1" ]
+        && [ ! -e "$MODEL_DIR/$1" ] && [ ! -L "$MODEL_DIR/$1" ] || return 1
+    if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
+        [ "$(shasum -a 256 < "$_mfm_prev/$1" 2>/dev/null | awk '{print $1}')" = "$MODEL_SHA256_OVERRIDE" ]
+    else
+        [ "$(wc -c < "$_mfm_prev/$1" 2>/dev/null | tr -d ' ')" = "$3" ]
+    fi
 }
 # [movable]: also count files stage 4 will move from the other mode's directory.
 model_files_present() {
@@ -1080,7 +1091,7 @@ model_files_present() {
     while IFS='|' read -r _mfp_file _mfp_url _mfp_sha _mfp_size; do
         [ -n "$_mfp_file" ] || continue
         if [ -f "$MODEL_DIR/$_mfp_file" ]; then continue; fi
-        if [ "${1:-}" = movable ] && model_file_movable "$_mfp_file"; then continue; fi
+        if [ "${1:-}" = movable ] && model_file_movable "$_mfp_file" "$_mfp_sha" "$_mfp_size"; then continue; fi
         _mfp_missing=1
     done <<EOF_MODEL_SPECS
 $MODEL_SPECS
@@ -1095,7 +1106,7 @@ model_missing_bytes() {
     while IFS='|' read -r _mmb_file _mmb_url _mmb_sha _mmb_size; do
         [ -n "$_mmb_file" ] || continue
         [ ! -f "$MODEL_DIR/$_mmb_file" ] || continue
-        if [ "${1:-}" = movable ] && model_file_movable "$_mmb_file"; then continue; fi
+        if [ "${1:-}" = movable ] && model_file_movable "$_mmb_file" "$_mmb_sha" "$_mmb_size"; then continue; fi
         _mmb_have=0
         if [ -f "$MODEL_DIR/$_mmb_file.part" ] && [ ! -L "$MODEL_DIR/$_mmb_file.part" ]; then
             _mmb_have="$(wc -c < "$MODEL_DIR/$_mmb_file.part" | tr -d ' ')"
