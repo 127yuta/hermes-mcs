@@ -620,12 +620,10 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     return errors, warnings
 
 
-def _single_strata_slot(endpoint: str, model: str, models_raw: bytes) -> bool:
+def _strata_model_matches(endpoint: str, model: str, models_raw: bytes) -> bool:
     """Match the active Strata preset against the existing metadata probe."""
     import llm_switch
 
-    if endpoint != llm_switch.ENDPOINT:
-        return False
     try:
         if llm_switch.selected_model(endpoint, None) != model:
             return False
@@ -642,17 +640,29 @@ def _single_strata_slot(endpoint: str, model: str, models_raw: bytes) -> bool:
 
 def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     """Probe only configured model metadata and slot availability, not inference."""
+    import llm_switch
     import local_llm
 
     errors, warnings = [], []
+    active = False
     try:
         endpoint, model = local_llm.resolve(cfg)
+        active = endpoint == llm_switch.ENDPOINT and (llm_switch.ROOT / "active").exists()
         models_url, slots_url = local_llm.probe_urls(endpoint)
         status, _, models_raw = local_llm.bounded_request(models_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
-        if status != 200 or len(models_raw) > bounded_http.MAX_RESPONSE_BYTES:
-            return [], ["ローカルAIのモデル情報を取得できません。AIサーバーの稼働と接続先を確認してください"]
     except (OSError, ValueError, RuntimeError):
-        return [], ["ローカルAIに接続できません。AIサーバーの稼働と接続先を確認してください"]
+        if not active:
+            return [], ["ローカルAIに接続できません。AIサーバーの稼働と接続先を確認してください"]
+        available = False
+    else:
+        available = status == 200 and len(models_raw) <= bounded_http.MAX_RESPONSE_BYTES
+    if active and (not available or not _strata_model_matches(endpoint, model, models_raw)):
+        recovery = ("自動比較の終了を確認し、「元のモデルに復旧」を実行してください"
+                    if (llm_switch.ROOT / "restore.json").exists()
+                    else "切替設定と稼働状態を確認し、python3 mcs/llm/transport/llm_switch.py qwen で再同期してください")
+        return ["Strataの選択記録とサーバーのモデルIDが一致しないか、確認できません。" + recovery], []
+    if not available:
+        return [], ["ローカルAIのモデル情報を取得できません。AIサーバーの稼働と接続先を確認してください"]
     try:
         status, _, raw = local_llm.bounded_request(slots_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
         if len(raw) > bounded_http.MAX_RESPONSE_BYTES:
@@ -661,14 +671,13 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
         if status != 200 or not isinstance(slots, list) \
                 or not all(isinstance(slot, dict) for slot in slots):
             return [], ["ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません"]
-        if len(slots) == 1 and _single_strata_slot(endpoint, model, models_raw):
-            import llm_switch
-
-            n_ctx = slots[0].get("n_ctx")
-            if not llm_switch.sufficient_context(n_ctx):
-                reason = f"{n_ctx}トークンで不足しています" if type(n_ctx) is int and n_ctx > 0 else "不明です"
-                return [f"Strataの文脈長（n_ctx）が{reason}。"
-                        f"{llm_switch.MIN_SLOT_CONTEXT}トークン以上が必要です"], []
+        if active and (len(slots) == 1 or len(slots) >= local_llm.SLOT_COUNT):
+            for slot in slots:
+                n_ctx = slot.get("n_ctx")
+                if not llm_switch.sufficient_context(n_ctx):
+                    reason = f"{n_ctx}トークンで不足しています" if type(n_ctx) is int and n_ctx > 0 else "不明です"
+                    return [f"Strataの文脈長（n_ctx）が{reason}。"
+                            f"{llm_switch.MIN_SLOT_CONTEXT}トークン以上が必要です"], []
             return [], []
         if len(slots) < local_llm.SLOT_COUNT:
             errors.append(
