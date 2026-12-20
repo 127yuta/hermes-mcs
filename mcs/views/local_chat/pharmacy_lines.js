@@ -173,7 +173,9 @@ function drugPicker(row, name, line) {
       options[active].scrollIntoView({block: "nearest"});
     } else if (event.key === "Enter" && (timer || pending) && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
-      if (timer) lookup();
+      // Enter on a free name advances immediately. A delayed result cannot reopen the picker.
+      close();
+      rxInput(row, "dose")?.focus();
     } else if (event.key === "Enter" && options.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       if (active >= 0) options[active].click();

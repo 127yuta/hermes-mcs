@@ -17369,8 +17369,10 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(timers.size, 0);
     type(name, "見本錠S");
     assert.equal(row.dataset.code, "");
+    fire();
     const beforeEnter = prevented;
     key(name, "Enter");
+    assert.equal(document.activeElement, dose);
     assert.equal(prevented, beforeEnter + 1, "a pending search must not submit the prescription");
     const oldReply = reads.at(-1)[2];
     type(name, "ミホン"); fire();
@@ -18258,6 +18260,15 @@ async function checkPrescriptionMenusAndPanels() {
     h.flush();
     await settle();
     assert.match(content(outlook), /計算できませんでした/, "a failed comparison says so");
+    const retry = find(outlook, node => node.tagName === "button" && node.textContent === "もう一度計算する");
+    assert.equal(retry.type, "button");
+    h.writes["pharmacy/prescription.preview"] = sent => {
+      assert.equal(sent.values.lines[0].dose, "1錠");
+      return {ok: true, data: {previous: {issued_on: "2026-12-01"}, differences: ["合成の再計算結果"]}};
+    };
+    await retry.onclick();
+    assert.match(content(outlook), /合成の再計算結果/);
+    assert.doesNotMatch(content(outlook), /計算できませんでした/);
     // The original: a late answer does not fill a panel closed meanwhile.
     let files = null;
     h.answers["hc/files"] = () => new Promise(resolve => {files = () => resolve({items: [{kind: "document", title: "合成の処方箋", file_id: 1}]});});

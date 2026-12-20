@@ -308,7 +308,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   const outlookFailed = () => outlook.replaceChildren(el("h3", "前回との違い"),
-    el("p", "前回との違いを計算できませんでした。入力を続けると計算し直します。", "state-note"));
+    el("p", "前回との違いを計算できませんでした。入力を続けると計算し直します。", "state-note", {role: "status"}),
+    el("button", "もう一度計算する", "button", {type: "button", onclick: () => {
+      outlook.replaceChildren(el("p", "前回との違いを計算しています…", "hc-quiet", {role: "status"}));
+      return preview();
+    }}));
   function changed() {
     if (!ready) return;
     reset.compare();
