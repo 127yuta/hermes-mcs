@@ -23,9 +23,9 @@ _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_loca
 def allowed(handler):
     if getattr(handler.server, "allowed", None) is not None or getattr(handler.server, "read_only", False):
         return False
-    if handler.server.tailnet_host:
-        return bool(handler.user and handler.user.get("admin"))
-    return True  # token-authenticated local operator, same as office settings
+    # Tenant administrators only, in the resident and the local workspace alike: the switch interrupts
+    # every extraction on the host, so the same bar applies wherever the screen is opened.
+    return bool(handler.user and handler.user.get("admin"))
 
 
 def profile():

@@ -376,7 +376,7 @@ const OFFICE_SECTIONS = new Map([
   ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function localAIAllowed() {
-  return hc.enabled && !hc.readOnly && (!hc.resident || Boolean(hc.user && hc.staffAdmin === true));
+  return hc.enabled && !hc.readOnly && hc.tenantAdmin === true;
 }
 
 async function showLocalAI() {
@@ -2804,6 +2804,7 @@ async function initHomecare() {
     const sent = Date.now();
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
+    hc.tenantAdmin = session.staff_admin === true;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
     hc.roundBatch = session.round_batch;
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}

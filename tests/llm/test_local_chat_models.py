@@ -51,6 +51,21 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.h._send.call_count, 2)
         self.h._send.assert_called_with(403)
 
+    def test_local_workspace_also_requires_an_admin(self):
+        self.h.server.tailnet_host = None
+        self.h.user["admin"] = False
+        panel.status(self.h)
+        panel.change(self.h, self.body)
+        self.assertEqual(self.h._send.call_count, 2)
+        self.h._send.assert_called_with(403)
+        self.h._send.reset_mock()
+        self.h.user["admin"] = True
+        self.assertTrue(panel.allowed(self.h))
+
+    def test_a_missing_session_never_passes(self):
+        self.h.user = None
+        self.assertFalse(panel.allowed(self.h))
+
     def test_readonly(self):
         self.h.server.read_only = True
         panel.change(self.h, self.body)
