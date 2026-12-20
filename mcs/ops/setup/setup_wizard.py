@@ -126,10 +126,21 @@ def _reply_cards_apply(cfg):
     return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
 
 
+def _stamp_board_writable(remote):
+    return bool(remote and (not remote.get("viewer") or remote.get("https_identity")))
+
+
 def _stamp_operators_set(cfg):
-    """The card setup offers the shared switch only when an operator is already configured."""
-    from stamp_contract import operator_set
-    return _cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
+    """Offer the switch even when sending is off, so a registered operator can be enabled again."""
+    import stamp_contract
+    from mcs_config import remote_access
+
+    stamps = cfg.get("stamps")
+    operators = stamp_contract.operator_set(stamps)
+    if _cards_on(cfg):
+        return bool(operators)
+    return (_stamp_board_writable(remote_access(cfg)) and not stamp_contract.config_error(stamps)
+            and any(actor.startswith("homecare:") for actor in operators))
 
 
 def _ocr_on(cfg):
@@ -1071,7 +1082,7 @@ def _stamp_summary(cfg):
     account = mcs_account.account_user_id(cfg)
     if not remote:
         board = "書き込み可能な固定URLの設定が必要です。"
-    elif remote.get("viewer") and not remote.get("https_identity"):
+    elif not _stamp_board_writable(remote):
         board = "閲覧専用のため送信できません。"
     elif account is None:
         board = "共有MCSアカウントの確認が必要です。"

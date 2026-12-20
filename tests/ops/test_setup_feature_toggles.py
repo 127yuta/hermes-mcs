@@ -293,3 +293,30 @@ def test_digest_suppression_cannot_be_on_when_the_morning_brief_is_off():
     problem = setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", True)
     assert problem and "morning_brief が false" in problem
     assert setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", False) is None
+
+
+def test_board_only_setup_can_disable_and_reenable_stamps_without_cards(monkeypatch):
+    cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local",
+           "semantic": {"mode": "off"}, "remote_access": {"tailnet_host": "synthetic.example.ts.net"},
+           "mcs_account_user_id": 7, "stamps": {"operators": ["homecare:8"]}}
+    assert _run(monkeypatch, cfg, {}).count("stamps.enabled") == 1
+    assert "enabled" not in cfg["stamps"]
+    assert "stamps.enabled" in _run(monkeypatch, cfg, {"stamps.enabled": "2"})
+    assert cfg["stamps"]["enabled"] is False
+    assert any("MCSへのスタンプ送信: オフ" in line for line in setup_wizard.feature_summary(cfg))
+    assert "stamps.enabled" in _run(monkeypatch, cfg, {"setup_detail": "2", "stamps.enabled": "1"})
+    assert cfg["stamps"] == {"operators": ["homecare:8"], "enabled": True}
+
+
+def test_board_only_stamp_switch_requires_a_writable_board_and_registered_staff():
+    gate = dict((item[0], item[4]) for _, item in _items())["stamps.enabled"]
+    remote = {"tailnet_host": "synthetic.example.ts.net"}
+    cfg = {"notify": {"interactive": "off"}, "stamps": {"operator": "homecare:8", "enabled": False}}
+    for access in ({}, {**remote, "viewer": "staff"}, {**remote, "viewer": "personal"}):
+        assert not gate({**cfg, "remote_access": access})
+    cfg["remote_access"] = {**remote, "viewer": "personal", "https_identity": "a" * 64}
+    assert gate(cfg)
+    assert "ユーザーID" in setup_wizard.item_problem(cfg, "stamps.enabled", True)
+    for stamps in ({}, {"operators": []}, {"operator": "slack:T1:U1"},
+                   {"operators": ["homecare:8"], "operator": "homecare:8"}):
+        assert not gate({**cfg, "stamps": stamps})
