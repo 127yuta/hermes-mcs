@@ -13,10 +13,24 @@ from mcs_util import positive, search_fold
 STRIP_WORDS = ("医療法人", "一般社団法人", "社団法人", "公益財団法人", "財団法人", "株式会社", "有限会社", "法人")
 
 
+def _spelling_keys(name, department):
+    """The write key, followed by the old ambiguous key only for spellings containing a pipe."""
+    folded = search_fold(name or "")
+    if not folded:
+        return ()
+    dept = search_fold(department or "")
+    legacy = f"{folded}|{dept}"
+    if legacy.count("|") == 1:
+        return (legacy,)
+    # Every old key has a literal pipe. Escaping it in JSON keeps the two formats disjoint.
+    encoded = json.dumps([folded, dept], ensure_ascii=False, separators=(",", ":")).replace("|", r"\u007c")
+    return encoded, legacy
+
+
 def fold_of(name, department=""):
     """The key two spellings share when they mean the same source; empty name folds to empty."""
-    folded = search_fold(name or "")
-    return f"{folded}|{search_fold(department or '')}" if folded else ""
+    keys = _spelling_keys(name, department)
+    return keys[0] if keys else ""
 
 
 def group_key(source_key, institution, department):
@@ -46,12 +60,19 @@ def get(db, source_id):
     return dict(row)
 
 
+def _spelling(db, keys):
+    """An old joined key can refer to a different split between institution and department."""
+    for key in keys:
+        row = db.execute("SELECT source_id, merged_into, name, department FROM pharmacy_rx_sources WHERE fold_key=?",
+                         (key,)).fetchone()
+        if row and (key == keys[0] or fold_of(row["name"], row["department"]) == keys[0]):
+            return row
+    return None
+
+
 def find(db, name, department=""):
     """The surviving source id of this spelling without creating one; None without a spelling or a record."""
-    key = fold_of(name, department)
-    if not key:
-        return None
-    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
+    found = _spelling(db, _spelling_keys(name, department))
     return (found["merged_into"] or found["source_id"]) if found else None
 
 
@@ -59,20 +80,23 @@ def link_or_create_tx(db, name, department=""):
     """The source record for this spelling inside a caller's transaction: linked when folded equal, else created."""
     if not db.in_transaction:
         raise RuntimeError("source write outside transaction")
-    key = fold_of(name, department)
-    if not key:
+    keys = _spelling_keys(name, department)
+    if not keys:
         return None
-    found = find(db, name, department)
+    # Store the entered spelling. Readers follow merged_into until the merge is undone.
+    found = _spelling(db, keys)
     if found is not None:
-        return found
+        return found["source_id"]
     now = time.time()
     try:
         return db.execute("INSERT INTO pharmacy_rx_sources(name,department,fold_key,created_at,updated_at) VALUES(?,?,?,?,?)",
-                          (name.strip(), (department or "").strip(), key, now, now)).lastrowid
+                          (name.strip(), (department or "").strip(), keys[0], now, now)).lastrowid
     except sqlite3.IntegrityError:
         # A concurrent write won the unique key; use its row.
-        found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
-        return found["merged_into"] or found["source_id"]
+        found = _spelling(db, keys)
+        if found is None:
+            raise
+        return found["source_id"]
 
 
 def for_office(db):
@@ -85,7 +109,8 @@ def for_patient(db, patient_id):
     """The sources one patient's effective prescriptions used, for picking first in the input."""
     from pharmacy_prescriptions import EFFECTIVE  # deferred: prescriptions imports this module
     return [dict(row) for row in db.execute(
-        "SELECT DISTINCT s.* FROM pharmacy_rx_sources s JOIN pharmacy_prescriptions p ON p.source_id=s.source_id "
+        "SELECT DISTINCT s.* FROM pharmacy_prescriptions p JOIN pharmacy_rx_sources a ON p.source_id=a.source_id "
+        "JOIN pharmacy_rx_sources s ON s.source_id=coalesce(a.merged_into, a.source_id) "
         f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
