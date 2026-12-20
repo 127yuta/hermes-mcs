@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "書面の数値がゼロのときに未登録と表示する問題を修正",
+  "summary": "書面に数値で渡した回数や割合がゼロのとき、印刷用の表示とHTMLの両方にゼロを表示します。空欄や未入力のときは、従来どおり「未登録」などの表示になります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["下書きと確定済みのどちらにも適用します。"],
+  "refs": ["mcs/homecare/core/homecare_document_render.py"]
+}

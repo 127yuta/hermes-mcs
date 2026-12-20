@@ -10,7 +10,7 @@ import html
 def document(title, fields, *, draft, missing="未登録"):
     """Render from text only. Keep the existing standalone HTML for other consumers."""
     watermark = "下書き" if draft else ""
-    rows = [(label, str(value) if value else missing) for label, value in fields]
+    rows = [(label, missing if value is None or value == "" else str(value)) for label, value in fields]
     content = "".join(f'<tr><th scope="row">{html.escape(label)}</th><td>{html.escape(value)}</td></tr>'
                       for label, value in rows)
     name = html.escape(title)

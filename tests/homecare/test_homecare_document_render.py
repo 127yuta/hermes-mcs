@@ -44,6 +44,14 @@ def test_missing_label_can_be_customized():
     assert "—" in out["html"] and "未登録" not in out["html"]
 
 
+def test_zero_counts_and_rates_are_distinct_from_missing_in_both_outputs():
+    for draft in (False, True):
+        out = sample(fields=[("回数", 0), ("割合", 0.0), ("空欄", ""), ("未入力", None)], draft=draft, missing="—")
+        assert out["fields"] == [("回数", "0"), ("割合", "0.0"), ("空欄", "—"), ("未入力", "—")]
+        assert "<td>0</td>" in out["html"] and "<td>0.0</td>" in out["html"]
+        assert out["html"].count("<td>—</td>") == 2
+
+
 def test_present_values_are_not_missing():
     out = sample(fields=[("項目", "値あり")])
     assert "値あり" in out["html"]
