@@ -1748,7 +1748,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
   return read();
 
   async function read() {
-    const more = Boolean(cursor);
+    const more = Boolean(cursor), recovery = connection.recovery;
     $("error").hidden = true;
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
@@ -1792,6 +1792,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
       older.hidden = !cursor;
       if (!more) {
         if (!$("patient-context").contains(document.activeElement)) showLatestPost();
+        screenReadSucceeded(recovery);
       }
       else if (restore) restore();
       else if (lastAdded) focusPostStart(lastAdded);

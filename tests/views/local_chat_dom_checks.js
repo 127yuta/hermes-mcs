@@ -3085,6 +3085,19 @@ async function checkChatLoader() {
     assert.equal(asked.at(-1), 203, "selecting it again reads it");
     await drain();
     assert.ok(run("chatReadStats.peak") <= 3);
+    // The header refresh only queues the mobile column. A failed draw still needs the retry.
+    run('connectionFailed(true); connectionRestored(); pageDrafts.set("demo", true); afterReconnect(true); pageDrafts.delete("demo")');
+    const recovered = byId("connection-band");
+    assert.match(content(recovered), /接続が戻りました/);
+    await run("refreshChatDeck()");
+    await flush();
+    await answer(203, null, new Error("synthetic read error"));
+    assert.equal(recovered.hidden, false, "a failed read leaves the recovery action available");
+    await run("refreshChatDeck()");
+    await flush();
+    assert.equal(recovered.hidden, false, "queuing a refresh is not a successful read");
+    await answer(203, [post(30, 203)]);
+    assert.equal(recovered.hidden, true, "refreshing the visible column retires the banner");
     await run('setScreen("patients", {view: "mcs"})');
 
     fresh();
@@ -11352,6 +11365,26 @@ async function checkConnectionBand() {
     assert.deepEqual(rereads, ["screen"]);
     assert.match(content(band()), /接続が戻りました。入力中の内容はそのまま残しています。/);
     assert.deepEqual(buttonTexts(band()), ["もう一度読み込む"]);
+    const prior = run("connection.recovery");
+    await run('api("counts")');
+    assert.equal(band().hidden, false, "background success is not a screen refresh");
+    run("connectionFailed(true); connectionRestored()");
+    run("screenReadSucceeded")(prior);
+    await runTimers();
+    assert.equal(band().hidden, false, "a late render cannot dismiss a later outage");
+    run("screenReadSucceeded(connection.recovery)");
+    assert.equal(band().hidden, true);
+    run("connectionFailed(true); connectionRestored(); screenReadSucceeded(connection.recovery)");
+    await runTimers();
+    assert.equal(band().hidden, true, "deferred recovery must not resurrect the notice");
+    assert.deepEqual(rereads, ["screen"], "the editor was not reloaded");
+    sandbox.hasEditors = () => false;
+    sandbox.readingSnapshot = () => true;
+    run("connectionFailed(true); connectionRestored()");
+    await runTimers();
+    assert.match(content(band()), /接続が戻りました/);
+    assert.doesNotMatch(content(band()), /入力中/, "reading a post is not editing it");
+    run("screenReadSucceeded(connection.recovery)");
     // A newer build only offers a reload, through the unsaved-input guard.
     sandbox.fetch = session("b2");
     await run('api("session")');
@@ -11368,7 +11401,7 @@ async function checkConnectionBand() {
     assert.match(content(band()), /新しい版/, "the reload offer stays while the server is away again");
   } finally {
     Object.assign(sandbox, saved);
-    run(`hc.resident = ${residentBefore}; Object.assign(connection, {lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})`);
+    run(`hc.resident = ${residentBefore}; Object.assign(connection, {recovery: null, lost: false, missedRead: false, timer: null, build: null, newer: false, timeouts: 0})`);
     timers.splice(0);
     document.body.dataset.mode = mode;
     band().hidden = true;

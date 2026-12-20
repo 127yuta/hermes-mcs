@@ -577,13 +577,14 @@ async function workspaceFetch(route, options = {}) {
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
+const connection = {recovery: null, lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
 const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
 function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
   connection.timer = setTimeout(reconnect, connection.delay || connectionRetryMs);
 }
 async function reachServer(send, read) {
+  const recovery = connection.recovery;
   let reply;
   try {reply = await send();}
   catch (error) {
@@ -599,7 +600,7 @@ async function reachServer(send, read) {
   connection.timeouts = 0;
   // A proxy in front answers 502/504 while the board itself is stopped.
   if (reply.status === 502 || reply.status === 504) connectionFailed(read);
-  else connectionRestored();
+  else if (recovery === connection.recovery) connectionRestored();
   return reply;
 }
 function connectionBand(text, ...actions) {
@@ -640,6 +641,7 @@ function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
+  connection.recovery = {};
   connection.delay = connectionRetryMs;
   waitingBand();
   scheduleReconnect();
@@ -666,7 +668,8 @@ function connectionRestored() {
   const missed = connection.missedRead;
   connection.missedRead = false;
   // The reply that proved the connection is answered first; the screen follows after it.
-  setTimeout(() => afterReconnect(missed), 0);
+  const recovery = connection.recovery;
+  setTimeout(() => {if (recovery === connection.recovery) afterReconnect(missed);}, 0);
 }
 document.addEventListener?.("visibilitychange", () => {
   if (!document.hidden && connection.lost && !closingSession && !connection.timer) {
@@ -684,17 +687,31 @@ globalThis.addEventListener?.("online", () => {
   connection.delay = connectionRetryMs;
   reconnect();
 });
+// Only a current foreground render can retire the notice, even before its deferred callback runs.
+function screenReadSucceeded(recovery) {
+  if (!recovery || recovery !== connection.recovery || connection.lost || closingSession || connection.newer) return;
+  connection.recovery = null;
+  hideConnectionBand();
+}
 function afterReconnect(missed) {
   if (connection.lost || closingSession) return;
-  if (!missed || connection.newer) return hideConnectionBand();
+  if (!missed || connection.newer) return screenReadSucceeded(connection.recovery);
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
-  if (!hasEditors(document.body) && !pageDrafts.size && !readingSnapshot()) {
+  const editing = hasEditors(document.body) || pageDrafts.size;
+  if (!editing && !readingSnapshot()) {
     hideConnectionBand();
     return Promise.resolve(rereadScreen()).catch(fail);
   }
   const again = el("button", "もう一度読み込む", "button", {type: "button"});
-  again.onclick = () => leaveEditors(document.body, () => {hideConnectionBand(); return rereadScreen();}).catch(fail);
-  connectionBand("接続が戻りました。入力中の内容はそのまま残しています。", again);
+  const recovery = connection.recovery;
+  again.onclick = () => leaveEditors(document.body, async () => {
+    if (recovery !== connection.recovery || closingSession || connection.newer) return;
+    // Refreshing a deck only queues its reads. The active column clears the band once drawn.
+    if (hc.mode === "chats") return refreshChatDeck();
+    await rereadScreen();
+    screenReadSucceeded(recovery);
+  }).catch(fail);
+  connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
 }
 function rereadScreen() {
   $("error").hidden = true;

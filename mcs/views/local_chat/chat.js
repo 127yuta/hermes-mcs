@@ -1443,6 +1443,7 @@ function chatEnforcePostLimit(cs) {
 // AbortController) and the scope it was asked in is still the screen's scope.
 async function chatPerformRead(cs, kind) {
   const page = kind === "page", replies = kind === "replies", first = !page && !replies;
+  const recovery = connection.recovery;
   const token = ++chatReadSeq;
   const controller = globalThis.AbortController ? new AbortController() : null;
   cs.readToken = token;
@@ -1601,6 +1602,7 @@ async function chatPerformRead(cs, kind) {
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
     renderChatPosts(cs, {top: showTop, extend: !first});
+    if (first && live() && chatColumnShown(cs) && cs.key === chatWorkspace.activeKey) screenReadSucceeded(recovery);
     if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
   } catch (error) {

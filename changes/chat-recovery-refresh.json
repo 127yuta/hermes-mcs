@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "更新後も残るチャットの接続復帰案内を解消",
+  "summary": "「更新」または「もう一度読み込む」で表示中の投稿を読み直すと、接続が戻ったという案内が消えます。ほかの通信が成功しただけでは消えません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["画面の再取得を終えた時点で切断の世代を照合し、以前の応答や遅れて動いた処理が現在の案内を上書きすることを防ぎます。"],
+  "refs": ["mcs/views/local_chat/ui_kit.js", "mcs/views/local_chat/chat.js", "mcs/views/local_chat/app.js"]
+}
