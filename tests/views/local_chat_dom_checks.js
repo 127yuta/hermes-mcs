@@ -2593,6 +2593,53 @@ async function checkChatAlternationWithListAndBand() {
   }
 }
 
+async function checkChatPreviousWindow() {
+  const saved = a1Saved();
+  const snapshot = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  let generation = "previous", reads = 0, release;
+  const feed = () => a1Col("feed"), notice = () => feed().querySelector(".chat-previous");
+  try {
+    a1Run('pendingSnapshot(null); state.generation = "previous"; state.snapshotAt = Date.now()/1000 - 10800; snapshotNote()');
+    await a1Open(async kind => {
+      if (kind === "generation") return {generation_id: generation, generated_at: Date.now() / 1000};
+      if (kind === "chats") {
+        reads++;
+        if (reads === 2) throw new Error("合成の取得失敗");
+        if (reads === 3) await new Promise(resolve => {release = resolve;});
+        return {items: [a1Post(reads)], replies: [], next_cursor: null};
+      }
+      return {items: [], next_cursor: null};
+    });
+    assert.equal(notice(), null);
+    generation = "current";
+    await a1Run("refreshChatDeck()");
+    await a1Flush();
+    assert.match(content(feed()), /合成の本文 1/);
+    assert.match(content(notice()), /前回取得した投稿/);
+    assert.match(content(notice()), /合成の取得失敗/);
+    const posts = feed().querySelector(".chat-col-posts");
+    assert.ok([...feed().children].indexOf(notice()) < [...feed().children].indexOf(posts));
+    assert.equal(posts.querySelector(".read-problem"), null);
+    a1Run('renderChatPosts(chatColumnState.get("feed"))');
+    const retry = notice().querySelector("button");
+    await retry.onclick();
+    await a1Flush();
+    assert.equal(retry.disabled, true);
+    assert.match(content(notice()), /前回取得した投稿/);
+    release();
+    await a1Flush();
+    assert.equal(reads, 3);
+    assert.equal(notice(), null);
+    assert.match(content(feed()), /合成の本文 3/);
+    assert.doesNotMatch(content(feed()), /合成の本文 1/);
+  } finally {
+    release?.();
+    sandbox.__savedChatSnapshot = snapshot;
+    a1Run("pendingSnapshot(null); Object.assign(state, __savedChatSnapshot); delete globalThis.__savedChatSnapshot; snapshotNote()");
+    await a1Close(saved);
+  }
+}
+
 async function checkChatRefreshPatientList() {
   const saved = a1Saved(), byId = id => document.getElementById(id);
   const snapshot = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
@@ -20174,6 +20221,7 @@ async function collectCheck(name, check) {
 async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
   await checkChatRefreshPatientList();
+  await checkChatPreviousWindow();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
   await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));

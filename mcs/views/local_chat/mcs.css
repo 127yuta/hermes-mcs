@@ -137,6 +137,15 @@ body[data-mode="chats"] #timeline {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding: 2px 4px 12px 2px; scroll-padding-block-start: 6px;
 }
+.chat-previous { margin: 0 2px 6px; }
+.chat-previous > .state-note {
+  margin: 0; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--warn-bg);
+}
+.chat-previous .read-problem {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; padding: 6px 10px;
+}
+.chat-previous .read-problem > div { flex: 1 1 20rem; }
+.chat-previous .read-problem button { margin-top: 0; }
 .chat-feed .chat-col-head h2::before { content: ""; }
 .chat-invite {
   flex: 0 0 clamp(240px, 22vw, 320px); display: flex; flex-direction: column; align-items: center; justify-content: center;

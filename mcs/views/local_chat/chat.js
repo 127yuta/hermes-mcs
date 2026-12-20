@@ -1009,10 +1009,28 @@ function chatNoAccessText(cs) {
   return "この部屋は、収集に使う MCS アカウントで取得できない状態のため、投稿を表示できません" +
     (label ? `（患者一覧の表示: ${label}）。` : "。");
 }
+// The list may already be on the new snapshot. Keep the old-window warning and the first-page
+// retry above the scroll area until this column catches up, including on remount.
+function chatPreviousWindow(cs) {
+  let notice = cs.el.querySelector(".chat-previous");
+  if (!cs.items.length || cs.generation == null || cs.generation === state.generation) {
+    notice?.remove();
+    return null;
+  }
+  if (!notice) {
+    notice = el("div", null, "chat-previous");
+    cs.postsEl.before(notice);
+  }
+  if (!notice.firstElementChild && (!cs.error || cs.errorKind !== "first")) {
+    notice.append(el("p", "前回取得した投稿を表示しています。最新の投稿は未確認です。", "state-note", {role: "status"}));
+  }
+  return notice;
+}
 // Status line, the paging button and the new-posts pill reflect the column state.
 function syncChatColumnTail(cs) {
   const posts = cs.postsEl;
   if (!posts) return;
+  const previous = chatPreviousWindow(cs);
   const status = posts.querySelector(".empty");
   const more = posts.querySelector(".chat-more");
   const empty = cs.loaded && !cs.items.length && !cs.error;
@@ -1091,13 +1109,17 @@ function syncChatColumnTail(cs) {
   } else movedNote?.remove();
   // A failed read says so through every redraw (density, filters, a remount), with its retry.
   if (cs.error) {
-    status.hidden = false;
-    if (!status.querySelector(".read-problem")) {
-      const kind = cs.errorKind;
-      status.replaceChildren(readProblem(
-        kind === "replies" ? "以前の返信を取得できませんでした。" : kind === "page" ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。",
-        cs.error, () => chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"})));
+    const kind = cs.errorKind, target = kind === "first" && previous ? previous : status;
+    status.hidden = target !== status;
+    if (target.readError !== cs.error) {
+      target.readError = cs.error;
+      const label = target === previous ? "更新に失敗しました。前回取得した投稿です。" :
+        kind === "replies" ? "以前の返信を取得できませんでした。" : kind === "page" ? "過去の投稿を取得できませんでした。" : "投稿を取得できませんでした。";
+      target.replaceChildren(readProblem(label, cs.error, () => {
+        if (target.isConnected) chatReadColumn(cs, {page: kind === "page", replies: kind === "replies"});
+      }));
     }
+    if (target === previous) target.querySelector("button").disabled = busy;
   }
   let restoreNote = posts.querySelector(".chat-restore-note");
   if (cs.restoreFailed) {
