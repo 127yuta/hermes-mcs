@@ -13175,6 +13175,30 @@ async function checkPharmacyOfficeScreen() {
     run("showPharmacyOfficeScreen")({}); await settle();
     const periods = reads.filter(([kind]) => kind === "hc/pharmacy/holiday-prep").map(([, params]) => `${params.start}~${params.end}`);
     assert.deepEqual(periods, ["2026-12-28~2027-01-04", "2026-12-28~2027-01-04"]);
+    // Editing either date invalidates visible results and both outcomes of an earlier read.
+    const holiday = section("休日準備"), period = holiday.querySelector("form");
+    const [start, end] = period.querySelectorAll("input");
+    const submit = () => period.onsubmit({preventDefault() {}});
+    const officeApi = sandbox.api, pending = [];
+    sandbox.api = (_, params) => new Promise((resolve, reject) => pending.push({params, resolve, reject}));
+    start.value = "2026-12-29"; start.oninput();
+    assert.equal(holiday.querySelector("table"), null);
+    assert.match(find(holiday, node => node.role === "status").textContent, /期間を表示/);
+    assert.equal(pending.length, 0);
+    submit();
+    end.value = "2027-01-05"; end.oninput();
+    pending[0].reject(new Error("古い期間のエラー")); await settle();
+    assert.doesNotMatch(content(holiday), /古い期間のエラー|読み込めませんでした|読み込んでいます/);
+    submit();
+    end.value = ""; end.oninput(); submit();
+    pending[1].resolve({prep: {...prep, ...pending[1].params}}); await settle();
+    assert.equal(pending.length, 2);
+    assert.match(content(holiday), /開始日と終了日を確かめて/);
+    assert.equal(holiday.querySelector("table"), null);
+    start.value = "2026-12-28"; end.value = "2027-01-04"; end.oninput(); submit();
+    pending[2].resolve({prep: {...prep, ...pending[2].params}}); await settle();
+    assert.ok(holiday.querySelector("table"));
+    sandbox.api = officeApi;
     // A reply that does not say whether it was cut is a failed read, not an empty list.
     missing = {items: []}; prep = {patients: []};
     const listed = overdue;

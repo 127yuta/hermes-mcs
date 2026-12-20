@@ -150,15 +150,19 @@ function holidayPrepCard(current, options = {}) {
   // The live region exists before any read so its text change is announced.
   const status = el("p", "", "hc-quiet", {role: "status"});
   let turn = 0;
-  const load = async () => {
-    if (!start.value || !end.value || start.value > end.value) {
-      status.textContent = "";
-      box.replaceChildren(el("p", "期間の開始日と終了日を確かめてください。", "state-note"));
-      return;
-    }
-    const now = ++turn;
-    status.textContent = "休日準備を読み込んでいます…";
+  const reset = message => {
+    // An edit supersedes the displayed list and any pending read, even before the next submit.
+    turn++;
     box.replaceChildren();
+    const valid = isDayValue(start.value) && isDayValue(end.value) && start.value <= end.value;
+    status.className = valid ? "hc-quiet" : "state-note";
+    status.textContent = valid ? message : "期間の開始日と終了日を確かめてください。";
+    return valid;
+  };
+  start.oninput = end.oninput = () => reset("変更した期間の一覧を見るには「期間を表示」を押してください。");
+  const load = async () => {
+    if (!reset("休日準備を読み込んでいます…")) return;
+    const now = turn;
     const done = node => {status.textContent = ""; box.replaceChildren(node);};
     try {
       const {prep} = await api("hc/pharmacy/holiday-prep", {start: start.value, end: end.value});
