@@ -78,7 +78,7 @@ def kind_errors(line):
         errors.append("route")
     if line["kind_source"] not in KIND_SOURCES:
         errors.append("kind_source")
-    if line["pack_exclusion"] and line["pack_exclusion"] not in PACK_EXCLUSIONS:
+    if line["pack_exclusion"] and (line.get("one_pack") or line["pack_exclusion"] not in PACK_EXCLUSIONS):
         errors.append("pack_exclusion")
     if (line["pack_exclusion"] == "other" and not line["pack_exclusion_note"]) or (
             line["pack_exclusion_note"] and not line["pack_exclusion"]):

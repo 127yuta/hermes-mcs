@@ -368,6 +368,12 @@ def _supplied(line, field):
     return False
 
 
+def _matching_products(candidates, line):
+    """Prefer matching codes among homonyms, retaining the name fallback for uncoded or edited products."""
+    return [item for item in candidates if item["drug_code"] and item["drug_code"] == line.get("drug_code")
+            and item["code_system"] == line.get("code_system")] or candidates
+
+
 def _check_line_fields(previous, lines):
     """An empty field on a sibling must never count as a deliberate removal on this line.
 
@@ -380,13 +386,17 @@ def _check_line_fields(previous, lines):
         if not isinstance(line, dict) or not isinstance(line.get("drug_name"), str):
             continue  # The regular field validator reports malformed rows.
         name = line["drug_name"].strip()
-        old = [item for item in previous if item["drug_name"] == name
-               and item["line_kind"] == line.get("line_kind", item["line_kind"])]
-        # A matching product code distinguishes homonyms. Keep the name-based guard for
-        # uncoded history and for a client changing or omitting the code itself.
-        matches = [item for item in old if item["drug_code"] and item["drug_code"] == line.get("drug_code")
-                   and item["code_system"] == line.get("code_system")]
-        for item in matches or old:
+        old = [item for item in previous if item["drug_name"] == name]
+        # Legacy kinds can change during transcription. Preparation instructions
+        # and comments still belong to the drug, even across that change.
+        for item in _matching_products(old, line):
+            for key in ("one_pack", "mixing", "mix_no", "comment"):
+                if key == "mixing" and line.get("mix_no") is not None:
+                    continue  # clean_prep derives the mark from validated membership.
+                if item[key] and key not in line:
+                    raise ValueError("stale_client")
+        same_kind = [item for item in old if item["line_kind"] == line.get("line_kind", item["line_kind"])]
+        for item in _matching_products(same_kind, line):
             # Historical inferences are not instructions to transfer to a transcription.
             relevant = (*fields, *schedule) if item["direction"] else fields
             if any(item[key] and not _supplied(line, key) for key in relevant):
