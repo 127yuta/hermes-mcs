@@ -1487,7 +1487,6 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-preset-removed > td { color: var(--muted); }
 .rx-preset-rows td:last-child { white-space: nowrap; text-align: end; }
 .rx-preset-entry { margin: 8px 0 0; }
-}
 
 /* ---------- MCS 対応付けの一括確認 ---------- */
 .hc-link-table { margin-block: 14px; table-layout: fixed; }
