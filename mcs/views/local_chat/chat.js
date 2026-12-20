@@ -3074,11 +3074,20 @@ function openChatSwitcher() {
   form.append(input, submit);
   const results = el("div", null, "chat-switcher-results");
   const status = el("p", null, "chat-switcher-hint", {role: "status"});
+  // A different query must never leave the previous patient's button available, even
+  // when an earlier read finishes after the search field was cleared.
+  function resetSearch() {
+    chatSwitcherSearch++;
+    results.replaceChildren();
+    status.textContent = "";
+  }
+  input.addEventListener("input", resetSearch);
   form.onsubmit = async event => {
     event?.preventDefault?.();
+    resetSearch();
     const q = input.value.trim();
     if (!q) {status.textContent = "氏名かMCS IDを入れてください。"; return;}
-    const request = ++chatSwitcherSearch;
+    const request = chatSwitcherSearch;
     status.textContent = "検索しています…";
     try {
       const page = await api("patients", scopeParams({q}));
@@ -3108,7 +3117,11 @@ function openChatSwitcher() {
   panel.append(close);
   sheet.append(panel);
   sheet.addEventListener("click", event => {if (event.target === sheet) closeChatSwitcher();});
-  sheet.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault?.(); closeChatSwitcher();}});
+  sheet.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault?.();
+    closeChatSwitcher();
+  });
   document.body.append(sheet);
   setModal(panel, true);
   sheet.opener = opener;

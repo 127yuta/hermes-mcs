@@ -3265,10 +3265,21 @@ async function checkChatColumnNavigation() {
     const openRows = sheet().querySelectorAll(".chat-switcher-section")[1].querySelectorAll(".chat-switcher-row");
     assert.equal(openRows.length, 2, "one row per open patient column");
     assert.match(content(openRows[0]), /合成 花子[\s\S]*MCS ID 101 \/ 105 · 合成 ステーション[\s\S]*表示中/, "rows carry the secondary identifiers");
+    sheet().listeners.keydown({key: "Escape", isComposing: true});
+    assert.ok(sheet(), "cancelling IME composition keeps the switcher open");
     sheet().listeners.keydown({key: "Escape"});
     assert.equal(sheet(), null, "Esc closes the switcher");
     assert.equal(document.activeElement, head("p101"), "cancelling hands focus back to the opener");
     head("p101").onclick();
+    {
+      const query = sheet().querySelector(".chat-switcher-input");
+      query.value = "三郎";
+      const delayed = sheet().querySelector(".chat-switcher-search").onsubmit();
+      query.value = "";
+      query.listeners.input();
+      await delayed;
+      assert.equal(sheet().querySelector(".chat-switcher-results").children.length, 0, "ignore stale patient matches");
+    }
     sheet().querySelector(".chat-switcher-input").value = "三郎";
     await sheet().querySelector(".chat-switcher-search").onsubmit({preventDefault() {}});
     assert.deepEqual(searched.slice(-1), ["三郎"], "the search reuses the patients read");
