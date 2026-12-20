@@ -1324,10 +1324,16 @@ async function sheetBrief(box, link, current, patientId, pending) {
       sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
       sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
   };
+  const rooms = channelIds(link);
+  const validPanel = panel => Array.isArray(panel?.items) &&
+    panel.items.every(item => item && typeof item === "object" &&
+      (!Object.hasOwn(item, "project_id") || rooms.includes(item.project_id))) &&
+    (panel.notes == null || Array.isArray(panel.notes));
   const result = await (pending?.project === link.project_id ? pending.result : readSheetBrief(patientId, link.project_id));
   if (!current() || !box.isConnected) return;
   const data = matches(result) ? result.data : null;
-  if (!Array.isArray(data?.sections) || data.since !== link.since) {
+  if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
+      !data.sections.every(section => section?.key && validPanel(section))) {
     box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null,
       () => current() && openPatientTab(patientId, "sheet")));
     return;
@@ -1352,7 +1358,8 @@ async function sheetBrief(box, link, current, patientId, pending) {
       const next = await readSheetBrief(patientId, link.project_id, section.key, page);
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
-          next.data.snapshot?.generation_id !== data.snapshot?.generation_id || !next.data.panel) {
+          !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
+          next.data.panel?.page !== page || !validPanel(next.data.panel)) {
         target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
           () => current() && openPatientTab(patientId, "sheet")));
         return;
@@ -2476,6 +2483,13 @@ function boardHeader(days, label, note) {
   head.append(header);
   return head;
 }
+// A missing day or an unrecognized acquisition state cannot be shown as a day without marks.
+function validBoardRow(person, days) {
+  return visibleChannel(person) && Array.isArray(person.days) && person.days.length === days.length &&
+    person.days.every((day, index) => day?.date === days[index] &&
+      ["incomplete", "unverified", "open", "complete"].includes(day.state) &&
+      Array.isArray(day.marks) && day.marks.every(mark => mark?.kind && (mark.refs == null || Array.isArray(mark.refs))));
+}
 async function showPatientBoard() {
   state.panel = "";
   shell.heading("直近7日の変化", "MCSの患者");
@@ -2484,9 +2498,17 @@ async function showPatientBoard() {
   const request = state.mainRequest;
   const current = () => request === state.mainRequest && host.isConnected;
   host.append(el("p", "直近7日の変化を読み込んでいます。", "empty"));
-  let data;
-  try {data = await api("board", scopeParams());}
-  catch (error) {
+  let data, people;
+  try {
+    data = await api("board", scopeParams());
+    if (data?.computed !== false) {
+      if (data?.computed !== true || !Array.isArray(data.items)) throw new Error();
+      people = scopedRows(data.items, "project");
+      if (people.length && (!Array.isArray(data.days) || !data.days.length ||
+          !data.days.every(date => Number.isFinite(dayOf(date).valueOf()) && shiftDay(date, 0) === date) ||
+          !people.every(person => validBoardRow(person, data.days)))) throw new Error();
+    }
+  } catch (error) {
     if (current()) host.replaceChildren(readProblem("直近7日の変化を読み込めませんでした。", error, showPatientBoard));
     return;
   }
@@ -2495,7 +2517,6 @@ async function showPatientBoard() {
     host.replaceChildren(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     return;
   }
-  const people = scopedRows(data.items || [], "project");
   if (!people.length) {
     host.replaceChildren(el("p", "この範囲で表示できるMCSの患者はいません。", "empty"));
     return;
@@ -2532,6 +2553,7 @@ async function showPatientBoard() {
     else body.removeAttribute("aria-busy");
   }
   tools.append(el("strong", `${dayLabel(data.days[0])} 〜 ${dayLabel(data.days[data.days.length - 1])}`), filter);
+  if (data.open_computed === false) tools.append(el("span", "確認項目 未集計", "board-missing"));
   host.replaceChildren(tools, el("p", "「取得不足」は一部または全部が未取得、「未確認」はその日の終わりまで取得できたか不明です。", "board-help"), table, empty);
   body.setAttribute("aria-busy", "true");
   next();

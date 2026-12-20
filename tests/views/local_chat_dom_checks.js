@@ -12478,6 +12478,22 @@ async function checkPatientBoard() {
   await panel.querySelector(".read-problem").querySelector("button").onclick();
   assert.match(content(panel), /この範囲で表示できるMCSの患者はいません/);
 
+  sandbox.api = async () => ({...data, open_computed: false});
+  await run("showPatientBoard()");
+  assert.match(content(panel), /確認項目.*未集計/);
+  assert.ok(panel.querySelector(".patient-board"));
+  for (const broken of [{computed: true}, {...data, days: []},
+    {...data, items: [{...person, days: [{date: day, marks: []}, person.days[1]]}]},
+    {...data, items: [{...person, days: [...person.days].reverse()}]}]) {
+    sandbox.api = async () => broken;
+    await run("showPatientBoard()");
+    assert.match(content(panel), /読み込めませんでした/);
+    assert.doesNotMatch(content(panel), /患者はいません|印はありません/);
+    sandbox.api = async () => data;
+    await panel.querySelector(".read-problem").querySelector("button").onclick();
+    assert.ok(panel.querySelector(".patient-board"));
+  }
+
   let finish;
   sandbox.api = () => new Promise(resolve => {finish = resolve;});
   const late = run("showPatientBoard()");
@@ -12767,6 +12783,17 @@ async function checkParallelSheetBrief() {
     await show(invalid);
     assert.match(content(box), /記録を確認できません/);
     assert.doesNotMatch(content(box), /合成 前回からの変化/);
+  }
+  for (const sections of [[], [{...card, items: null}], [{...card, items: [{project_id: 33, text: "別室の記録"}]}]]) {
+    await show({...answer, data: {...data, sections}});
+    assert.match(content(box), /記録を確認できません/);
+    assert.doesNotMatch(content(box), /別室の記録/);
+  }
+  for (const panel of [{...card, page: 0}, {...card, page: 1, items: null}]) {
+    await show(answer);
+    sandbox.api = async () => ({...answer, data: {...data, section: card.key, panel}});
+    await button(box, "次のページ").onclick();
+    assert.match(content(box), /記録の続きを確認できません/);
   }
   await show(answer, () => false);
   assert.doesNotMatch(content(box), /合成 前回からの変化/);
