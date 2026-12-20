@@ -1,0 +1,72 @@
+# MacでQwenとInklingを交互に使う（試験機能）
+
+対象は同一ユーザーの gui launchd に登録した ai.mcs.llamaserver または
+ai.hermes.llamacpp の一方だけ。元のplistは ~/Library/LaunchAgents に置き、
+専用のプロセスグループで 127.0.0.1:8080 のみを待受する構成に限定する。
+他のポート・別ユーザー・独立したサーバーや自動再起動ツールは制御対象外。
+切替対応版を全ワーカーに反映してから使う。更新・復旧処理とは同時実行しない。
+事前に機密情報のないテスト環境で確認する。
+
+## 取得前
+
+リポジトリ直下で次を実行する。plan は空き容量を確認するだけで取得しない。
+
+```sh
+switcher=mcs/llm/transport/llm_switch.py
+python3 "$switcher" status
+python3 "$switcher" plan
+# 外付けの場合は実際の保存先を指定
+python3 "$switcher" plan --volume /Volumes/Models
+```
+
+初回はモデル一式約11.7 GB、最大ファイルの一時コピー10.5 GB、余裕5 GiBを
+見積もる。エンジンや別キャッシュは別途必要。外付けの場合、Strataの保存先と
+ダウンロード用キャッシュも容量を確保したボリュームへ明示的に設定する。
+plan は保存先を変更しない。既存のQwenやキャッシュは削除しない。
+
+## 一度だけ準備
+
+事前導入したStrataで `strata launch --plan --family inkling-2-mini --model SQ-10`
+を確認する。既存サーバーと同時起動しないよう、起動を伴わない方法で取得した
+ローカルの実行プロファイルとエンジンを使う。初期設定で起動が必要なら別の
+検証環境で準備する。プロファイルはテキスト専用、16,384以上の文脈、1並列、
+ループバック限定、共有・外部ツール・MCP・リクエスト保存・ブラウザ起動・
+遅延ロード無効とする。jsonschema をStrata側で有効にする。Strataの
+JSON制約は生成後検証。実データ利用前に合成例で抽出精度と失敗時の扱いを確認する。
+
+`mkdir -p -m 700 ~/.mcs-llm-switch` の後、同ディレクトリの profile.json に
+次の形式で記入する。パスは実際の絶対パス、モデルIDはそれぞれの /v1/models
+の data[0].id に合わせる。下記は例。設定と実ファイルの対応は運用者が確認する。
+
+```json
+{
+  "label": "ai.mcs.llamaserver",
+  "qwen": "Qwen3.5-9B",
+  "inkling": "Inkling-2-Mini-SQ-10",
+  "strata": "/opt/homebrew/bin/strata",
+  "config": "/Volumes/Models/strata-inkling.json",
+  "weights": "/Volumes/Models/Inkling-2-Mini-SQ-10.strata",
+  "draft": "/Volumes/Models/draft.strata"
+}
+```
+
+## 切替と復旧
+
+```sh
+python3 "$switcher" check
+python3 "$switcher" inkling
+python3 "$switcher" status
+python3 "$switcher" qwen
+```
+
+check はファイル、空き容量、Strataの起動計画を確認する。切替では既存の
+plistを編集せず同じ登録名を再利用する。処理中・登録競合時は時間を置いて再試行。
+旧プロセスグループの解放を最大45秒、起動後のモデルIDと /slots の確認を最大
+150秒待つ。再ロード中は一時停止する。Inkling時は同時送信を1件に限定し、
+競合時はbusyを返す。Qwenのスロット方式や保存済み設定は変えない。
+ログインし直すと元のplistが使われる。更新・アンインストール前には qwen に戻す。
+
+復旧に失敗した場合や中断時は pending で送信を止める。status で確認し、
+残存プロセスとポートの解放を確認して qwen を再実行する。所有者不明・応答不能の
+ジョブは強制終了しない。元のplistを使う既存の復旧手順でQwenを復帰させた後に
+qwen で確認する。マーカーだけを手動削除しない。
