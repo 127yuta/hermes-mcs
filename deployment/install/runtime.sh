@@ -971,7 +971,12 @@ else
         # to the download path as before.
         if [ "$SKIP_LLM" -eq 0 ]; then
             _prev_model_dir="$(model_prev_dir)"
-            if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ]; then
+            # The same directory reached through a symlink is no other mode's
+            # copy: comparing the resolved paths keeps its files untouched.
+            _prev_real="$(cd "$_prev_model_dir" 2>/dev/null && pwd -P || :)"
+            _model_real="$(cd "$MODEL_DIR" 2>/dev/null && pwd -P || :)"
+            if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ] \
+                    && [ "$_prev_real" != "$_model_real" ]; then
                 _moved_any=0
                 # The MCS-managed server of the previous mode keeps its loaded
                 # launch definition — and its KeepAlive relaunch path — until a
@@ -987,7 +992,11 @@ else
                     if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _mig_sha="$MODEL_SHA256_OVERRIDE"; fi
                     _mig_src="$_prev_model_dir/$_mig_file"
                     _mig_dst="$MODEL_DIR/$_mig_file"
-                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ "$_mig_src" -ef "$_mig_dst" ]; then
+                    # Only a real second hard link — never a symlink that -ef
+                    # follows to the same bytes — may let the old path go.
+                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ ! -L "$_mig_dst" ] \
+                            && [ "$_mig_src" -ef "$_mig_dst" ] \
+                            && [ "$(ls -ld "$_mig_src" 2>/dev/null | awk '{print $2}')" -ge 2 ] 2>/dev/null; then
                         # A link kept for a server that still named the old
                         # path; it is released once that server no longer runs.
                         if [ "$_mig_keep_old" -eq 0 ]; then rm -f "$_mig_src"; fi
