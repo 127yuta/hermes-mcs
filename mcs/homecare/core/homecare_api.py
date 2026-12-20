@@ -513,7 +513,16 @@ def _read_days(db, params, ctx):
 
 
 def _read_sheet(db, params, ctx):
-    return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
+    patient_id = _id(params.get("patient"))
+    part = params.get("part")
+    if part not in (None, "overview", "details"):
+        raise ValueError("bad_request")
+    scope, actor = _ledger_scope(params)
+    today = visits.site_today()
+    if scope != "all" and patient_id not in homecare_scope.scope_patients(db, scope, actor=actor, today=today):
+        raise ValueError("bad_scope")
+    return sheet(db, patient_id, registry=ctx.registry, mcs_patients=ctx.mcs_patients,
+                 allowed=ctx.allowed, today=today, part=part)
 
 
 def _sheet_sources(db, params, ctx, *, workspace=False):
@@ -2373,7 +2382,7 @@ def _sheet_channel(db, patient_id, rooms, recent, allowed):
             **_link_shape(db, link), **channel}
 
 
-def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None):
+def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, allowed=None, part=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
@@ -2381,18 +2390,29 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
         return {"patient": {"patient_id": patient_id}, "clinical_restricted": True,
                 "mcs": _sheet_channel(db, patient_id, mcs_patients(), [], allowed)}
     today = today or visits.site_today()
-    patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
-               "keypersons": homecare_keypersons.for_patient(db, patient_id),
-               "conditions": homecare_conditions.for_patient(db, patient_id),
-               "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
+    result = {"patient": {"patient_id": patient_id, "version": patient["version"]}}
+    if part:
+        result["sheet_revision"] = f"{homecare_scope.ledger_version(db)}:{today}"
+    if part != "details":
+        result["patient"] = {
+            **patient,
+            "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
+            "keypersons": homecare_keypersons.for_patient(db, patient_id),
+            "conditions": homecare_conditions.for_patient(db, patient_id),
+            "allergies": homecare_conditions.allergies_for_patient(db, patient_id),
+        }
+        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id)
+    if part == "overview":
+        # Keep the verified room for view auditing without reading visit history.
+        result["mcs"] = _sheet_channel(db, patient_id, mcs_patients(), [], allowed)
+        return result
     recent = visits.done(db, patient_id)
-    return {"patient": patient, "team": team.current(db, patient_id),
+    return {**result, "team": team.current(db, patient_id),
             "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
-            "profile_sections": homecare_profiles.on_sheet(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
                            "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},
-            "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
+            "next_visits": visits.upcoming(db, patient_id, today),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},

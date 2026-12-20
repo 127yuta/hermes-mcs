@@ -14880,7 +14880,68 @@ async function checkLedgerTimeline() {
   assert.equal(run("hc.patient"), 1);
   assert.match(content(timeline), /合成投稿 4/);
   await checkSheetPost(patient);
+  await checkSheetProgress(patient);
   await checkChartTabSwitch(patient);
+}
+async function checkSheetProgress(base) {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const prev = sandbox.api, home = run("hc"), panel = byId("panel-view");
+  const old = {scope: home.scope, scopeResolved: home.scopeResolved, readOnly: home.readOnly, enabled: home.enabled};
+  const patient = {...base, caution_note: "合成の注意", version: 2, conditions: [], keypersons: []};
+  const mcs = {project_id: null, kind: null, since: null};
+  const overview = {patient, mcs, profile_sections: [], sheet_revision: "61:2026-12-20"};
+  const details = {patient: {patient_id: 1, version: 2}, mcs, sheet_revision: overview.sheet_revision, team: [],
+    next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}};
+  let finish, fail, full = 0;
+  try {
+    Object.assign(home, {scope: "mine", scopeResolved: {patients:[1], projects:[]}, enabled: true, readOnly: true});
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/sheet");
+      assert.equal(params.scope, "mine");
+      if (params.part === "overview") return overview;
+      if (params.part === "details") return new Promise((resolve, reject) => {finish = resolve; fail = reject;});
+      full++;
+      return {...details, patient: {...patient, version: 3, caution_note: "再取得した注意"}};
+    };
+    const open = async () => {
+      const ready = run('showHcPatient(1, "sheet")');
+      await new Promise(setImmediate);
+      assert.match(content(panel), /合成の注意/);
+      assert.ok(panel.querySelector(".sheet-loading").querySelector(".is-loading"));
+      assert.equal(panel.querySelector(".sheet-related"), null);
+      assert.doesNotMatch(content(panel), /担当未登録|実施記録なし/);
+      return {ready};
+    };
+    const first = await open();
+    const contact = panel.querySelector(".sheet-overview").querySelector("button");
+    contact.focus();
+    finish(details); await first.ready;
+    assert.equal(panel.querySelector(".sheet-loading"), null);
+    assert.ok(panel.querySelector(".sheet-related"));
+    assert.equal(document.activeElement, contact);
+    assert.equal(full, 0);
+    const failure = await open();
+    fail(new Error("合成の取得失敗")); await failure.ready;
+    assert.match(content(panel), /合成の注意/);
+    const retry = panel.querySelector(".sheet-loading").querySelector("button").onclick();
+    await new Promise(setImmediate);
+    finish({...details, sheet_revision: "62:2026-12-20"}); await retry;
+    assert.equal(full, 1, "a concurrent ledger change gets a single consistent replacement");
+    assert.match(content(panel), /再取得した注意/);
+    assert.doesNotMatch(content(panel), /合成の注意/);
+    const wrong = await open();
+    finish({...details, patient: {patient_id: 9, version: 2}}); await wrong.ready;
+    assert.equal(home.patient, null);
+    assert.doesNotMatch(content(panel), /合成の注意/);
+    const late = await open();
+    run("hcScreen()");
+    panel.replaceChildren("移動先");
+    finish(details); await late.ready;
+    assert.equal(content(panel).trim(), "移動先");
+  } finally {
+    sandbox.api = prev;
+    Object.assign(home, old);
+  }
 }
 async function checkChartTabSwitch(patient) {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

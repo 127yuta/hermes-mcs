@@ -1000,11 +1000,12 @@ function showPatientTimeline(patientId, room, current, first) {
   return loadTimeline({room, current, readPage, readPost});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
-async function drawPatient(patientId, tab, current, section = "", listed = null) {
+async function drawPatient(patientId, tab, current, section = "", listed = null, fullSheet = false) {
   const params = {patient: patientId};
   if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
   const primary = tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
-    : patientApi(tab === "sheet" ? "hc/sheet" : "hc/patient", params);
+    : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
+    : patientApi("hc/patient", params);
   // Only the selected patient's known room. A long MCS history must never block the basic sheet.
   const pending = tab === "sheet" && listed?.project_id && scopeAllowsProject(listed.project_id)
     ? {project: listed.project_id, result: readSheetBrief(patientId, listed.project_id)} : null;
@@ -1028,9 +1029,9 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, room?.project_id);
   if (tab === "timeline") return showPatientTimeline(patientId, room, current, data.timeline);
+  if (tab === "sheet") return drawSheet(data, current, pending, fullSheet);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
-  const content = tab === "sheet" ? sheetView(data, current, pending)
-       : tab === "profile" ? patientEditor(data.patient, schema, current, section)
+  const content = tab === "profile" ? patientEditor(data.patient, schema, current, section)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register), section).card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
@@ -1315,7 +1316,53 @@ function historyCard(patientId, current) {
   return card(title, [box], {actions: [button]});
 }
 
-function sheetView(data, current, pending) {
+async function drawSheet(data, current, pending, full) {
+  const {patient, sheet_revision: revision} = data;
+  const id = patient.patient_id, {actor, scope, scopeResolved, user} = hc;
+  if (!full && (!revision || !Number.isSafeInteger(patient.version))) return invalidatePatient();
+  const layout = sheetOverview(data, current);
+  const {grid} = layout;
+  hcMain(grid);
+  hc.page.reloadForActor = () => showHcPatient(id, "sheet");
+  if (full) return completeSheet(layout, data, current, pending);
+  const loading = el("div", null, "sheet-loading");
+  const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
+  grid.append(loading);
+  const active = () => current() && grid.isConnected && !closingSession && hc.patient === id &&
+    actor === hc.actor && user === hc.user && scope === hc.scope && scopeResolved === hc.scopeResolved;
+  async function read() {
+    if (!active()) return;
+    if (loading.contains(document.activeElement)) $("patient-name").focus({preventScroll: true});
+    loading.replaceChildren(el("p", sections + "を読込中…", "hc-quiet is-loading", {role: "status"}));
+    let details;
+    try {
+      details = await patientApi("hc/sheet", scopeParams({patient: id, part: "details"}));
+    } catch (error) {
+      if (!active()) return;
+      if (patientScopeDenied(error)) return invalidatePatient();
+      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, read));
+      return;
+    }
+    if (!active()) return;
+    if (details?.patient?.patient_id !== id || details.clinical_restricted || !scopeAllowsPatient(id)) {
+      return invalidatePatient();
+    }
+    const linked = data.mcs?.project_id != null || details.mcs?.project_id != null;
+    if (details.sheet_revision !== revision || details.patient.version !== patient.version ||
+        details.mcs?.kind !== data.mcs?.kind || linked && !sameChannel(details.mcs, data.mcs)) {
+      // The two reads crossed a write or a new room snapshot. Rebuild from one consistent read, once.
+      hc.patientIdentity = null;
+      shell.heading("患者情報を再確認中…", "", [], [], `患者ID ${id}`);
+      hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+      return drawPatient(id, "sheet", current, "", null, true);
+    }
+    loading.remove();
+    completeSheet(layout, {...details, patient}, current, pending);
+  }
+  return read();
+}
+
+function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const alerts = patientAlerts(patient, data.profile_sections || []);
   if (alerts) grid.append(alerts);
@@ -1342,6 +1389,14 @@ function sheetView(data, current, pending) {
   const contactCard = card("連絡と訪問先", contacts, {actions: [
     !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
   ].filter(Boolean)});
+  overview.append(contactCard);
+  grid.append(overview);
+  jump("連絡先", contactCard);
+  return {grid, overview, go, jump};
+}
+
+function completeSheet({grid, overview, go, jump}, data, current, pending) {
+  const {patient} = data;
   const visits = [];
   if (data.next_visits.length) {
     visits.push(el("h4", "次の予定"));
@@ -1356,7 +1411,7 @@ function sheetView(data, current, pending) {
     ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
     el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
   ]});
-  overview.append(contactCard, visitCard);
+  overview.append(visitCard);
   const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
     : el("p", "事業所の担当未登録", "hc-quiet");
   const teamNotes = [team];
@@ -1366,10 +1421,9 @@ function sheetView(data, current, pending) {
     actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
   ]}));
   const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
-  grid.append(overview, conversations);
+  grid.append(conversations);
   if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
   jump("訪問", visitCard);
-  jump("連絡先", contactCard);
   if (typeof patientCollabCard === "function") {
     const collab = patientCollabCard(patient, current);
     if (collab) grid.append(collab);
@@ -1385,7 +1439,6 @@ function sheetView(data, current, pending) {
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
   related.append(tools);
   grid.append(related);
-  return grid;
 }
 // A facility group room is shared by its residents: it is never drawn as one person's own room.
 const groupLabel = residents => `施設グループ（入居者${residents}名）`;
@@ -1396,7 +1449,7 @@ function mcsCard(link, current, patientId, pending) {
     : "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
   const open = el("button", "MCSの投稿・背景を開く", "button"); open.type = "button";
   open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
-  const brief = el("div", null, "sheet-brief"); brief.append(el("p", "MCS の記録を読み込んでいます。", "state-note"));
+  const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
   sheetBrief(brief, link, current, patientId, pending);
   const group = link.kind === "facility_group";
   const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
