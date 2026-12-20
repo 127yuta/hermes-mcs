@@ -36,6 +36,12 @@ function renderStampAttempt(box, attempt) {
     };
     status.append(check);
   }
+  box.querySelector(".stamp-refresh")?.remove();
+  if (attempt.state === "confirmed") {
+    const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
+    refresh.onclick = () => $("refresh").click();
+    box.querySelector(".stamp-heading").append(refresh);
+  }
   status.dataset.state = attempt.state;
   status.hidden = false;
   const hint = box.querySelector(".stamp-hint");
@@ -123,6 +129,7 @@ function buildStampControls(row, room) {
   const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
   const key = `${row.project_id}/${row.message_id}`;
   box.dataset.stampKey = key;
+  box.dataset.focusKey = "stamp:" + key;
   box.dataset.subject = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   status.hidden = true; status.setAttribute("role", "status");
   const self = row.stamps.self || "";
@@ -171,6 +178,7 @@ function syncStampAttempt(box) {
   status.replaceChildren();
   status.hidden = true;
   delete status.dataset.state;
+  box.querySelector(".stamp-refresh")?.remove();
   box.querySelector(".stamp-controls").hidden = false;
   for (const button of box.querySelectorAll(".stamp-button")) button.disabled = false;
   box.querySelector(".stamp-hint").textContent = stampHint(stampSources.get(box)?.row.stamps?.self);
@@ -178,6 +186,7 @@ function syncStampAttempt(box) {
 
 async function sendLocalStamp(row, kind, label, box, room) {
   const key = box.dataset.stampKey, user = hc.user;
+  const column = box.closest(".chat-col-posts"), top = column?.scrollTop;
   const current = () => box.isConnected &&
     (room ? channelIds(room).includes(row.project_id) : inCurrentChannel(row.project_id)) &&
     !stampRestriction();
@@ -196,6 +205,10 @@ async function sendLocalStamp(row, kind, label, box, room) {
     else stampAttempts.delete(key);
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
     for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt);
+    if (status === "confirmed" && column && hc.mode === "chats" && document.activeElement === box) {
+      stampRefreshTargets.set(box, {attempt, user, top});
+      pollSnapshotGeneration();
+    }
   };
   box.focus({preventScroll: true});
   update("pending", "送信を受け付けたか確認しています…", true);

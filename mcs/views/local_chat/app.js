@@ -384,7 +384,12 @@ async function checkSnapshotGeneration() {
   try {await generationCheckRunning;}
   finally {generationCheckBusy = false; generationCheckRunning = null;}
 }
-const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
+const pollSnapshotGeneration = async () => {
+  await checkSnapshotGeneration();
+  if (hc.mode === "chats" && pendingSnapshotGeneration && typeof refreshConfirmedStamp === "function") {
+    await refreshConfirmedStamp();
+  }
+};
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});

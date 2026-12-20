@@ -10813,6 +10813,72 @@ async function checkLocalStampSend() {
   sandbox.api = previousApi;
   await checkStampPermissionRefresh();
 }
+async function checkStampRefresh() {
+  const saved = a1Saved(), run = a1Run, staff = run("hc"), before = {...staff};
+  const {fetch} = sandbox, {querySelectorAll} = document;
+  const snapshot = run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  const picker = () => a1Col("feed").querySelector(".stamp-picker");
+  let generation = "initial", own = "", hold, writes = 0, reads = 0;
+  try {
+    residentSession();
+    run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
+    await a1Open(async kind => {
+      if (kind === "session") {
+        if (hold) await hold;
+        return {resident: true, login: "synthetic", user: {staff_id: 1}, csrf: "synthetic",
+          read_only: false, staff_admin: false, personal_viewer: false, homecare: true, stamps: true};
+      }
+      if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
+      if (kind === "hc/stamp-status") return {state: "confirmed"};
+      if (kind === "chats") {
+        reads++;
+        const row = a1Post(330, {generation_id: generation, stamps: {state: "observed", self: own}});
+        return {generation_id: generation, items: [row], next_cursor: null, replies: []};
+      }
+      return {items: [], next_cursor: null};
+    }, {actor: 1});
+    const timeline = document.getElementById("timeline");
+    document.querySelectorAll = selector => timeline.querySelectorAll(selector);
+    sandbox.fetch = async (route, options) => {
+      assert.equal(route, "api/hc/stamp");
+      const body = JSON.parse(options.body);
+      assert.equal(body.generation_id, generation);
+      writes++;
+      own = body.op === "cancel" ? "" : run("stampKinds")[body.reaction_type][1];
+      if (writes > 1) generation = "gen" + writes;
+      return reply({command_id: "11111111-1111-4111-8111-111111111111", outcome: "queued"});
+    };
+    await button(picker(), "承知").onclick(); await a1Flush();
+    assert.equal(reads, 1, "a receipt alone cannot refresh an old snapshot");
+    assert.ok(button(picker(), "更新"));
+    generation = "gen1";
+    await run("pollSnapshotGeneration()"); await a1Flush();
+    assert.equal(run("state.generation"), generation);
+    assert.equal(picker().querySelector(".stamp-cancel").dataset.stampKind, "accepted");
+    await button(picker(), "感謝").onclick(); await a1Flush();
+    assert.equal(picker().querySelector(".stamp-cancel").dataset.stampKind, "thanked");
+    let resume;
+    hold = new Promise(resolve => {resume = resolve;});
+    await button(picker(), "取り消し").onclick(); await a1Flush();
+    assert.equal(writes, 3);
+    assert.equal(own, "");
+    assert.equal(run("pendingSnapshotGeneration.generation_id"), "gen3");
+    document.body.focus();
+    resume(); await a1Flush();
+    assert.equal(run("state.generation"), "gen2", "moving on during the session check protects the current screen");
+    assert.equal(reads, 3);
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.equal(picker().querySelector(".stamp-cancel"), null);
+    assert.equal(writes, 3);
+  } finally {
+    document.querySelectorAll = querySelectorAll;
+    sandbox.fetch = fetch;
+    run("stampAttempts.clear(); pendingSnapshot(null)");
+    Object.assign(run("state"), snapshot);
+    await a1Close(saved);
+    Object.assign(staff, before);
+  }
+}
 async function checkStampPermissionRefresh() {
   const run = a1Run, staff = run("hc"), before = {...staff};
   const {api} = sandbox, {querySelectorAll} = document, generation = run("state.generation");
@@ -22013,7 +22079,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); await checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
-  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkChatRequestSource(); await checkChatRequestDraft(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkStampRefresh(); await checkFeedbackConfirmNamesItsNotification(); await checkChatRequestSource(); await checkChatRequestDraft(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkModuleCheckRules();

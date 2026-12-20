@@ -1627,21 +1627,41 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // its first page, and positions, expansions and the hash survive. What arrived shows in the
 // per-column pill by kind — a full reload would drop all of that context. Hidden columns
 // (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
-function refreshChatDeck() {
+// Only the originating card may follow a confirmed operation into a new snapshot.
+// Recheck after waiting for a queue slot and the session. All other updates stay manual.
+const stampRefreshTargets = new WeakMap();
+async function refreshConfirmedStamp() {
+  const box = document.activeElement, target = stampRefreshTargets.get(box);
+  if (!target || target.refreshing) return;
+  const ready = () => box.isConnected && document.activeElement === box && hc.user === target.user &&
+    hc.stamps === true && stampAttempts.get(box.dataset.stampKey) === target.attempt &&
+    pendingSnapshotGeneration && !document.hidden && box.closest(".chat-col-posts")?.scrollTop === target.top &&
+    !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
+    !$("detail").classList.contains("open") && !document.body.classList.contains("list-open") &&
+    !document.querySelector?.("dialog[open], .post-original[open], [data-keep-snapshot]") &&
+    globalThis.getSelection?.()?.isCollapsed !== false && ![...stampAttempts.values()].some(entry => entry.pending);
+  if (!ready()) return;
+  target.refreshing = true;
+  try {await refreshChatDeck(ready);}
+  catch { /* A dropped read can be retried with the regular refresh button. */ }
+  finally {target.refreshing = false;}
+}
+function refreshChatDeck(ready = null) {
   // Adopting a snapshot can immediately reopen threads. Keep a slot for the sidebar until its read settles.
   const screen = hc.view;
-  return chatQueueSideRead(null, () => chatPerformRefresh(screen));
+  return chatQueueSideRead(null, () => chatPerformRefresh(screen, ready));
 }
-async function chatPerformRefresh(screen) {
+async function chatPerformRefresh(screen, ready) {
   if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // Unlike a page reload, the deck keeps its session. The first snapshot probe already checks it.
   if (state.generation && hc.resident && hc.user) {
-    await checkResidentSession();
+    if (!await checkResidentSession() && ready) return;
     if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   }
   // A generation published since the last periodic probe must be adopted before the columns read:
   // otherwise every answer is rejected as belonging to the generation the screen does not know yet.
-  await checkSnapshotGeneration();
+  if (!ready) await checkSnapshotGeneration();
+  else if (!ready()) return;
   if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // The visit panels re-read with the posts: a cached answer would otherwise outlive the
   // refresh it was supposed to follow. Dropped first, so a generation change that forgets
