@@ -19,6 +19,37 @@ def _normalize(text):
     return unicodedata.normalize("NFKC", text).translate(_KATAKANA).upper()
 
 
+# The 2025-11 sheet's layout (2, 4, 6) defines the first three characters of a *known* code.
+# The mapping to our form and route fields is a local contradiction check, not a prescribing rule.
+_ROUTES = {"30": ("intravenous", "central_venous"), "31": ("central_venous", "intravenous"),
+           "32": ("subcutaneous", "continuous_sc"), "33": ("intramuscular",)}
+_SLOTS = (("起床時", "waking"), ("朝", "morning"), ("昼", "noon"), ("夕", "evening"), ("就寝", "bedtime"))
+
+
+def _constraints(row):
+    code = row["code"]
+    as_needed = code[2] == "5"
+    # 101 medication forms differ from the usage master's basic categories. Do not infer a drug
+    # from an infusion, a material or an unknown form. Guide 2(エ) includes oral application in external use.
+    if code[0] == "1":
+        forms = ("2" if as_needed else "1", "4")
+        if code.startswith("13"):
+            forms += ("3",)
+    else:
+        forms = {"2": ("3",), "3": ("5",), "4": ("3", "5")}[code[0]]
+    # Compare only time slots fully represented by the original label. Do not turn hours into meals.
+    slots = ()
+    if code[2] in ("1", "6"):
+        label = row["name"].split("　", 1)[0]
+        explicit = tuple(key for word, key in _SLOTS if word in label)
+        if len(explicit) == row["per_day"]:
+            slots = explicit
+    routes = _ROUTES.get(code[:2], ())
+    if code.startswith("32") and "ワンショット" in row["name"]:
+        routes = ("subcutaneous",)
+    return {"as_needed": as_needed, "forms": forms + ("6", "9"), "routes": routes, "timings": slots}
+
+
 @cache
 def _index():
     data = _PATH.read_bytes()
@@ -35,6 +66,7 @@ def _index():
         row["per_day"] = int(count[1]) if count else None
         row["specify_count"] = row["name"].startswith("１日○回")
         row["variable"] = "～" in row["name"] or "回程度" in row["name"]
+        row.update(_constraints(row))
         labels = tuple("".join(_normalize(row[key]).split()) for key in ("name", "kana"))
         index[row["code"]] = row, labels
     return index

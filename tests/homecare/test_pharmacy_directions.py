@@ -67,8 +67,9 @@ def test_official_names_are_exact_and_missing_supplements_stop_each_entry(desk):
         if entry["site"] in (2, 3):
             supplements.append({"kind": "6", "text": "左側" if entry["site"] == 2 else "合成部位"})
         if entry["guide"] or entry["condition"] or entry["timing"] or entry["interval"] or entry["clock"]:
+            clock = "・".join(f"{hour + 7}時" for hour in range(entry["per_day"] or 0))
             supplements.append({"kind": "5", "text": "1日11回" if entry["specify_count"] else
-                                "合成の時刻 7時" if entry["clock"] else "合成の条件"})
+                                clock if entry["clock"] else "合成の条件"})
         form = {"1": "1", "2": "3", "3": "5", "4": "5"}[code[0]]
         if code[0] == "1" and code[2] == "5":
             form = "2"

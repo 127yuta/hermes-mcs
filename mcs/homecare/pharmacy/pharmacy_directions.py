@@ -37,16 +37,59 @@ def _supplements(items, errors):
     return supplements
 
 
+# Reject clear placeholders, not unrecognised free text. These checks cannot establish clinical validity.
+_UNRESOLVED = re.compile(r"^(?:部位|左右|左|右|両|条件|時刻|時間|用法|投与時刻)?[:(]?"
+                         r"(?:未確認|未定|未記入|未入力|未指定|未選択|不明|不詳|要確認|確認中|指定なし|なし)[)]?$"
+                         r"|[○〇?□]|^[-ー・.]+$")
+_UNDECIDED_SIDE = re.compile(r"[左右](?:か|または|又は|あるいは|もしくは)[左右]|どちらか|いずれか|未確認|不明|未定")
+_CLOCK = re.compile(r"(?<![0-9])(?:[01]?[0-9]|2[0-3])(?::[0-5][0-9](?![0-9])|時(?!間|[6-9][0-9]分)(?:[0-5]?[0-9]分|半)?)"
+                    r"|(?<![0-9])24(?::00(?![0-9])|時(?!間|[1-9]))|[零一二三四五六七八九十]+時(?!間)|正午")
+
+
+def _compact(text):
+    return "".join(unicodedata.normalize("NFKC", text).split())
+
+
+def _has_clock_details(extra, count):
+    # Check a plain list against the stated frequency. Do not expand an interval or assign a time to a meal.
+    times = [text for text in extra if _CLOCK.search(text)]
+    if not times:
+        return False
+    slots = [slot for text in times for slot in re.split(r"[、・/と]", text)]
+    return not all(_CLOCK.fullmatch(slot) for slot in slots) or len(slots) == count
+
+
 def _check_details(entry, supplements, errors):
-    extra = [item["text"] for item in supplements if item["kind"] == "5"]
-    sites = [item["text"] for item in supplements if item["kind"] == "6"]
+    sites = [_compact(item["text"]) for item in supplements if item["kind"] == "6"]
     if entry["site"] >= 2 and not sites:
         errors.append("direction.site")
-    elif entry["site"] == 2 and not all(re.search("[左右両]", text) for text in sites):
-        errors.append("direction.side")
-    if any(entry[key] for key in ("guide", "condition", "timing", "clock", "interval")) and (
-            not extra or all(text == entry["name"] or re.search("[○〇]", text) for text in extra)):
+    elif entry["site"] == 2:
+        if any(_UNRESOLVED.search(site) or _UNDECIDED_SIDE.search(site) or not re.search("[左右両]", site)
+               for site in sites):
+            errors.append("direction.side")
+    elif entry["site"] == 3 and any(_UNRESOLVED.search(site) for site in sites):
+        errors.append("direction.site")
+    if not any(entry[key] for key in ("guide", "condition", "timing", "clock", "interval")):
+        return
+    extra = [_compact(item["text"]) for item in supplements if item["kind"] == "5"]
+    usable = [text for text in extra if text != _compact(entry["name"]) and not _UNRESOLVED.search(text)]
+    if entry["condition"]:
+        # Repeating the same placeholder or a preparation instruction alone does not specify a condition.
+        prompt = _compact(entry["name"].split("　", 1)[0])
+        usable = [text for text in usable if text not in (prompt, "必要時", "適宜", "粉砕", "一包化", "隔日", "漸減")]
+    if not usable or (entry["clock"] and not _has_clock_details(usable, entry["per_day"])):
         errors.append("direction.extra")
+
+
+def _check_consistency(entry, row, errors):
+    if row["direction"]["form"] not in entry["forms"]:
+        errors.append("direction.form")
+    route = row.get("route")
+    if route and route != "other" and entry["routes"] and route not in entry["routes"]:
+        errors.append("route")
+    slots = row.get("timings")
+    if slots and entry["timings"] and set(slots) != set(entry["timings"]):
+        errors.append("timings")
 
 
 def _direction(raw, name, errors):
@@ -85,25 +128,25 @@ def _daily_count(entry, supplements, count, errors):
         return None
     if not entry:
         return count
-    if entry["per_day"]:
-        if count is not None and count != entry["per_day"]:
-            errors.append("per_day")
-        return entry["per_day"]
-    if entry["variable"] and count is not None:
+    # Only standalone counts in 181, never an upper limit, a condition or a clock time.
+    declared = []
+    for item in supplements:
+        if item["kind"] == "5":
+            match = re.fullmatch(r"(1日)?([0-9]{1,2})回", _compact(item["text"]))
+            if match and (match[1] or entry["specify_count"]):
+                declared.append(int(match[2]))
+    fixed = entry["per_day"]
+    if fixed is not None and count is not None and count != fixed:
         errors.append("per_day")
-    if entry["specify_count"]:
-        # The count belongs in 181 as well. A stray number in a time, condition or site does not specify it.
-        values = []
-        for item in supplements:
-            if item["kind"] == "5":
-                text = "".join(unicodedata.normalize("NFKC", item["text"]).split())
-                if part := re.fullmatch(r"(?:1日)?([0-9]{1,2})回", text):
-                    values.append(int(part[1]))
-        if not count:
-            errors.append("per_day")
-        if not values or any(value != count for value in values):
-            errors.append("direction.extra")
-    return count
+    if (entry["variable"] or entry["as_needed"]) and count is not None:
+        errors.append("per_day")
+    # Guide 2(エ) reserves the free-count Z code for frequencies outside 1–10.
+    if entry["specify_count"] and (count is None or count <= 10):
+        errors.append("per_day")
+    if ((entry["specify_count"] and not declared)
+            or any(value != (fixed or count) for value in declared)):
+        errors.append("direction.extra")
+    return fixed or count
 
 
 def dispensing_quantity(line):
@@ -129,6 +172,8 @@ def clean(line, row, errors):
     """Validate shared 101/111/181 values and the current drug. No free-text interpretation on the write path."""
     direction, entry = _direction(line.get("direction"), line.get("usage"), errors)
     row["direction"] = direction
+    if entry:
+        _check_consistency(entry, row, errors)
     form = direction.get("form")
     kind = row["line_kind"] = KINDS.get(form, "")
     if "line_kind" in line and line["line_kind"] != kind:
