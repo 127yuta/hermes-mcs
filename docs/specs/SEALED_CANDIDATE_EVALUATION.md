@@ -25,11 +25,11 @@
 
 `candidate_fingerprint(cfg)` は次を束ねる。
 
-- `EXTRACT_VERSION`、`PLAN_VERSION`、`PATIENT_CONTEXT_VERSION`、抽出prompt/schema、ロード時の抽出ソースdigest。
-- semantic抽出・監査・描画・projection・設定・合否判定と、実効緊急表示 `structured_view` のロードされたコード・定数。
+- `EXTRACT_VERSION`、`PLAN_VERSION`、`PATIENT_CONTEXT_VERSION`、抽出prompt/schema。
+- semantic抽出・監査・描画・projection・設定・合否判定と、実効緊急表示 `structured_view` の定数。
 - `local_llm.resolve(cfg)` のendpoint/model、local_llm設定、semanticのJev model、`POLICY_VERSION`。
 - semanticの閾値・calibration・fact_source等の解釈設定、extract設定（`patient_state_context` は未指定とfalseを同一視）、実効 `vital_urgency` 方針。
-- 意味解析のクラウド経路の送信に使うコード。送信先のprovider・モデル・プロファイル等のクラウド設定は束ねない。
+- 意味解析のクラウド経路の送信に使うモジュールの定数。送信先のprovider・モデル・プロファイル等のクラウド設定は束ねない。
 
 昇格証拠そのもの、承認参照、retry/時間budget、通知までの待機時間、semanticのmode、summary/loop mode、semanticのproject scopeは指紋から除く。クラウドのmode・患者範囲（`project_ids`・`exclude_project_ids`）・費用上限・`semantic_backlog_until` の日時、送信先のモデル・プロファイル・providerの選び方（`provider`・`provider_order`）と、キーの登録・削除・交換も指紋から除く。これらは処理するか、クラウドへ送るかを決めるだけで、事実の読み方を変えないため、切り替えてもcanonicalの承認を保つ。承認日付だけで解釈cacheを変えない。legacyの既存policy hashを維持し、canonical/shadowのpolicy hashには候補指紋を含める。
 
@@ -37,7 +37,7 @@
 
 新トークンは完全長の `criteria_sha256:report_sha256:candidate_fingerprint`（194文字）。report hashはJSONファイルの空白を含むraw bytesではなく、`payload_hash(report)` のcanonical JSONを対象とする。起動時とdoctorの設定検査で再照合する。旧 `<criteria version>:<短いdigest>` や任意文字列は通らない。`PLAN_VERSION=1` から `2`、prompt、model、context flag、判定閾値の変更でも以前の証拠は失効する。
 
-ロードコードのdigestにはPython code objectを使うため、Python環境・配置変更でも再評価が必要になる場合がある。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
+対象モジュールからは `loaded_source_contract()` が読み込んだ定数のhashを使い、コード本体は指紋に含めない。事実の解釈が変わるときだけ `MEANING_CONTRACT_VERSION`（現在2）を上げる。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
 
 ## 3. CLIと入力・出力境界
 
