@@ -490,6 +490,8 @@ def _read_visits(db, params, ctx):
                  "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                  "memo": memos.get(row["visit_id"])} for row in rows]
     result = records.page(_visit_page, params, size=50)
+    if visit_id is None:
+        result["history_revision"] = visits.history_revision(db, patient_id)
     if visit_id is None and str(params.get("offset", 0)) == "0":
         # The first page carries the next planned visit, whatever day the list is narrowed to.
         upcoming = visits.upcoming(db, patient_id, visits.site_today(), limit=1)

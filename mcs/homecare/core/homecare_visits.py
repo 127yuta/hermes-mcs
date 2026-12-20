@@ -225,6 +225,12 @@ def update(db, registry, visit_id, values, *, expected_version, actor, expected_
                          expected_leaves_round=expected_leaves_round)
 
 
+def history_revision(db, patient_id):
+    """Read after for_patient in the same snapshot. Visits never move between patients or get deleted."""
+    return str(db.execute(
+        "SELECT COALESCE(SUM(version),0) FROM visits WHERE patient_id=?", (patient_id,)).fetchone()[0])
+
+
 def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
     """A patient's visits, newest date first."""
     get(db, "patient", patient_id)

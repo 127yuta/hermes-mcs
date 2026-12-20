@@ -181,7 +181,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);
   box.replaceChildren(nextVisitLine(data), visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
-    historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current));
+    historyPages(body, data, visitRow, offset => api("hc/visits", {...params, offset}), "以前の訪問を表示", current, reload));
   if (target) {
     if (landing?.toggle) {
       landing.open();

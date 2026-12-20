@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問履歴の読み込み中に更新があれば再読み込みを案内",
+  "summary": "患者ページで訪問履歴の続きを開くときに、その患者の訪問が追加・変更されていたら、先頭からの読み直しを案内します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["日付を絞った場合も更新を検出し、変更前後の一覧をつなげて同じ訪問が重複したり、訪問が抜けたりするのを防ぎます。"],
+  "refs": ["mcs/homecare/core/homecare_visits.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/patient_visits.js"]
+}
