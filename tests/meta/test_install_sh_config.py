@@ -300,19 +300,20 @@ def test_existing_explicit_install_preserves_other_settings(tmp_path):
     assert not (data / 'provider_settings').exists()
 
 
-@pytest.mark.parametrize('option', ['mode', 'recovery'])
-def test_split_runtime_options_stop_before_software_without_changing_authority(tmp_path, option):
+def _split_production_settings(home, **common_overrides):
+    """A configured production split system: committed authority and valid common."""
     import provider_settings
     import cloud_policy
     import semantic_jev
 
-    home, _, stub, env = _world(tmp_path)
     root = home / '.mcs'
     data = root / 'data'
     settings = data / 'provider_settings'
     settings.mkdir(mode=0o700, parents=True)
     data.chmod(0o700)
-    common = {'install_args': [], 'cloud_llm': {'mode': 'off'}, 'semantic': {'mode': 'off'}}
+    common = {'install_args': [], 'cloud_llm': {'mode': 'off'}, 'semantic': {'mode': 'off'},
+              'mcs_login_id': 'synthetic-login', 'notify_target': 'off'}
+    common.update(common_overrides)
     config = root / 'config.json'
     config.write_text(json.dumps(common))
     config.chmod(0o600)
@@ -328,14 +329,77 @@ def test_split_runtime_options_stop_before_software_without_changing_authority(t
     authority.write_text(json.dumps({'version': 2, 'state': 'committed', 'files': hashes,
                                      'common_policy_sha256': provider_settings.common_policy_digest(common)}))
     authority.chmod(0o600)
-    protected = [config, authority, *(settings / (name + '.json') for name in provider_settings.PROVIDERS)]
-    before = {path: path.read_bytes() for path in protected}
+    return root, config, authority, settings
+
+
+@pytest.mark.parametrize('option', ['mode', 'recovery'])
+def test_split_runtime_switch_commits_during_install(tmp_path, option):
+    import provider_settings
+    import cloud_policy
+    import semantic_jev
+
+    home, _, stub, env = _world(tmp_path)
+    root, config, _, _ = _split_production_settings(home)
+    initial = json.loads(config.read_text())
     flags = ('--mode', 'standalone') if option == 'mode' else ('--recovery-python', str(stub / 'bin/python3.14'))
     result = _run(env, None, *flags, '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'fresh-runner runtime-edit-decision' in _calls(stub)
+    assert 'fresh-runner runtime-edit-apply' in _calls(stub)
+    saved = json.loads(config.read_text())
+    if option == 'mode':
+        assert saved['runtime_mode'] == 'standalone'
+    else:
+        assert saved['recovery_python'] == str(stub / 'bin/python3.14')
+    assert all(saved[key] == value for key, value in initial.items() if key != 'install_args')
+    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
+    assert checked['mode'] == 'split'
+
+
+def test_split_runtime_switch_defers_missing_scopes_to_setup(tmp_path):
+    """A configured Hermes machine without standalone actor scopes still switches:
+    the connection setup is install-first and connectors fail closed meanwhile."""
+    home, _, stub, env = _world(tmp_path)
+    overrides = {
+        'notify_target': 'slack:C0123456789', 'notify_system_target': 'slack:C0987654321',
+        'notify': {'interactive': 'slack', 'slack': {
+            'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+            'channel_id': 'C0123456789'}},
+    }
+    _, config, _, _ = _split_production_settings(home, **overrides)
+    initial = json.loads(config.read_text())
+    result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-plugin',
+                  '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'fresh-runner runtime-edit-decision' in _calls(stub)
+    assert 'fresh-runner runtime-edit-apply' in _calls(stub)
+    saved = json.loads(config.read_text())
+    assert saved['runtime_mode'] == 'standalone'
+    assert 'allowed_user_ids' not in saved['notify']['slack']
+    assert all(saved[key] == value for key, value in initial.items()
+               if key not in ('install_args', 'runtime_mode'))
+
+
+def test_split_runtime_switch_refuses_unconfigured_target_before_software(tmp_path):
+    import provider_settings
+
+    home, _, stub, env = _world(tmp_path)
+    overrides = {'mcs_login_id': None, 'notify_target': None}
+    root, config, authority, settings = _split_production_settings(home, **overrides)
+    common = json.loads(config.read_text())
+    del common['mcs_login_id'], common['notify_target']
+    config.write_text(json.dumps(common))
+    authority.write_text(json.dumps({**json.loads(authority.read_text()),
+        'common_policy_sha256': provider_settings.common_policy_digest(common)}))
+    protected = [config, authority, *(settings / (name + '.json') for name in provider_settings.PROVIDERS)]
+    before = {path: path.read_bytes() for path in protected}
+    result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
     assert result.returncode != 0
     assert {path: path.read_bytes() for path in protected} == before
     assert 'fresh-runner runtime-edit-decision' in _calls(stub)
-    assert '提供元設定のある環境では' in result.stderr
+    assert 'fresh-runner runtime-edit-apply' not in _calls(stub)
+    assert '実行方法を切り替えるには、先に対話の初期設定で' in result.stderr
     assert not any(line.startswith(('brew ', 'git clone', 'uv ', 'launchctl bootstrap')) for line in _calls(stub))
     assert '【1/6】' not in result.stdout
 

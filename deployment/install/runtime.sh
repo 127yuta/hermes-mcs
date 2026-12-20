@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Sourced only by the verified install.sh after preflight and write guards.
 : "${_fresh_authorized?}" "${_legacy_uninitialized?}" "${_fresh_data_info?}"
-: "${RECOVERY_DIR:?}" "${SETUP:?}" "${CONFIG_CONFIGURED?}"
+: "${RECOVERY_DIR:?}" "${SETUP:?}" "${CONFIG_CONFIGURED?}" "${_runtime_switched?}"
 
 # Best-effort stage journal for interruption reporting; never stops the install.
 # All values are fixed literals or validated modes — nothing user-supplied is
@@ -490,7 +490,30 @@ if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ ! -f "$HERMES_LLAMA_PLIST" ]
 fi
 CONFIG_CREATION_PROOF=""
 if [ -n "$_split_runtime_token" ]; then
-    verify_split_runtime
+    case "$_split_runtime_token" in
+        split-edit:*)
+            # The decision stage proved the requested runtime values differ.
+            # Commit them through the verified publication path before any
+            # service or model step reads the new mode from the settings.
+            _runtime_applied=$("$MCS_PY" -B "$REPO/mcs/ops/install_options.py" runtime-edit-apply \
+                "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" "$_split_runtime_token" \
+                "$CONFIG_BASE" "$RUNTIME_EXPLICIT" "$RUNTIME_MODE" "$RECOVERY_OPTION") \
+                || die "接続方法の設定変更を完了できませんでした。設定と記録の現在の状態を確認してください"
+            IFS=' ' read -r CONFIG_BASE _split_runtime_token <<EOF
+$_runtime_applied
+EOF
+            [ "$_runtime_applied" = "$CONFIG_BASE $_split_runtime_token" ] || die "接続方法の変更結果を確認できません"
+            case "$_split_runtime_token" in split:*) ;; *) die "接続方法の変更結果を確認できません" ;; esac
+            if [ "$_runtime_switched" -eq 1 ]; then
+                ok "設定の実行方法を ${RUNTIME_MODE} に切り替えました"
+            else
+                ok "接続方法の設定を更新しました"
+            fi
+            ;;
+        *)
+            verify_split_runtime
+            ;;
+    esac
 elif [ "$CONFIG_ABSENT" -eq 1 ] || [ "$RUNTIME_EXPLICIT" -eq 1 ] || [ -n "$RECOVERY_OPTION" ]; then
     CONFIG_CREATION_PROOF=$(MCS_INSTALL_LOCAL_MODEL="$INSTALL_LOCAL_MODEL" MCS_INSTALL_LEGACY_UNINITIALIZED="$_legacy_uninitialized" MCS_INSTALL_RESUME_UNCONFIGURED="$RESUME_UNCONFIGURED" MCS_INSTALL_CONFIG_BASE="$CONFIG_BASE" "$MCS_PY" - "$REPO" "$RUNTIME_MODE" "$RECOVERY_OPTION" "$CONFIG_ABSENT" "$RUNTIME_EXPLICIT" "$RECOVERY_PYTHON" <<'PYMODE'
 import hashlib, json, os, secrets, stat, sys
@@ -809,8 +832,18 @@ elif [ "$OS" != Darwin ]; then
 else
     SERVING=0
     if llm_serving; then SERVING=1; fi
+    # hermes manages its own llama.cpp agent — never start a second one. A
+    # switch away from hermes leaves that agent behind, though: when it is
+    # not serving anything, the standalone install puts its own server in
+    # instead of waiting for the old one to come back.
+    _hermes_llm_kept=0
     if [ -f "$HERMES_LLAMA_PLIST" ]; then
-        # hermes manages its own llama.cpp agent — never start a second one
+        if loaded ai.hermes.llamacpp || [ "$SERVING" -eq 1 ] \
+                || [ "$_runtime_switched" -eq 0 ] || [ "$RUNTIME_MODE" != standalone ]; then
+            _hermes_llm_kept=1
+        fi
+    fi
+    if [ "$_hermes_llm_kept" -eq 1 ]; then
         if loaded ai.hermes.llamacpp; then
             skip "Hermes 管理の AI（ai.hermes.llamacpp）が起動済みです。ポート8080を使用します"
             sum "4/6 ローカルAI:      Hermes 管理の AI が起動済み（ai.hermes.llamacpp）"
@@ -826,6 +859,9 @@ else
         skip "ポート8080の OpenAI 互換サーバーは応答しているため保持します"
         sum "4/6 ローカルAI:      ポート8080の既存サーバーを保持"
     else
+        if [ -f "$HERMES_LLAMA_PLIST" ]; then
+            warn "Hermes 管理の AI は起動していません。MCS 単独接続への切替に合わせて、MCS 管理の AI サーバーを導入します"
+        fi
         LLAMA_BIN="$(command -v llama-server || true)"
         if [ -z "$LLAMA_BIN" ] && command -v brew >/dev/null 2>&1; then
             LLAMA_BIN="$(brew --prefix)/bin/llama-server"
@@ -923,6 +959,49 @@ else
             mv -f "$_fm_path.part" "$_fm_path"
             ok "AI モデルを取得しました"
         }
+        # The model directory follows the runtime mode, so a switch — or the
+        # later removal of the other runtime — orphans pinned files already
+        # fetched for it. Reaching this branch means no serving consumer
+        # remains for them (a live or loadable hermes-managed server keeps
+        # both the files and this branch out of reach), so they move over
+        # instead of downloading again — but only after the same integrity
+        # pin passes: a partial or foreign file stays behind for the normal
+        # fetch. Whatever is missing or unreadable falls through to the
+        # download path as before.
+        if [ "$SKIP_LLM" -eq 0 ]; then
+            if [ "$RUNTIME_MODE" = standalone ]; then
+                _prev_model_dir="$HERMES_HOME/models"
+            else
+                _prev_model_dir="$MCS_ROOT/models"
+            fi
+            if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ]; then
+                _moved_any=0
+                while IFS='|' read -r _mig_file _mig_url _mig_sha _mig_size; do
+                    [ -n "$_mig_file" ] || continue
+                    if [ -n "$MODEL_SHA256_OVERRIDE" ]; then _mig_sha="$MODEL_SHA256_OVERRIDE"; fi
+                    _mig_src="$_prev_model_dir/$_mig_file"
+                    _mig_dst="$MODEL_DIR/$_mig_file"
+                    if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] \
+                            && [ ! -e "$_mig_dst" ] && [ ! -L "$_mig_dst" ]; then
+                        _mig_got="$(shasum -a 256 < "$_mig_src" 2>/dev/null | awk '{print $1}')"
+                        if [ -n "$_mig_got" ] && [ "$_mig_got" = "$_mig_sha" ]; then
+                            mkdir -p "$MODEL_DIR"
+                            if mv "$_mig_src" "$_mig_dst"; then
+                                _moved_any=1
+                                ok "前の保存先から AI モデルを移動しました: $_mig_file"
+                            else
+                                warn "AI モデルを移動できませんでした: $_mig_file。改めて取得します"
+                            fi
+                        fi
+                    fi
+                done <<EOF_MIGRATE_SPECS
+$MODEL_SPECS
+EOF_MIGRATE_SPECS
+                if [ "$_moved_any" -eq 1 ]; then
+                    sum "4/6 ローカルAI:      前の保存先のモデルを移動"
+                fi
+            fi
+        fi
         # Budget the whole set before the first byte of a split model: failing
         # the last shard after tens of GB is worse than failing before the first.
         # The directory is created first: on a clean Mac df cannot report a path
@@ -1250,8 +1329,19 @@ INREPO="cd $(shell_quote "$REPO") &&"
 # Display-only hint from the verified top-level config read in install.sh;
 # `mcs_setup.py check` still performs the full configuration validation.
 _configured="$CONFIG_CONFIGURED"
+# A switch to standalone keeps the carried-over settings but still owes the
+# standalone-only connection setup: credentials and connectors live outside
+# the shared configuration, so the wizard offer follows the switch.
+_setup_pending=0
+if [ "$_configured" -eq 0 ]; then _setup_pending=1; fi
+if [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = standalone ]; then _setup_pending=1; fi
 printf '\n============================================================\n'
-if [ "$_configured" -eq 1 ] && [ "$WITH_TAILSCALE" -eq 1 ]; then
+if [ "$_runtime_switched" -eq 1 ]; then
+    printf 'ソフトの準備が完了しました。実行方法を %s に切り替えました。\n' "$RUNTIME_MODE"
+    if [ "$_setup_pending" -eq 1 ]; then
+        printf '単独接続で通知を使うには、接続情報の登録が必要です。保存済みの設定は引き継がれます。\n'
+    fi
+elif [ "$_configured" -eq 1 ] && [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
     printf '固定URLとテナント管理者の設定を確認・再開するには %s setup accounts を実行してください。\n' "$(shell_quote "$MCS_SHIM")"
 elif [ "$_configured" -eq 1 ]; then
@@ -1261,9 +1351,12 @@ else
 fi
 printf '%s' "$SUMMARY"
 printf '============================================================\n'
-if [ "$_configured" -eq 1 ]; then
+if [ "$_setup_pending" -eq 0 ]; then
     printf '\n設定と接続の状態は次のコマンドで確認できます:\n    %s %s check\n' "$PYQ" "$SETUPQ"
     printf '設定を見直す場合:\n    %s setup\n' "$(shell_quote "$MCS_SHIM")"
+else
+if [ "$_runtime_switched" -eq 1 ] && [ "$_configured" -eq 1 ]; then
+printf '\n切替後の設定では、保存済みの項目は引き継がれます。不足している接続情報だけを確認します。\n'
 else
 printf '\n初期設定で用意するもの\n'
 printf '  薬局で使うMCSのログインIDを用意します。パスワードはMCSのログイン画面で入力します。\n'
@@ -1274,6 +1367,7 @@ if [ "$WITH_TAILSCALE" -eq 1 ]; then
 fi
 printf '  初めての方は「必要な項目だけ設定する」を選んでください。\n'
 printf '  Slack・Discord・LINE WORKSへの通知は任意です。後から追加できます。\n'
+fi
 if [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n--no-services のため、サービスを起動する初期設定は後で行います。\n'
 elif [ -t 0 ] && [ -t 1 ]; then
@@ -1294,7 +1388,15 @@ elif [ -t 0 ] && [ -t 1 ]; then
 fi
 fi
 # Explicit installer lifecycle only; ordinary runtime startup never creates an intent.
-if [ "$SETUP_STATUS" -eq 0 ] && [ "$_configured" -eq 1 ]; then
+_slack_channels_fit=0
+if [ "$SETUP_STATUS" -eq 0 ]; then
+    if [ "$_runtime_switched" -eq 0 ] && [ "$_configured" -eq 1 ]; then
+        _slack_channels_fit=1
+    elif [ "$_runtime_switched" -eq 1 ] && [ "$_init_completed" -eq 1 ]; then
+        _slack_channels_fit=1
+    fi
+fi
+if [ "$_slack_channels_fit" -eq 1 ]; then
     if [ "$SKIP_SERVICES" -eq 1 ]; then
         skip "Slack専用チャンネルの自動準備は --no-services のため省略します。後で mcs setup で再開できます"
     else
@@ -1304,7 +1406,24 @@ fi
 # Show follow-up steps for this install.
 printf '\n次にすること（上から順に）:\n'
 printf '    初期設定で済ませた手順は省いてください。\n'
-if [ "$_configured" -eq 0 ] && [ "$_init_completed" -eq 0 ]; then
+if [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = standalone ]; then
+    printf '\n    切替に関する確認:\n'
+    printf '    - 同じBot認証情報で二重に接続しないよう、Hermes側のSlack/Discord接続を停止・無効化してください。\n'
+    printf '      Hermes連携のinboxを独立モードのhostは処理しません。\n'
+    if [ -f "$HERMES_LLAMA_PLIST" ] && loaded ai.hermes.llamacpp 2>/dev/null; then
+        printf '    - ポート8080のAIは現在もHermes管理のサーバー（ai.hermes.llamacpp）が応答しています。このまま利用できます。\n'
+        printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、install.sh を再実行してください。\n'
+        printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
+        printf '        launchctl bootout gui/%s/ai.hermes.llamacpp\n' "$(id -u)"
+        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+        printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
+    fi
+elif [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = hermes ]; then
+    printf '\n    切替に関する確認:\n'
+    printf '    - Hermesのgatewayとプラグイン接続が有効であることを確認してください。\n'
+    printf '    - 独立モードのhostは停止済みです。同じBot認証情報の接続がHermes側で有効になるまで通知は届きません。\n'
+fi
+if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
     printf '    基本設定がまだの場合は、先にこちらを実行してください。\n'
     printf '    後で続ける場合のコマンド:\n       %s setup\n' "$(shell_quote "$MCS_SHIM")"
     printf '    # 同じ初期設定を開く別のコマンド:\n'

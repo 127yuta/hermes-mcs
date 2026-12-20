@@ -1,0 +1,13 @@
+{
+  "category": "added",
+  "title": "install.sh の再実行で Hermes 連携と MCS 単独接続を切り替えられる",
+  "summary": "Hermes Agent と連携中のMacで `./install.sh --mode standalone` を実行すると、接続方法の切り替えが検証付きで設定に反映されるようになりました。これまでは導入が途中で止まり、自分で設定を変える必要がありました。通知の接続設定は導入後の初期設定で登録し、未登録の間は独立接続が読み書きしません。戻す場合は `--mode hermes` です。",
+  "upgrade": "切り替える場合は docs/guides/STANDALONE.md「既存Hermes環境から切り替える」の手順に従い、導入後に `mcs_setup.py init --runtime-mode standalone` と `services` で接続設定と常駐サービスを完了してください。切り替えない場合の操作は不要です。",
+  "details": [
+    "切り替えは検証済みの設定の公開経路で確定し、途中で設定や提供元の記録が変わった場合は何も変更せず停止します。",
+    "許可ユーザーなどの範囲はセットアップが集めるため、MCS 単独接続への切り替えは接続設定が無くても確定します。",
+    "初回導入の設定では、導入時の選択が bootstrap 用の検証済みの経路で確定し、再実行では読み取り専用の照合で確認されます。",
+    "旧モードが管理するローカルAIサーバーが動いたままの場合は案内して進めません。"
+  ],
+  "refs": ["install.sh", "deployment/install/runtime.sh", "mcs/ops/install_options.py", "mcs/core/provider_settings_write.py"]
+}

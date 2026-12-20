@@ -933,8 +933,18 @@ def test_completed_split_cannot_be_used_as_bootstrap_runtime(tmp_path):
     assert install_options.bootstrap_runtime_inspect(config, data / 'install_options.json', base) == 'none'
 
 
+def _runtime_production_common(**overrides):
+    common = {
+        'runtime_mode': 'standalone', 'recovery_python': '/synthetic/python',
+        'cloud_llm': {'mode': 'off'}, 'semantic': {'mode': 'off'},
+        'mcs_login_id': 'synthetic', 'notify_target': 'off',
+    }
+    common.update(overrides)
+    return common
+
+
 def test_split_runtime_noop_accepts_only_explicit_matching_raw_values(tmp_path):
-    root, data, config, base = _runtime_split_fixture(tmp_path)
+    root, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())
     before = config.read_bytes()
     token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
                                                   '1', 'standalone', '/synthetic/python')
@@ -942,22 +952,112 @@ def test_split_runtime_noop_accepts_only_explicit_matching_raw_values(tmp_path):
     assert install_options.main(['runtime-noop-verify', str(config), str(data / 'install_options.json'), token,
                                  base, '1', 'standalone', '/synthetic/python']) == 0
     assert config.read_bytes() == before
-    with pytest.raises(ValueError, match='runtime_edit_unavailable'):
-        install_options.runtime_edit_decision(config, data / 'install_options.json', base,
-                                              '1', 'hermes', '/synthetic/python')
-    with pytest.raises(ValueError, match='runtime_edit_unavailable'):
-        install_options.runtime_edit_decision(config, data / 'install_options.json', base,
-                                              '1', 'standalone', '/synthetic/other')
 
 
-@pytest.mark.parametrize('common,mode_flag,requested,recovery', [
-    ({'cloud_llm': {'mode': 'off'}}, '1', 'hermes', ''),
-    ({'runtime_mode': 'standalone'}, '0', 'standalone', '/synthetic/python'),
+def test_split_runtime_edit_decision_binds_changed_values(tmp_path):
+    _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'hermes', '/synthetic/python')
+    assert token.startswith('split-edit:') and len(token) == len('split-edit:') + 64
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'standalone', '/synthetic/other')
+    assert token.startswith('split-edit:')
+
+
+@pytest.mark.parametrize('common,mode_flag,requested,recovery,expected', [
+    (_runtime_production_common(), '1', 'hermes', '', {'runtime_mode': 'hermes'}),
+    (_runtime_production_common(), '1', 'standalone', '/synthetic/other', {'recovery_python': '/synthetic/other'}),
+    (_runtime_production_common(runtime_mode=None), '0', 'hermes', '', {}),
 ])
-def test_split_noop_does_not_turn_omitted_raw_selection_into_explicit(tmp_path, common, mode_flag, requested, recovery):
+def test_split_runtime_edit_apply_commits_only_requested_keys(tmp_path, common, mode_flag, requested, recovery, expected):
+    if common.get('runtime_mode') is None:
+        del common['runtime_mode']
     _, data, config, base = _runtime_split_fixture(tmp_path, common)
-    with pytest.raises(ValueError, match='runtime_edit_unavailable'):
-        install_options.runtime_edit_decision(config, data / 'install_options.json', base, mode_flag, requested, recovery)
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  mode_flag, requested, recovery)
+    original = json.loads(config.read_text())
+    if not expected:
+        assert token.startswith('split:') and not token.startswith('split-edit:')
+        return
+    assert token.startswith('split-edit:')
+    result = install_options.runtime_edit_apply(config, data / 'install_options.json', token,
+                                                base, mode_flag, requested, recovery)
+    new_base, new_token = result.split()
+    assert new_token.startswith('split:')
+    saved = json.loads(config.read_text())
+    for key, value in expected.items():
+        assert saved[key] == value
+    untouched = set(original) - set(expected)
+    assert all(saved[key] == original[key] for key in untouched)
+    assert install_options.main(['runtime-noop-verify', str(config), str(data / 'install_options.json'), new_token,
+                                 new_base, mode_flag, requested, recovery]) == 0
+    # A re-run after the commit is a noop decision instead of another edit.
+    followup = install_options.runtime_edit_decision(config, data / 'install_options.json', new_base,
+                                                     mode_flag, requested, recovery)
+    assert followup.startswith('split:') and not followup.startswith('split-edit:')
+
+
+def test_split_runtime_edit_refuses_invalid_result_before_changing_config(tmp_path):
+    """A composition invalid for reasons setup cannot be deferred to — here a
+    recovery Python that is not an absolute path — refuses before anything changes."""
+    _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())
+    before = config.read_bytes()
+    with pytest.raises(ValueError, match='runtime_edit_needs_setup'):
+        install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                              '0', 'hermes', 'relative/python')
+    assert config.read_bytes() == before
+
+
+def test_split_runtime_switch_to_standalone_defers_connection_setup(tmp_path):
+    """Hermes-style notification settings (a user target, no actor scopes) do not
+    block the switch to standalone: the documented migration is install-first,
+    and connectors without scopes fail closed until the setup wizard collects them."""
+    common = _runtime_production_common(
+        runtime_mode='hermes', notify_target='slack:U0123456789',
+        notify={'interactive': 'slack', 'slack': {
+            'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+            'channel_id': 'C0123456789'}})
+    _, data, config, base = _runtime_split_fixture(tmp_path, common)
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'standalone', '')
+    assert token.startswith('split-edit:')
+    result = install_options.runtime_edit_apply(config, data / 'install_options.json', token,
+                                                base, '1', 'standalone', '')
+    assert result.split()[1].startswith('split:')
+    saved = json.loads(config.read_text())
+    assert saved['runtime_mode'] == 'standalone'
+    assert saved['notify_target'] == 'slack:U0123456789'
+
+
+@pytest.mark.parametrize('damage', ['config', 'provider', 'authority', 'pending'])
+def test_split_runtime_edit_apply_refuses_changed_snapshot(tmp_path, damage):
+    _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())
+    token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'hermes', '')
+    assert token.startswith('split-edit:')
+    if damage == 'config':
+        put(config, _runtime_production_common(unknown='synthetic-drift'))
+    elif damage == 'provider':
+        put(data / 'provider_settings/openai.json', {'model': cloud_policy.PROVIDERS['openai']})
+    elif damage == 'authority':
+        put(data / '.provider-settings-authority.json', {})
+    else:
+        put(data / '.provider-settings-pending.json', {})
+    before = config.read_bytes()
+    assert install_options.main(['runtime-edit-apply', str(config), str(data / 'install_options.json'), token,
+                                 base, '1', 'hermes', '']) == 1
+    assert config.read_bytes() == before
+
+
+def test_split_runtime_edit_refuses_bootstrap_state(tmp_path):
+    _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())
+    authority = data / '.provider-settings-authority.json'
+    value = json.loads(authority.read_text())
+    value['configuration_state'] = 'bootstrap'
+    put(authority, value)
+    with pytest.raises(ValueError, match='runtime_edit_unverified'):
+        install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                              '1', 'hermes', '')
 
 
 @pytest.mark.parametrize('damage', ['provider', 'authority', 'pending', 'config_base'])

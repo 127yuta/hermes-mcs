@@ -85,6 +85,19 @@ def _validate_bootstrap(config):
                  if required and key not in config}
     return [error for error in validate_config(config)[0] if error not in permitted]
 
+def _validate_standalone_switch(config):
+    """Validation for the composition a switch to standalone commits.
+
+    The documented migration is install-first, configure-after: the wizard
+    collects the actor scopes (operator grants live outside the shared
+    configuration) once the connectors exist. Requiring them before the
+    switch would dead-end every Hermes machine, so the standalone connection
+    requirements are the transitional ones here; connectors without scopes
+    fail closed and cannot exchange messages until the setup completes."""
+    from mcs_config import validate_config, validate_standalone, validate_standalone_scope
+    transitional = set(validate_standalone(config)) | set(validate_standalone_scope(config))
+    return [error for error in validate_config(config)[0] if error not in transitional]
+
 def _bootstrap_common_valid(common):
     from mcs_config import CONFIG_RULES
 
@@ -175,6 +188,35 @@ def bootstrap_runtime_locked(root, expected_snapshot, changes, *, model_owners, 
                    model_owners=model_owners, jev_model=jev_model, lock_fd=lock_fd,
                    config_limit=CONFIG_MAX_BYTES, validate=_validate_bootstrap, configuration_state="bootstrap",
                    require_completed_bootstrap=True, origin="install_runtime")
+
+def runtime_locked(root, expected_snapshot, changes, *, model_owners, lock_fd, jev_model=None):
+    """Edit only runtime choices in an authority-verified configured installation.
+
+    The installer owns ``runtime_mode`` and ``recovery_python`` the same way it
+    owns them in bootstrap and in a legacy config, so the machine must already
+    be configured. The bootstrap state has its own writer above. The composed
+    view keeps its full validation, except that a switch to standalone defers
+    the standalone connection requirements to the setup that follows the
+    install; the composition could never pass them on a Hermes machine, and
+    connectors fail closed while their scopes are missing."""
+    if not isinstance(changes, dict) or not changes or changes.keys() - {"runtime_mode", "recovery_python"}:
+        raise ValueError("provider_runtime_invalid")
+    root = Path(root)
+    _verify_lock(root, lock_fd)
+    before = read(root, model_owners=model_owners, jev_model=jev_model)
+    if before["mode"] != "split" or before.get("configuration_state") is not None:
+        raise ValueError("provider_runtime_unverified")
+    import cloud_policy
+    selection, errors = cloud_policy.resolve_settings(before["common"], str(root))
+    if cloud_policy.blocking_errors(errors):
+        raise ValueError("provider_runtime_unverified")
+    common = deepcopy(before["common"])
+    common.update(deepcopy(changes))
+    validate = _validate_standalone_switch if changes.get("runtime_mode") == "standalone" else _validate_standard
+    return _commit(root, expected_snapshot, common, before["providers"],
+                   selected_provider=selection["provider"], model_owners=model_owners,
+                   jev_model=jev_model, lock_fd=lock_fd, config_limit=CONFIG_MAX_BYTES,
+                   validate=validate, configuration_state=None, origin="install_runtime")
 
 # Snapshot parts a save requires unchanged; the root is compared by its stable
 # directory anchor because the lock file can alter its link count on APFS.

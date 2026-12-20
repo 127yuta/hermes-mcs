@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="65b793f69145acefa33c11c844a736fb956e5c3081702ca66c2372adb85ceab4"
+INSTALL_RUNTIME_SHA256="1deccb9607933e6cf23e61c2a906085ad8b64b5359a311b71177ec0d65f226a2"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -665,6 +665,7 @@ CONFIG_CONFIGURED=0
 CONFIG_OPTIONS_SAVED=0
 RESUME_UNCONFIGURED=0
 CONFIG_BASE=""
+_runtime_switched=0
 if [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ]; then
     MODE_PY="$(runnable_py "$MCS_ROOT/venv/bin/python3")" \
         || die "既存設定の接続方法を確認する Python を実行できません（venv の Python と python3 のどちらも起動しません）。Python を導入または修復して再実行してください"
@@ -718,13 +719,14 @@ try:
     mode = sys.argv[3] if sys.argv[2] == "1" else cfg.get("runtime_mode", "hermes")
     if mode not in ("hermes", "standalone"):
         raise ValueError
+    switched = "1" if sys.argv[2] == "1" and cfg.get("runtime_mode", "hermes") != sys.argv[3] else "0"
     token = ":".join(str(n) for n in ident(info)) + ":" + hashlib.sha256(raw).hexdigest()
     configured = all(isinstance(cfg.get(k), str) and bool(cfg[k].strip())
                      for k in ("mcs_login_id", "notify_target"))
     state = "empty" if not cfg else ("configured" if configured else "existing")
     if state == "existing" and "install_args" in cfg:
         state = "options-saved"
-    print(mode + ":" + state + ":" + token)
+    print(mode + ":" + state + ":" + token + ":" + switched)
 except (OSError, ValueError, AttributeError, TypeError, RecursionError):
     raise SystemExit(1) from None
 PYMODE
@@ -733,6 +735,11 @@ PYMODE
     RUNTIME_MODE="${MODE_STATUS%%:*}"
     MODE_DETAIL="${MODE_STATUS#*:}"
     CONFIG_BASE="${MODE_DETAIL#*:}"
+    case "$CONFIG_BASE" in
+        *:1) _runtime_switched=1; CONFIG_BASE="${CONFIG_BASE%:*}" ;;
+        *:0) _runtime_switched=0; CONFIG_BASE="${CONFIG_BASE%:*}" ;;
+        *) die "config.json の読み取り結果を確認できません。設定ファイルを修復してください" ;;
+    esac
     case "${MODE_DETAIL%%:*}" in
         empty) CONFIG_EMPTY=1 ;;
         configured) CONFIG_CONFIGURED=1 ;;
@@ -1891,7 +1898,10 @@ if [ "$_prechecks_locked" -eq 0 ]; then
     else
         _current_mode="$(read_install_config)" \
             || die "導入前の確認中に設定を読み取れなくなりました。設定を保持して中止しました"
-        [ "${_current_mode#*:}" = "$MODE_DETAIL" ] \
+        # The switched flag is derived from the mode selection, which the new-install
+        # default can settle after the first read; only state and token carry evidence.
+        _current_detail="${_current_mode#*:}"
+        [ "${_current_detail%:*}" = "${MODE_DETAIL%:*}" ] \
             || die "導入前の確認中に設定が変更されました。設定を保持して中止したため、内容を確認して再実行してください"
     fi
 fi
@@ -1950,11 +1960,14 @@ elif [ "$CONFIG_ABSENT" -eq 0 ] && { [ "$RUNTIME_EXPLICIT" -eq 1 ] || [ -n "$REC
     [ -n "$_guard_py" ] || _guard_py="$(command -v python3 || true)"
     [ -n "$_guard_py" ] || die "設定の変更可否を確認できません。既存設定を保持してください"
     _runtime_decision=$("$_guard_py" -B "$REPO/mcs/ops/install_options.py" runtime-edit-decision "$MCS_ROOT/config.json" \
-        "$MCS_DATA/install_options.json" - "$CONFIG_BASE" "$RUNTIME_EXPLICIT" "$RUNTIME_MODE" "$RECOVERY_OPTION") \
-        || die "提供元設定のある環境では接続方法をここで変更できません。設定を保持してください"
+        "$MCS_DATA/install_options.json" - "$CONFIG_BASE" "$RUNTIME_EXPLICIT" "$RUNTIME_MODE" "$RECOVERY_OPTION")
+    _rc=$?
+    # 切替に必要な設定不足は利用者が対処できる案内を済ませているので、ここでは重ねない
+    [ "$_rc" -ne 2 ] || exit 1
+    [ "$_rc" -eq 0 ] || die "接続方法の設定状態を確認できません。設定を保持してください"
     case "$_runtime_decision" in
         legacy) ;;
-        split:*) _split_runtime_token="$_runtime_decision" ;;
+        split:*|split-edit:*) _split_runtime_token="$_runtime_decision" ;;
         *) die "設定の変更可否を確認できません。既存設定を保持してください" ;;
     esac
 fi

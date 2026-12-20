@@ -229,6 +229,9 @@ $HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py init --runtime-mode standalone
 $HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py services
 ```
 
+`install.sh`が接続方法の切り替え自体を、検証済みの設定の公開経路を通して確定します。設定や提供元の記録が導入の途中で変わった場合は、何も変更せず停止します。
+Slack・Discordの接続設定（Botの操作対象や許可するユーザーID）は共有設定には無いため、切り替えの時点では未登録のままです。未登録の間、独立接続はメッセージを読み書きしません。`init`でこれらを登録し、`services`で常駐サービスを移行して切り替えが完了します。
+
 `services`は以前のmanifestに記録されたMCS所有cron・workerだけを確認して停止します。
 停止を確認できなければ、新しいserviceを起動しません。
 共有Hermes gatewayは停止しません。旧pluginは独立モードのinboxを処理しませんが、
