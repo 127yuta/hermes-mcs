@@ -245,7 +245,12 @@ def summary_empty_state(db, mid, progress) -> str:
     """Why a post has no usable summary: ``failed`` (retries exhausted on the current body),
     ``attention``/``completeness`` (verified progress or quality evidence needs review)
     or ``pending``; SUMMARY_EMPTY_LABELS words it."""
-    if extraction_failed(db, mid):
+    return summary_empty_reason(progress, failed=extraction_failed(db, mid))
+
+
+def summary_empty_reason(progress, *, failed) -> str:
+    """Prioritize final extraction failure over uncertain or pending progress."""
+    if failed:
         return "failed"
     if progress and progress["state"] == "attention":
         return ("completeness" if progress.get("attention_reason") == "completeness_unconfirmed"

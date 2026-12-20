@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "未要約の投稿が多いチャットの表示を高速化",
+  "summary": "一覧に表示する未要約の投稿について、要約作成の失敗をまとめて確認します。表示内容や順序、失敗の判定条件は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["削除済みの投稿と要約を表示できる投稿は一括判定の対象から除きます。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/notify/notify_preview.py", "mcs/notify/notify_render.py"]
+}

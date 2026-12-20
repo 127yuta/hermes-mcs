@@ -2,6 +2,7 @@
 import base64
 import binascii
 from collections import Counter
+from functools import cached_property
 import hashlib
 import hmac
 import json
@@ -15,8 +16,9 @@ from mcs_contract import project_url
 import generation_store
 from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from message_metadata import flags, mentions_own_station
+from notify_preview import extraction_failures
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
-                           project_identity, summary_empty_state)
+                           project_identity, summary_empty_reason)
 from notify_render_ocr import original_post_text
 import patient_channels
 import patient_channel_view
@@ -757,6 +759,11 @@ class _PageReads:
             self._cfg = _settings()
         return self._cfg[0]
 
+    @cached_property
+    def failures(self):
+        """Current-body failures for visible posts without summary lines."""
+        return extraction_failures(self._db, self._progress_ids)
+
     def progress_state(self, mid):
         """The post's extraction progress, evaluated for the page at once on first use."""
         if self._progresses is None:
@@ -831,7 +838,7 @@ def _message(view, row, reads):
     result["flags"] = flags(metadata, view._identity()[0])
     # True / False only on observed mentions and known own stations; None is "cannot tell", never "no".
     result["mention_own_station"] = mentions_own_station(metadata, reads.stations)
-    result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(mid, reads)
     confirmation_state = reads.confirmations.get(mid, {})
     result["confirmations"] = confirmation_state.get("confirmations", [])
     result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)
@@ -864,11 +871,13 @@ def _sender_key(sender_id):
     return hmac.new(_SENDER_KEY_SECRET, str(sender_id).encode(), hashlib.sha256).hexdigest()[:16]
 
 
-def _summary_state(db, mid, reads):
+def _summary_state(mid, reads):
     """Why a post has no summary, by the chat card's rule (failed, attention, pending), or "unknown" when the
     settings that rule reads cannot be read."""
     cfg = reads.cfg()
-    return "unknown" if cfg is None else summary_empty_state(db, mid, reads.progress_state(mid))
+    if cfg is None:
+        return "unknown"
+    return summary_empty_reason(reads.progress_state(mid), failed=mid in reads.failures)
 
 
 def _attachments_ocr(db, project, attachment_ids, reads):
