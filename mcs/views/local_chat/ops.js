@@ -157,7 +157,7 @@ function buildStampControls(row, room) {
   if (stampGeneration !== state.generation) {
     stampGeneration = state.generation;
     for (const [id, sent] of stampAttempts) {
-      if (!sent.pending && sent.generation !== stampGeneration) stampAttempts.delete(id);
+      if (!sent.pending && !sent.observation && sent.generation !== stampGeneration) stampAttempts.delete(id);
     }
   }
   return box;
@@ -166,12 +166,18 @@ function buildStampControls(row, room) {
 function syncStampAttempt(box) {
   const key = box.dataset.stampKey;
   const attempt = stampAttempts.get(key);
-  // A manual refresh may have loaded the confirmed state while its receipt was still in flight.
-  // Release only when this post in the current snapshot already shows the requested selection.
-  const shown = stampSources.get(box)?.row;
-  const reflected = attempt?.state === "confirmed" && shown && shown.generation_id === state.generation &&
-    shown.generation_id !== attempt.from && shown.stamps.self === attempt.expected;
-  if (attempt && !reflected && (attempt.pending || attempt.generation === state.generation)) return renderStampAttempt(box, attempt);
+  // An unrelated publication does not establish anything about this post. Keep
+  // the receipt available until the current snapshot has actually observed it again.
+  if (attempt) {
+    const shown = stampSources.get(box)?.row, before = attempt.observation;
+    const current = shown && shown.generation_id === state.generation;
+    const fresh = current && before && shown.generation_id !== before.generation &&
+      (shown.stamps.self !== before.self || (Number.isFinite(shown.stamps.observed_at) &&
+        (before.at == null || shown.stamps.observed_at > before.at)));
+    if (attempt.pending || (before ? !fresh : attempt.generation === state.generation)) {
+      return renderStampAttempt(box, attempt);
+    }
+  }
   stampAttempts.delete(key);
   // A closed reply can still show a pending operation that the server has since refused.
   const status = box.querySelector(".stamp-status");
@@ -203,9 +209,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
     if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
       previous ? `${label}に変更しました` : `${label}を送信しました`;
     const attempt = {message, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
-    if (status === "confirmed") {
-      attempt.from = row.generation_id;
-      attempt.expected = kind ? stampKinds[kind][1] : "";
+    if (status === "confirmed" || status === "unknown") {
+      attempt.observation = {generation: row.generation_id, self: previous, at: row.stamps.observed_at};
     }
     if (recheck) stampRechecks.set(attempt, recheck);
     if (attempt.locked) stampAttempts.set(key, attempt);
@@ -213,7 +218,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
     for (const copy of copies) {
       if (copy.dataset.stampKey !== key) continue;
-      if (status === "confirmed") syncStampAttempt(copy);
+      if (attempt.observation) syncStampAttempt(copy);
       else renderStampAttempt(copy, attempt);
     }
     if (status === "confirmed" && column && hc.mode === "chats" && document.activeElement === box) {
@@ -273,7 +278,7 @@ function pollStampStatus(commandId, update, user) {
         return "done";
       }
       if (data.state === "unknown") {
-        expired("結果不明。再送せず、時間をおいて結果を再確認するか「更新」で投稿を確認してください。");
+        expired("結果不明。再送しないでください。");
         return "done";
       }
       return data.state === "queued" ? "queued" : "failed";

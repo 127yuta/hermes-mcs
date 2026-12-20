@@ -10916,6 +10916,25 @@ async function checkStampRefresh() {
     assert.equal(button(picker(), "取り消し").disabled, false);
     assert.equal(picker().querySelector(".stamp-controls").hidden, false);
     assert.equal(writes, 4);
+    receipt = {state: "unknown"};
+    await button(picker(), "いいね").onclick(); await a1Flush();
+    own = "✅";  // Only another post changed in this publication.
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.equal(run("state.generation"), "gen5");
+    assert.ok(button(picker(), "いいね").disabled);
+    assert.ok(button(picker(), "送信結果を再確認"));
+    receipt = {state: "confirmed"};
+    await button(picker(), "送信結果を再確認").onclick(); await a1Flush();
+    assert.ok(button(picker(), "いいね").disabled, "still displaying the previous choice");
+    own = "👍"; generation = "published";
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.equal(picker().querySelector(".stamp-cancel").dataset.stampKind, "good");
+    assert.equal(writes, 5, "rechecking a result must not post it again");
+    const cancel = button(picker(), "取り消し");
+    assert.ok(cancel && !cancel.disabled && !picker().querySelector(".stamp-controls").hidden);
+    await cancel.onclick(); await a1Flush();
+    assert.equal(writes, 6);
+    assert.equal(own, "");
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;
