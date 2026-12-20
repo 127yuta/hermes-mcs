@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "訪問エピソードと作業項目の台帳の土台（画面はまだありません）",
+  "summary": "訪問が今どの段階にあるかを記録する「エピソード」と、そこにぶら下がる人の作業の単位「作業項目」の器を台帳に追加しました。今回はデータの土台と最小の読み書きAPIだけで、画面・状態遷移・薬学的な確定の判断は入っていません。利用者の操作や見え方は現時点では変わりません。",
+  "upgrade": "追加操作は不要です。台帳は起動時に自動で移行され、既存の患者・訪問・処方はそのまま閲覧できます。",
+  "details": [
+    "1つの訪問（pharmacy.home_visit）には高々1件のエピソードを作れ、患者は入力を信用せず訪問からサーバー側で導出する。患者の食い違いはAPIだけでなくSQLite triggerでも拒否される。",
+    "エピソードの作成は計画中（planned）の訪問だけに限られ、種別が違う・すでに終了済みの訪問・二重作成は固定の error（invalid_visit_kind・visit_not_planned・episode_exists）で拒否される。",
+    "エピソードの履歴（episode_events）は append-only で、UPDATE・DELETE はデータベースが拒否する。業務履歴であり監査の代替ではない。",
+    "作業項目の create/update/assign は非臨床メタデータの操作だけで、確定・完了・blocked 等の業務状態を代理で変更できない（status・blocked_reason・completed_by・completed_at は入力すると invalid_fields で拒否）。",
+    "作業項目の種別は entry・packaging・audit・stapling・set・delivery・drug_history・report・plan_review・dispensing_exception・remaining_medication の固定語彙。kind ごとの詳細表や source id は後続の課題で追加される。",
+    "すべての書き込みは版の一致（expected_version）を要し、作成・更新・担当変更は監査に記録される。"
+  ],
+  "refs": [
+    "#447",
+    "#432",
+    "#446"
+  ]
+}
