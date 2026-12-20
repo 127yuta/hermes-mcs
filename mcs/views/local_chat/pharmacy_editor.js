@@ -77,8 +77,10 @@ function rxProblems(form, serverFields = [], askDate = false) {
       const quantity = row.more.daily_quantity;
       if (quantity.validity?.valid === false || (quantity.value && !(Number(quantity.value) > 0))) mark(quantity, "1日の量は0より大きい数で入力してください。");
       if (quantity.value && !row.more.quantity_unit.value.trim()) mark(row.more.quantity_unit, "1日の量の単位を入力してください。");
-      if (RX_TOTAL_KINDS.includes(kind) && row.inputs.total_quantity.value) {
-        if (!(Number(row.inputs.total_quantity.value) > 0)) mark(row.inputs.total_quantity, "総量は0より大きい数で入力してください。");
+      // A number typed only part way reads as empty: the field's own validity says it is not.
+      const total = row.inputs.total_quantity;
+      if (RX_TOTAL_KINDS.includes(kind) && (total.value || total.validity?.valid === false)) {
+        if (total.validity?.valid === false || !(Number(total.value) > 0)) mark(total, "総量は0より大きい数で入力してください。");
         else if (!row.inputs.total_unit.value.trim()) mark(row.inputs.total_unit, "総量の単位を入力してください。");
       }
     }
@@ -370,7 +372,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       description: "入れた剤と薬剤を、前回の処方の内容に置き換えます。処方日は空欄になります。", accept: "置き換える"})) return;
     if (!form.isConnected || actor !== hc.actor) return;
     if (doReading) return;
-    const generation = edits;
+    // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
+    // makes the rows a saved prescription, which 前回Do never replaces).
+    const generation = edits, savedAs = current;
     message.textContent = "前回の処方を読み込んでいます…";
     doReading = true;
     doButton.disabled = true;
@@ -379,6 +383,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id}), api("hc/patient", {patient: patientId})]);
       const previous = found?.items?.[0];
       if (!form.isConnected) return;
+      if (current !== savedAs) {
+        message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
+        return;
+      }
       if (edits !== generation || actor !== hc.actor || busy) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
