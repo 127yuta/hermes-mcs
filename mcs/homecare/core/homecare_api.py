@@ -681,12 +681,17 @@ def _read_visit_batches(db, params, ctx):
         if params.get("kind") != "core.absence" or visit or absence or params.get("date"):
             raise ValueError("bad_request")
         return {"items": homecare_visit_batches.absence_history(db, _id(params.get("patient")))}
+    if visit not in (None, ""):
+        links.require_row_patient_scope(db, "visits", "visit_id", _id(visit), ctx.allowed)
+    if absence not in (None, ""):
+        links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(absence), ctx.allowed)
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
 
 
 def _read_absence_visits(db, params, ctx):
+    links.require_row_patient_scope(db, "patient_absences", "absence_id", _id(params.get("absence")), ctx.allowed)
     return homecare_absences.planned_visits(db, _id(params.get("absence")))
 
 

@@ -385,6 +385,7 @@ def _record(db, patient_id, project_id, action, actor, reason, kind, reviewed=()
         event["projects"] = list(reviewed)
     audit(db, actor, f"patient.{action}_mcs", patient_id, None, event)
 
+
 def patient_in_scope(db, patient_id, allowed):
     """A restricted launch reaches a patient only when one of their linked rooms is inside its scope.
 

@@ -376,7 +376,9 @@ def _copy_selection(params):
 
 
 def _read_prescription_copy(db, params, ctx):
-    return copying.review(db, *_copy_selection(params))
+    prescription_id, fmt, position = _copy_selection(params)
+    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    return copying.review(db, prescription_id, fmt, position)
 
 
 def _read_prescriptions(db, params, ctx):
@@ -466,6 +468,10 @@ def _read_cooperation_template(db, params, ctx):
     if kind not in templates.KINDS:
         raise ValueError("bad_request")
     patientless = {"settlement", "performance_report", "incident_report"}
+    for table, key, param in (("pharmacy_cooperation_cases", "case_id", "case"),
+                              ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
+                              ("pharmacy_cooperation_incidents", "incident_id", "incident")):
+        homecare_links.require_row_patient_scope(db, table, key, _optional_id(params.get(param)), ctx.allowed)
     return {"kind": kind, "label": templates.KINDS[kind],
             "text": templates.render(db, kind,
                                      patient_id=None if kind in patientless else _id(params.get("patient")),

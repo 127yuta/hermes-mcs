@@ -8,6 +8,7 @@ import homecare_links as links
 import homecare_catalog
 import homecare_records as records
 import homecare_store
+import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -166,4 +167,54 @@ def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked
     assert leaked == []
     # 少なくとも患者キーを持つ代表経路がプローブで成功応答を返していないことを固定する
     assert not {"prescriptions", "previsit-sheet", "coverages"} & set(answered)
+
+def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
+    """The same structural probe for the core reads: every route outside the scope-aware exemption set
+    is called through the dispatch with the out-of-scope patient in both direct keys."""
+    import json as _json
+    outside = str(linked["outside"])
+    leaked = []
+    for route in sorted(homecare_api.READS):
+        if route in homecare_api._SCOPE_AWARE_READS:
+            continue
+        try:
+            answer = _read(db, route, {"patient": outside, "patient_id": outside}, {11})
+        except ValueError:
+            continue
+        except Exception:
+            continue
+        if outside in _json.dumps(answer, default=str):
+            leaked.append(route)
+    assert leaked == []
+
+
+def test_indirect_id_reads_follow_the_same_rule(db, linked):
+    """Record-id references resolve to their patient: prescription, visit, absence and copy review."""
+    actor = linked["actor"]
+    rx = _write(db, "pharmacy/prescription.create",
+                {"actor": actor, "values": {"patient_id": linked["outside"], "issued_on": "2026-01-01",
+                                            "lines": [{"drug_name": "合成薬"}]}}, None)["record"]
+    visit = visits.create(db, REGISTRY, {"patient_id": linked["outside"], "kind": "pharmacy.home_visit",
+                                         "visit_date": "2026-11-24", "staff_id": actor}, actor=actor)
+    absence = homecare_api.write(db, "absence.start",
+                                 {"actor": actor, "values": {"patient_id": linked["outside"], "kind": "hospital",
+                                                             "started_on": "2026-11-20"}},
+                                 registry=REGISTRY, allowed=None, mcs_patients=lambda: ROOMS)["record"]
+    probes = (
+        ("pharmacy/prescription-copy", {"id": str(rx["prescription_id"]), "format": "full"}),
+        ("pharmacy/visit-candidates", {"prescription_id": str(rx["prescription_id"])}),
+        ("pharmacy/episodes", {"visit": str(visit["visit_id"])}),
+        ("history/visit", {"id": str(visit["visit_id"])}),
+        ("visit-batches", {"visit": str(visit["visit_id"])}),
+        ("absence-visits", {"absence": str(absence["absence_id"])}),
+    )
+    for route, params in probes:
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, route, params, {11})
+    # スコープ内患者の同じ参照は通ること（誤拒否がないこと）を処方で確認
+    rx_in = _write(db, "pharmacy/prescription.create",
+                   {"actor": actor, "values": {"patient_id": linked["inside"], "issued_on": "2026-01-01",
+                                               "lines": [{"drug_name": "合成薬"}]}}, None)["record"]
+    answer = _read(db, "pharmacy/prescription-copy", {"id": str(rx_in["prescription_id"]), "format": "full"}, {11})
+    assert answer is not None
 
