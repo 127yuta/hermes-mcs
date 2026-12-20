@@ -917,9 +917,21 @@ def _current_pair_newest(db, pid, mid, fp, policy, audit) -> bool:
             and audit['meta'].get('summary_artifact_id') == newest[0])
 
 
+def _set_pending_repair(db, pid, mid, audit_id, *, reserved):
+    """Change only the repair budget of the identified pending audit, or abort the transaction."""
+    changed = db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.repair_count',?) "
+        "WHERE artifact_id=? AND kind=? AND project_id=? AND message_id=? "
+        "AND json_extract(meta,'$.audit_status')='PENDING' "
+        "AND json_type(meta,'$.repair_count')='integer' AND json_extract(meta,'$.repair_count')=?",
+        (int(reserved), audit_id, KIND_AUDIT, pid, mid, int(not reserved)))
+    if changed.rowcount != 1:
+        raise RuntimeError("pending_repair_reservation_changed")
+
+
 def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                   members: dict, final_status: str, policy: str, publication_mode: str,
-                  *, model=None) -> None:
+                  *, model=None, reserve_repair=False) -> int | None:
     """Summary + audit artifact pair for one evaluated target — the
     durable record of this generation's outcome. The repair_count meta
     is the INV-10 budget: it survives restarts AND mid-job deferrals
@@ -998,19 +1010,31 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     if (prev_sum is not None and prev_aud is not None
             and _current_pair_newest(ledger.db, pid, mid, fp, policy, prev_aud)
             and prev_sum["content"] == summary and prev_aud["content"] == audit_content
-            and _receipt_matches(prev_sum["meta"], summary_meta)
-            and _receipt_matches(prev_aud["meta"], audit_meta)):
-        return
+            and _receipt_matches(prev_sum["meta"], summary_meta)):
+        stored = prev_aud["meta"]
+        if not reserve_repair and _receipt_matches(stored, audit_meta):
+            return None
+        # A pre-dispatch refusal leaves the original audit intact. Reuse
+        # its ID only for the exact same verdict and bound input.
+        if (reserve_repair and final_status == "PENDING" and r["repaired"]
+                and audit_meta["claim_input_binding"] and not stored.get("stale")
+                and stored.get("claim_audit") == audit_meta["claim_audit"]
+                and type(stored.get("repair_count")) is int
+                and _receipt_matches(stored, {**audit_meta, "repair_count": 0})):
+            audit_id = semantic_store.current_row_id(ledger.db, KIND_AUDIT, mid, fp, policy)
+            _set_pending_repair(ledger.db, pid, mid, audit_id, reserved=True)
+            return audit_id
     summary_id = ledger.artifact_add_tx(
         KIND_SUMMARY,
         json.dumps(summary, ensure_ascii=False),
         project_id=pid, message_id=mid, model=source_receipt["model"],
         meta=summary_meta)
-    ledger.artifact_add_tx(
+    audit_id = ledger.artifact_add_tx(
         KIND_AUDIT,
         json.dumps(audit_content, ensure_ascii=False),
         project_id=pid, message_id=mid, model=model or jev.default_model(),
         meta={**audit_meta, "summary_artifact_id": summary_id})
+    return audit_id if reserve_repair else None
 
 
 # Receipt fields that vary per attempt without changing the recorded outcome.

@@ -192,8 +192,8 @@ def test_a_failed_replacement_keeps_the_earlier_generation_summary_shown(store, 
     assert _state(store, cfg) == "legacy_passed"
 
 
-@pytest.mark.parametrize("crash", [False, True])
-def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, crash):
+@pytest.mark.parametrize("stop", ["unsent", "partial", "crash"])
+def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, stop):
     import time
     import semantic_job_audit
     import semantic_transport
@@ -228,17 +228,35 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
         if reserved():
             caps.append(max_tokens)
             observed.append(pending_count())
-            if crash:
+            if stop == "crash":
                 raise RuntimeError("synthetic_repair_crash")
-            raise semantic_runtime.LLMNotSent("llm_unreachable")
+            error = semantic_runtime.LLMNotSent("llm_unreachable")
+            error.prior_send = stop == "partial"
+            raise error
         return _llm(prompt)
 
-    drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
-                  jev_client=_FakeJev(), llm_fn=refuse_repair)
-    assert caps == [2048]
-    assert observed == [1]
-    assert reserved() == crash
-    assert pending_count() == int(crash)
+    def pair_ids():
+        return [row[0] for row in store.db.execute(
+            "SELECT artifact_id FROM artifacts WHERE message_id=1 AND kind IN (?,?) ORDER BY artifact_id",
+            (semantic_policy.KIND_SUMMARY, semantic_policy.KIND_AUDIT))]
+
+    before = pair_ids()
+    spent = stop != "unsent"
+    attempts = 1 if spent else 51
+    for attempt in range(attempts):
+        if attempt:
+            with store.db:
+                store.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+        drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
+                      jev_client=_FakeJev(), llm_fn=refuse_repair)
+        assert reserved() == spent
+        assert pending_count() == int(spent)
+        if not attempt:
+            pending = pair_ids()
+            assert pending[:-2] == before
+        assert pair_ids() == pending
+    assert caps == [2048] * attempts
+    assert observed == [1] * attempts
     assert _shown(store, cfg)["artifact_id"] != old["artifact_id"]
     assert _job(store)["state"] != "done"
 
@@ -253,6 +271,6 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
 
     drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
                   jev_client=_FakeJev(), llm_fn=resume)
-    assert resumed == ([] if crash else [2048])
+    assert resumed == ([] if spent else [2048])
     assert _shown(store, cfg)["meta"]["audit_status"] == "NEEDS_REVIEW"
     assert _state(store, cfg) != "legacy_passed"
