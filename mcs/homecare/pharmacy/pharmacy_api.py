@@ -819,7 +819,8 @@ def _write_prescription_create(db, body, op, ctx):
                           "AND version=? AND voided_at IS NULL",
                           (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
             raise Conflict("version_conflict")
-        return answer
+        # A source merge or undo does not change the prescription's version.
+        return _prescription_result(db, record)
 
 
 def _register_prescription(db, body, ctx):

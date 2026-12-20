@@ -13,6 +13,7 @@ import homecare_write_requests as requests
 import pharmacy_api
 import pharmacy_drug_search
 import pharmacy_prescriptions as rx
+import pharmacy_sources as sources
 from rx_testkit import line
 
 
@@ -59,6 +60,28 @@ def test_lost_answer_replays_registration_and_confirmation_only_once(desk):
     with pytest.raises(InvalidFields):
         _post(db, {**body, "confirm_periods": False}, member=actor, scope={2})
     assert _counts(db) == (1, audits + 2, 1)
+
+
+def test_replay_after_merge_reports_current_previous_do_source(desk):
+    db, body = desk
+    actor = body["actor"]
+    values = dict(body["values"], institution="合成A医院", issued_on="2026-12-11")
+    original = rx.create(db, values, actor=actor)
+    target = rx.create(db, dict(values, institution="合成B医院", issued_on="2026-12-13"), actor=actor)
+    body.update(values=dict(values, issued_on="2026-12-12", copied_from=original["prescription_id"],
+                            prep_groups=[], mixes=[]),
+                expected_source_version=original["version"], expected_previous_key=f"source:{original['source_id']}",
+                expected_patient_version=1)
+    saved = _post(db, body)
+    assert saved["effective_source_id"] == original["source_id"]
+    sources.merge(db, original["source_id"], target["source_id"], "表記を確認", expected_version=1, actor=actor)
+    counts = _counts(db)
+    assert _post(db, body) == {**saved, "effective_source_id": target["source_id"]}
+    assert _counts(db) == counts
+    sources.unmerge(db, original["source_id"], "統合を解除", expected_version=2, actor=actor)
+    counts = _counts(db)
+    assert _post(db, body) == saved
+    assert _counts(db) == counts
 
 
 def test_caller_and_qualification_are_checked_again_on_replay(desk):
