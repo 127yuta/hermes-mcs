@@ -18,6 +18,7 @@ from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, loads_dict
 import attachment_refetch
+import frontier_retry
 import health_report
 import job_ops
 import mcs_download
@@ -189,6 +190,10 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
     ledger.db.commit()
     result["projects"] = len(snap.patients)
     result["snapshot_ts"] = snap.timestamp
+    # The per-room reads may lose the session before this stage returns its snapshot.
+    returned = frontier_retry.listed_rooms(snap)
+    if returned:
+        frontier_retry.clear_listed(ledger, returned)
 
     # Commit every new cohort at the earliest snapshot timestamp before the first HTTP fetch.
     known = dict(ledger.db.execute("SELECT project_id,project_type FROM patients WHERE is_archived=0"))

@@ -21,6 +21,14 @@ def _listed_ids(snapshot):
     return {p.project_id for group in (snapshot.listed_patients, snapshot.patients) for p in group}
 
 
+def listed_rooms(snapshot):
+    """Only a complete listing is positive evidence of a room's return."""
+    if (isinstance(snapshot, UnreadSnapshot) and valid_id(snapshot.timestamp) and snapshot.listed_patients
+            and all(valid_id(p.project_id) for p in snapshot.listed_patients)):
+        return _listed_ids(snapshot)
+    return set()
+
+
 def _previous(row, listed, now=None):
     previous = {}
     stored = loads_dict(row["content"]) if row else None
@@ -38,20 +46,36 @@ def _previous(row, listed, now=None):
     return previous
 
 
+def clear_listed(ledger, listed, result=None):
+    """Persist returns before any later fetch can abort the tick."""
+    row = ledger.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+    if row and listed:
+        entries = loads_dict(row["content"]) or {}
+        keys = entries.keys() & {str(pid) for pid in listed if valid_id(pid)}
+        if keys:
+            for key in keys:
+                del entries[key]
+            value = json.dumps(entries, separators=(",", ":"))
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
+            row = dict(row, content=value)
+            if result is not None:
+                result["frontier_review"] = sorted(_previous(row, set()))
+    return row
+
+
 def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
     """A usable listing clears returning rooms' holds even when paired retries are disabled."""
     if not isinstance(snapshot, UnreadSnapshot):
         return None
-    row = ledger.db.execute(
-        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
-        (KIND,)).fetchone()
-    usable = (valid_id(snapshot.timestamp) and snapshot.listed_patients
-              and all(valid_id(p.project_id) for p in snapshot.listed_patients))
-    if enabled and usable:
+    returned = listed_rooms(snapshot)
+    row = clear_listed(ledger, returned)
+    if enabled and returned:
         return FrontierRetry(ledger, snapshot, row)
     if row:
         # An outage catch-up resets streaks but may be the only tick to see the room again.
-        returned = _listed_ids(snapshot) if usable else set()
         # No paired walk means no finish() to report outstanding holds or filter archives.
         previous = _previous(row, returned)
         active = {p["project_id"] for p in ledger.frontier_patients()} if previous else set()
@@ -119,7 +143,11 @@ class FrontierRetry:
         waiting = self.waiting & active
         if waiting:
             result["frontier_waiting"] = len(waiting)
-            result["incomplete"].extend(sorted(waiting.difference(result["incomplete"])))
+        # Expiry permits a retry. Only a walk of this room resolves the outstanding gap.
+        pending = {pid for pid, (count, _) in counts.items()
+                   if STRIKES <= count < REVIEW_STRIKES and pid not in self.due}
+        if pending:
+            result["incomplete"].extend(sorted(pending.difference(result["incomplete"])))
         # unread rooms a person has to check; never part of the incomplete verdict
         review = sorted(pid for pid, (count, _) in counts.items() if count == REVIEW_STRIKES)
         if review:
