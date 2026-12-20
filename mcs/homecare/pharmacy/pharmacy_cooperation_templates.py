@@ -81,8 +81,14 @@ def _contact_response_text(value):
     return labels.get(value, "助言のみ／主治医へ連絡するよう案内／代行訪問を実施（報告はテンプレート4で送ります）／その他")
 
 
-def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=None, incident_id=None, months=3):
-    """One copy-ready document. It never sends anything; a person reviews and pastes or submits it."""
+def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=None, incident_id=None, months=3,
+           patient_ids=None):
+    """One copy-ready document. It never sends anything; a person reviews and pastes or submits it.
+
+    ``patient_ids`` bounds the office-wide aggregates (the settlement confirmation of #1206) like
+    in ``cooperation.list_cases``; it does not change the per-patient kinds, which the scope guard
+    refuses before they reach here."""
+
     patientless = {"settlement", "performance_report", "incident_report"}
     patient = None if kind in patientless else get(db, "patient", patient_id)
     enrollment = {} if patient is None else cooperation.enrollment_of(db, patient_id) or {}
@@ -229,7 +235,8 @@ def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=No
 
 電話でもご連絡しています。詳細は追ってお知らせします。"""
     if kind == "settlement":
-        rows = cooperation.settlement_rows(db, month or "")  # refuses a missing or malformed month
+        rows = cooperation.settlement_rows(db, month or "",  # refuses a missing or malformed month
+                                           patient_ids=patient_ids)
         month_number = int(month.split("-")[1])
         lines = []
         for index, row in enumerate(rows["items"], 1):

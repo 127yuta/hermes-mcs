@@ -268,6 +268,12 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
     empty_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, {13})
     assert empty_settlement["items"] == [] and empty_settlement["case_count"] == 0
 
+    # 確認文の生成も同じ範囲に絞られる — 一覧と件数が一致し、範囲外の案件は文面に出ない
+    text_scoped = _read(db, "pharmacy/cooperation/template", {"kind": "settlement", "month": "2026-01"}, scoped)["text"]
+    assert "合計 1件" in text_scoped
+    text_office = _read(db, "pharmacy/cooperation/template", {"kind": "settlement", "month": "2026-01"}, None)["text"]
+    assert "合計 2件" in text_office
+
 
 def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):
     """#1206: holiday-prep and expected-overdue remove out-of-scope rows instead of blanking their names."""

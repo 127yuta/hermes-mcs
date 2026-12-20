@@ -494,7 +494,8 @@ def _read_cooperation_template(db, params, ctx):
                                      contact_id=_optional_id(params.get("contact")),
                                      incident_id=_optional_id(params.get("incident")),
                                      month=params.get("month") or None,
-                                     months=_months(params.get("months")))}
+                                     months=_months(params.get("months")),
+                                     patient_ids=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_episodes(db, params, ctx):
