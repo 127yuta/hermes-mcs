@@ -629,9 +629,6 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function patch(id, record, opts = {}) {
-    const sent = opts.sentCommentText ?? opts.sentReplyText;
-    const key = draftKey(id);
-    if (sent && drafts.get(key)?.trim() === sent) drafts.delete(key);
     if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
     if (!sameTab()) return;
     const row = rows.get(id);
@@ -670,8 +667,10 @@ function mountCollabFeed(container, section, patient = null) {
       {type: "button", onclick: retry}));
   }
 
-  async function load({append = false, background = false, reset = false, created = null} = {}) {
+  async function load({append = false, background = false, reset = false, created = null, reviewSlot = null} = {}) {
     if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    const slot = selection && reviewSlot === draftKey(selection) ? reviewSlot : null;
+    const blocked = slot && collabState.pendingReplies.get(slot);
     const {req, signal} = beginCollabListFetch();
     const focus = collabState.focusId;
     const current = () => active() && req === collabState.request && (append || focus === collabState.focusId);
@@ -763,6 +762,9 @@ function mountCollabFeed(container, section, patient = null) {
         const selected = rows.has(previous) && !reset ? previous
           : rows.has(created) ? created : focus || rows.keys().next().value;
         const keep = selected === previous && rows.has(selected);
+        // Only an explicit refresh of this record can release an unrepeatable write.
+        if (keep && slot === draftKey(selected) && blocked && !blocked.busy && !blocked.key &&
+            collabState.pendingReplies.get(slot) === blocked) collabState.pendingReplies.delete(slot);
         showCard(selected, {restore: keep});
         index.scrollTop = keep ? indexTop : 0;
         list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));

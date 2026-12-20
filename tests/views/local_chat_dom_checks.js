@@ -19236,6 +19236,69 @@ async function checkFeedWriteOrder(run) {
         : {message_id: 77, author_staff_id: 1, channel: "general", body: "合成本文", created_at: 1793491200})};
       Object.assign(state, {tab: section, focusId: null, msgChannel: "", msgQuery: ""});
       run("resetTaskFilters()");
+      if (!reset) {
+        const model = run("hc"), actor = model.actor;
+        const slot = actor + (task ? "/task/88" : "/message/77");
+        state.entryDrafts = new Map();
+        state.pendingReplies = new Map();
+        sandbox.api = async () => ({items: [row], counts: {}});
+        const form = () => host.querySelector(".collab-reply-form");
+        const field = () => form().querySelector("textarea");
+        const submit = () => form().onsubmit({preventDefault() {}});
+        const button = label => form().querySelectorAll("button").find(b => content(b).trim() === label);
+        for (const edited of [false, true]) {
+          await run("mountCollabFeed")(host, section);
+          let done;
+          sandbox.hcPost = () => new Promise(resolve => {done = resolve;});
+          field().value = "合成追記";
+          field().listeners.input({});
+          const writing = submit();
+          if (edited) {field().value = "編集中"; field().listeners.input({});}
+          model.actor = 2;
+          await run("mountCollabFeed")(host, section);
+          field().value = "合成追記"; field().listeners.input({});
+          done({ok: true}); await writing;
+          assert.equal(state.entryDrafts.get(slot.replace(/^1/, "2")), "合成追記");
+          model.actor = actor;
+          await run("mountCollabFeed")(host, section);
+          assert.equal(field().value, edited ? "編集中" : "");
+        }
+        for (const expired of [false, true]) {
+          let count = 0;
+          if (expired) sandbox.crypto = {randomUUID: () => "synthetic-request-key-0001"};
+          sandbox.hcPost = async (_, body) => {
+            count++;
+            assert.equal(Boolean(body.request_key), expired);
+            throw Object.assign(Error("lost"), {code: "outcome_unknown"});
+          };
+          await submit();
+          if (expired) {
+            state.pendingReplies.get(slot).at = 1;
+            await button("同じ内容で再送").onclick();
+            delete sandbox.crypto;
+          }
+          await state.reloadList({background: true});
+          await submit();
+          assert.equal(count, 1);
+          assert.ok(button("同じ内容で再送").hidden);
+          await button("記録を再読み込み").onclick();
+          assert.equal(field().value, "編集中");
+          assert.equal(button(task ? "メモを追加" : "返信を送信").disabled, false);
+          field().value = "新しい追記"; field().listeners.input({});
+          sandbox.hcPost = async (_, body) => {
+            assert.equal(task ? body.body : body.values.body, "新しい追記");
+            count++;
+            return {ok: true};
+          };
+          const saved = submit();
+          model.actor = 2;
+          await saved;
+          model.actor = actor;
+          assert.equal(count, 2);
+          field().value = "編集中"; field().listeners.input({});
+        }
+        state.entryDrafts.clear();
+      }
       const views = [];
       let saved = false, releaseWrite, releaseRead;
       sandbox.hcPost = async (op, body, options) => {

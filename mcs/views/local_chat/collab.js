@@ -737,11 +737,16 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
   const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
   const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
   const current = () => hc.actor === actor && !closingSession && form.isConnected;
+  const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
+    if (current() && !review.hidden) return collabState.reloadList?.({reviewSlot: slot});
+  }});
+  retry.parentNode.append(review);
   function sync() {
     const sent = pending.get(slot);
     submit.disabled = Boolean(sent);
     retry.hidden = !sent?.key || Boolean(sent.busy);
     retry.disabled = Boolean(sent?.busy);
+    review.hidden = !sent || Boolean(sent.busy || sent.key);
   }
   function finish(sent, notice) {
     if (sent && input.value.trim() === sent) {
@@ -777,7 +782,7 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
         const retryKey = key && !err.requestKeyUnused ? key : null;
         notice = (task ? "経過メモの保存結果" : "返信の送信結果") + "を確認できません。" +
           (retryKey ? "再送には最初の内容を使います。" : "画面を更新して確認してください。");
-        if (retryKey) pending.set(slot, {text, key: retryKey, at, notice});
+        pending.set(slot, retryKey ? {text, key: retryKey, at, notice} : {notice});
       }
       setButtonBusy(submit, false);
       attempt.finish(null, notice);
@@ -786,6 +791,8 @@ function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}
     if (pending.get(slot) !== attempt) return;
     pending.delete(slot);
     setButtonBusy(submit, false);
+    const drafts = collabState.entryDrafts;
+    if (drafts.get(slot)?.trim() === text) drafts.delete(slot);
     attempt.finish(text);
     if (closingSession || hc.actor !== actor) return;
     notifState.pollEtag = "";
