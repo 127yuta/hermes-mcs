@@ -140,11 +140,11 @@ class HandoffSink(LocalSink):
     def __init__(self, root):
         super().__init__(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(self.root, 0o700)
         self.drop_ack = True
         self.drop_delete_ack = True
 
     def receive(self, envelope):
+        os.chmod(self.root, 0o700)
         self.drop_ack = True
         eid = super().receive(envelope)
         os.chmod(self.root / "envelopes", 0o700)
@@ -171,6 +171,7 @@ class HandoffSink(LocalSink):
             raw = encode_withdrawal(envelope_id, auth_id, reason).decode("utf-8")
         except C1ContractError as e:
             raise export_contract.ContractError(e.code) from e
+        os.chmod(self.root, 0o700)
         folder = self.root / "withdrawals"
         folder.mkdir(mode=0o700, exist_ok=True)
         atomic_write(str(folder / f"{envelope_id}.json"), lambda fh: fh.write(raw),
@@ -182,9 +183,16 @@ def _sink_root(sink: LocalSink) -> str:
     return str(sink.root.resolve())
 
 
-def _require_sink_binding(entry: dict, sink: LocalSink) -> None:
-    if entry.get("sink_root") != _sink_root(sink):
-        raise export_contract.ContractError("sink_binding_mismatch")
+def _sink_kind(sink: LocalSink) -> str:
+    return "handoff" if isinstance(sink, HandoffSink) else "local"
+
+
+def _require_sink_binding(entry: dict | None, sink: LocalSink,
+                          error: str = "sink_binding_mismatch") -> None:
+    # Both transports use the same layout. A path alone cannot identify legacy entries.
+    if entry is None or entry.get("sink_kind") != _sink_kind(sink) \
+            or entry.get("sink_root") != _sink_root(sink):
+        raise export_contract.ContractError(error)
 
 
 def _require_authorized_envelope(envelope: dict, auth: dict, now: float) -> None:
@@ -304,9 +312,8 @@ class GovernedExporter:
             auth = load_authorization(auth_path, now, c1=envelope["contract"] == C1_CONTRACT)
             _require_authorized_envelope(envelope, auth, now)
             prior = self._journal(eid)
-            sink_root = _sink_root(sink)
-            if prior and prior["status"] != "refused" and prior.get("sink_root") != sink_root:
-                raise export_contract.ContractError("sink_binding_mismatch")
+            if prior and prior["status"] != "refused":
+                _require_sink_binding(prior, sink)
             # The owned copy is not handed to the sink until after the reservation below.
             intent = export_contract.export_intent_hash(envelope)
             if prior and prior["status"] != "refused" and prior.get("intent_sha256") != intent:
@@ -316,7 +323,7 @@ class GovernedExporter:
                 return settled
             # Reserve durably before any effect. A crash, sink exception or
             # lost response leaves sent/unknown, never an unjournaled retry.
-            self._set_journal(eid, "sent", sink_root=sink_root,
+            self._set_journal(eid, "sent", sink_root=_sink_root(sink), sink_kind=_sink_kind(sink),
                               auth_id=auth["auth_id"],
                               intent_sha256=intent,
                               records_sha256=envelope["records_sha256"],
@@ -433,13 +440,11 @@ class GovernedExporter:
                     raise export_contract.ContractError("receipt_not_object") from None
                 receipts.extend(export_contract.parse_receipt(line) for line in lines)
         results = []
-        sink_root = _sink_root(sink)
         with self._locked():
             # Bind every receipt before applying any: a bundle is all or nothing.
             for receipt in receipts:
                 prior = self._journal(receipt["envelope_id"])
-                if prior is None or prior.get("sink_root") != sink_root:
-                    raise export_contract.ContractError("receipt_journal_mismatch")
+                _require_sink_binding(prior, sink, "receipt_journal_mismatch")
             for receipt in receipts:
                 eid = receipt["envelope_id"]
                 prior = self._journal(eid)
@@ -464,6 +469,8 @@ class GovernedExporter:
                                     "envelope_id": eid})
                     continue
                 if prior["status"] not in ("acked", "rejected", "withdrawn"):
+                    if isinstance(sink, HandoffSink):
+                        os.chmod(sink.root, 0o700)
                     _write_json(sink.root / folder / f"{eid}.json", receipt)
                 results.append(self._reconcile(eid, sink))
         return results
