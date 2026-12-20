@@ -704,13 +704,20 @@ function afterReconnect(missed) {
   }
   const again = el("button", "もう一度読み込む", "button", {type: "button"});
   const recovery = connection.recovery;
-  again.onclick = () => leaveEditors(document.body, async () => {
-    if (recovery !== connection.recovery || closingSession || connection.newer) return;
-    // Refreshing a deck only queues its reads. The active column clears the band once drawn.
-    if (hc.mode === "chats") return refreshChatDeck();
-    await rereadScreen();
-    screenReadSucceeded(recovery);
-  }).catch(fail);
+  again.onclick = () => {
+    const view = hc.view;
+    const current = () => view === hc.view && recovery === connection.recovery &&
+      !connection.lost && !closingSession && !connection.newer;
+    return leaveEditors(document.body, async () => {
+      // Queued deck reads and handled timeline failures resolve without confirming a render.
+      if (hc.mode === "chats") return refreshChatDeck();
+      const reading = rereadScreen();
+      const restoredView = hc.view;
+      const timeline = hc.mode === "patients" && hc.patientView === "mcs" && !state.panel && !state.query;
+      await reading;
+      if (!timeline && restoredView === hc.view) screenReadSucceeded(recovery);
+    }, {current}).catch(fail);
+  };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
 }
 function rereadScreen() {

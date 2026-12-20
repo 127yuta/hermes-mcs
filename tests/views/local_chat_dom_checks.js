@@ -7793,8 +7793,15 @@ async function checkChatC5EntriesEverywhere() {
   try {
     await a1Open(c5Api(), {cols: [101]});
     // Folded feed: the collapse rule leaves the entries shown.
+    a1Run('setActiveChatColumn("feed")');
     a1Col("feed").querySelector(".chat-feed-fold").onclick();
     assert.ok(a1Col("feed").classList.contains("chat-col-collapsed"));
+    const previousRecovery = a1Run("connection.recovery");
+    try {
+      a1Run("connection.recovery = {}");
+      await a1Run('chatPerformRead(chatColumn("p101"), "first")');
+      assert.equal(a1Run("connection.recovery"), null, "the visible patient read completes recovery with an active folded feed");
+    } finally {a1Run("connection").recovery = previousRecovery;}
     const kept = css.match(/\.chat-col-collapsed \.chat-col-head > :not\(([^)]*)\)/)?.[1].split(",").map(part => part.trim()) || [];
     assert.ok(kept.includes(".chat-deck-entries"), "a folded feed keeps its entries shown");
     opens("folded feed", "feed");
@@ -7833,6 +7840,7 @@ async function checkChatC5EntriesEverywhere() {
     expand.click();
     assert.equal(document.body.classList.contains("chat-reading"), true);
     assert.equal(expand.textContent, "戻す");
+    assert.equal(document.activeElement, expand, "the moved control keeps keyboard focus");
     assert.equal(phone.querySelector(".chat-read-refresh").hidden, false);
     assert.equal(filters.contains(phone.querySelector(".chat-col-close")), true);
     assert.equal(phone.querySelector(".chat-col-title-button"), name);
@@ -11408,6 +11416,23 @@ async function checkConnectionBand() {
     run("screenReadSucceeded")(prior);
     await runTimers();
     assert.equal(band().hidden, false, "a late render cannot dismiss a later outage");
+    const form = new Element("form"), review = sandbox.reviewAction;
+    document.body.append(form);
+    run("trackEditor")(form, true, "合成");
+    try {
+      let asked = false;
+      sandbox.reviewAction = async () => {asked = true; run("connectionFailed(true)"); return true;};
+      await band().querySelector("button").onclick();
+      assert.ok(asked);
+      assert.ok(run("changedEditors").has(form), "a disconnect during confirmation must retain draft protection");
+      assert.deepEqual(rereads, ["screen"]);
+    } finally {
+      sandbox.reviewAction = review;
+      run("trackEditor")(form, false);
+      form.remove();
+    }
+    run("connectionRestored()");
+    await runTimers();
     run("screenReadSucceeded(connection.recovery)");
     assert.equal(band().hidden, true);
     run("connectionFailed(true); connectionRestored(); screenReadSucceeded(connection.recovery)");
@@ -11420,7 +11445,16 @@ async function checkConnectionBand() {
     await runTimers();
     assert.match(content(band()), /接続が戻りました/);
     assert.doesNotMatch(content(band()), /入力中/, "reading a post is not editing it");
+    const hc = run("hc"), state = run("state");
+    const before = [hc.mode, hc.patientView, state.panel, state.query];
+    try {
+      [hc.mode, hc.patientView, state.panel, state.query] = ["patients", "mcs", "", ""];
+      await band().querySelector("button").onclick();
+      assert.deepEqual(rereads, ["screen", "screen"]);
+      assert.equal(band().hidden, false, "resolving navigation without drawing the patient timeline is not recovery");
+    } finally {[hc.mode, hc.patientView, state.panel, state.query] = before;}
     run("screenReadSucceeded(connection.recovery)");
+    assert.equal(band().hidden, true, "rendering the current patient timeline finishes recovery");
     // A newer build only offers a reload, through the unsaved-input guard.
     sandbox.fetch = session("b2");
     await run('api("session")');

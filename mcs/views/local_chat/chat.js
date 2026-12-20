@@ -1630,7 +1630,10 @@ async function chatPerformRead(cs, kind) {
     if (known) cs.focusAdded = null;
     if (!cs.postsEl) return;
     renderChatPosts(cs, {top: showTop, extend: !first});
-    if (first && live() && chatColumnShown(cs) && cs.key === chatWorkspace.activeKey) screenReadSucceeded(recovery);
+    if (recovery && first && live() && chatColumnShown(cs)) {
+      const folded = !mobileColumns() && chatWorkspace.activeKey === "feed" && chatWorkspace.feedCollapsed;
+      if (cs.key === chatWorkspace.activeKey || folded) screenReadSucceeded(recovery);
+    }
     if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
   } catch (error) {
@@ -2930,6 +2933,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     if (hc.mode !== "chats" || !mobileColumns()) return;
     document.body.classList.toggle("chat-reading", !document.body.classList.contains("chat-reading"));
     syncChatMobileVisibility();
+    expand.focus({preventScroll: true});
   };
   const refresh = el("button", null, "chat-read-refresh text-button",
     {type: "button", "aria-label": "更新", title: "更新"}, icon("refresh"));

@@ -44,10 +44,10 @@ function revealEditorField(input) {
     parent.revealField?.();
   }
 }
-async function leaveEditors(root, proceed, {closing = false, reloading = false} = {}) {
+async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true} = {}) {
   const controls = editingControls(root);
   const drafts = reloading ? [...pageDrafts] : [];
-  if (!controls.length && !drafts.length) return proceed();
+  if (!controls.length && !drafts.length) return current() && proceed();
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
@@ -69,7 +69,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false} 
     }
     return false;
   }
-  if (!root.isConnected) return false;
+  if (!root.isConnected || !current()) return false;
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
   for (const control of controls) trackEditor(control, false);
   for (const [draft] of drafts) trackPageDraft(draft, false);
