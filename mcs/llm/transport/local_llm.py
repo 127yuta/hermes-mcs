@@ -28,6 +28,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 
 import bounded_http
+from llm_switch import selected_model
 from mcs_util import strict_json
 
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
@@ -52,7 +53,6 @@ def resolve(cfg: dict | None) -> tuple[str, str]:
         m = ll.get("model")
         if isinstance(m, str) and m.strip():
             model = m.strip()
-    from llm_switch import selected_model
     return endpoint, selected_model(endpoint, model)
 
 
