@@ -110,6 +110,13 @@ def test_legacy_series_link_to_another_patient_is_ignored_throughout(db, world):
     stopped = series.stop(db, REGISTRY, sid, actor=actor, expected_version=2, expected_digest=preview["digest"])
     assert stopped["cancelled"] == made["created"]
     assert homecare_visits.for_patient(db, other) == foreign
+    visit = foreign[0]
+    edited = homecare_visits.update(db, REGISTRY, visit["visit_id"], {"note": "合成メモ"},
+                                    expected_version=visit["version"], actor=actor)
+    cancelled = homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "cancelled"},
+                                       expected_version=edited["version"], actor=actor)
+    assert cancelled["status"] == "cancelled" and cancelled["note"] == "合成メモ"
+    assert cancelled["patient_id"] == other and cancelled["series_id"] == sid
 
 
 def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world):

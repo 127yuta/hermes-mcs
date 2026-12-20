@@ -115,7 +115,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
-    if "patient_id" not in bad and "series_id" not in bad and row["series_id"] is not None and db.execute(
+    # An unrelated edit (including cancellation) must remain possible on a legacy mismatched visit.
+    check_link = requested is None or "series_id" in requested or "patient_id" in requested
+    if check_link and "patient_id" not in bad and "series_id" not in bad and row["series_id"] is not None and db.execute(
             "SELECT 1 FROM visit_series WHERE series_id=? AND patient_id=?",
             (row["series_id"], row["patient_id"])).fetchone() is None:
         bad.append("series_id")
