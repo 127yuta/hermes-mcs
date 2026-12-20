@@ -298,8 +298,9 @@ def compare_lines(previous, current, generics=None):
 
 
 def compare_course(previous, current):
-    """The difference every route shows (詳細・訪問前・写し・入力中の比較): compare_lines with the approved dictionary,
-    so a brand change pairs the same way wherever it is read (#630)."""
+    """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
+    写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
+    entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
     return compare_lines(previous, current, generics=generic_resolver())
 
 
@@ -352,43 +353,6 @@ def newest_comparable(db, patient_id):
         "AND prescription_kind<>'temporary' ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (patient_id,)).fetchone()
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
-
-
-def preview_partner(db, patient_id, institution, department="", before=None):
-    """The partner a new prescription's comparison will use once saved: the newest effective
-    non-temporary prescription of the same source the entered institution resolves to — the pairing
-    ``select_comparison`` applies, answered before anything exists to save. The entered spelling is
-    resolved through the source register first, so a merged institution's prescriptions pair under
-    either spelling. Rows without a source link never pair: a saved prescription compares inside
-    its source only, so promising them here would show a difference the save never asks about
-    (the office's backfill links them). ``before`` drops only the rows issued after the date being
-    entered: a save sorts after every same-day row, so the same day is still a partner — exactly
-    what ``select_comparison`` answers for the saved record. No entered
-    institution and no same-source match means no partner — never a silent cross-source comparison."""
-    key = sources.fold_of(institution, department)
-    if not key:
-        return None
-    found = db.execute("SELECT source_id, merged_into FROM pharmacy_rx_sources WHERE fold_key=?", (key,)).fetchone()
-    surviving = (found["merged_into"] or found["source_id"]) if found is not None else None
-    if surviving is None:
-        # A spelling no source carries yet becomes a new source at the save, and a new source has no past.
-        return None
-    rows = db.execute(
-        f"SELECT prescription_id, issued_on, institution, department, source_id FROM pharmacy_prescriptions "
-        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND prescription_kind<>'temporary' "
-        "ORDER BY issued_on DESC, prescription_id DESC", (patient_id,)).fetchall()
-    resolved = {}
-    for row in rows:
-        if before and row["issued_on"] and row["issued_on"] > before:
-            continue
-        if row["source_id"] is not None:
-            if row["source_id"] not in resolved:
-                source = db.execute("SELECT merged_into FROM pharmacy_rx_sources WHERE source_id=?",
-                                    (row["source_id"],)).fetchone()
-                resolved[row["source_id"]] = (source["merged_into"] or row["source_id"]) if source is not None else row["source_id"]
-            if resolved[row["source_id"]] == surviving:
-                return prescriptions.prescription(db, row["prescription_id"])
-    return None
 
 
 def reference(rx):
