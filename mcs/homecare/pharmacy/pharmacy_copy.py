@@ -41,7 +41,11 @@ def _form(direction):
 
 
 def _supplements(direction):
-    return "、".join(f"{directions.SUPPLEMENTS[item['kind']]} {item['text']}" for item in direction["supplements"])
+    def shown(text):
+        # A separator inside one instruction must not look like the start of the next 181 record.
+        return f"「{text}」" if "、" in text else text
+
+    return "、".join(f"{directions.SUPPLEMENTS[item['kind']]} {shown(item['text'])}" for item in direction["supplements"])
 
 
 def _dose_fields(line):
@@ -337,6 +341,21 @@ def _instruction_key(text):
     return tuple(part.replace(" ", "") if index % 2 else drug_map.fold(part) for index, part in enumerate(parts))
 
 
+def _same_direction(old, line):
+    # Names distinguish instructions sharing the fallback code. Counts of days or doses
+    # may change independently of the directions, so leave those for the comparison.
+    return (bool(old.get("direction")) and old["direction"] == line.get("direction")
+            and all(old.get(key) == line.get(key) for key in
+                    ("usage", "timings", "per_day", "interval_days", "route", "administration")))
+
+
+def _unique_pairs(pairs):
+    """A match must be the only option for both the old and the new row."""
+    left = Counter(i for i, j in pairs)
+    right = Counter(j for i, j in pairs)
+    return {(i, j) for i, j in pairs if left[i] == right[j] == 1}
+
+
 def compare_lines(previous, current, generics=None):
     """Line-level difference: added / not written this time / changed (before → after).
 
@@ -346,8 +365,8 @@ def compare_lines(previous, current, generics=None):
     change), the same folded name, and finally the same base of the surface (a strength or form change —
     a product's code differs per strength, so code-only matching would report those as stop+add).
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
-    strength variant first would invent a false change. Ambiguous lines are never called unchanged:
-    only an exact pair silences a line."""
+    strength variant first would invent a false change. For electronic rows, prefer unique matching
+    instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
     before, after = list(previous), list(current)
     used = [False] * len(before)
     partner = [None] * len(after)
@@ -412,6 +431,8 @@ def compare_lines(previous, current, generics=None):
 
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
+        if field == "supplements":
+            return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
         if field == "usage" or (field == "dose" and not (old.get("dosage") and line.get("dosage"))):
             return _instruction_key(value(old, field)) != _instruction_key(value(line, field))
         return _shown(value(old, field)) != _shown(value(line, field))
@@ -445,21 +466,49 @@ def compare_lines(previous, current, generics=None):
             return "銘柄の変更"
         return "変更"
 
-    for stage in (identical, exact, same_code, same_generic, same_fold, same_base):
+    def pair(i, j):
+        used[i] = True
+        partner[j] = i
+
+    # Preserve exact matches (including repeated identical rows) before judging ambiguity.
+    for stage in (identical, exact):
         for j, line in enumerate(after):
             if partner[j] is not None:
                 continue
             for i, old in enumerate(before):
-                if used[i]:
-                    continue
-                if stage(old, line):
-                    used[i] = True
-                    partner[j] = i
+                if not used[i] and stage(old, line):
+                    pair(i, j)
                     break
+
+    uncertain_before, uncertain_after = set(), set()
+    for stage in (same_code, same_generic, same_fold, same_base):
+        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
+                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
+        if not candidates:
+            continue
+        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
+            pair(i, j)
+        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
+        unique = _unique_pairs(remaining)
+        for i, j in remaining:
+            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
+                # Do not let a weaker spelling match turn an unresolved dose into a change.
+                uncertain_before.add(i)
+                uncertain_after.add(j)
+        for i, j in remaining:
+            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
+                pair(i, j)
+
+    def repeated(rows, index):
+        line = rows[index]
+        return any(k != index and (same_code(line, other) or (same_fold(line, other) and not changed_code(line, other)))
+                   for k, other in enumerate(rows))
+
     out = []
     for j, line in enumerate(after):
         if partner[j] is None:
-            out.append(f"追加 {_line_text(identified(line))}")
+            label = f"対応未確定　今回{j + 1}行目" if j in uncertain_after else "追加"
+            out.append(f"{label} {_line_text(identified(line))}")
             continue
         old = before[partner[j]]
         changes = []
@@ -477,10 +526,22 @@ def compare_lines(previous, current, generics=None):
         if changes or renamed:
             name = identified(line)["drug_name"] if same_code(old, line) and not renamed else line["drug_name"]
             head = f"変更 {name}" if not renamed else f"変更 {old['drug_name']} → {name}"
+            if old.get("direction") and line.get("direction"):
+                i = partner[j]
+                position = f"今回{j + 1}行目" if repeated(after, j) else f"前回{i + 1}行目" if repeated(before, i) else ""
+                if position:
+                    details = [position]
+                    if not differs(old, line, "usage"):
+                        details.append(line["usage"])
+                    if not differs(old, line, "supplements"):
+                        details.extend(item["text"] for item in line["direction"]["supplements"]
+                                       if item["kind"] in ("3", "5", "6"))
+                    head += f"［{'・'.join(details)}］"
             out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
-            out.append(f"今回の処方に記載なし {_line_text(identified(old))}")
+            label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
+            out.append(f"{label} {_line_text(identified(old))}")
     return out
 
 

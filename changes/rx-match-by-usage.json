@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "同じ薬の朝夕や使用部位を分けて比較",
+  "summary": "同じ薬を複数行に分けた処方では、行順が変わったときも用法や部位を照らし合わせて変更を表示します。",
+  "details": [
+    "対応が1通りに決まらない行は、変更と断定せず、前回と今回の行番号を付けて示します。",
+    "読点を含む補足と、別に記録された隔日指定も区別します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_duplicate_directions.py"
+  ]
+}
