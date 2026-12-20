@@ -257,7 +257,9 @@ def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk)
 def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
     # An unusable listing (as after an outage) restarts the streaks, not a room already set aside.
     _reach_review(missing_walk)
-    assert missing_walk(empty=True)[0] == ["probe", "backfill"]
+    seen, result = missing_walk(empty=True)
+    assert seen == ["probe", "backfill"]
+    assert health_report.collection(result)["frontier_review"] == [1]
     seen, result = missing_walk()
     assert not seen and result["frontier_review"] == [1]
     assert health_report.collection(result)["collection"] == "ok"
@@ -268,7 +270,20 @@ def test_return_during_outage_catchup_clears_only_the_returning_rooms_hold(db, m
     _reach_review(missing_walk)
     # The catch-up uses a real listing but does not count paired failures.
     snapshot = mcs_contract.UnreadSnapshot(1800200000, [], [SimpleNamespace(project_id=1 if listed else 2)])
-    assert frontier_retry.for_snapshot(db, snapshot, enabled=False) is None
+    caught_up = {"incomplete": []}
+    assert frontier_retry.for_snapshot(db, snapshot, enabled=False, result=caught_up) is None
+    assert health_report.collection(caught_up)["frontier_review"] == ([] if listed else [1])
     seen, result = missing_walk(advance=200000, probe=None, history=None)
     assert seen == (["probe", "backfill"] if listed else [])
     assert result.get("frontier_review", []) == ([] if listed else [1])
+
+
+def test_no_paired_walk_drops_archived_review_room(db, missing_walk):
+    _reach_review(missing_walk)
+    with db.db:
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    result = {"incomplete": []}
+    assert frontier_retry.for_snapshot(db, mcs_contract.UnreadSnapshot(1800200000, [], []),
+                                       enabled=False, result=result) is None
+    assert health_report.collection(result)["frontier_review"] == []
+    assert db.artifacts(frontier_retry.KIND)[0]["content"] == "{}"

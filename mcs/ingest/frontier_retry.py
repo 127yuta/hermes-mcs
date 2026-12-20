@@ -1,7 +1,7 @@
 """Bound repeat reads only for unlisted rooms with paired, first-page 404s.
 
 A room still missing after REVIEW_STRIKES paired observations is set aside for a
-person to check: it is no longer read nor counted as unfinished collection, and
+person to check: the paired walk no longer reads it or counts it as unfinished. It
 is reported as unread under ``frontier_review`` until it is listed again or its
 patient is archived. Nothing here archives a room or deletes its posts."""
 import json
@@ -21,7 +21,24 @@ def _listed_ids(snapshot):
     return {p.project_id for group in (snapshot.listed_patients, snapshot.patients) for p in group}
 
 
-def for_snapshot(ledger, snapshot, *, enabled=True):
+def _previous(row, listed, now=None):
+    previous = {}
+    stored = loads_dict(row["content"]) if row else None
+    for pid, entry in (stored or {}).items():
+        if not (pid.isascii() and pid.isdecimal() and len(pid) <= 19
+                and valid_id(int(pid)) and str(int(pid)) == pid
+                and isinstance(entry, list) and len(entry) == 2):
+            continue
+        count, at = entry
+        # Review holds survive clock changes. Streaks need a paired walk and a later timestamp.
+        if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
+                and (count == REVIEW_STRIKES or now is not None and 0 < now - at < FORGET_S)
+                and int(pid) not in listed):
+            previous[int(pid)] = (count, at)
+    return previous
+
+
+def for_snapshot(ledger, snapshot, *, enabled=True, result=None):
     """A usable listing clears returning rooms' holds even when paired retries are disabled."""
     if not isinstance(snapshot, UnreadSnapshot):
         return None
@@ -34,9 +51,13 @@ def for_snapshot(ledger, snapshot, *, enabled=True):
         return FrontierRetry(ledger, snapshot, row)
     if row:
         # An outage catch-up resets streaks but may be the only tick to see the room again.
-        returned = {str(pid) for pid in _listed_ids(snapshot)} if usable else set()
-        kept = {pid: entry for pid, entry in (loads_dict(row["content"]) or {}).items()
-                if pid not in returned and isinstance(entry, list) and len(entry) == 2 and entry[0] == REVIEW_STRIKES}
+        returned = _listed_ids(snapshot) if usable else set()
+        # No paired walk means no finish() to report outstanding holds or filter archives.
+        previous = _previous(row, returned)
+        active = {p["project_id"] for p in ledger.frontier_patients()} if previous else set()
+        kept = {pid: entry for pid, entry in previous.items() if pid in active}
+        if kept and result is not None:
+            result["frontier_review"] = sorted(kept)
         value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
         if row["content"] != value:
             with ledger.db:
@@ -57,19 +78,7 @@ class FrontierRetry:
         self.at = snapshot.timestamp
         self.listed = _listed_ids(snapshot)
         self._row = row
-        self.previous = {}
-        stored = loads_dict(self._row["content"]) if self._row else None
-        for pid, entry in (stored or {}).items():
-            if not (pid.isascii() and pid.isdecimal() and len(pid) <= 19
-                    and valid_id(int(pid)) and str(int(pid)) == pid
-                    and isinstance(entry, list) and len(entry) == 2):
-                continue
-            count, at = entry
-            # a room set aside for review is never rechecked, so its record does not expire
-            if (type(count) is int and 1 <= count <= REVIEW_STRIKES and valid_id(at)
-                    and (count == REVIEW_STRIKES or 0 < self.at - at < FORGET_S)
-                    and int(pid) not in self.listed):
-                self.previous[int(pid)] = (count, at)
+        self.previous = _previous(row, self.listed, self.at)
         self.due = set()
         # A tick walks only a slice of the active rooms. A cooldown outside that slice still
         # means collection is incomplete, just as a review hold stays visible across slices.
