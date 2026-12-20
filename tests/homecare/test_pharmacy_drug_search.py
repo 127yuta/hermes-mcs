@@ -193,3 +193,17 @@ def test_api_drugs_never_carries_ledger_marks(db, tmp_path, monkeypatch):
     assert set(answer) == {"status", "items"}
     assert answer["items"] and all(set(item) == set(local_chat_view.DRUG_FIELDS) for item in answer["items"])
     assert _codes(answer)[0] == _code(0), "the name order: the adopted drug is not moved for api/drugs"
+
+
+def test_summary_catalog_search_counts_the_candidates_beyond_the_cut(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import local_chat_view
+    import notify_drug_views
+
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: (cfg, None))
+    monkeypatch.setattr(notify_drug_views, "drug_search_view", lambda *args: {"head": [], "empty": "切替中"})
+    answer = local_chat_view.drug_search(SimpleNamespace(db=None), "見本 5")
+    assert _codes(answer) == [_code(i) for i in range(20)]
+    assert answer["more"] == 10
+    assert all(set(item) == set(local_chat_view.DRUG_FIELDS) for item in answer["items"])

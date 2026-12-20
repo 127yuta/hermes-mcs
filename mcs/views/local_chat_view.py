@@ -929,14 +929,21 @@ def _last_reply(view, row, reads):
 DRUG_FIELDS = ("code", "code_system", "name", "generic_name", "unit")
 
 
+def _catalog_products(cfg, query):
+    """Project catalog results without ledger-specific marks, keeping the count past the cut."""
+    import drug_catalog
+
+    page = drug_catalog.search_page(cfg, query, limit=20)
+    return {"status": drug_catalog.status(cfg), "more": page["more"],
+            "items": [{key: item[key] for key in DRUG_FIELDS} for item in page["items"]]}
+
+
 def drugs(query):
     """Products in the approved medicine dictionary for a prescription line, and why there may be none."""
     from mcs_util import load_config
-    import drug_catalog
 
-    cfg = load_config()
-    items = drug_catalog.search(cfg, query, limit=20)
-    return {"status": drug_catalog.status(cfg), "items": [{key: item[key] for key in DRUG_FIELDS} for item in items]}
+    page = _catalog_products(load_config(), query)
+    return {"status": page["status"], "items": page["items"]}
 
 
 def sections():
@@ -1688,7 +1695,7 @@ def digest(view, allowed, *, days=1, actor=None):
 
 
 def drug_search(view, query):
-    """Search the active approved drug dictionary, falling back to the bundled drug catalog."""
+    """Search the active approved drug dictionary, falling back to approved products from the same settings."""
     import notify_drug_views
 
     if not isinstance(query, str) or len(query) > QUERY_LIMIT:
@@ -1697,7 +1704,10 @@ def drug_search(view, query):
     if not trimmed:
         return {"query": "", "source": "none", "head": [], "items": [], "more": 0,
                 "empty": "検索する薬名を入力してください。"}
-    cfg = _settings()[0] or {}
+    cfg = _settings()[0]
+    if cfg is None:
+        return {"query": trimmed, "source": "none", "head": [], "items": [], "more": 0,
+                "empty": "設定を読み取れないため、薬剤辞書を検索できません。"}
     res = notify_drug_views.drug_search_view(view.db, cfg, 0, trimmed)
     if res.get("head"):
         return {
@@ -1710,13 +1720,14 @@ def drug_search(view, query):
             "empty": res.get("empty"),
         }
     try:
-        cat = drugs(trimmed)
+        cat = _catalog_products(cfg, trimmed)
     except ValueError:
         return {"query": trimmed, "source": "none", "head": [], "items": [], "more": 0,
                 "empty": "検索する薬名を入力してください。"}
     head = []
     if res.get("empty"):
-        head.append(f"薬剤辞書の状態: {res['empty']}この検索は医薬品マスター側を使いました。")
+        suffix = "この検索は医薬品マスター側を使いました。" if cat["status"] == "active" else ""
+        head.append(f"薬剤辞書の状態: {res['empty']}{suffix}")
     catalog_state = {
         "active": "医薬品マスター: 承認済み辞書を使用しています。",
         "unconfigured": "医薬品マスター: 設定されていないため、候補はありません。",
@@ -1731,6 +1742,7 @@ def drug_search(view, query):
         "status": cat["status"],
         "head": head,
         "items": cat["items"],
-        "more": 0,
-        "empty": "一致する候補はありません。一般名・製品名など別の表記でも試してください。",
+        "more": cat["more"],
+        "empty": ("一致する候補はありません。一般名・製品名など別の表記でも試してください。"
+                  if cat["status"] == "active" else "利用できる辞書がないため検索していません。"),
     }

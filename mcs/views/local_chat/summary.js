@@ -302,7 +302,7 @@ function renderSummarySearchAll(body, data) {
 function summaryDrugSearchSection(current) {
   return summarySearchSection(current, {
     title: "薬剤辞書検索", className: "summary-drug-search", placeholder: "薬品名・一般名・コード",
-    help: "承認済みの薬剤辞書・同梱マスターから検索します。", empty: "検索する薬名を入力してください。",
+    help: "承認済みの薬剤辞書から検索します。", empty: "検索する薬名を入力してください。",
     route: "drug-search", params: q => ({q}), render: renderSummaryDrugSearch,
   });
 }
@@ -320,7 +320,7 @@ function renderSummaryDrugSearch(body, data) {
       list.append(el("li", null, "summary-row", el("span", line, "summary-text")));
     }
     nodes.push(list);
-    if (data?.more) nodes.push(el("p", `ほか ${data.more}件`, "hc-quiet"));
+    if (data?.more) nodes.push(el("p", `ほか ${data.more}件あります。検索語を追加して絞り込んでください。`, "hc-quiet"));
   }
   body.replaceChildren(...nodes);
 }
