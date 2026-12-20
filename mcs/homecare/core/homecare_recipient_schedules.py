@@ -149,9 +149,16 @@ def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=
     revision = payload_hash([key, scope, target, fields, built, issued["output_id"] if issued else None, history])
     if expected is not None and revision != expected:
         raise Conflict("version_conflict")
-    return {"schedule": built, "fields": fields, "recipient": target, "revision": revision,
-            "handovers": history, "issued_at": issued["at"] if issued else None,
-            "issue_changed": bool(issued and issued["hash"] != digest)}
+    answer = {"schedule": built, "fields": fields, "recipient": target, "revision": revision,
+              "handovers": history, "issued_at": issued["at"] if issued else None,
+              "issue_changed": bool(issued and issued["hash"] != digest)}
+    if patients is not None and recipient_type != "patient":
+        # A partially visible schedule is read-only: issuing and handovers confirm every row, and the
+        # printed document itself carries them all. Office-wide answers stay byte-identical (#1206).
+        full = rows(db, registry, recipient_type, recipient_id, year_month)
+        if len(built) != len(full):
+            answer["partial"] = True
+    return answer
 
 
 def issue(db, registry, recipient_type, recipient_id, year_month, *, actor, expected=None, scope="all"):

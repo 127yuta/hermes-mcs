@@ -261,3 +261,93 @@ def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
         _read(db, "visit-proposal", {"day": TODAY, "patients": str(outside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
     answer = _read(db, "visit-proposal", {"day": TODAY, "patients": str(inside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
     assert "proposal" in answer
+
+
+def test_partial_rounds_are_read_only_and_carry_no_digest(world):
+    """#1206: batch operations confirm every visit of the round, so a partially visible round
+    must not offer a filtered confirmation digest that could only fail the round-wide check."""
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    round_id = db.execute("INSERT INTO visit_rounds(facility_id,round_date,created_at,updated_at) "
+                          "VALUES(?,?,0,0)", (facility, TODAY)).lastrowid
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+        visit = _visit(db, actor, pid)
+        db.execute("UPDATE visits SET round_id=? WHERE visit_id=?", (round_id, visit["visit_id"]))
+    row = _read(db, "rounds", {"date": TODAY}, {11})["items"][0]
+    assert row["partial"] is True and row["visits_digest"] is None
+    office_row = _read(db, "rounds", {"date": TODAY}, None)["items"][0]
+    assert "partial" not in office_row and office_row["visits_digest"], "事業所全体では従来どおり操作できる"
+
+
+def test_partial_recipient_schedules_refuse_document_operations(world):
+    """#1206: issuing or recording a handover confirms every row and the printed document carries
+    them all — a partial view must not produce it (a read leak through a write-shaped path)."""
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+        _visit(db, actor, pid)
+
+    def write(op, body, allowed):
+        return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=allowed,
+                                  mcs_patients=lambda: ROOMS)
+
+    preview = _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                               "month": month, "preview": "1"}, {11})
+    assert preview["partial"] is True
+    office_preview = _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                                      "month": month, "preview": "1"}, None)
+    assert "partial" not in office_preview
+
+    target = {"recipient_type": "facility", "recipient_id": facility, "month": month}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write("recipient-schedule.issue", {**target, "expected_preview": office_preview["revision"]}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write("handover.record", {"values": {**target, "method": "hand", "handed_on": TODAY},
+                                  "expected_preview": office_preview["revision"]}, {11})
+    # 事業所全体の起動では従来どおり発行できる
+    issued = write("recipient-schedule.issue", {**target, "expected_preview": office_preview["revision"]}, None)
+    assert issued["issued"]["rows"], "全行を返す"
+    # 発行で確認版は進む — 受け渡し記録は新しい確認版で行う
+    office_preview = _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                                      "month": month, "preview": "1"}, None)
+    # 発行済みの予定表への受け渡し記録とその打ち消しも同じく拒否
+    recorded = write("handover.record", {"values": {**target, "method": "hand", "handed_on": TODAY},
+                                         "expected_preview": office_preview["revision"]}, None)
+    handover_id = recorded["record"]["handover_id"]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write("handover.reverse", {"id": handover_id}, {11})
+
+
+def test_in_scope_patient_recipient_documents_still_work(world):
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    _visit(db, actor, inside)
+    preview = _read(db, "recipient-schedule", {"recipient_type": "patient", "recipient_id": str(inside),
+                                               "month": month, "preview": "1"}, {11})
+    assert "partial" not in preview
+
+    def write(op, body, allowed):
+        return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=allowed,
+                                  mcs_patients=lambda: ROOMS)
+
+    issued = write("recipient-schedule.issue", {"recipient_type": "patient", "recipient_id": inside, "month": month,
+                                                "expected_preview": preview["revision"]}, {11})
+    assert issued["issued"]["rows"]
+    # 範囲外の患者の発行は読取りと同じく拒否
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write("recipient-schedule.issue", {"recipient_type": "patient", "recipient_id": outside, "month": month}, {11})
+
+
+def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
+    db, actor, inside, outside = world
+    rows = _read(db, "patients", {}, {11})["items"]
+    by_id = {row["patient_id"]: row for row in rows}
+    assert by_id[inside]["in_launch_scope"] is True
+    assert by_id[outside]["in_launch_scope"] is False
+    office = _read(db, "patients", {}, None)["items"]
+    assert all("in_launch_scope" not in row for row in office), "事業所全体の応答は変わらない"

@@ -114,7 +114,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   };
   const filter = () => {
     const key = directoryKey(search.value);
-    const rows = (patients || []).filter(p => !sequence.includes(p) && directoryKey(`${p.name} ${p.kana || ""} ${p.patient_id}`).includes(key));
+    const rows = (patients || []).filter(p => p.in_launch_scope !== false && !sequence.includes(p) &&
+      directoryKey(`${p.name} ${p.kana || ""} ${p.patient_id}`).includes(key));
     const placeholder = rows.length ? `患者を選択（${rows.length}人）` : key ? "該当する患者はいません" : "追加できる患者はいません";
     add.replaceChildren(el("option", placeholder, "", {value: ""}));
     for (const row of rows) add.append(el("option", patientRef(row)[1], "", {value: String(row.patient_id)}));

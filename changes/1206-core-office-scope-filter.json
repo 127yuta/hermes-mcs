@@ -1,29 +1,35 @@
 {
   "category": "fixed",
   "title": "restricted 起動で core の事業所全体の画面に範囲外の患者が返る問題を修正",
-  "summary": "閲覧範囲を制限した起動で、core の事業所全体の画面（日ごとの訪問一覧・施設の入居者・相手ごとの予定表・連絡先の患者一覧・会議・お知らせ・履歴・薬局の作業一覧など）に範囲外の患者の氏名や行が返る問題を修正しました。制限した起動では範囲内の患者だけが返り、事業所全体の起動の応答は変わりません。",
+  "summary": "閲覧範囲を制限した起動で、core の事業所全体の画面（日ごとの訪問一覧・施設の入居者・相手ごとの予定表・連絡先の患者一覧・会議・お知らせ・履歴・薬局の作業一覧など）に範囲外の患者の氏名や行が返る問題を修正しました。制限した起動では範囲内の患者だけが返り、事業所全体の起動の応答は変わりません。あわせて、範囲外の患者を含む施設の予定表の発行と巡回の一括操作は、制限した起動では行えなくなりました（一部だけの確認で全体を操作できないようにするためです）。",
   "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
   "details": [
     "絞り込みの対象は visits（日付指定）・days（週の件数）・rounds（回覧の子行）・facilities・facility-candidates（入居者の行と件数）・recipient-schedule（施設・連携先モードの行）・recipient-schedule-stale（患者の行）・organization（患者一覧）・meetings-on・notices・history/day・pharmacy/work-items（一覧モード）・pharmacy/building-candidates・pharmacy/requirements（同一建物の候補）です。",
     "訪問の予定表は発行済みの要約とハッシュを照合するため、絞り込みは SQL の中で行い、事業所全体の出力は byte 単位で従来どおりです。stale 判定のハッシュ比較も事業所全体のままで、画面に出す行だけを絞ります。",
+    "範囲外の患者を一部でも含む施設・連携先の予定表は、制限した起動では読取り専用です。発行・受け渡しの記録・打ち消しは全行を対象にし、印刷する文書にも全行が載るため、一部だけの確認で全体の文書を作らせないようにします（ボタンは出ず、事業所全体の起動が必要と表示します）。範囲内の患者だけの予定表や、患者本人向けの予定表は従来どおり発行できます。",
+    "同じ理由で、範囲外の訪問を一部でも含む巡回は制限した起動では読取り専用です。巡回の完了・中止・編集・入居者の追加は全訪問を対象にするため、画面には操作を出さず説明を表示します。訪問1件ごとの操作は従来どおり行えます。",
     "recipient-schedule の患者モードと building-candidates の candidate は、中央の範囲検査に見えないキー（recipient_id・candidate）で患者を指定するため、経路の内側で明示的に範囲を検査します。範囲外なら project_not_allowed で拒否します。",
-    "visit-proposal は複数形の patients キーで患者を指定するため中央の検査に見えず、起動範囲の検査が事実上働いていませんでした。画面の表示の絞り込み（全体・自分の担当など）とは独立に、起動の範囲を患者ごとに検査するように修正しました。",
+    "visit-proposal は複数形の patients キーで患者を指定するため中央の検査に見えず、起動範囲の検査が事実上働いていませんでした。画面の表示の絞り込み（全体・自分の担当など）とは独立に、起動の範囲を患者ごとに検査するように修正しました。あわせて、予定案と相手別予定表の患者の選択欄には、起動範囲内の患者だけが並ぶようになりました（選べない患者が並ぶことはなくなります）。患者一覧の画面そのものは従来どおり全件を表示します。",
     "件数やページの境界が絞り込み後の行と一致するよう、数える場所では SQL の中で絞り込みます。範囲内の行の内容と並び順に変更はありません。"
   ],
   "refs": [
     "mcs/homecare/core/homecare_api.py",
-    "mcs/homecare/core/homecare_links.py",
-    "mcs/homecare/core/homecare_recipient_schedules.py",
     "mcs/homecare/core/homecare_facilities.py",
-    "mcs/homecare/core/homecare_visits.py",
-    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_handovers.py",
     "mcs/homecare/core/homecare_history.py",
-    "mcs/homecare/core/homecare_notices.py",
+    "mcs/homecare/core/homecare_links.py",
     "mcs/homecare/core/homecare_meetings.py",
+    "mcs/homecare/core/homecare_notices.py",
     "mcs/homecare/core/homecare_organizations.py",
+    "mcs/homecare/core/homecare_recipient_schedules.py",
+    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_visits.py",
     "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/homecare/pharmacy/pharmacy_episodes.py",
     "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "mcs/views/local_chat/recipient_output.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/urgent.js",
     "tests/homecare/test_office_scope_filtering.py"
   ]
 }

@@ -314,6 +314,11 @@ function roundCard(round) {
   }
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
+  // A partially visible round is read-only: batch operations confirm every visit, including the hidden ones.
+  if (round.partial) {
+    box.append(el("p", "閲覧範囲外の訪問を含むため、この巡回の一括操作はできません。操作には事業所全体の起動が必要です。", "hc-quiet"));
+    return box;
+  }
   const actions = recordActions("巡回の操作", () => showDay(round.round_date));
   const send = (op, values, candidate, candidates) => {
     if (!round.visits_digest) {actions.message.textContent = "巡回の対象を確認できません。画面を更新してください。"; return;}

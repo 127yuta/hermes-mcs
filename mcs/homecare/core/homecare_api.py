@@ -748,6 +748,11 @@ def _read_patients(db, params, ctx):
     summary = choices or params.get("directory") == "1"
     rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id,
                                 partial_id=partial_id == "1")
+    # in_launch_scope tells pickers which patients the launch can act on; the register itself stays
+    # fully listed, and an office-wide launch annotates nothing (#1206).
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+    if inside is not None:
+        rows = ({**row, "in_launch_scope": row["patient_id"] in inside} for row in rows)
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))
     if choices:
@@ -1491,14 +1496,41 @@ def _write_monthly_review_mark(db, body, op, ctx):
     return {"done": True}
 
 
+def _require_full_recipient_view(db, ctx, recipient_type, recipient_id, month):
+    """Refuse schedule-document operations a restricted launch cannot fully see (#1206).
+
+    Issuing or recording a handover confirms every row and the printed document carries them all,
+    so a partial view must not produce it — this is a read leak through a write-shaped path, not
+    the write-side scope policy of item 4. Patient recipients follow the same rule as the read."""
+    if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month or ""):
+        return  # malformed values are the write validator's own error, not the guard's
+    recipient_id = _id(recipient_id)
+    if recipient_type == "patient":
+        links.require_patient_scope(db, recipient_id, ctx.allowed)
+        return
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+    if inside is None:
+        return
+    rows = homecare_recipient_schedules.rows
+    full = rows(db, ctx.registry, recipient_type, recipient_id, month)
+    if len(full) != len(rows(db, ctx.registry, recipient_type, recipient_id, month, patients=inside)):
+        raise ValueError("project_not_allowed")
+
+
 def _write_handover_record(db, body, op, ctx):
     actor = body.get("actor")
+    values = body.get("values") if isinstance(body.get("values"), dict) else {}
+    _require_full_recipient_view(db, ctx, values.get("recipient_type"), values.get("recipient_id"), values.get("month"))
     return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
                                                 expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_handover_reverse(db, body, op, ctx):
     actor = body.get("actor")
+    row = db.execute("SELECT recipient_type,recipient_id,month FROM schedule_handovers WHERE handover_id=?",
+                     (_id(body.get("id")),)).fetchone()
+    if row is not None:
+        _require_full_recipient_view(db, ctx, row["recipient_type"], row["recipient_id"], row["month"])
     return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
                                                  expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
@@ -1509,6 +1541,7 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
     month = body.get("month") or ""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
+    _require_full_recipient_view(db, ctx, recipient_type, body.get("recipient_id"), month)
     return {"issued": homecare_recipient_schedules.issue(
         db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
         expected=body.get("expected_preview"), scope=body.get("scope", "all"))}

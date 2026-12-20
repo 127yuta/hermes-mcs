@@ -335,15 +335,23 @@ def for_day(db, round_date, *, facility_id=None, patients=None):
             f"WHERE v.round_id IN ({marks}) "
             "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args):
         children[visit["round_id"]].append(dict(visit))
+    partial = set()
     if patients is not None:
         for round_id in children:
-            children[round_id] = [visit for visit in children[round_id] if visit["patient_id"] in patients]
+            kept = [visit for visit in children[round_id] if visit["patient_id"] in patients]
+            if len(kept) != len(children[round_id]):
+                partial.add(round_id)
+            children[round_id] = kept
         rows = [row for row in rows if children[row["round_id"]]]
     absences = homecare_absences.active_on(
         db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
     for row in rows:
         row["visits"] = children[row["round_id"]]
-        row["visits_digest"] = _digest_with(row["visits"], absences)
+        # Batch operations confirm every visit of the round; a partially visible round is read-only,
+        # so its digest is never a filtered one that could only fail the round-wide check (#1206).
+        if row["round_id"] in partial:
+            row["partial"] = True
+        row["visits_digest"] = None if row["round_id"] in partial else _digest_with(row["visits"], absences)
     return rows
 
 
