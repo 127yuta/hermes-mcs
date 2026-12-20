@@ -1466,6 +1466,14 @@ def test_stale_patient_sheet_layout_hooks_are_removed():
     assert "#viewer-tools { display: grid" not in sources
 
 
+def test_shared_post_styles_preserve_body_lines_and_summary_links():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
+    body = re.search(r"^\.post-body {([^}]+)}", css, re.M)
+    assert body and "white-space: pre-wrap" in body.group(1) and "overflow-wrap: anywhere" in body.group(1)
+    assert '.zone-source[aria-pressed="true"]' in css and ".source-mark {" in css
+    assert ".post-original > summary" in css and ".post-heading { display: flex" in css
+
+
 def test_chat_columns_use_available_width_before_scrolling_horizontally():
     css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/mcs.css").read_text(encoding="utf-8")
     match = re.search(r"^\.chat-col {([^}]+)}", css, re.M)
