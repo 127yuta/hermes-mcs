@@ -174,9 +174,10 @@ def test_differences_name_counts_totals_route_and_exclusions():
     ((1.2, "5g"), (1.25, "g"), "1.2 5g", "1.25g"),
     ((2, "０．５g包"), (2, "．５g包"), "2 ０．５g包", "2 ．５g包"),
 ])
-def test_numeric_units_stay_separate_from_the_quantity(before, after, old_text, new_text):
-    old, new = rx.draft_lines([_topical("合成薬", 1, total_quantity=amount, total_unit=unit)
-                               for amount, unit in (before, after)])
+def test_numeric_units_stay_separate_from_the_quantity(ledger, before, after, old_text, new_text):
+    db, _, pid = ledger
+    old, new = [rx.draft(db, _values(pid, [_topical("合成薬", 1, total_quantity=amount, total_unit=unit)]))["lines"][0]
+                for amount, unit in (before, after)]
     assert copying.line_text({"voided_at": None, "lines": [old]}, 1).endswith(" " + old_text)
     assert copying.compare_lines([old], [new]) == [f"変更 合成薬（総量 {old_text} → {new_text}）"]
 
@@ -193,12 +194,11 @@ def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, bef
     old, new = [_line("合成薬", 1, dose="", daily_quantity=amount, quantity_unit=unit, usage_read="manual")
                 for amount, unit in (before, after)]
     first = rx.create(db, _values(pid, [old]), actor=actor)
-    preview = pharmacy_api.write(db, "comparison.preview", {
-        "patient": pid, "lines": [new], "institution": first["institution"], "issued_on": "2026-12-02"},
-        actor=actor, registry=REGISTRY)
+    values = dict(_values(pid, [new]), issued_on="2026-12-02")
+    preview = pharmacy_api.write(db, "prescription.preview", {"values": values}, actor=actor, registry=REGISTRY)
     change = f"変更 合成薬（1日量 {expected}）"
-    assert preview["rows"] == [change] and preview["basis"]["prescription_id"] == first["prescription_id"]
-    second = rx.create(db, dict(_values(pid, [new]), issued_on="2026-12-02"), actor=actor)
+    assert preview["differences"] == [change] and preview["previous"]["prescription_id"] == first["prescription_id"]
+    second = rx.create(db, values, actor=actor)
     assert copying.comparison(db, second)["prescription_diff"].endswith("\n" + change)
     assert copying.compare_lines([old, new], [new, old]) == []
 
