@@ -164,6 +164,32 @@ def test_report_review_is_bound_to_the_record_and_keeps_the_original_text(world)
     assert after["source_changed"] and after["source_version"] == 3 and after["fields"] == before["fields"]
 
 
+def test_report_draft_checks_the_count_seen_for_this_record_and_recipient_kind(world):
+    import pharmacy_api
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成確認"},
+                                        actor=pharmacist)
+        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+    visit = homecare_visits.visit(db, visit_id)
+    reviewed = {"record_id": rec["record_id"], "patient_id": pid, "expected_visit_version": visit["version"],
+                "expected_record_version": confirmed["version"], "recipient_kind": "physician", "recipient": "合成医院",
+                "expected_report_count": 0}
+
+    def draft(actor, **changes):
+        return pharmacy_api.write(db, "report.draft", reviewed | changes, actor=actor, registry=REGISTRY)["record"]
+
+    first = draft(pharmacist)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        draft(clerk)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        draft(clerk, expected_report_count=True)
+    assert len(records_reports.reports_of_patient(db, pid)) == 1
+    other = draft(clerk, recipient_kind="caremanager", recipient="合成ケア")
+    extra = draft(clerk, expected_report_count=1, recipient="合成第二医院")
+    assert len({first["report_id"], other["report_id"], extra["report_id"]}) == 3
+
+
 def test_only_one_actual_provision_of_a_confirmed_report(world, monkeypatch):
     db, pharmacist, clerk, pid, visit_id = world
     monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-12")

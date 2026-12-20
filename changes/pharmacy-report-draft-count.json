@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "同じ訪問記録から同時に報告の下書きを作ったときの重複を防止",
+  "summary": "医師・ケアマネジャーへの報告を作る際、同じ訪問記録から同じ区分の宛先に出す報告が別の画面で追加されていたら、下書きの保存を止めて再確認を案内します。",
+  "upgrade": "すでに開いている画面は読み直してください。保存済みの報告は変更しません。",
+  "details": ["作成済みの件数を確認したうえで、同じ宛先の区分に別の報告を追加できます。医師宛とケアマネジャー宛は別々に数えます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_reports.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_records_reports.py"]
+}

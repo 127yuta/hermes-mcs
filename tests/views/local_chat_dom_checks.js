@@ -20682,6 +20682,40 @@ async function checkPrescriptionMarksAndImport() {
   } finally {h.restore();}
 }
 
+async function checkReportDraftCount() {
+  const h = rxWorkspaceHarness(), before = sandbox.hcPost;
+  try {
+    const record = {patient_id: 1, visit_id: 2, record_id: 7, version: 3, visit_version: 2, visit_date: "2026-12-10",
+      visit_kind: "pharmacy.home_visit", visit_status: "done", patient_specific: "合成の確認"};
+    const sent = [];
+    sandbox.hcPost = async (op, body) => {
+      sent.push([op, body]);
+      if (body.expected_report_count !== 1) throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+      return {record: {report_id: 4}};
+    };
+    const submit = async reports => {
+      const data = {reports, kinds: {physician: "医師", caremanager: "ケアマネジャー"}, recipient_limit: 100};
+      const form = h.run("reportDraft")(1, data, [record], () => {});
+      h.type(form, "7", form.querySelector('[name="record_id"]'));
+      h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
+      h.type(form, "合成医院", form.querySelector('[name="recipient"]'));
+      await form.onsubmit({preventDefault() {}});
+      return form;
+    };
+    const unrelated = [{record_id: 8, recipient_kind: "physician"}, {record_id: 7, recipient_kind: "caremanager"}];
+    const stale = await submit(unrelated);
+    assert.equal(sent[0][0], "pharmacy/report.draft");
+    assert.equal(sent[0][1].expected_report_count, 0);
+    assert.match(content(stale.querySelector(".record-result")), /下書きは追加していません/);
+    assert.ok(button(stale, "画面を読み直す"));
+    await stale.onsubmit({preventDefault() {}});
+    assert.equal(sent.length, 1, "the earlier review cannot be sent again after a conflict");
+    await submit([...unrelated, {record_id: 7, recipient_kind: "physician"}]);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /作成済み 1件/);
+    assert.equal(sent[1][1].expected_report_count, 1, "an explicit addition uses the reviewed count");
+  } finally {sandbox.hcPost = before; h.restore();}
+}
+
 async function checkPrescriptionIncompleteDrug() {
   const h = rxWorkspaceHarness();
   try {
@@ -21043,6 +21077,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport);
+  if (pharmacyLoaded) await collectCheck("checkReportDraftCount", checkReportDraftCount);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionIncompleteDrug", checkPrescriptionIncompleteDrug);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel);

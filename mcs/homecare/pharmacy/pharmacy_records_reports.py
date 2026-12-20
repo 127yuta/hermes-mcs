@@ -191,7 +191,7 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
 
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
-                    expected_record_version=None, expected_visit_version=None):
+                    expected_record_version=None, expected_visit_version=None, expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
@@ -205,6 +205,12 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
+    # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
+    if expected_report_count is not None:
+        count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",
+                           (record_id, recipient_kind)).fetchone()[0]
+        if type(expected_report_count) is not int or count != expected_report_count:
+            raise Conflict("version_conflict")
     snapshot = _snapshot(row)
     now = time.time()
     cursor = db.execute(

@@ -65,7 +65,8 @@ function reportDraft(patientId, data, records, reload) {
     if (existing) fields.push(["同じ記録と区分", `作成済み ${existing}件 ・ 新しい報告を追加します`]);
     return action.submit({op: "pharmacy/report.draft",
       body: {patient_id: patientId, record_id: record.record_id, expected_record_version: record.version,
-        expected_visit_version: record.visit_version, recipient_kind: who, recipient},
+        expected_visit_version: record.visit_version, expected_report_count: existing, recipient_kind: who, recipient},
+      staleNotice: "訪問や記録、報告の件数が変わったため、下書きは追加していません。画面を読み直して、同じ宛先の報告がないか確認してください。",
       review: {title: "この内容で報告を作りますか？", fields, controls: [pharmacyRecordContents(record)],
         description: "宛先と本文は作成後に変更できません。元の記録を後から訂正しても、報告には反映されません。送信は行いません。",
         accept: "下書きを作成"}, saved: "報告の下書きを作成しました。", clearDraft: reset});

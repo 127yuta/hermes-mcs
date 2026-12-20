@@ -682,7 +682,8 @@ def _write_report_draft(db, body, op, ctx):
             db, ctx.registry, _id(body.get("record_id")), body.get("recipient_kind"),
             recipient=body.get("recipient", ""), actor=actor, patient_id=body.get("patient_id"),
             expected_record_version=body.get("expected_record_version"),
-            expected_visit_version=body.get("expected_visit_version"))}
+            expected_visit_version=body.get("expected_visit_version"),
+            expected_report_count=body.get("expected_report_count"))}
 
 
 def _write_report_confirm(db, body, op, ctx):
