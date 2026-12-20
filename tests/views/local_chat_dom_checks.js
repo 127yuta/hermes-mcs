@@ -21718,9 +21718,23 @@ async function checkPrescriptionOutlookComparison() {
     assert.equal(answers[2][0].values.prescription_kind, "regular");
     answers[2][1](rxChecked(answers[2][0], compared));
     await settle();
-    assert.match(content(outlook), /11\/19\(.\) 合成医院 と比べています/, "the partner is named, never compared silently");
+    assert.match(content(outlook), /11\/19\(.\) 合成医院/, "the partner is named, never compared silently");
     assert.match(content(outlook), /追加 見本錠A 5mg/);
     assert.match(content(outlook), /次回の見込み/);
+    let reviewed;
+    h.review(options => {reviewed = options.controls.map(content).join(" "); return null;});
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      ...compared, previous: {...previous, version: 4}, differences: ["訂正後の差分"]});
+    for (const immediate of [false, true]) {
+      if (immediate) h.type(form, "合成メモ", form.querySelector('[name="note"]'));
+      reviewed = "";
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.match(content(outlook), /訂正後の差分/);
+      assert.match(reviewed, /訂正後の差分/);
+      assert.doesNotMatch(content(outlook) + reviewed, /計算し直しています|追加 見本錠A/);
+    }
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => answers.push([sent, resolve]));
     h.run("trackEditor")(form, false);
 
     // A correction carries its id, so the pairing is the one its save will make.

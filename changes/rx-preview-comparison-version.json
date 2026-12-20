@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方の確認と保存で同じ前回処方を照合する",
+  "summary": "処方登録・訂正の確認画面に前回からの変更を表示します。確認後に比較先が訂正・取消されたり別の処方に替わったりしたときは、入力を保って保存を止めます。",
+  "details": [
+    "入力欄の比較は先頭5件を表示し、残りを開いて確認できます。登録前には変更をすべて表示します。",
+    "前回処方がないとき、確認画面に比較欄は追加しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/homecare/test_pharmacy_rp.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

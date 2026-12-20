@@ -509,6 +509,36 @@ def test_the_preview_of_a_correction_compares_with_the_partner_its_save_will_hav
                            actor=actor, registry=REGISTRY)
 
 
+@pytest.mark.parametrize("editing", [False, True])
+def test_another_change_to_the_comparison_partner_requires_a_new_review(ledger, editing):
+    db, actor, pid = ledger
+    first = _new(pid, [_rp_line("合成錠A", 1)], issued_on="2026-11-11", prescription_kind="regular")
+    previous = rx.create(db, first, actor=actor)
+    values = _new(pid, [_rp_line("合成錠A", 1, amount="2")], prescription_kind="regular")
+    request = {"values": values}
+    if editing:
+        record = rx.create(db, values, actor=actor)
+        request = {"id": record["prescription_id"], "expected_version": record["version"], "values": {"note": "訂正"}}
+
+    def send(action, **fields):
+        return pharmacy_api.write(db, "prescription." + action, {**request, **fields}, actor=actor, registry=REGISTRY)
+
+    for change in ("version", "partner", "void"):
+        reviewed = send("preview")
+        assert reviewed["previous"]["prescription_id"] == previous["prescription_id"]
+        if change == "version":
+            rx.update(db, previous["prescription_id"], {"note": "別の訂正"}, expected_version=1, actor=actor)
+        elif change == "partner":
+            previous = rx.create(db, dict(first, issued_on="2026-11-22"), actor=actor)
+        else:
+            rx.void(db, previous["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+        with pytest.raises(records.InvalidFields) as error:
+            send("update" if editing else "create", expected_digest=reviewed["digest"])
+        assert error.value.fields == ["expected_digest"]
+    accepted = send("update" if editing else "create", expected_digest=send("preview")["digest"])
+    assert accepted["record"]["version"] == (2 if editing else 1)
+
+
 def test_review_covers_normalized_header_doses_and_verification_in_both_writes(ledger, monkeypatch):
     import drug_catalog
     db, actor, pid = ledger

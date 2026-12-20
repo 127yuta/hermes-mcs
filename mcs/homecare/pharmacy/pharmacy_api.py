@@ -844,10 +844,6 @@ def _register_prescription(db, body, ctx):
         return _prescription_result(db, record)
 
 
-# A draft has no id yet; as a comparison subject it comes after every saved prescription, as its save would.
-_DRAFT_ID = 2 ** 62
-
-
 def _write_prescription_preview(db, body, op, ctx):
     """The outlook of a draft being entered (design 3.15): its lines as a save would write them, the expected next
     date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
@@ -856,8 +852,7 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"))
-    subject = {**draft, "prescription_id": draft["prescription_id"] or _DRAFT_ID}
-    selection = copying.select_comparison(db, subject)
+    selection = draft["selection"]
     previous = selection["previous"]
     return {"lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in prescriptions.HEADER_FIELDS}, "digest": draft["digest"],

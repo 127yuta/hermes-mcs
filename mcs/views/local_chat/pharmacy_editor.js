@@ -518,6 +518,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     checking = {key, result};
     return result;
   };
+  const comparisonParts = (data, reviewing = false) => {
+    if (reviewing && !data.previous) return [];
+    const parts = [];
+    if (data.previous) {
+      const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department].filter(Boolean).join(" ");
+      const changes = data.differences || [];
+      parts.push(el("h3", "前回との違い", "", el("small", "　" + source, "hc-quiet")));
+      const list = items => el("ul", null, "rx-differences", ...items.map(text => el("li", text)));
+      const shown = reviewing ? changes.length : 5;
+      parts.push(changes.length ? list(changes.slice(0, shown)) : el("p", "比較項目の変更なし", "hc-quiet"));
+      if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
+    } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
+    if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
+    return parts;
+  };
   const preview = async () => {
     const turn = ++previewTurn;
     if (busy || rxProblems(form).length) {outlook.replaceChildren(); return;}
@@ -525,15 +540,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspect(input);
       if (turn !== previewTurn || !form.isConnected) return;
-      const parts = [el("h3", "前回との違い")];
-      if (data.previous) {
-        parts.push(el("p", `${dayLabel(data.previous.issued_on)} ${[data.previous.institution, data.previous.department].filter(Boolean).join(" ")} と比べています。`, "hc-quiet"));
-        const list = el("ul", null, "rx-differences");
-        for (const text of data.differences || []) list.append(el("li", text));
-        parts.push(data.differences?.length ? list : el("p", "比較項目に変更はありません。", "hc-quiet"));
-      } else parts.push(el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
-      if (data.expected_next) parts.push(el("p", `この処方の次回の見込み　${dayLabel(data.expected_next)}`));
-      outlook.replaceChildren(...parts);
+      outlook.replaceChildren(...comparisonParts(data));
     } catch {
       if (turn === previewTurn && form.isConnected) outlookFailed();
     }
@@ -939,6 +946,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
+      outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const details = [identity(), ...form.allergyFields(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
@@ -958,14 +966,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
         return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
       };
-      const controls = [rxTable(checked.lines, {...input, ...checked})];
+      const controls = [rxTable(checked.lines, {...input, ...checked}), ...comparisonParts(checked, true)];
       if (box) {
         box.onchange = () => {
           const send = box.closest?.("form")?.querySelector(".button-primary");
           if (send) send.textContent = accept();
         };
-        controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")),
-          el("p", "日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
+        controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")));
       }
       const carried = carriedPrep(rows, input);
       const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
@@ -1023,7 +1030,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       recheckPatient();
     }
     if (error.fields?.includes("expected_digest")) {
-      message.textContent = "処方内容か薬品の照合結果が変わりました。保存せずに入力を残しました。もう一度確認してください。";
+      message.textContent = "処方内容・薬品の照合結果・比較先のいずれかが変わりました。入力を残しています。もう一度確認してください。";
       changed();
     }
     if (error.fields?.includes("request_key")) message.textContent = "受付番号を照合できません。端末の日時と登録済みの処方を確認してください。";
