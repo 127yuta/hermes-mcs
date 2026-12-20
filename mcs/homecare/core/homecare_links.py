@@ -106,7 +106,7 @@ def _expanded(active, channels):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
-def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None):
+def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None, decisions=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
     held = set(holds(db))
     if rooms is None and mcs_db is not None:
@@ -124,13 +124,23 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
             held.update(patient_channels.discrepancies(known, rooms, identified=identified))
     if rooms is not None:
         held.update(row["project_id"] for row in rooms if patient_channels.inactive(row))
+        # Facility groups and manually linked rooms without a chart have no channel row to compare above.
+        # Check only observed kinds. Older snapshots can lack project_type altogether.
+        shared = {row["project_id"]: row["project_type"] == "group" for row in rooms
+                  if row.get("project_type") and (allowed is None or row["project_id"] in allowed)}
+        if shared:
+            if decisions is None:
+                _, decisions = _active(db, projects=tuple(shared) if len(shared) <= 2 else ())
+            held.update(row["project_id"] for row in decisions if row["project_id"] in shared
+                        and shared[row["project_id"]] != (row["kind"] == "facility_group"))
     return held
 
 
 def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_PATIENTS, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
-    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed)
-    return [row for row in reserved_rows(db, project=project, patient_id=patient_id) if row["project_id"] not in held]
+    rows = reserved_rows(db, project=project, patient_id=patient_id)
+    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed, decisions=rows)
+    return [row for row in rows if row["project_id"] not in held]
 
 
 def confirmed_sources(db, *, patient_id=None):
@@ -155,8 +165,8 @@ def current(db, *, allowed=None):
 def directory_links(db, *, allowed, rooms=None):
     """Preferred visible room and review status from the same set of reserved links."""
     result = {}
-    held = unavailable_sources(db, rooms=rooms, allowed=allowed)
     rows = reserved_rows(db)
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed, decisions=rows)
     for row in rows:
         patient, project = row["patient_id"], row["project_id"]
         if result.setdefault(patient, None) is None and project not in held and (allowed is None or project in allowed):
@@ -171,9 +181,9 @@ def _paused(rows, held, allowed):
 
 def snapshot_channels(db, rooms, *, allowed, identified=None):
     """Usable links, patients on hold and non-pairable rooms for a single published view."""
-    held = unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified)
     decisions, channels = _channel_decisions(db)
     rows = decisions if channels is None else _expanded(decisions, channels)
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified, decisions=rows)
     return ([row for row in rows if row["project_id"] not in held], _paused(rows, held, allowed),
             _separate(decisions, channels, held))
 

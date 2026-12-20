@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import homecare_api
 import homecare_catalog
+import homecare_facilities
 import homecare_links as links
 import homecare_mcs_context
 import homecare_mcs_import
@@ -333,6 +334,43 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(self.sync(room(1, chart=91))["deferred"], 1)
         self.assertEqual(len(records.patient_list(self.db)), 1)
 
+    def test_shared_room_turning_personal_is_withheld_from_both_facilities(self):
+        actor = self.staff()
+        people = [self.manual(actor, "合成 同名") for _ in range(2)]
+        rooms = [room(31, "group", chart=None, name="合成施設")]
+        for number, pid in enumerate(people):
+            facility = homecare_facilities.create_facility(self.db, {"name": f"合成施設{number}"}, actor=actor)
+            homecare_facilities.start_residency(self.db, {"patient_id": pid, "facility_id": facility["facility_id"],
+                                                          "started_on": "2000-01-01"}, actor=actor)
+            links.link(self.db, pid, 31, actor=actor, kind="facility_group")
+
+        def read(route, allowed=None, **params):
+            return homecare_api.read(self.db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms)
+
+        history = [links.history(self.db, pid) for pid in people]
+        rooms[:] = [room(31, "medical", name="合成 別人")]
+        self.sync(*rooms)
+        self.assertEqual(links.snapshot_channels(self.db, rooms, allowed={31})[:2], ([], set(people)))
+        self.assertEqual(links.directory_links(self.db, allowed={31}, rooms=rooms)[1], set(people))
+        for pid in people:
+            data = read("patient", patient=str(pid))
+            self.assertIsNone(data["mcs"]["project_id"])
+            self.assertTrue(data["mcs"]["on_hold"])
+            self.assertEqual(data["mcs"]["decision_projects"], [31])
+            self.assertTrue(read("sheet", patient=str(pid))["mcs"]["on_hold"])
+            self.assertTrue(read("patient", set(), patient=str(pid))["mcs"]["out_of_scope"])
+            fid = data["patient"]["current_residency"]["facility_id"]
+            self.assertEqual(read("scope", scope=f"facility:{fid}")["projects"], [])
+        self.assertEqual([links.history(self.db, pid) for pid in people], history)
+        self.assertEqual(read("linked", project="31")["patients"], [])
+        homecare_api.write(self.db, "unlink", {"actor": actor, "patient": people[0], "project": 31,
+                                              "expected_projects": [31], "expected_history": history[0][0]["link_id"]},
+                           registry=REGISTRY, allowed={31}, mcs_patients=lambda: rooms)
+        self.assertEqual(links.current_rows(self.db, rooms=rooms), [])
+        rooms[:] = [room(31, "group", chart=None, name="合成施設")]
+        self.assertEqual(read("linked", project="31", header="1")["residents"], 1)
+        self.assertEqual([r["patient_id"] for r in links.current_rows(self.db, rooms=rooms)], people[1:])
+
     def test_changed_chart_suspends_only_that_source_and_keeps_the_original_decision(self):
         rows = [room(11), room(22, "patient"), room(33, chart=91, name="合成 別人")]
         self.sync(*rows)
@@ -594,6 +632,8 @@ class PatientImportTest(unittest.TestCase):
                                          actor=actor, registry=REGISTRY)["patient_id"]
                 links.link(db, patient, project, actor=actor)
             links.unlink(db, 2, 2, actor=actor)
+            self.assertEqual(links.current_rows(db, rooms=[room(1, "group", chart=None)]), [])
+            self.assertEqual(links.current_rows(db, rooms=[{"project_id": 1}]), links.reserved_rows(db))
             before = [tuple(row) for row in db.execute("SELECT * FROM patient_mcs_links")]
         with closing(homecare_store.connect(db_path, REGISTRY.modules)) as db:
             homecare_mcs_import.sync(db, [room(1), room(2, chart=91), room(3, "patient")],

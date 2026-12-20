@@ -251,6 +251,22 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(self.events()[-1][1:], (patient, "linked", 71))
         self.assertEqual(self.scan()["relinked"], 0)
 
+    def test_personal_room_without_chart_turning_shared_does_not_update_the_patient(self):
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET karte_id=NULL WHERE project_id=22")
+        patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
+                                          actor=self.staff, registry=REGISTRY)["patient_id"]
+        homecare_links.link(self.hc, patient, 22, actor=self.staff)
+        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
+        self.post(1)
+        self.assertEqual(self.scan()["unlinked"], 1)
+        self.assertEqual(self.events(), [(1, None, "unlinked", None)])
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(cooperation.list_cases(self.hc, patient_id=patient), [])
+        self.assertEqual(homecare_links.confirmed_sources(self.hc), {(patient, 22)})
+
     def test_current_collection_supersedes_stale_channel_without_disabling_its_other_side(self):
         patient = self.confirmed_patient()
         self.chart(72)
