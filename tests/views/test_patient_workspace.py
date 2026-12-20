@@ -13,7 +13,7 @@ import patient_context_view
 import pharmacy_prescriptions as prescriptions
 from patient_context import extract_context
 from rx_testkit import line as rx_line
-from semantic_testkit import _message
+from semantic_testkit import _message, _patient
 from test_read_model import _artifact, _db, _hash_of
 
 
@@ -37,12 +37,21 @@ def _prescription(patient_id, issued_on, amount, single):
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
+def workspace(tmp_path, monkeypatch, request):
+    mode = getattr(request, "param", "single")
     mcs = _db(tmp_path, ())
     mcs.save_messages([_post(mid, body) for mid, body in BODIES.items()], project_id=1)
     for mid, body in BODIES.items():
         _artifact(mcs, "extract_v1", mid, {"patient_context": extract_context(body)},
                   {"hash": _hash_of(mcs, mid)})
+    if mode in ("merged", "changed", "held", "missing"):
+        mcs.db.execute("UPDATE patients SET karte_id=90, is_archived=0 WHERE project_id=1")
+        if mode != "missing":
+            _patient(mcs, 22)
+            mcs.db.execute("UPDATE patients SET project_type='patient', karte_id=?, is_archived=0 WHERE project_id=22",
+                           (91 if mode == "changed" else 90,))
+    elif mode == "shared":
+        mcs.db.execute("UPDATE patients SET project_type='group' WHERE project_id=1")
     mcs.db.commit()
     mcs.close()
     snapshot = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
@@ -52,7 +61,15 @@ def workspace(tmp_path, monkeypatch):
     staff = kit.first_staff(db)
     actor = staff["staff_id"]
     patient_id = kit.patient(db, actor)["patient_id"]
-    homecare_links.link(db, patient_id, 1, actor=actor)
+    if mode in ("merged", "changed", "held", "missing"):
+        with db:
+            db.executemany("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at) "
+                           "VALUES(?,90,?,0)", [(1, "medical"), (22, "patient")])
+    homecare_links.link(db, patient_id, 1, actor=actor,
+                        kind="facility_group" if mode == "shared" else "patient_room")
+    if mode == "held":
+        with db:
+            db.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=22")
     prescriptions.create(db, _prescription(patient_id, "2026-11-06", "3", "1"), actor=actor)
     prescriptions.create(db, _prescription(patient_id, "2026-11-20", "6", "2"), actor=actor)
     db.close()
@@ -66,7 +83,7 @@ def workspace(tmp_path, monkeypatch):
     ]})
     server = SimpleNamespace(homecare=tmp_path / "homecare.db", homecare_registry=kit.REGISTRY,
                              snapshot=snapshot, allowed=None)
-    yield SimpleNamespace(server=server, patient_id=patient_id)
+    yield SimpleNamespace(server=server, patient_id=patient_id, actor=actor)
 
 
 def _answer(workspace, query):
@@ -116,3 +133,49 @@ def test_restricted_workspace_keeps_only_the_registration_shell(workspace):
     assert result["clinical_restricted"] is True
     assert result["patient"]["patient_id"] == workspace.patient_id
     assert "workspace_modules" not in result and "review" not in result
+
+
+@pytest.mark.parametrize("workspace", ["merged"], indirect=True)
+def test_secondary_room_can_open_current_merged_workspace(workspace):
+    result = _answer(workspace, f"project=22&patient={workspace.patient_id}")
+    assert result["mcs"]["project_ids"] == [1, 22]
+    assert result["patient"]["patient_id"] == workspace.patient_id
+
+
+@pytest.mark.parametrize("workspace", ["changed", "held", "missing"], indirect=True)
+def test_secondary_room_cannot_borrow_surviving_room_identity(workspace):
+    for suffix in ("", f"&patient={workspace.patient_id}"):
+        with pytest.raises(ValueError, match="^project_not_allowed$"):
+            _answer(workspace, "project=22" + suffix)
+    result = _answer(workspace, "project=1")
+    assert result["mcs"]["project_id"] == 1
+    assert "project_ids" not in result["mcs"]
+    assert result["review"]
+
+
+@pytest.mark.parametrize("workspace", ["shared"], indirect=True)
+def test_shared_room_never_identifies_a_resident_or_supplies_personal_review(workspace):
+    patient = f"patient={workspace.patient_id}"
+    for suffix in ("", "&" + patient):
+        with pytest.raises(ValueError, match="^project_not_allowed$"):
+            _answer(workspace, "project=1" + suffix)
+    result = _answer(workspace, patient)
+    assert result["review"] is None and "review_project_ids" not in result
+    db = kit.connect(workspace.server.homecare)
+    try:
+        other = kit.patient(db, workspace.actor, name="合成 次郎")
+        homecare_links.link(db, other["patient_id"], 1, actor=workspace.actor, kind="facility_group")
+    finally:
+        db.close()
+    for suffix in ("", "&" + patient):
+        with pytest.raises(ValueError, match="^patient_link_ambiguous$"):
+            _answer(workspace, "project=1" + suffix)
+
+
+def test_workspace_requires_matching_patient_and_launch_scope(workspace):
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        _answer(workspace, f"project=1&patient={workspace.patient_id + 1}")
+    workspace.server.allowed = {2}
+    for suffix in ("", f"&patient={workspace.patient_id}"):
+        with pytest.raises(ValueError, match="^project_not_allowed$"):
+            _answer(workspace, "project=1" + suffix)

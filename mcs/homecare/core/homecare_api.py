@@ -514,7 +514,7 @@ def _read_sheet(db, params, ctx):
     return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
 
 
-def _sheet_sources(db, params, ctx):
+def _sheet_sources(db, params, ctx, *, workspace=False):
     """Check the currently selected patient filter and look up the possible links on each page.
 
     The chat deck's columns know the MCS room but not the ledger patient; with only ``project``
@@ -533,13 +533,15 @@ def _sheet_sources(db, params, ctx):
     project = _id(params.get("project")) if "project" in params else None
     if project is not None and ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
-    if patient_id is None:
-        rows = links.reserved_rows(db, project=project) if project is not None else []
+    if project is not None and (patient_id is None or workspace):
+        rows = links.reserved_rows(db, project=project)
         patients = sorted({row["patient_id"] for row in rows})
         if len(patients) > 1:
             raise ValueError("patient_link_ambiguous")
         if not patients:
-            raise ValueError("patient_not_linked")
+            raise ValueError("patient_not_linked" if patient_id is None else "project_not_allowed")
+        if workspace and (patient_id not in (None, patients[0]) or any(row["kind"] != "patient_room" for row in rows)):
+            raise ValueError("project_not_allowed")
         patient_id = patients[0]
     if visible is not None and patient_id not in visible:
         raise ValueError("bad_scope")
@@ -606,25 +608,26 @@ def _read_sheet_post(db, params, ctx):
 
 def _read_patient_workspace(db, params, ctx):
     """The care-board chat workspace: the ledger sheet, module material and source-linked MCS review queues."""
-    patient_id, projects = _sheet_sources(db, params, ctx)
+    patient_id, projects = _sheet_sources(db, params, ctx, workspace=True)
     project = _id(params["project"]) if "project" in params else None
-    if project is not None and project not in projects:
-        raise ValueError("project_not_allowed")
-    result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
-    if result.get("clinical_restricted") is True:
-        return result
-    result["workspace_modules"] = {
-        module.name: module.api.chat_workspace(db, patient_id)
-        for module in ctx.registry.modules if getattr(module.api, "chat_workspace", None) is not None
-    }
-    result["review"] = None
-    if not projects or ctx.sheet_reader is None:
-        return result
     with ctx.sheet_reader(projects) as (rooms, render):
-        channel = _sheet_channel(db, patient_id, rooms, result.get("recent_visits") or (), ctx.allowed)
-        result["mcs"] = channel
-        project = channel.get("project_id")
-        if project is None:
+        rooms = tuple(rooms)
+        if project is not None:
+            channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
+            if (channel.get("kind") != "patient_room"
+                    or project not in channel.get("project_ids", [channel["project_id"]])
+                    or not links.patient_in_scope(db, patient_id, ctx.allowed)):
+                raise ValueError("project_not_allowed")
+        result = sheet(db, patient_id, registry=ctx.registry, mcs_patients=lambda: rooms, allowed=ctx.allowed)
+        if result.get("clinical_restricted") is True:
+            return result
+        result["workspace_modules"] = {
+            module.name: module.api.chat_workspace(db, patient_id)
+            for module in ctx.registry.modules if getattr(module.api, "chat_workspace", None) is not None
+        }
+        result["review"] = None
+        channel = result["mcs"]
+        if channel.get("kind") != "patient_room" or channel["project_id"] is None:
             return result
         data = render(channel, review=True)
         result["review"] = data["review"]
