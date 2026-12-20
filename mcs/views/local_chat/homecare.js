@@ -373,15 +373,31 @@ function markPatient(patientId) {
 const OFFICE_SECTIONS = new Map([
   ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
   ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
-  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["system", ["システムの状態", showOfficeSystem]],
+  ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
+function localAIAllowed() {
+  return hc.enabled && !hc.readOnly && (!hc.resident || Boolean(hc.user && hc.staffAdmin === true));
+}
+
+async function showLocalAI() {
+  if (!localAIAllowed()) return showOffice({section: "settings"});
+  const current = hcScreen();
+  closeDetail();
+  markPatient(null);
+  shell.heading("ローカルAI", "稼働状況・モデル切替・比較結果");
+  const panel = el("div", null, null, el("p", "稼働状況を読み込んでいます…", "state-note"));
+  hcMain(officePage("local-ai", panel));
+  await loadModelPanel(panel, current);
+}
+
 function officeSection(key) {
   const requested = key || hc.officeSection;
+  if (requested === "local-ai" && !localAIAllowed()) return "settings";
   return OFFICE_SECTIONS.has(requested) ? requested : "staff";
 }
 function officePage(current, ...nodes) {
   const page = el("div", null, "office-page");
-  const choices = [...OFFICE_SECTIONS].map(([key, [label]]) => [key, label]);
+  const choices = [...OFFICE_SECTIONS].filter(([key]) => key !== "local-ai" || localAIAllowed()).map(([key, [label]]) => [key, label]);
   const go = async key => {
     if (key === current) return;
     const focus = () => {
@@ -1856,6 +1872,7 @@ function updateAccountMenu() {
   const name = accountDisplayName();
   $("hc-account-name").textContent = name;
   account.querySelector("summary")?.setAttribute("aria-label", name === "操作者" ? "操作者と設定" : `${name}: 操作者と設定`);
+  $("account-local-ai").hidden = !localAIAllowed();
   const actor = $("hc-actor");
   const row = actor?.closest("label");
   if (row) row.hidden = Boolean(hc.resident);
@@ -1883,6 +1900,7 @@ function installAccountMenu() {
   account.dataset.wired = "1";
   const close = () => {account.open = false;};
   $("account-settings").onclick = () => {close(); return openMenuScreen("office", {section: "settings"});};
+  $("account-local-ai").onclick = () => {close(); return openMenuScreen("office", {section: "local-ai"});};
   $("account-system").onclick = () => {close(); return openMenuScreen("office", {section: "system"});};
   $("account-logout").onclick = event => {close(); return signOut(event);};
   updateAccountMenu();
