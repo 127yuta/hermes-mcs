@@ -1490,20 +1490,19 @@ function postStampNotes(row, detailed, footer, readProblemShown) {
   const counts = stamps.counts.map(({emoji, count}) => stampValue(emoji, count));
   const when = stamps.observed_at != null ? `${postTime(stamps.observed_at)} 時点` : "取得時刻不明";
   const list = actors && (actors.state === "complete" || actors.state === "stale" || actors.observed_at != null);
-  if (!list) {
-    const summary = chip("スタンプ ", "muted");
-    summary.classList.add("post-primary");
-    summary.append(...counts, el("span", when));
-    footer.append(summary);
-    return [];
-  }
-  const heading = mismatch ? "別に取得した記録" : "押した人";
+  const heading = !list ? "スタンプの取得時刻" : mismatch ? "別に取得した記録" : "押した人";
   const summary = el("summary", null, null, el("span", heading, "sr-only"), ...counts);
   summary.title = heading;
   if (!counts.length) summary.append(el("span", "（スタンプなし）"));
   const at = el("p", `件数の取得　${when}`, "post-note");
-  return [el("details", null, "post-note stamp-actors", summary, at,
-    ...stampDetail(stamps, {detailed, own: row.sender_self}))];
+  const notes = el("details", null, "post-note stamp-actors", summary, at);
+  if (!list) {
+    notes.classList.add("post-primary");
+    footer.append(notes);
+    return [];
+  }
+  notes.append(...stampDetail(stamps, {detailed, own: row.sender_self}));
+  return [notes];
 }
 function stampDetail(stamps, {detailed = true, own = false} = {}) {
   if (stamps.state === "invalid") return [el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note")];

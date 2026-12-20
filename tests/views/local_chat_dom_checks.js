@@ -1126,6 +1126,10 @@ async function checkMcsData() {
       observed_at: 1793491200}}, detailed);
     const footer = missing.querySelector(".post-footer");
     assert.ok(footer.querySelector(".stamp-good"));
+    const countsOnly = footer.querySelector(".stamp-actors");
+    assert.ok(!countsOnly.open && countsOnly.classList.contains("post-primary"));
+    assert.doesNotMatch(content(countsOnly.querySelector("summary")), /09:00/);
+    assert.match(content(countsOnly.querySelector("summary")), /スタンプの取得時刻[\s\S]*いいね/);
     assert.match(content(footer), /押した人 未取得[\s\S]*いいね[\s\S]*09:00/);
   }
   const sourcePost = run("post")(row);

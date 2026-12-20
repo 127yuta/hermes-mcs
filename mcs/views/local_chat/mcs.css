@@ -678,6 +678,9 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   position: static; width: auto; height: auto; margin: 0; clip-path: none; overflow: visible;
 }
 .stamp-value { display: inline-flex; gap: 3px; align-items: center; vertical-align: middle; }
+.post-footer .stamp-actors { min-width: 0; max-width: 100%; }
+.post-footer .stamp-actors[open] { flex-basis: 100%; }
+.stamp-actors > summary { min-height: 24px; cursor: pointer; }
 .stamp-actors > summary .stamp-value { margin-inline-start: 6px; }
 .stamp-names { display: grid; gap: 3px; }
 .stamp-person { display: flex; align-items: baseline; gap: 8px; }
@@ -710,7 +713,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 }
 .stamp-read-problem[open] { flex-basis: 100%; }
 @media (pointer: coarse) {
-  .stamp-read-problem > summary, .stamp-restriction > summary, .stamp-unavailable > summary {
+  .stamp-actors > summary, .stamp-read-problem > summary, .stamp-restriction > summary, .stamp-unavailable > summary {
     min-height: 44px; padding-block: 12px; box-sizing: border-box;
   }
 }
