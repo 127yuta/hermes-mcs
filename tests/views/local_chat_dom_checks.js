@@ -19787,6 +19787,11 @@ async function checkPrescriptionDrugSearch() {
       await settle();
     };
     posts.length = 0;
+    for (const body of ['690000001,"備考\n690000002', '"薬"余分', '薬,備"考', '"薬\n名"']) {
+      await choose("不正.csv", body);
+      assert.equal(posts.length, 0);
+      assert.match(content(panel), /引用符/);
+    }
     await choose("多すぎる.csv", Array.from({length: 501}, (_, i) => `62000${String(i).padStart(4, "0")}`).join("\n"));
     assert.equal(posts.length, 0, "an oversized list is never sent");
     assert.match(content(panel), /500行まで/);
@@ -19805,8 +19810,8 @@ async function checkPrescriptionDrugSearch() {
     assert.match(content(panel), /一度に取り込める量を超えています/);
     answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
       digest: "d".repeat(64), resolved: [
-        {line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"},
-        {line: 7, text: "見本錠J 5mg", code: "6200000J1", name: "見本錠J 5mg"}],
+        {line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg", unit: "錠"},
+        {line: 7, text: "見本錠J 5mg", code: "6200000J1", name: "見本錠J 5mg", unit: "錠"}],
       ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
         {line: 6, text: "同名錠", candidates: ["同名錠", "同名錠"], matching_codes: ["A01", "A02"], count: 2},
         {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
@@ -19829,13 +19834,15 @@ async function checkPrescriptionDrugSearch() {
     await delayed;
     assert.equal(button(panel, "この内容で採用する"), null, "a stale preview cannot be accepted");
     answer = previewAnswer;
+    await choose("備考.csv", '\uFEFF"690000001","備考\n690000002,旧規格"\r\n\t空欄\r"薬""名,錠"\t備考');
+    assert.deepEqual(posts.at(-1)[1].lines, ["690000001", "", "", '薬"名,錠']);
     await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n同名錠\n見本錠J 5mg\n699999999\n６９９９９９９９８\n");
     assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏", "同名錠", "見本錠J 5mg", "699999999", "６９９９９９９９８"], actor: 1}],
       "blank lines are sent too, so each line keeps its number in the file");
     text = content(panel);
     assert.match(text, /まだ保存していません/);
-    assert.match(text, /1行目　見本錠J 5mg/);
-    assert.match(text, /7行目　見本錠J 5mg（1行目と重複）/);
+    assert.match(text, /1行目　見本錠J 5mg（錠）/);
+    assert.match(text, /7行目　見本錠J 5mg（錠）（1行目と重複）/);
     assert.match(text, /8行目はマスターに見つかりません/);
     assert.match(text, /9行目はマスターに見つかりません/);
     assert.doesNotMatch(text, /6200000J1|A01|A02|699999999|６９９９９９９９８/);

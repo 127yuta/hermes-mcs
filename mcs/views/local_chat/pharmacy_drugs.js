@@ -66,11 +66,23 @@ function rxDecodeCsv(buffer) {
 }
 // Blank lines stay (as "") so each line keeps its number in the file; only the blanks at the end go.
 function rxCsvLines(text) {
-  const lines = text.split(/\r?\n/).map(line => {
-    const cell = line.trim();
-    const quoted = cell.match(/^"((?:[^"]|"")*)"/);
-    return (quoted ? quoted[1].replace(/""/g, '"') : cell.split(/[,\t]/)[0]).trim();
-  });
+  const input = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const field = /(?:"((?:[^"]|"")*)"|([^",\t\n]*))([,\t\n]|$)/y;
+  const lines = [];
+  let first = true;
+  while (field.lastIndex < input.length) {
+    const match = field.exec(input);
+    if (!match) return null;
+    const value = match[1] ?? match[2];
+    if (first) {
+      if (value.includes("\n")) return null;
+      lines.push(value.replace(/""/g, '"').trim());
+    } else {
+      // Preserve physical line numbers across quoted notes.
+      for (const char of value) if (char === "\n") lines.push("");
+    }
+    first = match[3] === "\n";
+  }
   while (lines.length && !lines.at(-1)) lines.pop();
   return lines;
 }
@@ -258,7 +270,7 @@ function adoptedDrugsPanel(current, readPart = api) {
     for (const row of preview.resolved) {
       const duplicate = first.has(row.code) ? `（${first.get(row.code)}行目と重複）` : "";
       if (!duplicate) first.set(row.code, row.line);
-      taken.append(el("li", `${row.line}行目　${row.name}${duplicate}`));
+      taken.append(el("li", `${row.line}行目　${rxDrugLabel(row)}${duplicate}`));
     }
     const candidates = row => `${row.candidates.join("／")}${row.count > row.candidates.length ? " ほか" : ""}`;
     const skipped = [...preview.ambiguous.map(row => ({...row, problem: "ambiguous"})),
@@ -307,6 +319,7 @@ function adoptedDrugsPanel(current, readPart = api) {
       message.textContent = "ファイルを読めませんでした。UTF-8 か Shift_JIS の文字のファイルを選んでください。"; return;
     }
     if (!latest()) return;
+    if (!lines) {message.textContent = "CSVの引用符と先頭列の改行を確認してください。"; return;}
     if (lines.length > RX_ADOPTED_CSV_LINES) {
       message.textContent = `1回に取り込めるのは500行までです（このファイルは${lines.length}行）。ファイルを分けてください。`; return;
     }

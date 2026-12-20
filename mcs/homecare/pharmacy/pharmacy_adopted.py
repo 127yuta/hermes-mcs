@@ -166,9 +166,11 @@ def preview(cfg, lines):
     for number, text in texts:
         exact = [by_code[text]] if text in by_code else by_name.get(search_fold(text), [])
         if len(exact) == 1:
-            resolved.append({"line": number, "text": text, "code": exact[0]["code"], "name": exact[0]["name"]})
-            if exact[0]["code"] not in codes:
-                codes.append(exact[0]["code"])
+            product = exact[0]
+            resolved.append({"line": number, "text": text, "code": product["code"], "name": product["name"],
+                             "unit": product["unit"]})
+            if product["code"] not in codes:
+                codes.append(product["code"])
             continue
         shown = exact or (_suggestions(catalog, cfg, text) if active else [])
         if shown:

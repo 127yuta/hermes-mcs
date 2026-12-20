@@ -234,6 +234,7 @@ def test_csv_preview_resolves_codes_and_names_and_reports_the_rest_without_savin
     preview = adopted.preview(cfg, lines)
     assert preview["status"] == "active"
     assert preview["codes"] == ["900000501", "900000505"], "resolved codes, once each, in file order"
+    assert [row["unit"] for row in preview["resolved"]] == ["錠"] * 4
     assert [(row["line"], row["code"]) for row in preview["resolved"]] == [
         (1, "900000501"), (5, "900000505"), (6, "900000501"), (7, "900000501")]
     assert [(row["line"], row["text"]) for row in preview["ambiguous"]] == [(2, "見本錠R")]
