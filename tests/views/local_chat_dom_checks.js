@@ -10595,6 +10595,82 @@ async function checkChatRequestSource() {
     run("hc").mode = mode;
   }
 }
+async function checkChatRequestDraft() {
+  const run = a1Run, byId = id => document.getElementById(id), panel = byId("panel-view");
+  const {api, loadHcPatients, loadMain, rememberedPatient, reviewAction} = sandbox;
+  const saved = run("({mode:hc.mode, enabled:hc.enabled, patientView:hc.patientView, page:hc.page, scope:hc.scope})");
+  const prior = run("({project:state.project, openPatient:state.openPatient, panel:state.panel, query:state.query})");
+  const prompts = [], search = byId("message-search"), oldQuery = search.value;
+  let release, accept = false;
+  try {
+    residentSession();
+    search.value = "";
+    run('hc.enabled=true; hc.mode="chats"; hc.patientView="mcs"; hc.scope="all"; state.project=null; state.openPatient=null; state.panel=""; state.query=""');
+    sandbox.loadHcPatients = () => new Promise(resolve => {release = resolve;});
+    // checkOpenMcsPatientSelection stubs loadMain for later checks. Use the real post reader
+    // for the timeline reached from this room and after explicitly discarding the draft.
+    sandbox.loadMain = () => {
+      panel.replaceChildren();
+      return sandbox.loadTimeline();
+    };
+    sandbox.rememberedPatient = async () => ({project_id: 101, patient_name: "合成患者", message_count: 2,
+      fetch_state: "complete", history_floor: -1});
+    sandbox.api = async (kind, params) => ({project_id: 101, message: kind === "evidence" ? a1Post(params.message) : null,
+      items: kind === "timeline" ? [a1Post(51)] : [], next_cursor: null});
+    sandbox.reviewAction = async spec => {prompts.push(spec.title); return accept;};
+    const pending = sandbox.requestCreateButton(a1Post(50)).onclick();
+    await a1Flush();
+    assert.equal(typeof release, "function");
+    assert.match(content(panel), /起点の投稿 50 を開く/, "opening the linked request does not wait for the sidebar");
+    await run('showView("")');
+    await a1Flush();
+    await byId("timeline").querySelector(".request-create").onclick();
+    const {form, title} = requestForm();
+    title.value = "合成の下書き";
+    form.dispatchEvent(new StubEvent("input"));
+    const preserved = () => {
+      assert.equal(panel.querySelector(".request-form"), form);
+      assert.equal(title.value, "合成の下書き");
+      assert.match(content(panel), /起点の投稿 51 を開く/);
+      assert.equal(run("hasEditors(hc.page)"), true);
+    };
+    release();
+    await pending;
+    preserved();
+    await panel.querySelector(".request-target").querySelector("button").onclick();
+    await byId("detail-content").querySelector(".request-create").onclick();
+    preserved();
+    await run('showView("")');
+    preserved();
+    const picker = byId("all-views");
+    picker.value = "";
+    await picker.onchange();
+    assert.equal(picker.value, "@requests");
+    preserved();
+    byId("message-search").value = "合成検索";
+    await run('searchPosts("合成検索", true)');
+    assert.equal(prompts.length, 3, "typing alone cannot prompt or discard the draft");
+    await byId("message-form").onsubmit({preventDefault() {}});
+    preserved();
+    await byId("clear-search").onclick();
+    preserved();
+    assert.equal(byId("message-search").value, "合成検索");
+    assert.deepEqual(prompts, Array(5).fill("未保存の入力があります"));
+    accept = true;
+    await run('showView("")');
+    await a1Flush();
+    assert.equal(panel.querySelector(".request-form"), null);
+    assert.ok(byId("timeline").querySelector(".request-create"));
+  } finally {
+    release?.();
+    Object.assign(sandbox, {api, loadHcPatients, loadMain, rememberedPatient, reviewAction});
+    Object.assign(run("hc"), saved);
+    Object.assign(run("state"), prior);
+    search.value = oldQuery;
+    run("viewTabs()");
+  }
+}
+
 async function checkRequestCreate() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -20451,7 +20527,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs); await collectCheck("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns); await collectCheck("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere); await collectCheck("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons); await collectCheck("A3-9 checkChatC5GripAndPinnedOrder", checkChatC5GripAndPinnedOrder); await collectCheck("A3-10 checkChatC5Wording", checkChatC5Wording);
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); await checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
-  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkChatRequestSource(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkChatRequestSource(); await checkChatRequestDraft(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkRxPatientCaution(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkModuleCheckRules();

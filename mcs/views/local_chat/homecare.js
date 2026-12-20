@@ -2704,6 +2704,10 @@ function setScreen(key, options = {}) {
   }
   else if (!keep && (kind === "hc" || kind === "unified")) listed = loadHcPatients({position}).catch(fail);
   const shown = definition.show({...options, project});
+  // A unified directory is independent of the explicit room verified by openRoomTarget.
+  // A linked action must run as soon as that room opens, before a later action can replace it.
+  // In an MCS-only list the list read itself selects the room, so it must still finish first.
+  if (kind === "unified" && options.openRoom) return Promise.resolve(shown);
   return Promise.all([listed, shown]);
 }
 // Compatibility for the one-release-old mode names used inside existing cards and tests.

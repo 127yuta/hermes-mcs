@@ -404,7 +404,7 @@ function requestCreateButton(row) {
       } catch (error) {fail(error); return;}
       finally {button.disabled = false;}
     }
-    requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id});
+    return leaveRequestPage(() => requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id}));
   };
   return button;
 }
@@ -426,17 +426,29 @@ function requestRow(project, item) {
   edit.setAttribute("aria-label", `編集（${item.title}）`);
   edit.type = "button";
   // The form replaces the list: a draft in the notify-level control must not vanish silently.
-  edit.onclick = () => leaveEditors($("panel-view"), () => requestFormPanel({mode: "edit", project, item})).catch(fail);
+  edit.onclick = () => leaveRequestPage(() => requestFormPanel({mode: "edit", project, item}));
   row.append(edit);
   return row;
 }
 
+// In-room actions replace this section without changing the patient or the screen.
+// Never open a discard dialog just because the reader typed a search term.
+function leaveRequestPage(proceed, {live = false} = {}) {
+  const page = $("panel-view").querySelector(".request-page");
+  if (!hasEditors(page)) return proceed();
+  if (live) return;
+  livePostSearch.cancel();
+  return leaveEditors(page, proceed).catch(fail);
+}
+
 function requestPage(title, ...nodes) {
+  livePostSearch.cancel();
   state.panel = requestsTab;
   viewTabs();
   const heading = el("h2", title);
   heading.tabIndex = -1;
-  shell.main(el("section", null, "request-page", heading, ...nodes));
+  hc.page = el("section", null, "request-page", heading, ...nodes);
+  shell.main(hc.page);
   if (!document.body.classList.contains("list-open")) {
     heading.focus({preventScroll: true});
     heading.scrollIntoView({block: "start"});
@@ -467,7 +479,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   if (!current()) return;
   // The status tabs redraw the whole panel: an unsent notify-level or filter input must not vanish silently.
   const strip = tabs(Object.entries(requestStatuses()), status,
-    key => leaveEditors($("panel-view"), () => openRequestsPanel(project, key, true)).catch(fail), {label: "依頼の状態"});
+    key => leaveRequestPage(() => openRequestsPanel(project, key, true)), {label: "依頼の状態"});
   const list = el("div", null, "requests-list"), feedback = el("div");
   const items = data.items || [];
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));

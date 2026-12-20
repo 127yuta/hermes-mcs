@@ -26,15 +26,17 @@ function clearPostSearch() {
   setSearchOpen(false);
 }
 function showView(key) {
-  clearSearchError();
-  if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
-  else {
-    // Switching tabs cancels the debounce. Keep the latest committed filter for the results tab.
-    if (!livePostSearch.composing()) setPostQuery($("message-search").value.trim());
-    setSearchOpen(key === searchTab);
-  }
-  state.panel = key === searchTab ? "" : key;
-  state.panelPage = 0; closeDetail(); loadMain();
+  return leaveRequestPage(() => {
+    clearSearchError();
+    if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
+    else {
+      // Switching tabs cancels the debounce. Keep the latest committed filter for the results tab.
+      if (!livePostSearch.composing()) setPostQuery($("message-search").value.trim());
+      setSearchOpen(key === searchTab);
+    }
+    state.panel = key === searchTab ? "" : key;
+    state.panelPage = 0; closeDetail(); loadMain();
+  });
 }
 function viewTabs() {
   const sections = state.sections.slice();
@@ -52,7 +54,11 @@ function viewTabs() {
   const picker = $("all-views");
   picker.replaceChildren(...sections.map(([key, name]) => new Option(name, key)));
   picker.value = current;
-  picker.onchange = () => showView(picker.value);
+  picker.onchange = () => {
+    const key = picker.value;
+    picker.value = current;  // viewTabs commits the selection only after any draft check.
+    return showView(key);
+  };
   $("view-tabs").replaceChildren(strip, shiftTabs(strip, -1), shiftTabs(strip, 1));
   // The row scrolls sideways; a vertical wheel scrolls it too, and fades mark the sides with hidden tabs.
   strip.onscroll = tabFades;
