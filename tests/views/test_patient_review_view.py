@@ -116,3 +116,46 @@ def test_care_review_merges_integrated_rooms_in_time_order_with_room_status(monk
     assert [row["posted_at_ts"] for row in adherence["items"][:3]] == [25.0, 24.0, 23.0]
     assert adherence["items"][-1]["posted_at_ts"] == 6.0
     assert {row["project_id"] for row in adherence["items"]} == {11, 22}
+
+
+def test_review_keeps_distinct_assertions_and_only_source_quotes(context_db, monkeypatch):
+    _empty_replies(monkeypatch)
+    ev = patient_context_view.evidence(context_db.db, 1, cfg={})
+    base = {"message_id": 1, "category": "symptoms", "source": "chat", "quote": "架空症状なし",
+            "subject": "patient", "reported_subject": "family", "temporal": {"period": "past"},
+            "mention": {"negated": True, "unverified": True}, "view_bucket": "history"}
+    attachment = {**base, "source": "attachment_ocr", "message_id": 0, "parent_message_id": 2,
+                  "attachment_id": 3, "page": 1, "source_key": "attachment_ocr:synthetic", "source_artifact_id": 4}
+    ev["items"] = [
+        base, dict(base), {**base, "subject": "family"}, {**base, "reported_subject": "patient"},
+        {**base, "details": [{"key": "severity", "value": "合成"}]},
+        {**base, "quote": "", "text": "照合できない抽出文"},
+        {**base, "message_id": 0, "source": "summary"},
+        attachment, {**attachment, "page": 2}, {**attachment, "attachment_id": 5},
+        *({**base, "quote": "合" * 500 + tail} for tail in ("甲", "乙")),
+    ]
+    monkeypatch.setattr(patient_context_view, "evidence", lambda *args, **kwargs: ev)
+    rows = patient_review_view.review(context_db.db, 1, cfg={})["sections"][-1]["items"]
+    assert len(rows) == len({row["id"] for row in rows}) == 9
+    assert all(row["text_kind"] == "quote" and row["quote"] == row["text"] for row in rows)
+    assert all(row["unverified"] and row["mention"]["negated"] for row in rows)
+    assert all(row["temporal"]["period"] == "past" and row["view_bucket"] == "history" for row in rows)
+    assert {(r["subject"], r["reported_subject"]) for r in rows} == {
+        ("patient", "family"), ("family", "family"), ("patient", "patient")}
+    assert sum(len(row["text"]) == 500 for row in rows) == 2
+    ocr = [r for r in rows if r["source_kind"] == "attachment_ocr"]
+    assert {(r["attachment_id"], r["page"]) for r in ocr} == {(3, 1), (3, 2), (5, 1)}
+    assert all(r["message_id"] == r["parent_message_id"] == 2 and r["source_artifact_id"] == 4 for r in ocr)
+
+
+def test_review_separates_actions_and_preserves_reply_evidence(context_db, monkeypatch):
+    events = [{"message_id": mid, "reply_state": state, "same_time_unordered": True, "revision": "synthetic"}
+              for mid, state in [(6, "cancel"), (7, "done")]]
+    requests = [{"message_id": 1, "text": "合成依頼", "reply_events": events, "reply_conflict": True},
+                {"message_id": 2, "text": "別の合成依頼", "reply_evaluation": "unavailable"}]
+    monkeypatch.setattr(patient_context_view, "replies", lambda *args: {"items": requests})
+    sections = patient_review_view.review(context_db.db, 1, cfg={})["sections"]
+    unknown, conflict = next(s["items"] for s in sections if s["key"] == "requests")
+    assert conflict["text_kind"] == "action" and conflict["action"] == "合成依頼" and conflict["quote"] is None
+    assert conflict["reply_conflict"] and conflict["reply_events"] == events
+    assert unknown["reply_evaluation"] == "unavailable" and unknown["reply_events"] == []

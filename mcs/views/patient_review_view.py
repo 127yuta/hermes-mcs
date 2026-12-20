@@ -8,10 +8,10 @@ import re
 
 from mcs_queries import JST
 from patient_context import DETAIL_LABELS, LABELS
+from patient_observation_view import _assertion_key
 import patient_context_view as views
 
-# The sections are review queues, not statements of the patient's current state. Every row keeps
-# the written quote and the post it came from.
+# Keep extracted requests distinct from written quotes. Both link back to the source post.
 REVIEW_SECTIONS = (
     ("adherence", "残薬・服薬"),
     ("adverse", "副作用の申告"),
@@ -76,40 +76,52 @@ def _details(item):
     return rows
 
 
-def _source_line(item):
+_CONTEXT_FIELDS = ("subject", "reported_subject", "temporal", "temporality", "assertion",
+                   "mention", "view_bucket", "evidence_span")
+_SOURCE_FIELDS = ("parent_message_id", "source_key", "attachment_id", "page", "source_artifact_id")
+
+
+def _post_id(item):
+    key = "parent_message_id" if item.get("source") == "attachment_ocr" else "message_id"
+    mid = item.get(key)
+    return mid if type(mid) is int and mid > 0 else None
+
+
+def _source_line(item, message):
     who = " ".join(part for part in (item.get("profession"), item.get("sender")) if part) or "投稿者未取得"
-    message = item.get("message_id") or item.get("parent_message_id")
-    reference = f"投稿{message}" if type(message) is int and message > 0 else "原資料"
+    reference = f"投稿{message}"
+    if item.get("source") == "attachment_ocr":
+        reference += f" 添付{item.get('attachment_id')}（{item.get('page')}ページ・OCR）"
     return f"{_stamp(_time_value(item.get('posted_at_ts')))} {who} {reference}"
 
 
-def _identity(project_id, item, text):
-    raw = json.dumps([
-        project_id, item.get("message_id"), item.get("parent_message_id"), item.get("source_key"),
-        item.get("category"), text,
-    ], ensure_ascii=False, separators=(",", ":"))
+def _identity(project_id, item):
+    # Compare the complete assertion before shortening any display values.
+    extra = {key: item.get(key) for key in (*_CONTEXT_FIELDS, *_SOURCE_FIELDS) if key != "source_key"}
+    raw = json.dumps([project_id, _assertion_key(item), extra], ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
 def _row(project_id, item):
-    text = _bounded(item.get("quote") or item.get("text"))
-    message = item.get("message_id") or item.get("parent_message_id")
+    text = _bounded(item.get("quote"))
+    message = _post_id(item)
+    mention = item.get("mention") or {}
     return {
-        "id": _identity(project_id, item, text),
+        "id": _identity(project_id, item),
         "project_id": project_id,
-        "message_id": message if type(message) is int and message > 0 else None,
+        "message_id": message,
         "posted_at_ts": _time_value(item.get("posted_at_ts")),
         "category": item.get("category"),
         "category_label": LABELS.get(item.get("category"), (item.get("category") or "記載",))[0],
         "text": text,
         "details": _details(item),
-        "source": _source_line(item),
+        "source": _source_line(item, message),
+        "text_kind": "quote",
+        "quote": text,
+        "unverified": item.get("unverified") is True or mention.get("unverified") is True,
+        **{key: item.get(key) for key in (*_CONTEXT_FIELDS, *_SOURCE_FIELDS)},
         "source_kind": item.get("source") or "chat",
     }
-
-
-def _key(row):
-    return (row.get("message_id"), row.get("category"), row.get("text"))
 
 
 def _limited(rows):
@@ -124,16 +136,21 @@ def _request_row(project_id, item):
     sender = item.get("sender") or "投稿者未取得"
     message = item.get("message_id")
     return {
-        "id": _identity(project_id, {"message_id": message, "category": "requests"}, text),
+        "id": _identity(project_id, {**item, "category": "requests"}),
         "project_id": project_id,
-        "message_id": message if type(message) is int and message > 0 else None,
+        "message_id": message,
         "posted_at_ts": ts,
         "category": "requests",
         "category_label": "依頼",
         "text": text,
         "details": [],
-        "source": f"{_stamp(ts)} {sender} 投稿{message}" if type(message) is int and message > 0 else _stamp(ts),
+        "source": f"{_stamp(ts)} {sender} 投稿{message}",
         "source_kind": "chat",
+        "text_kind": "action",
+        "action": text,
+        "quote": None,
+        "reply_events": [dict(event) for event in item.get("reply_events") or [] if isinstance(event, dict)],
+        "reply_evaluation": item.get("reply_evaluation"),
         "state_label": item.get("reply"),
         "reply_state": item.get("reply_state"),
         "unverified": item.get("unverified") is True,
@@ -145,22 +162,22 @@ def review(db, project_id, *, cfg=None) -> dict:
     """Source-linked review queues of one MCS room: medication adherence, adverse-event reports,
     requests, written follow-ups, and condition/measurement mentions.
 
-    Rows are citations. They never mean that a request is clinically unfinished or that the patient
-    currently has a symptom; the reply wording keeps the same distinction as the existing reply view."""
+    Request actions are extracted summaries. Other rows are citations. Neither establishes
+    an unfinished request or a current symptom; the reply wording keeps the same distinction as the existing reply view."""
     ev = views.evidence(db, project_id, cfg=cfg)
     queues = {key: [] for key, _label in REVIEW_SECTIONS}
     seen = {key: set() for key, _label in REVIEW_SECTIONS}
 
     def add(section, item):
         row = _row(project_id, item)
-        marker = _key(row)
+        marker = row["id"]
         if not row["text"] or marker in seen[section]:
             return
         seen[section].add(marker)
         queues[section].append(row)
 
     for item in ev.get("items") or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or _post_id(item) is None:
             continue
         category = item.get("category")
         detail_keys = {detail.get("key") for detail in item.get("details") or [] if isinstance(detail, dict)}
@@ -177,7 +194,7 @@ def review(db, project_id, *, cfg=None) -> dict:
     talk = views.replies(db, project_id)
     requests = []
     for item in talk.get("items") or []:
-        if isinstance(item, dict):
+        if isinstance(item, dict) and _post_id(item) is not None:
             requests.append(_request_row(project_id, item))
     queues["requests"] = requests
 
