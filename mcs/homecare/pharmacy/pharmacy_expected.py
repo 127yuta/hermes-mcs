@@ -235,7 +235,11 @@ def _live_adjustments(adjustment_rows, prescriptions):
     live = []
     for adjustment in adjustment_rows:
         basis = by_id.get(adjustment["basis_prescription_id"])
-        if basis is not None and newest.get(_source_group_key(basis)) == adjustment["basis_prescription_id"]:
+        if basis is None or newest.get(_source_group_key(basis)) != adjustment["basis_prescription_id"]:
+            continue
+        # An edit may have removed the last countable line. A different source's
+        # calculable supply must not revive a correction with no basis of its own.
+        if expected_after(basis["lines"], basis["issued_on"]) is not None:
             live.append(adjustment)
     return live
 
@@ -298,7 +302,7 @@ def expected_with_width(db, patient_id):
 
 def expected_with_width_many(db, patient_ids):
     """The same reading for many patients in a constant number of queries, however many are asked for (#624)."""
-    import pharmacy_supply  # deferred: supply does not depend on this module
+    import pharmacy_supply  # deferred: adjustment writes use expected_after
     histories = _effective_many(db, patient_ids)
     adjustments = pharmacy_supply.uncancelled(db, histories)
     return {patient_id: _with_width(rows, adjustments.get(patient_id, ()))

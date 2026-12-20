@@ -10,6 +10,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, get as records_get, text_field
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
+import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
 from pharmacy_sources import group_key, key_of
 
@@ -40,11 +41,9 @@ def adjust_tx(db, values, *, actor, registry):
     kind = _clean_kind(values["kind"])
     patient = records_get(db, "patient", values["patient_id"])
     basis = prescriptions.prescription(db, values["basis_prescription_id"])
-    if basis["patient_id"] != patient["patient_id"]:
-        raise InvalidFields(["basis_prescription_id"])
-    if basis["voided_at"] is not None or basis["prescription_kind"] == "temporary":
-        # the read side never applies a correction whose basis is void or temporary — saving one
-        # would only block the correction meant for the same series until somebody clears the dead row
+    if (basis["patient_id"] != patient["patient_id"] or basis["voided_at"] is not None
+            or basis["prescription_kind"] == "temporary"
+            or expected.expected_after(basis["lines"], basis["issued_on"]) is None):
         raise InvalidFields(["basis_prescription_id"])
     bad = []
     adjusted_on = values["adjusted_on"]

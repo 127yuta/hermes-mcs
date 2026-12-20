@@ -209,6 +209,57 @@ def test_the_runout_kind_overrides_only_the_runout(world):
     assert reading["first_runout"]["human_adjustment"]["reason"] == "残薬を確認し2日分多い"
 
 
+@pytest.mark.parametrize("kind, days", [("prn", 7), ("topical", 7), ("regular", None)])
+def test_adjustment_needs_a_computable_period_on_its_own_prescription(world, kind, days):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    basis = prescriptions.create(db, {"patient_id": pid, "issued_on": "2028-02-27", "institution": "合成A院",
+                                      "lines": [_line("合成薬", days, "2028-02-28", kind=kind)]}, actor=actor)
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2028-02-28", "institution": "合成B院",
+                              "lines": [_line("別の合成薬", 2, "2028-02-28")]}, actor=actor)
+    for target in ("next", "runout"):
+        with pytest.raises(homecare_records.InvalidFields):
+            supply.adjust(db, {"patient_id": pid, "kind": target, "adjusted_on": "2028-02-29", "reason": "合成",
+                               "basis_prescription_id": basis["prescription_id"]}, actor=actor, registry=REGISTRY)
+    assert not supply.uncancelled(db, [pid])
+    assert expected.expected_with_width(db, pid)["expected"] == "2028-03-01"
+
+
+def test_editing_out_the_last_period_detaches_only_its_corrections(world):
+    import pharmacy_supply as supply
+    db, actor, pid = world
+    adjustments = {}
+    for name, issued, day in (("合成A院", "2028-02-27", "2028-02-29"), ("合成B院", "2028-02-28", "2028-03-03")):
+        row = prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": name,
+                                        "lines": [_line("合成薬", 2, issued)]}, actor=actor)
+        for kind in ("next", "runout"):
+            adjustments[name, kind] = supply.adjust(db, {"patient_id": pid, "kind": kind, "adjusted_on": day,
+                                                         "reason": "合成", "basis_prescription_id": row["prescription_id"]},
+                                                     actor=actor, registry=REGISTRY)
+
+    def edit(days):
+        basis_id = adjustments["合成A院", "next"]["basis_prescription_id"]
+        current = prescriptions.prescription(db, basis_id)
+        prescriptions.update(db, basis_id, {"lines": [_line("合成薬", days, "2028-02-27")]},
+                             expected_version=current["version"], actor=actor)
+
+    def dates():
+        reading = expected.expected_with_width_many(db, [pid])[pid]
+        assert reading["human_adjustment"]["calculated"] == "2028-03-01"
+        return reading["expected"], reading["first_runout"]["date"]
+
+    assert dates() == ("2028-02-29", "2028-02-29")
+    edit(None)
+    assert dates() == ("2028-03-03", "2028-03-03")
+    assert len(supply.uncancelled(db, [pid])[pid]) == 4
+    edit(3)
+    assert dates() == ("2028-02-29", "2028-02-29")
+    edit(None)
+    supply.clear(db, adjustments["合成A院", "next"]["adjustment_id"], actor=actor, registry=REGISTRY)
+    edit(3)
+    assert dates() == ("2028-03-03", "2028-02-29")
+
+
 def test_a_newer_prescription_detaches_the_adjustment_at_read_time(world):
     """新しい処方が入ると直した値は外れる: 行は残るが読取りには出ない。取消しの行も残る。"""
     import pharmacy_supply as supply
