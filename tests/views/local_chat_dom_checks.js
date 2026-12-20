@@ -11601,6 +11601,27 @@ async function checkRxMobileGate() {
     await settle();
     assert.match(content(history), /合成の新処方元/);
 
+    // A date edit can move a prescription across a page boundary even when the count is unchanged.
+    let edited = false;
+    const calls = [];
+    const changedHistory = h.run("rxHistory")(1, () => true, null, async (kind, query) => {
+      if (kind !== "hc/pharmacy/prescriptions") return {items: []};
+      calls.push(query.offset);
+      const institution = query.offset ? "合成の重複行" : edited ? "変更後の先頭" : "変更前の先頭";
+      return {items: [{...rx, institution}], more: !query.offset, history_revision: edited ? "2" : "1"};
+    });
+    document.body.append(changedHistory);
+    await settle();
+    edited = true;
+    await button(changedHistory, "以前の処方を表示").onclick();
+    assert.match(content(changedHistory), /表示中に履歴が変わりました/);
+    assert.match(content(changedHistory), /変更前の先頭/);
+    assert.doesNotMatch(content(changedHistory), /合成の重複行/);
+    await button(changedHistory, "もう一度読み込む").onclick();
+    assert.match(content(changedHistory), /変更後の先頭/);
+    assert.deepEqual(calls, [0, 1, 0]);
+    changedHistory.remove();
+
     const section = h.run("rxHistory")(1, () => true, () => {});
     await settle();
     const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を受け付ける"));

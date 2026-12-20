@@ -331,7 +331,7 @@ function registerSection(title, fill, add = null) {
   fill(body, reload, true, addForm);
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
-function historyPages(list, first, render, fetchPage, label, current) {
+function historyPages(list, first, render, fetchPage, label, current, reload = null) {
   const box = el("div", null, "hc-more");
   const feedback = el("div"), more = el("button", label, "load-more");
   list.append(...first.items.map(item => render(item)));
@@ -339,6 +339,16 @@ function historyPages(list, first, render, fetchPage, label, current) {
   let shown = first.items.length;
   box.append(feedback, more);
   listContinuation({more, feedback, valid: current}, () => fetchPage(shown), page => {
+    if (reload && page.history_revision !== first.history_revision) {
+      const retry = async () => {
+        if (!current() || !box.isConnected) return;
+        try {await reload();}
+        catch (error) {feedback.replaceChildren(readProblem("履歴を読み直せませんでした。", error, retry));}
+      };
+      more.remove();
+      feedback.replaceChildren(readProblem("表示中に履歴が変わりました。先頭から読み直してください。", null, retry));
+      return feedback.querySelector("button");
+    }
     // A visit expands into two table rows. Count records for the API, but
     // locate the first new row in the list after its fragment has been inserted.
     const offset = list.children.length;

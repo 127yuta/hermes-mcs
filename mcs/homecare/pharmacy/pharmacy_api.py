@@ -390,6 +390,11 @@ def _read_prescriptions(db, params, ctx):
     else:
         result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
                       params, size=20)
+        # Corrections and voids increment the version. Prescriptions are never moved
+        # between patients or deleted. Read the revision in the same snapshot as the page.
+        result["history_revision"] = str(db.execute(
+            "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
+            (patient_id,)).fetchone()[0])
     if params.get("previous") == "1":
         result["previous"] = sources.previous_for_patient(db, patient_id)
     return result

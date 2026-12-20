@@ -437,7 +437,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       const list = el("div", null, "rx-history");
       list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
-      const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
+      const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current, reload);
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
     } catch (error) {
       if (turn !== generation || !current()) return;

@@ -63,3 +63,29 @@ class PreviousPrescription(unittest.TestCase):
         with self.assertRaises(homecare_store.Conflict):
             self.register(expected_previous_key='text:["合成医院","外科"]')
         self.assertEqual(self.register(expected_previous_key=key)["copied_from"], self.old["prescription_id"])
+
+    def test_history_revision_covers_reordered_dates_and_is_patient_scoped(self):
+        def page(offset=0):
+            return pharmacy_api.read(self.db, "prescriptions", {"patient": self.patient_id, "offset": str(offset)})
+
+        for _ in range(20):
+            prescriptions.create(self.db, self.values, actor=self.actor)
+        first = page()
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["items"]), 20)
+        last = page(20)
+        self.assertEqual(last["history_revision"], first["history_revision"])
+        self.assertEqual(last["items"][0]["prescription_id"], self.old["prescription_id"])
+        other = records.create(self.db, "patient", {"name": "合成別患者", "phone": "0"},
+                               actor=self.actor, registry=REGISTRY)
+        prescriptions.create(self.db, dict(self.values, patient_id=other["patient_id"]), actor=self.actor)
+        self.assertEqual(page()["history_revision"], first["history_revision"])
+        newest = first["items"][0]
+        prescriptions.update(self.db, newest["prescription_id"], {"issued_on": "2026-12-01"},
+                             expected_version=newest["version"], actor=self.other)
+        changed = page(20)
+        self.assertEqual(changed["items"][0]["prescription_id"], newest["prescription_id"])
+        self.assertNotEqual(changed["history_revision"], first["history_revision"])
+        reloaded = page()
+        self.assertEqual(changed["history_revision"], reloaded["history_revision"])
+        self.assertEqual(len({row["prescription_id"] for row in reloaded["items"] + changed["items"]}), 21)
