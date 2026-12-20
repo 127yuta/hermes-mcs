@@ -508,6 +508,11 @@ def test_master_candidates_do_not_replace_a_local_number(db, presets):
     assert not result["items"]
     assert result["master"]["items"][0]["name"] == "必要時　服用"
     assert result["master"]["items"][0]["condition"]
+    params = local_chat_homecare._read_params("pharmacy/usage-candidates", "q=101&master=1&form=2")
+    assert pharmacy_api.read(db, route, params, registry=REGISTRY)["master"]["items"] == []
+    for invalid in ({"form": "1"}, {"form": "7", "master": "1"}, {"form": [], "master": "1"}):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, route, invalid, registry=REGISTRY)
     with pytest.raises(ValueError, match="bad_request"):
         pharmacy_api.read(db, route, {"q": "1", "master": "2"}, registry=REGISTRY)
 

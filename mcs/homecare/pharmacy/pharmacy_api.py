@@ -6,6 +6,7 @@ import homecare_registry
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, unknown_fields
 from homecare_store import Conflict, transaction
 import pharmacy_adopted as adopted
+import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -363,13 +364,16 @@ def _read_usage_candidates(db, params, ctx):
     if params.get("master") not in (None, "1"):
         raise ValueError("bad_request")
     master = params.get("master") == "1"
+    form = params.get("form", "")
+    if not isinstance(form, str) or form and (not master or form not in directions.FORMS):
+        raise ValueError("bad_request")
     result = usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
                                      code_system=params.get("code_system") or None,
                                      drug_code=params.get("drug_code") or None,
                                      rp_index=_optional_id(params.get("rp_index")),
                                      exclude_id=_optional_id(params.get("exclude_id")), shortcuts_only=master)
     if master:
-        result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"))}
+        result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"), form=form)}
     return result
 
 

@@ -88,17 +88,21 @@ def match_name(name: str) -> dict | None:
     return get(_by_name().get("".join(_normalize(name).split()))) if isinstance(name, str) else None
 
 
-def search(query: str, limit: int = 12) -> list[dict]:
+def search(query: str, limit: int = 12, *, form: str = "") -> list[dict]:
     """Find selectable candidates, without deriving a prescription or assigning a code."""
     if not isinstance(query, str) or type(limit) is not int or limit <= 0:
         return []
-    words = _normalize(query).split()
+    # Common queries and the office's standard shortcuts use 毎食. Expand the
+    # search term only. match_name and the write path always use the official text.
+    words = _normalize(query).replace("毎食", "朝昼夕食").replace("寝ル前", "就寝前").split()
     if not words:
         return []
     text = "".join(words)
     hits = []
     for code, (row, labels) in _index().items():
         exact = text == code or text in labels
+        if form and form not in row["forms"] and not exact:
+            continue
         prefix = code.startswith(text) or any(label.startswith(text) for label in labels)
         contiguous = prefix or any(text in label for label in labels)
         if not contiguous and (len(words) == 1 or not all(

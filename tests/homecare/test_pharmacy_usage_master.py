@@ -47,6 +47,18 @@ def test_lookup_normalization_and_limits():
     assert master.search("朝食後")[0]["code"] == "1011000400000000"
 
 
+def test_office_terms_help_lookup_but_do_not_select_or_match_for_writing():
+    for text in ("毎食後", "１日３回 毎食後", "寝る前"):
+        rows = master.search(text, form="1")
+        assert rows and all("1" in row["forms"] for row in rows)
+        assert master.match_name(text) is None
+    assert master.search("毎食後", form="1")[0]["code"] == "1013044400000000"
+    assert master.search("疼痛時", form="1") == []
+    assert master.search("疼痛時", form="2")[0]["code"] == "1050110000000000"
+    # Still show an exact but incompatible code, so it can be reported as a conflict.
+    assert master.search("1050110000000000", form="1")[0]["name"] == "疼痛時　服用"
+
+
 def test_exact_guide_match_and_standard_priority():
     guide = master.search("1日3回決まった時刻に服用")[0]
     assert guide["code"] == "1033Z00000000000" and guide["clock"] and guide["guide"]
