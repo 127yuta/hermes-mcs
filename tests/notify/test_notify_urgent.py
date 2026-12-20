@@ -867,3 +867,53 @@ def test_request_confirmation_between_enqueue_and_send_cancels_the_notice(world)
             (NOW + 8002,))
     assert notify_urgent.check_delivery(store, cfg, event, now=NOW + 8003) == {
         "ok": False, "reason": "confirmation_observed"}
+
+
+def test_engagement_is_scoped_to_shown_and_directly_handled_posts(world):
+    store, cfg, clock, _ = world
+    db = store.db
+    _msg(store, 101, parent=100, ts=int(NOW - 3600))
+    _base(store, mid=101)
+    _msg(store, 102, parent=100, ts=int(NOW - 300))
+
+    def engagement(mid):
+        row = db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone()
+        return notify_urgent._engagement(db, row, cfg, clock[0])
+
+    with db:
+        db.execute("INSERT INTO notification_triage(card_id,owner,state,updated_at) "
+                   "SELECT card_id,'synthetic','assigned',? FROM notification_cards WHERE kind='thread'", (NOW,))
+    import confirmation_view
+    with db:
+        db.execute("UPDATE notification_view_manifests SET shown='[101]',created_at=?", (NOW - 5,))
+        db.execute("INSERT INTO notification_view_manifests "
+                   "(card_id,render_rev,source_generation,presentation_generation,shown,created_at) "
+                   "SELECT card_id,2,source_generation,1,'[102]',? FROM notification_cards WHERE kind='thread'",
+                   (NOW + 5,))
+    clock[0] = NOW + 10
+    records = confirmation_view.confirmations(db, [101, 102], as_of=clock[0])
+    assert records[101] == confirmation_view.confirmations(db, [101], as_of=clock[0])[101]
+    assert [r["source"] for r in records[101]] == ["card_assign"]
+    assert records[102] == []
+    assert confirmation_view.confirmations(db, [101], as_of=NOW - 1)[101] == []
+    assert engagement(101) == "triage_claimed"
+    assert engagement(102) is None
+    with db:
+        db.execute("UPDATE notification_triage SET state='open',owner=NULL")
+    assert engagement(101) is None
+
+    def handle(kind, mid):
+        store.artifact_add("external_handling_v1", json.dumps({
+            "target_kind": kind, "message_id": mid, "actor": "synthetic", "channel": "phone",
+            "handled_at": NOW}), project_id=1, message_id=102, model="human")
+
+    for kind in ("signal", "loop", "task"):
+        handle(kind, 102)
+    handle("message", 101)
+    assert engagement(102) is None
+    handle("message", 102)
+    handle("message", 102)
+    assert engagement(102) == "confirmation_observed"
+    outside = confirmation_view.confirmations(db, [102], as_of=clock[0])[102]
+    assert [r["state"] for r in outside] == ["external_done"]
+    assert engagement(101) is None

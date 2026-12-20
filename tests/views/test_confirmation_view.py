@@ -35,7 +35,7 @@ def test_confirmation_read_collects_all_sources_and_applies_withdrawal_times(led
     _msg(led, 101, parent=100, ts=NOW - 10)
     led.db.execute("UPDATE messages SET sender_id=8 WHERE message_id IN (100,101)")
     record_station_staff(led.db, [{"staff_id": 7, "is_self": False}, {"staff_id": 8, "is_self": True}])
-    card_id, manifest_id = _card(led)
+    card_id, manifest_id = _card(led, at=NOW - 60)
 
     led.db.execute(
         """INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,receipt_ref,created_at,withdrawn_at)
@@ -109,6 +109,19 @@ def test_stamp_observation_states_reads_all_posts_in_one_batch(led, monkeypatch)
     assert calls == [[300, 301, 302]]
 
 
+def test_card_cannot_confirm_posts_first_displayed_after_the_action(led):
+    _patient(led)
+    _msg(led, 100, ts=NOW - 100)
+    card, view = _card(led, at=NOW - 10)
+    with led.db:
+        led.db.execute("INSERT INTO notification_triage(card_id,state,owner,updated_at) VALUES(?,'assigned','owner',?)",
+                       (card, NOW - 20))
+        led.db.execute(
+            """INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,receipt_ref,created_at)
+               VALUES(?,?,'owner','cmd-early','cmd-early',?)""", (card, view, NOW - 15))
+    assert confirmation_view.confirmations(led.db, [100], as_of=NOW)[100] == []
+
+
 def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_limit(led, monkeypatch):
     """有効なカードが多くても、カードの確認の照会は SQLite の変数上限を超えない。"""
     _patient(led)
@@ -116,7 +129,7 @@ def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_lim
     for mid in mids:
         _msg(led, mid, ts=NOW - 100)
     for mid in mids:
-        card_id, manifest_id = _card(led, mid=mid, shown=(mid,))
+        card_id, manifest_id = _card(led, mid=mid, shown=(mid,), at=NOW - 40)
         led.db.execute("UPDATE notification_cards SET card_key=? WHERE card_id=?", (f"card-{mid}", card_id))
         led.db.execute(
             """INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,receipt_ref,created_at)
