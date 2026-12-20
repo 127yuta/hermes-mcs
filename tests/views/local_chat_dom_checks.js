@@ -7245,17 +7245,21 @@ async function checkChatCardDensity() {
     const isOpen = node => Boolean(node.querySelector(".post-original")?.open);
     // 79 / 80 / 81 characters on one line; two and three short lines.
     const text = n => "合".repeat(n);
-    for (const [n, short] of [[79, true], [80, true], [81, false]]) {
+    for (const n of [79, 80, 81]) {
       const node = card(row(n, text(n)));
-      assert.equal(isOpen(node), short, `${n} characters ${short ? "are" : "are not"} short`);
-      assert.equal(Boolean(node.querySelector(".post-summary")), !short, `${n} characters: the summary ${short ? "leaves" : "stays"}`);
-      assert.match(content(node), new RegExp(text(n)), "the original text is always there");
+      assert.equal(isOpen(node), false, `${n} characters: original starts closed`);
+      assert.match(content(node.querySelector(".post-summary")), /合成の状態/);
+      assert.match(content(node.querySelector(".post-original")), new RegExp(text(n)));
     }
-    for (const [body, short] of [["合成の一行目\n合成の二行目", true], ["合成の一行目\n合成の二行目\n合成の三行目", false], ["合成の一行目\n合成の二行目\n", true]]) {
-      const node = card(row(90, body));
-      assert.equal(isOpen(node), short, `${body.split("\n").length} lines: short=${short}`);
+    for (const body of ["合成の一行目\n合成の二行目", "合成の一行目\n合成の二行目\n合成の三行目", "合成の一行目\n合成の二行目\n"]) {
+      assert.equal(isOpen(card(row(90, body))), false);
     }
-    // A short post keeps the qualifiers its text alone does not flag; the restating lines go.
+    const reply = card(row(96, "返信", {parent_id: 11, reply_card: {snippet: "親の抜粋"}}));
+    const quote = reply.querySelector(".chat-reply-quote");
+    assert.equal(quote.tagName, "details");
+    assert.ok(!quote.open);
+    assert.match(content(quote), /親の抜粋/);
+    // Short posts retain both the condition and its qualifiers.
     const qualified = card(row(91, "母が食べられないと本人が話した", {summary_zones: [
       {key: "condition", label: "🩺", total: 1, items: [{text: "食べられない"}]},
       {key: "others", label: "👪", total: 1, items: [{text: "ご家族の状態"}]},
@@ -7263,7 +7267,7 @@ async function checkChatCardDensity() {
     const kept = content(qualified.querySelector(".post-summary"));
     assert.match(kept, /ご家族の状態/, "the family qualifier stays");
     assert.match(kept, /本人が希望した場合のみ連絡/, "a conditional request stays");
-    assert.ok(!kept.includes("食べられない"), "the line restating the text leaves");
+    assert.match(kept, /食べられない/);
     // The request line stays tier-1 above a short post's text.
     const request = card(row(92, "合成の依頼です", {summary_zones: [{key: "action", label: "📌", total: 1, items: [{text: "合成の依頼"}]}]}));
     assert.match(content(request), /合成の依頼/, "the hoisted request survives the trim");
@@ -7273,13 +7277,25 @@ async function checkChatCardDensity() {
     assert.ok(plain.querySelector(".post-summary"), "post() keeps its summary for short posts");
     assert.equal(plain.querySelector(".post-original").open, false, "post() keeps the original closed");
 
+    for (const [status, label] of [["pending", "要約 処理待ち"], ["completeness", "要約 抽出漏れの可能性"]]) {
+      const waiting = card(row(97, "確認用", {summary_state: status, summary_state_label: label, summary_lines: []}));
+      assert.equal(isOpen(waiting), false);
+      assert.ok(content(waiting.querySelector(".chat-footer-keep")).includes(label));
+      assert.ok(!waiting.querySelector(".post-summary"));
+    }
     // Three densities on a long post with an observed edit and a missing reply.
-    const long = row(94, text(200), {change_observed_at: day, reply_count: 3, stored_replies: 1, stamp_line: "既読 2/5"});
+    const long = row(94, text(200), {change_observed_at: day, flags: {mention_self: {value: true}}, attachments: [{state: "fetched", count: 2}], reply_count: 3, stored_replies: 1, stamp_line: "既読 2/5"});
     run('chatWorkspace.density = "standard"');
     const standard = card(long);
     assert.equal(isOpen(standard), false, "standard keeps a long original closed");
     assert.ok(standard.querySelector(".post-summary"), "standard leads with the summary");
-    assert.ok(!standard.querySelector(".chat-tiers"), "standard folds nothing");
+    const states = standard.querySelector(".chat-tiers");
+    assert.ok(!states.open);
+    assert.match(content(states), /既読 2\/5/);
+    assert.doesNotMatch(content(states), /変更を検知|未取得の返信があります/);
+    assert.ok(!states.querySelector(".post-commands"));
+    assert.match(content(standard.querySelector(".chat-footer-keep")), /@自分宛て/);
+    assert.match(content(standard.querySelector(".chat-footer-keep")), /添付 2件/);
     run('chatWorkspace.density = "compact"');
     const compact = card(long);
     const fold = compact.querySelector(".chat-tiers");
@@ -7335,7 +7351,7 @@ async function checkChatCardDensity() {
     patientSelect.value = "original";
     patientSelect.onchange();
     assert.equal(isOpen(patientEl().querySelector('[data-message="101:10"]')), true, "the column override opens its originals");
-    assert.equal(isOpen(feedEl().querySelector('[data-message="101:10"]')), true, "a short post is open everywhere");
+    assert.equal(isOpen(feedEl().querySelector('[data-message="101:10"]')), false, "the default feed keeps short originals closed");
     const longIn = el => el.querySelector('[data-message="101:3"]');
     const feedSelect = feedEl().querySelector(".chat-density");
     assert.deepEqual(feedSelect.children.map(node => node.textContent), ["標準", "コンパクト", "原文重視"], "the deck-wide labels");
@@ -9318,11 +9334,12 @@ function checkPostSummaryFrame() {
   assert.equal(render(row, false, null, {expandOriginal: true}).querySelector(".post-original").open, true);
   const detail = render(row, true).querySelector(".post-content");
   assert.equal(detail.children[2].className, "post-original");
-  assert.equal(detail.children[2].open, true);
+  assert.equal(detail.children[2].open, false);
   assert.match(content(render({...row, body_text: "🙂合成"})), /原文（3字）/);
   for (const status of ["pending", "failed", "attention", "unknown"]) {
-    const pending = render({...row, summary_state: status, summary_lines: []});
-    assert.ok(!pending.querySelector(".post-original"));
+    const pending = render({...row, summary_state: status, summary_state_label: null, summary_lines: []});
+    assert.equal(pending.querySelector(".post-original").open, false);
+    assert.match(content(pending), /要約なし・原文（4字）/);
     assert.match(content(pending), /合成本文/);
   }
   const absent = render({...row, body_text: null, body_state: "unknown", body_complete: false});

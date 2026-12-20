@@ -1283,7 +1283,7 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false, room = null, {expandOriginal = detailed, sheet = null} = {}) {
+function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -1303,9 +1303,9 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
   const body = postBody(row);
   const summarized = row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
     row.summary_lines?.some(line => line.trim());
-  // Never hide an unsummarized post or the reasons its text is missing.
-  const original = summarized && row.body_text ?
-    el("details", null, "post-original", el("summary", `原文（${Array.from(row.body_text).length}字）`), body) : null;
+  // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
+  const original = row.body_state !== "deleted" && row.body_text ?
+    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文（${Array.from(row.body_text).length}字）`), body) : null;
   if (original) {
     original.open = expandOriginal;
     // Wait for the native disclosure to open. Only a direct activation should
@@ -1333,7 +1333,7 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
     button.onclick = () => openDetail(row, {sheet, opener: button});
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
-    if (files) footer.append(files);
+    if (files) {files.classList.add("post-primary"); footer.append(files);}
     if (row.parent_id) footer.append(chip("返信の検索結果", "info"));
     const latest = lastReplyChip(row.last_reply);
     if (latest) footer.append(latest);
@@ -1544,7 +1544,8 @@ function postBody(row) {
 // warning, never called waiting. An older server's row without the label names none.
 function summaryStateChip(row) {
   if (!row.summary_state_label) return null;
-  const node = chip(row.summary_state_label, ["failed", "attention", "unknown"].includes(row.summary_state) ? "warn" : "muted");
+  const node = chip(row.summary_state_label, ["failed", "attention", "unknown", "completeness"].includes(row.summary_state) ? "warn" : "muted");
+  if (row.summary_state === "pending") node.classList.add("post-primary");
   // unknown: the settings file exists but cannot be read, so whether the summary is due cannot be decided.
   if (row.summary_state === "unknown") node.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
   return node;
@@ -1883,7 +1884,7 @@ async function readEvidence(project, message, read = api) {
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
+async function openDetail(row, {expandOriginal = false, fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
   const project = row.project_id ?? state.project;
   // The chat deck has no selected patient: its cards carry their own verified project, so
   // scope membership is the guard there. The patient timeline keeps its channel check.
@@ -1929,6 +1930,10 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
     } else content.replaceChildren(original);
     const match = hit?.message_id === row.message_id ? hit : null;
     const target = selected || original;
+    if (expandOriginal || match?.source === "chat") {
+      const disclosure = target.querySelector(".post-original");
+      if (disclosure) disclosure.open = true;
+    }
     if (match?.source === "chat") {
       const mark = searchMark(target.querySelector(".post-body:not(.post-body-missing)"), match);
       const position = mark || el("p", "検索した箇所を照合できませんでした。原文を確認してください。", "state-note");

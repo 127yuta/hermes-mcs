@@ -521,7 +521,7 @@ async function senderMatches(load, current) {
   const read = () => load(cursor);
   const append = data => {
     const offset = list.children.length;
-    list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
+    list.append(...data.items.map(row => post(row)));
     cursor = data.next_cursor;
     more.hidden = !cursor;
     return list.children[offset] || (more.hidden ? box : more);

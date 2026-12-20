@@ -300,58 +300,41 @@ function chatHoistRequests(card, content) {
     if (!label || !label.textContent.startsWith("📌")) continue;
     line.classList.add("chat-request-line");
     content.querySelector(".post-heading").after(line);
+    if (!summaryBox.querySelector(".zone")) summaryBox.remove();
     return;
   }
 }
-// Compact density folds tier-2/3 (stamp counts, confirmations, fetch states, commands) into one
+// Fold secondary states, and in compact mode also secondary commands, into one
 // disclosure. What decides care — urgency, missing bodies, missing replies, uncertainty —
 // is a warning and never folds; neither does an observed edit or deletion of the post.
-function chatFoldTiers(card, content) {
+function chatFoldTiers(content, compact = false) {
   const footer = content.querySelector(".post-footer");
   const commands = content.querySelector(".post-commands");
   if (!footer && !commands) return;
   const details = el("details", null, "chat-tiers",
-    el("summary", "状態・確認・操作"));
+    el("summary", compact ? "状態・確認・操作" : "状態・確認"));
   const keep = el("div", null, "post-footer chat-footer-keep");
+  const states = el("div", null, "post-footer");
   if (footer) {
     for (const node of [...footer.children]) {
       const classes = node.className || "";
       const warning = /chip-warn|chip-urgent|observed-change/.test(classes);
       const primary = /reply-link|post-original|chat-inline-replies-toggle/.test(classes);
-      if (warning || primary) keep.append(node);
-      else details.append(node);
+      if (warning || primary || /chip-info/.test(classes) || node.classList.contains("post-primary")) keep.append(node);
+      else states.append(node);
     }
-    if (footer.children.length === 0) footer.remove();
+    footer.remove();
+    if (states.children.length) details.append(states);
   }
-  if (commands) {
+  if (compact && commands) {
     // The stamp picker has its own disclosure. Keep it or the reason it is unavailable beside the reply link.
     const stamp = commands.querySelector(".stamp-picker") || commands.querySelector(".stamp-unavailable");
     if (stamp) keep.append(stamp);
     if (commands.children.length) details.append(commands);
     else commands.remove();
   }
+  if (keep.children.length) content.insertBefore(keep, compact ? null : commands);
   if (details.children.length > 1) content.append(details);
-  if (keep.children.length) content.append(keep);
-}
-// A short post reads faster as its own text than as a summary: at most 80 characters (the
-// count the card's 「原文（N字）」 shows) and at most two lines.
-const CHAT_SHORT_BODY = 80, CHAT_SHORT_LINES = 2;
-function chatShortBody(text) {
-  if (!text) return false;
-  return Array.from(text).length <= CHAT_SHORT_BODY && text.replace(/\s+$/, "").split("\n").length <= CHAT_SHORT_LINES;
-}
-// A short post shown in full needs no restatement. Summary lines that only repeat its text
-// (the headline and the plain change zones) leave; urgency, conditional requests and the
-// hearsay / family / unverified qualifiers stay, because the text alone does not flag them.
-function chatTrimShortSummary(content) {
-  const box = content.querySelector(".post-summary");
-  if (!box) return;
-  for (const line of [...box.children]) {
-    if (/post-summary-head/.test(line.className)) continue;
-    if (!/\bzone-(urgent|act|aside)\b/.test(line.className)) line.remove();
-  }
-  if (box.children.length <= 1) box.remove();
-  else box.querySelector(".zone-legend")?.remove();  // its counts described the removed lines too
 }
 // Three densities, deck-wide with a per-column override.
 const CHAT_DENSITIES = [["standard", "標準"], ["compact", "コンパクト"], ["original", "原文重視"]];
@@ -373,6 +356,7 @@ function chatInlineReply(reply, root = null) {
   const commands = content.querySelector(".post-commands");
   if (commands) commands.append(save);
   else content.append(el("div", null, "post-commands", save));
+  chatFoldTiers(content);
   return card;
 }
 function chatInlineThread(row, cs, key) {
@@ -450,10 +434,11 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   // post reads in context without opening the detail. Activating the card's detail
   // button lands on this reply inside the thread.
   if ("reply_card" in row) {
-    const quote = el("div", null, "chat-reply-quote");
     const root = row.reply_card;
+    const canQuote = root?.body_state !== "deleted" && root?.snippet;
+    const quote = el(canQuote ? "details" : "div", null, "chat-reply-quote");
     if (root) {
-      const head = el("div", null, "chat-reply-quote-head");
+      const head = el(canQuote ? "summary" : "div", null, "chat-reply-quote-head");
       head.append(el("span", `返信先: ${root.sender_name || "投稿者未取得"}`),
         el("time", postTime(root.posted_at_ts), "timestamp"));
       quote.append(head);
@@ -469,12 +454,9 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   }
   const footer = content.querySelector(".post-footer");
   const original = footer?.querySelector(".post-original") || content.querySelector(".post-original");
-  const shortBody = chatShortBody(row.body_text);
   if (original) {
     if (original.parentNode === footer) content.insertBefore(original, footer);
-    // Short posts lead with their text (80 characters, two lines at most): it is faster to
-    // read than its summary. 原文重視 opens every original.
-    if ((shortBody || density === "original") && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
+    if (density === "original" && !cs.expandedPostsTouched.has(card.dataset.message)) original.open = true;
     // The open/closed original is part of the column state: it survives navigation.
     if (cs.expandedPosts.has(card.dataset.message)) original.open = true;
     // The browser fires "toggle" after a scripted open too. That first event is the page's own
@@ -500,11 +482,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     const patient = chatPatientChip(row);
     if (patient) content.prepend(patient);
   }
-  // Hoisting and folding run after the original has found its final place. A short post
-  // shown in full drops the summary lines that only restate it — after the request line
-  // has moved out, so the request stays tier-1.
   chatHoistRequests(card, content);
-  if (shortBody && original?.open) chatTrimShortSummary(content);
   // A root with stored replies opens them in place; the toggle sits beside the detail link.
   const key = card.dataset.message;
   const replyToggle = !row.parent_id && row.stored_replies > 0 ? chatInlineToggle(row, cs, key, content) : null;
@@ -523,7 +501,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     card.className += " chat-reviewed";
     card.prepend(el("div", "ここまで確認済み", "chat-reviewed-strip", {role: "note"}));
   }
-  if (density === "compact") chatFoldTiers(card, content);
+  chatFoldTiers(content, density === "compact");
   if (replyToggle && cs.openReplies.has(key)) content.append(chatInlineThread(row, cs, key).thread);
   return card;
 }
@@ -3337,7 +3315,7 @@ function chatCompareCard(row) {
     // closing it (a screen or scope change, a column closing) does not.
     const sheet = chatCompareSheet, back = sheet?.opener, pair = sheet?.pair;
     closeChatCompare({restore: false});
-    openDetail(row, {opener: back, onReaderClose: pair ? () => chatReturnToCompare(pair, back) : null});
+    openDetail(row, {expandOriginal: true, opener: back, onReaderClose: pair ? () => chatReturnToCompare(pair, back) : null});
   };
   const room = el("button", "元の部屋の列を開く", "text-button chat-compare-column", {type: "button"});
   room.onclick = () => {closeChatCompare({restore: false}); openOrFocusChatColumn(row.project_id);};

@@ -628,6 +628,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   font-size: var(--fs-sm);
 }
 .chat-reply-quote-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+summary.chat-reply-quote-head { display: list-item; cursor: pointer; overflow-wrap: anywhere; }
+summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 .chat-reply-quote-text {
   margin: 2px 0 0;
   display: -webkit-box;
