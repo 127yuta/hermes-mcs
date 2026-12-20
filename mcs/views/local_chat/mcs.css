@@ -697,13 +697,18 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-refresh { min-width: 44px; min-height: 44px; }
 .stamp-recheck { display: block; margin-top: 4px; }
 .stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }
-.stamp-unavailable { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+.stamp-unavailable, .stamp-restriction { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
 
 .stamp-read-problem > summary {
   cursor: pointer; width: fit-content; color: var(--warn-ink); background: var(--warn-bg);
   padding: 5px 8px; border-radius: 5px; font-weight: 550;
 }
 .stamp-read-problem[open] { flex-basis: 100%; }
+@media (pointer: coarse) {
+  .stamp-read-problem > summary, .stamp-restriction > summary, .stamp-unavailable > summary {
+    min-height: 44px; padding-block: 12px; box-sizing: border-box;
+  }
+}
 
 /* A feed reply card leads with its root's opening lines: context without opening the detail. */
 .chat-reply-quote {

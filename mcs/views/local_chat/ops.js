@@ -75,7 +75,18 @@ function stampRestriction() {
 const stampSources = new WeakMap();
 function localStampControls(row, room = null) {
   if (typeof hc === "undefined" || row.body_state === "deleted") return null;
-  const controls = buildStampControls(row, room);
+  let controls = buildStampControls(row, room);
+  // Revoking write access must not discard an outstanding receipt. Keep the
+  // restriction visible and never construct a send button on a read-only panel.
+  if (!controls.dataset.stampKey && hc.resident && hc.user && !closingSession &&
+      stampAttempts.get(`${row.project_id}/${row.message_id}`)?.sameSession()) {
+    const panel = stampPanel(row);
+    if (controls.dataset.stampReadProblem) panel.dataset.stampReadProblem = "1";
+    controls.classList.remove("stamp-unavailable");
+    controls.classList.add("stamp-restriction");
+    panel.append(controls);
+    controls = panel;
+  }
   stampSources.set(controls, {row, room, permission: hc.stamps});
   if (controls.dataset.stampKey) syncStampAttempt(controls);
   return controls;
@@ -132,6 +143,18 @@ function stampReadProblem(row) {
   if (stamps.state !== "observed") return {cause: acquisitionLabel("not_fetched"), message: "スタンプの取得後に送信できます。"};
   return null;
 }
+function stampPanel(row) {
+  const box = el("div", null, "stamp-picker", {role: "group", tabIndex: -1});
+  const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
+  const key = `${row.project_id}/${row.message_id}`;
+  box.dataset.stampKey = key;
+  box.dataset.focusKey = "stamp:" + key;
+  box.dataset.subject = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
+  status.hidden = true; status.setAttribute("role", "status");
+  box.setAttribute("aria-label", `MCSスタンプ（MCS ID ${row.project_id}、${box.dataset.subject}）`);
+  box.append(el("div", null, "stamp-heading", {hidden: true}), choices, status);
+  return box;
+}
 function buildStampControls(row, room) {
   // Keep one visible reason. Instructions belong inside the disclosure.
   const restriction = stampRestriction(), issue = stampReadProblem(row);
@@ -154,17 +177,9 @@ function buildStampControls(row, room) {
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
   else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
-  const box = el("div", null, "stamp-picker", {role: "group", tabIndex: -1});
-  const choices = el("div", null, "stamp-controls"), status = el("div", null, "stamp-status");
-  const key = `${row.project_id}/${row.message_id}`;
-  box.dataset.stampKey = key;
-  box.dataset.focusKey = "stamp:" + key;
-  box.dataset.subject = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
-  status.hidden = true; status.setAttribute("role", "status");
+  const box = stampPanel(row), choices = box.querySelector(".stamp-controls");
   const self = row.stamps.self || "";
   box.classList.toggle("stamp-selected", stampByEmoji.has(self));
-  box.setAttribute("aria-label", `MCSスタンプ（MCS ID ${row.project_id}、${box.dataset.subject}）`);
-  box.append(el("div", null, "stamp-heading", {hidden: true}), choices, status);
   function add(kind, name, cancel) {
     const label = cancel ? "取り消し" : name;
     const button = el("button", label, cancel ? "button stamp-button stamp-cancel" : "button stamp-button");
@@ -199,10 +214,11 @@ function syncStampAttempt(box) {
   const attempt = stampAttempts.get(key);
   // An unrelated publication does not establish anything about this post. Keep
   // the receipt available until the current snapshot has actually observed it again.
-  if (attempt) {
+  if (attempt?.sameSession()) {
     const shown = stampSources.get(box)?.row, before = attempt.observation;
     const current = shown && shown.generation_id === state.generation;
     const fresh = current && before && shown.generation_id !== before.generation &&
+      shown.stamps?.state === "observed" && !shown.stamps.refresh_failed && shown.stamps.own_state !== "unknown" &&
       (shown.stamps.self !== before.self || (Number.isFinite(shown.stamps.observed_at) &&
         (before.at == null || shown.stamps.observed_at > before.at)));
     if (attempt.pending || (before ? !fresh : attempt.generation === state.generation)) {
@@ -236,10 +252,12 @@ async function sendLocalStamp(row, kind, label, box, room) {
   const action = !kind ? `「${prior}」を取り消し` :
     previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
   const reason = `ケアボードのスタンプ操作：${action}`;
+  const sameSession = () => hc.user === user && hc.resident && !closingSession;
   const update = (status, message, pending = false, recheck = null) => {
+    if (!sameSession()) return;
     if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
       previous ? `${label}に変更しました` : `${label}を送信しました`;
-    const attempt = {message, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
+    const attempt = {message, sameSession, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
     if (status === "confirmed" || status === "unknown") {
       attempt.observation = {generation: row.generation_id, self: previous, at: row.stamps.observed_at};
     }
@@ -292,16 +310,14 @@ function pollStampStatus(commandId, update, user) {
   // A manual check reads one receipt only. Keep the command id out of page state and markup.
   const expired = message => update("unknown", message, false, recheck);
   const recheck = async () => {
-    if (hc.user !== user || !hc.resident || hc.stamps !== true) {
-      update("unknown", "操作した職員の画面で「更新」を押し、投稿のスタンプを確認してください。");
-      return;
-    }
+    if (hc.user !== user || !hc.resident || closingSession) return;
     update("checking", "送信結果を確認しています…", true);
     const state = await read();
-    if (state === "queued") expired("まだ送信結果が届いていません。再送せずにお待ちください。");
+    if (state === "queued") expired("結果待ち。再送しないでください。");
     else if (state === "failed") expired("送信結果を取得できません。再送せず「更新」で投稿を確認してください。");
   };
   const read = async () => {
+    if (hc.user !== user || !hc.resident || closingSession) return "done";
     try {
       const data = await api("hc/stamp-status", {id: commandId});
       if (data.state === "confirmed") {update(data.state); return "done";}
@@ -323,7 +339,7 @@ function pollStampStatus(commandId, update, user) {
   };
   pollUntil(async attempt => {
     if (attempt > 5) {
-      expired("結果不明。自動確認を終了しました。再送せず、送信結果を再確認するか「更新」で投稿を確認してください。");
+      expired("結果不明。自動確認を終了しました。再送しないでください。");
       return true;
     }
     return await read() === "done";

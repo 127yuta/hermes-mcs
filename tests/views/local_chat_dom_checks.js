@@ -10950,7 +10950,7 @@ async function checkLocalStampSend() {
   assert.ok(retry, "a redraw of the same snapshot keeps the receipt check");
   await Promise.all([retry.onclick(), retry.onclick()]);
   assert.equal(checks.length, 1);
-  assert.match(statusOf(box)[0].textContent, /まだ送信結果が届いていません/);
+  assert.match(statusOf(box)[0].textContent, /結果待ち。再送しないでください/);
   assert.ok(press.disabled);
   await button(box, "送信結果を再確認").onclick();
   assert.equal(checks.length, 2);
@@ -10975,7 +10975,7 @@ async function checkStampRefresh() {
   const snapshot = run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
   const picker = () => a1Col("feed").querySelector(".stamp-picker");
   let generation = "initial", own = "", other = null, hold, receipt, writes = 0, reads = 0;
-  let replyHold, replyOwn = "";
+  let replyHold, replyOwn = "", allowed = true, receiptReads = 0;
   try {
     residentSession();
     run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
@@ -10983,10 +10983,10 @@ async function checkStampRefresh() {
       if (kind === "session") {
         if (hold) await hold;
         return {resident: true, login: "synthetic", user: {staff_id: 1}, csrf: "synthetic",
-          read_only: false, staff_admin: false, personal_viewer: false, homecare: true, stamps: true};
+          read_only: false, staff_admin: false, personal_viewer: false, homecare: true, stamps: allowed};
       }
       if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
-      if (kind === "hc/stamp-status") return receipt || {state: "confirmed"};
+      if (kind === "hc/stamp-status") {receiptReads++; return receipt || {state: "confirmed"};}
       if (kind === "thread") {
         if (replyHold) await replyHold;
         return {project_id: 101, items: [a1Post(331, {parent_id: 330, generation_id: generation,
@@ -11052,6 +11052,20 @@ async function checkStampRefresh() {
     assert.equal(run("state.generation"), "gen5");
     assert.ok(button(picker(), "いいね").disabled);
     assert.ok(button(picker(), "送信結果を再確認"));
+    const readsBefore = receiptReads;
+    allowed = "sending_disabled";
+    await run("checkResidentSession({fresh: true})");
+    assert.match(content(picker()), /送信設定を確認/);
+    assert.equal(picker().querySelectorAll(".stamp-button").length, 0);
+    receipt = {state: "queued"};
+    await button(picker(), "送信結果を再確認").onclick(); await a1Flush();
+    assert.equal(receiptReads, readsBefore + 1);
+    assert.equal(writes, 5, "disabled settings allow only the existing receipt read");
+    assert.match(content(picker()), /結果待ち。再送しないでください/);
+    assert.equal(picker().querySelectorAll(".stamp-button").length, 0);
+    allowed = true;
+    await run("checkResidentSession({fresh: true})");
+    assert.ok(button(picker(), "いいね").disabled);
     receipt = {state: "confirmed"};
     button(picker(), "送信結果を再確認").focus();
     await button(picker(), "送信結果を再確認").onclick(); await a1Flush();
