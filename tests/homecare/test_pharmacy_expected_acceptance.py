@@ -178,6 +178,10 @@ def test_a_pharmacists_adjustment_overrides_with_the_calculation_kept_visible(wo
     assert reading["human_adjustment"]["adjustment_id"] == record["adjustment_id"]
     assert "入院のため" in reading["human_adjustment"]["reason"]
     assert "adjusted" not in reading, "the trend never bends the pharmacist's own word"
+    for listing in (prep.overdue(db, "2026-01-23"), prep.due_during(db, "2026-01-22", "2026-01-22")):
+        row, = listing["patients"]
+        assert row["expected"] == "2026-01-22"
+        assert row["human_adjustment"] == {"calculated": before["expected"]}
     # 監査は adjust の種類で残る
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply.adjust"]

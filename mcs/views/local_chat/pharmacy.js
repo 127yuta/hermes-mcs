@@ -67,11 +67,18 @@ function expectedNextNodes(width, computed = width?.expected) {
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
     const basis = width?.basis;
-    if (!basis) return [];
+    const lines = [];
+    const first = width?.first_runout;
+    if (first?.human_adjustment) {
+      lines.push(el("p", `薬が切れる見込み（薬剤師が補正） ${longDay(first.date)}`, "rx-expected-basis"));
+    } else if (first?.date && first.date < (width?.adjusted || computed)) {
+      lines.push(el("p", `先に切れる可能性　${longDay(first.date)}${first.drug_name ? "・" + first.drug_name : ""}`, "rx-expected-basis"));
+    }
+    if (!basis) return lines;
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, basis.institution || null].filter(Boolean).join(" ");
     const how = basis.derivation === "entered_end" ? "入力された服用終了日" :
       basis.derivation === "issue_day_substituted" ? "開始日の入力がないため交付日から計算" : "服用開始日と日数から計算";
-    const lines = [el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで（${how}）`, "hc-quiet rx-expected-basis")];
+    lines.push(el("p", `計算のもと　${where ? where + "の処方" : "直近の処方"}・服用は${dayLabel(basis.end)}まで（${how}）`, "hc-quiet rx-expected-basis"));
     if (width.pairs) lines.push(el("p", `傾向の補正は、過去${width.pairs}回分の見込みと処方日のずれの中央値です。`, "hc-quiet rx-expected-basis"));
     return lines;
   };
@@ -79,8 +86,9 @@ function expectedNextNodes(width, computed = width?.expected) {
     // A pharmacist's correction is never dressed as a calculation: their date leads under its own
     // name, and the day the calculation would have given stays visible next to the reason.
     const correction = width.human_adjustment;
+    const reason = correction.reason ? `・直した理由　${correction.reason}` : "";
     return [main("薬剤師が直した見込み日", computed),
-      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}・直した理由　${correction.reason}`, "hc-quiet"), ...provenance()];
+      el("p", `服用期間からの計算日 ${longDay(correction.calculated)}${reason}`, "hc-quiet"), ...provenance()];
   }
   if (width?.adjusted) {
     return [main("見込み日（傾向で補正）", width.adjusted),
@@ -179,7 +187,7 @@ function holidayPrepCard(current, options = {}) {
   form.onsubmit = event => {event.preventDefault(); load();};
   load();
   return card("休日準備", [
-    el("p", "休みの間に次回処方の見込み日が来る患者です。見込み日は服用期間からの計算で、予約日とは異なります。前倒しの依頼や訪問の調整は人が行います。", "hc-note"),
+    el("p", "休みの間に次回処方の見込み日が来る患者です。薬剤師が直した日を優先します。見込み日は予約日とは異なります。前倒しの依頼や訪問の調整は人が行います。", "hc-note"),
     form, status, box], {wide: true});
 }
 // A list reply is drawn only when it says whether it was cut; an unexpected shape is a failed read, not an empty list.
@@ -206,8 +214,8 @@ function overdueCard(current) {
       }
       return el("div", null, "",
         el("p", "見込み日を過ぎても新しい処方が登録されていない患者です。古い順に並べています。" +
-          "過ぎた日数は、傾向で補正した見込み日から数えています（補正できない患者は服用期間からの計算日から）。" +
-          "見込み日は計算による目安で、処方の確認や連絡は人が行います。", "hc-note"),
+          "過ぎた日数は、薬剤師が直した日、傾向で補正した日、服用期間からの計算日の順で優先して数えます。" +
+          "処方の確認や連絡は人が行います。", "hc-note"),
         expectedTable(rows, overdue.patients.length, overdue.uncomputable, "見込み日を過ぎた患者はいません。",
           "見込み日を計算できた患者の中には、見込み日を過ぎた患者はいません。", 3));
     });

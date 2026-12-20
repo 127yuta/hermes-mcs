@@ -13088,7 +13088,16 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /合成 古い[\s\S]*服用期間からの計算日[\s\S]*これまでの傾向・遅く来ることが多い[\s\S]*34日[\s\S]*合成 花子[\s\S]*見込み日（傾向で補正）[\s\S]*服用期間からの計算日[\s\S]*早く来ることが多い[\s\S]*11日/);
     // The days past count from the trend-adjusted day, and the patients without a computable day are listed apart.
-    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、傾向で補正した見込み日から数えています/);
+    assert.match(content(section("次回処方の見込み日を過ぎた患者")), /過ぎた日数は、薬剤師が直した日、傾向で補正した日、服用期間からの計算日/);
+    const expectationText = first => run("expectedNextNodes")({
+      expected: "2026-12-15", human_adjustment: {calculated: "2026-12-13"}, first_runout: first
+    }).map(content).join(" ");
+    const short = expectationText({date: "2026-12-05", drug_name: "合成短期錠"});
+    assert.match(short, /薬剤師が直した見込み日.*12月15日.*計算日.*12月13日.*先に切れる可能性.*12月5日.*合成短期錠/s);
+    assert.doesNotMatch(short, /直した理由|undefined/);
+    const corrected = expectationText({date: "2026-12-07", human_adjustment: {calculated: {drug_name: "合成短期錠"}}});
+    assert.match(corrected, /薬が切れる見込み（薬剤師が補正）.*12月7日/);
+    assert.doesNotMatch(corrected, /合成短期錠/);
     // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
       /計算のもと　11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);

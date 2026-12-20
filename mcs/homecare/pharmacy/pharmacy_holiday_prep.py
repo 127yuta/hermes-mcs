@@ -15,10 +15,14 @@ def _basis(expectation):
 
 
 def _row(patient_id, name, expectation):
-    return {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
-            "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
-            "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
-            "first_runout": expectation.get("first_runout")}
+    row = {"patient_id": patient_id, "name": name, "expected": expectation["expected"],
+           "adjusted": expectation.get("adjusted"), "label": expectation.get("label", ""),
+           "pairs": expectation.get("pairs"), "basis": expectation.get("basis"),
+           "first_runout": expectation.get("first_runout")}
+    if correction := expectation.get("human_adjustment"):
+        # The office list needs the provenance, not the free-text reason from the patient record.
+        row["human_adjustment"] = {"calculated": correction["calculated"]}
+    return row
 
 
 def _expectations(db):
