@@ -41,6 +41,11 @@ def _check(code, form, *, site="", extra=(), **fields):
     ("1032Z00000000000", "1", {"extra": ["粉砕"]}, "direction.extra"),
     ("1032Z00000000000", "1", {"extra": ["7時間ごと"]}, "direction.extra"),
     ("1032Z00000000000", "1", {"extra": ["29:00"]}, "direction.extra"),
+    ("1032Z00000000000", "1", {"extra": ["8時、29:00"]}, "direction.extra"),
+    ("1032Z00000000000", "1", {"extra": ["８時、未入力"]}, "direction.extra"),
+    ("1032Z00000000000", "1", {"extra": ["８時・１９時６０分"]}, "direction.extra"),
+    ("1032Z00000000000", "1", {"extra": ["8時、20時、"]}, "direction.extra"),
+    ("1032Z00000000000", "1", {"extra": ["8時、20時", "28時"]}, "direction.extra"),
 ])
 def test_contradictions_and_incomplete_details_are_field_errors(code, form, fields, problem):
     _, errors = _check(code, form, **fields)
@@ -58,6 +63,9 @@ def test_contradictions_and_incomplete_details_are_field_errors(code, form, fiel
     ("2G61000090000000", "3", {"site": "両耳"}, 1),
     ("137Z000000000000", "3", {"extra": ["１日１１回"], "per_day": 11}, 11),
     ("1032Z00000000000", "1", {"extra": ["７：３０、１９時"]}, 2),
+    ("1032Z00000000000", "1", {"extra": ["7時から12時間ごと"]}, 2),
+    ("1032Z00000000000", "1", {"extra": ["8時半", "20:30"]}, 2),
+    ("1032Z00000000000", "1", {"extra": ["午前8時と午後8時"]}, 2),
     ("1050W10000000000", "2", {"extra": ["合成の条件"]}, None),
     ("1050W10000000000", "2", {"extra": ["原因不明の症状がある時"]}, None),
 ])

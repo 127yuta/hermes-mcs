@@ -44,6 +44,7 @@ _UNRESOLVED = re.compile(r"^(?:部位|左右|左|右|両|条件|時刻|時間|�
 _UNDECIDED_SIDE = re.compile(r"[左右](?:か|または|又は|あるいは|もしくは)[左右]|どちらか|いずれか|未確認|不明|未定")
 _CLOCK = re.compile(r"(?<![0-9])(?:[01]?[0-9]|2[0-3])(?::[0-5][0-9](?![0-9])|時(?!間|[6-9][0-9]分)(?:[0-5]?[0-9]分|半)?)"
                     r"|(?<![0-9])24(?::00(?![0-9])|時(?!間|[1-9]))|[零一二三四五六七八九十]+時(?!間)|正午")
+_CLOCK_LIKE = re.compile(r"(?:午[前後])?[0-9]+(?::[0-9:]*|時[0-9分半]*)")
 
 
 def _compact(text):
@@ -51,12 +52,20 @@ def _compact(text):
 
 
 def _has_clock_details(extra, count):
-    # Check a plain list against the stated frequency. Do not expand an interval or assign a time to a meal.
-    times = [text for text in extra if _CLOCK.search(text)]
-    if not times:
-        return False
-    slots = [slot for text in times for slot in re.split(r"[、・/と]", text)]
-    return not all(_CLOCK.fullmatch(slot) for slot in slots) or len(slots) == count
+    # A malformed item must not turn a plain list into unrestricted prose. Do not
+    # expand a written interval or guess when a meal takes place.
+    clocks = 0
+    prose = False
+    for text in extra:
+        has_time = bool(_CLOCK.search(text))
+        for slot in re.split(r"[、・/]|(?<!ご)と", text):
+            if _CLOCK.fullmatch(re.sub(r"^午[前後]", "", slot)):
+                clocks += 1
+            elif _CLOCK_LIKE.fullmatch(slot) or _UNRESOLVED.search(slot) or (has_time and not slot):
+                return False
+            elif _CLOCK.search(slot):
+                prose = True
+    return prose or clocks == count
 
 
 def _check_details(entry, supplements, errors):

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "決まった時刻の用法で入力途中の時刻を検出",
+  "summary": "服用時刻を並べて記入したときに、正しい時刻の後に不正な時刻や未入力の項目があっても登録できる問題を直しました。",
+  "details": [
+    "明確な時刻の列では回数を確認します。時刻を含む説明文から別の服用時刻を推定することはありません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "tests/homecare/test_pharmacy_direction_constraints.py"
+  ]
+}
