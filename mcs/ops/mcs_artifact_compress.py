@@ -75,8 +75,7 @@ def plan(kinds, decode_rows):
 
 def apply(kinds, decode_rows, *, reason, after_id, max_seconds):
     """Rewrite rows slice by slice under run.lock, keeping a private record of every slice."""
-    if type(after_id) is not int or after_id < 0:
-        raise ValueError("artifact_compress_cursor_invalid")
+    artifact_content.check_cursor(after_id)
     if not 1 <= max_seconds <= 3600:
         raise ValueError("artifact_compress_time_invalid")
     # Refuse a kind this version does not write compressed before taking any lock.

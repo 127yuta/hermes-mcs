@@ -203,6 +203,39 @@ def test_migration_skips_a_row_rewritten_concurrently_and_leaves_unreadable_rows
         led.close()
 
 
+def test_migration_keeps_unreadable_legacy_text_and_continues(enabled):
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind TEXT, content TEXT)")
+        malformed = b"\xff" * 2048
+        db.execute("INSERT INTO artifacts VALUES(1,?,CAST(? AS TEXT))", (KIND, malformed))
+        db.execute("INSERT INTO artifacts VALUES(2,?,?)", (KIND, _text()))
+        db.commit()
+        batch = artifact_content.migrate_batch(db, [KIND])
+        assert batch["unreadable"] == batch["rewritten"] == 1
+        assert batch["done"] and batch["next_after_id"] == 2
+        assert db.execute("SELECT typeof(content),CAST(content AS BLOB) FROM artifacts WHERE artifact_id=1").fetchone() == (
+            "text", malformed)
+        assert artifact_content.decode(db.execute("SELECT content FROM artifacts WHERE artifact_id=2").fetchone()[0]) == _text()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-16be"])
+def test_migration_uses_the_database_encoding_for_cast_text(enabled, encoding):
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute(f"PRAGMA encoding='{encoding}'")
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind TEXT, content TEXT)")
+        db.execute("INSERT INTO artifacts VALUES(1,?,?)", (KIND, _text()))
+        db.commit()
+        assert artifact_content.migrate_batch(db, [KIND])["rewritten"] == 1
+        assert artifact_content.migrate_batch(db, [KIND], decode_rows=True)["rewritten"] == 1
+        assert db.execute("SELECT content FROM artifacts").fetchone() == (_text(),)
+    finally:
+        db.close()
+
+
 class _CountingDb:
     """The ledger connection, counting the artifact rows a migration batch fetches."""
 
