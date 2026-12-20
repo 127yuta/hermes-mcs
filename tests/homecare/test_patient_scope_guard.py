@@ -143,3 +143,27 @@ def test_scope_enforcement_is_silent_for_office_wide_launches(db, linked):
             _read(db, route, params, None)
         except ValueError as error:
             assert "project_not_allowed" not in str(error)
+
+def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked):
+    """The structural completion check of #1147: every pharmacy read route is probed through the core
+    dispatch with the out-of-scope patient's id in both direct keys. A route that answers at all must
+    not have that id anywhere in its answer — the central guard fires before dispatch, so this holds
+    however the route shapes its parameters."""
+    import json as _json
+    import pharmacy_api
+    outside = str(linked["outside"])
+    leaked, answered = [], []
+    for route in sorted(pharmacy_api.READS):
+        try:
+            answer = _read(db, f"pharmacy/{route}", {"patient": outside, "patient_id": outside}, {11})
+        except ValueError:
+            continue  # project_not_allowed か経路自身の検証 — どちらでも漏れない
+        except Exception:
+            continue  # 患者と無関係な必須引数の不足など — この試験の関心外
+        answered.append(route)
+        if outside in _json.dumps(answer, default=str):
+            leaked.append(route)
+    assert leaked == []
+    # 少なくとも患者キーを持つ代表経路がプローブで成功応答を返していないことを固定する
+    assert not {"prescriptions", "previsit-sheet", "coverages"} & set(answered)
+

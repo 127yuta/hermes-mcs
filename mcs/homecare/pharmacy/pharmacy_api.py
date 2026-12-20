@@ -464,6 +464,7 @@ def _read_cooperation_template(db, params, ctx):
 
 def _read_episodes(db, params, ctx):
     if "visit" in params:
+        homecare_links.require_row_patient_scope(db, "visits", "visit_id", _id(params.get("visit")), ctx.allowed)
         return {"episode": episodes.episode_of_visit(db, _id(params.get("visit")))}
     patient = params.get("patient")
     if patient in (None, ""):
@@ -473,6 +474,8 @@ def _read_episodes(db, params, ctx):
 
 
 def _read_work_items(db, params, ctx):
+    homecare_links.require_row_patient_scope(db, "pharmacy_visit_episodes", "episode_id",
+                                             _optional_id(params.get("episode")), ctx.allowed)
     def fetch(limit, offset):
         return episodes.work_items(
             db,
