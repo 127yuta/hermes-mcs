@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の確認前に患者情報の読込みを確かめる",
+  "summary": "患者情報を読み込む前に登録を押しても、そのまま確認画面に進みません。アレルギーや副作用歴がある場合は、登録・訂正・服用期間の確定時にも表示します。",
+  "details": [
+    "用法や終了日を照合している間に、患者情報や操作者が変わった場合や入力画面を閉じた場合も登録を止めます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

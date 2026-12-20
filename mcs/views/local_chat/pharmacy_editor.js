@@ -46,6 +46,8 @@ function rxSafetyBand(form, patientId, initial) {
   showCaution(initial || opened);
   form.reviewPatient = () => allergies.ready && rxPatientMatches(opened, reviewed) ?
     rxPatientReview(patientId, reviewed) : null;
+  form.allergyFields = () => reviewed.allergies.items.map(item =>
+    [ALLERGY_KINDS[item.kind] || item.kind, [item.cause, item.symptom].filter(Boolean).join("　")]);
   return {allergies, opened};
 }
 function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
@@ -294,14 +296,14 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
   area.append(restrictToActor(el("p", "薬剤師による服用期間の確定待ち", "hc-caution"), () => !rxProfession()), label);
   if (!form.reviewPatient) rxSafetyBand(form, patientId);
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
-  const ready = () => !confirm.disabled && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const ready = () => rxShown(confirm) && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
   confirm.onclick = async () => {
     if (confirm.disabled) return;
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
     const review = form.reviewPatient();
     if (!review) {label.textContent = RX_PATIENT_CHANGED; return;}
     const actor = hc.actor;
-    const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: rxIdentity(record),
+    const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.allergyFields()],
       controls: [rxTable(record.lines, record)], accept: "服用期間を確定"});
     if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
     if (JSON.stringify(review) !== JSON.stringify(form.reviewPatient())) {
@@ -901,20 +903,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const actor = hc.actor;
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
+    const review = form.reviewPatient();
+    if (!review) {
+      message.textContent = "患者情報を確認できません。";
+      recheckPatient();
+      return;
+    }
+    const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
+    const stillReviewing = () => form.isConnected && rxShown(form) && actor === hc.actor && samePatient();
     lock(true);
     let choice, input;
     try {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
-      if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
-      if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
-      const review = form.reviewPatient();
-      if (!review) {
-        message.textContent = "患者情報を確認できません。";
-        recheckPatient();
-        lock(false);
-        return;
-      }
+      if (!stillReviewing()) {message.textContent = "患者情報か操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
+      if (problems.show(rxProblems(form))) {lock(false); return;}
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
@@ -922,14 +925,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       input = values(plan);
       const before = JSON.stringify(input);
       const checked = await inspect(input);
-      if (!form.isConnected || actor !== hc.actor || before !== JSON.stringify(values()) ||
-          JSON.stringify(review) !== JSON.stringify(form.reviewPatient())) {
+      if (!stillReviewing() || before !== JSON.stringify(values())) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
-      const details = [identity(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
+      const details = [identity(), ...form.allergyFields(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
       if (copiedFrom && !current) details.push(["写し元の処方", `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + " " : ""}（処方ID ${copiedFrom.id}）`]);
@@ -976,11 +978,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         accept: accept(),
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
       });
-      const unchanged = form.isConnected && actor === hc.actor && before === JSON.stringify(values());
-      const samePatient = JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-      if (!choice || !unchanged || !samePatient) {
+      const unchanged = form.isConnected && rxShown(form) && actor === hc.actor && before === JSON.stringify(values());
+      const patientUnchanged = samePatient();
+      if (!choice || !unchanged || !patientUnchanged) {
         lock(false);
-        if (choice) message.textContent = samePatient ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
+        if (choice) message.textContent = patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
           "患者情報が変わりました。もう一度確かめてください。";
         if (form.isConnected) save.focus();
         return;

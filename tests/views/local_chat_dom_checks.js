@@ -12362,6 +12362,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       if (kind === "patient") bad.push({record: {patient_id: 1, version: 2, name: "基本情報不足"}});
       for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
         const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
+        if (kind === "prescription") await settle();
         sandbox.fetch = afterPreview(lost);
         await form.onsubmit({preventDefault() {}});
         const message = content(form), label = `${kind} ${mode} answer ${index}`;
@@ -12381,6 +12382,7 @@ async function checkHomecareCreateOutcomeUnknown() {
       }
       // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
       const form = make(), save = form.querySelectorAll("button").find(node => (node.className || "").includes("button-primary"));
+      if (kind === "prescription") await settle();
       sandbox.fetch = afterPreview(async () => reply({error: "not_found"}, false, 503));
       await form.onsubmit({preventDefault() {}});
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
@@ -20266,6 +20268,30 @@ async function checkPrescriptionLatestDo() {
 }
 
 async function checkPrescriptionPatientReview() {
+  const delayed = rxWorkspaceHarness({pharmacist: true});
+  try {
+    let patientReady, periodReady;
+    delayed.answers["hc/patient"] = new Promise(resolve => {patientReady = resolve;});
+    delayed.answers["hc/pharmacy/period-end"] = new Promise(resolve => {periodReady = resolve;});
+    const form = delayed.run("rxForm")(1, null, () => {});
+    delayed.type(form, "2026-12-10", form.querySelector('[name="issued_on"]'));
+    await rxFillLine(delayed, form);
+    delayed.type(form, "2026-12-20", form.querySelector('[name="start_all"]'));
+    assert.ok(delayed.reads.some(([kind]) => kind === "hc/pharmacy/period-end"));
+    const saving = form.onsubmit({preventDefault() {}});
+    form.hidden = true;
+    patientReady({patient: {...delayed.patient, allergies: {items: [{kind: "allergy", cause: "合成原因"}], none: {}}}});
+    await settle();
+    periodReady({ended_on: "2026-12-26"});
+    await saving;
+    await settle();
+    assert.equal(delayed.reviews.length, 0);
+    assert.equal(delayed.created().length, 0);
+    form.hidden = false;
+    await form.onsubmit({preventDefault() {}});
+    assert.match(JSON.stringify(delayed.reviews[0].fields), /合成原因/);
+    assert.equal(delayed.created()[0][1].confirm_periods, true);
+  } finally {delayed.restore();}
   const h = rxWorkspaceHarness({pharmacist: true});
   const submit = form => form.onsubmit({preventDefault() {}});
   try {
@@ -20387,7 +20413,7 @@ async function checkPrescriptionHistoryConfirmation() {
     assert.match(content(view), /更新後/);
     assert.doesNotMatch(content(view), /現在の注意/);
     const details = JSON.stringify(h.reviews[0].fields);
-    for (const part of ["処方ID 7", source.institution, source.department, source.prescriber]) assert.ok(details.includes(part));
+    for (const part of ["処方ID 7", source.institution, source.department, source.prescriber, "合成の要因"]) assert.ok(details.includes(part));
     h.review(() => true);
     h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true,
       data: {record: {...source, version: 4, period_confirmed_by: 1, period_confirmed_at: 1750000000}}});
@@ -20847,6 +20873,7 @@ async function checkPrescriptionSharedPeriods() {
     edit.grid.removeRow(edit.grid.rows()[3]);
     assert.equal(requests.length, 2);
     assert.equal(requests[0].signal.aborted, false, "the third rp still needs the shared answer");
+    await settle();
     const saving = edit.onsubmit({preventDefault() {}});
     requests.shift().resolve({ended_on: "2026-12-07"});
     await settle();
@@ -20961,6 +20988,7 @@ async function checkPrescriptionPeriodRequests() {
     h.type(edit, "14", existing.inputs.days);
     assert.equal(existing.inputs.ended_on.value, "2026-12-17", "a stored end might be a manual one");
     assert.match(existing.usageRow.querySelector(".rx-period-note").textContent, /終了日は入力済み/);
+    await settle();
     await edit.onsubmit({preventDefault() {}});
     assert.match(JSON.stringify(h.reviews.at(-1).fields), /剤1の期間.*終了日は入力済み/);
   } finally {h.restore();}
@@ -22974,6 +23002,7 @@ async function checkPrescriptionMoveKeepsBreakdown() {
       h.type(form, "", rp.inputs.interval_days);
       if (split) grid.split(row); else grid.moveRow(row, null);
       const before = h.updated().length;
+      await settle();
       await form.onsubmit({preventDefault() {}});
       await settle();
       const lines = h.updated()[before][1].values.lines;
@@ -24135,6 +24164,7 @@ async function checkPrescriptionPrepFollows() {
     const beforeReplace = h.updated().length;
     const carry = review => review.controls.map(node => node.querySelector('[name="carry_prep"]')).find(Boolean);
     h.review(options => options.collect());
+    await settle();
     await replaced.onsubmit({preventDefault() {}});
     await settle();
     assert.equal(h.updated().length, beforeReplace, "a different drug cannot silently inherit the preparation");
