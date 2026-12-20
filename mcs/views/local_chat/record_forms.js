@@ -268,13 +268,17 @@ function visitActualRead(root) {
     actual_end_next_day: input("actual_end_next_day")?.checked});
 }
 // The server's rule, checked before sending: an end needs its start and comes after it, or before it on the next day.
-function visitActualProblems(values) {
+function visitActualProblems(values, root = null) {
+  // A partially entered time and a deliberate clear both read as "". Check the controls before testing the pair.
+  const partial = VISIT_ACTUAL_SPEC.filter(([key]) => root?.querySelector(`[name="${key}"]`)?.validity?.badInput);
+  if (partial.length) return partial.map(([key]) => key);
   const {actual_start_time: start, actual_end_time: end, actual_end_next_day: mark} = values;
   if (!end) return mark ? ["actual_end_next_day"] : [];
   if (!start) return ["actual_end_time"];
   return (mark ? end >= start : end <= start) ? ["actual_end_time"] : [];
 }
-function visitActualIssue(key, values) {
+function visitActualIssue(key, values, input) {
+  if (input?.validity?.badInput) return `${key === "actual_start_time" ? "実際の開始" : "実際の終了"}の時と分を両方入力するか、時刻をすべて消してください。`;
   if (key === "actual_end_next_day") return "「終了は翌日」は、実際の終了を入れたときに付けてください。";
   if (key === "actual_start_time") return "実際の開始の時刻を確かめてください。";
   if (!values.actual_start_time) return "実際の終了を入れるときは、実際の開始も入れてください。";
@@ -304,7 +308,7 @@ function sameVisitActual(visit, values) {
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
-  if (key.startsWith("actual_")) return visitActualIssue(key, visitActualRead(input.closest("form")));
+  if (key.startsWith("actual_")) return visitActualIssue(key, visitActualRead(input.closest("form")), input);
   if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
   if (key === "phone" || key === "contact_phone") {
     if (!input.value?.trim()) return `${label}を入力してください。`;
@@ -349,7 +353,7 @@ function formProblems(form) {
     // A corrected start or next-day mark may resolve an error shown on the end field.
     const group = event.target.closest?.(".visit-actual");
     if (group || (event.target.name === "status" && event.target.value !== "done")) {
-      const invalid = group && visitActualProblems(visitActualRead(group));
+      const invalid = group && visitActualProblems(visitActualRead(group), group);
       for (const input of marked.keys()) {
         const actual = input.closest(".visit-actual");
         if (actual && (!group || (actual === group && !invalid.includes(input.name)))) unmark(input);

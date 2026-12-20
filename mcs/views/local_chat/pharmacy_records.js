@@ -203,7 +203,10 @@ function visitRecordForm(patientId, visit, record, limits, reload) {
         problems.push({input, text: "残薬を記入する場合は「残薬なしを確認」を外してください。"});
     }
     const actual = times.values();
-    for (const key of actual ? visitActualProblems(actual) : []) problems.push({input: times.input(key), text: visitActualIssue(key, actual)});
+    for (const key of actual ? visitActualProblems(actual, times.box) : []) {
+      const input = times.input(key);
+      problems.push({input, text: visitActualIssue(key, actual, input)});
+    }
     const recordChanged = !record || Object.keys(values).some(key => record[key] !== values[key]);
     const timesChanged = Boolean(actual) && !sameVisitActual(times.row, actual);
     if (correction && recordChanged && !reason.value.trim()) problems.push({input: reason, text: "訂正の理由を入力してください。"});

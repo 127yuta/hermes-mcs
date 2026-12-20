@@ -8870,6 +8870,18 @@ async function checkPharmacyVisitActualTimes() {
     await settle();
     assert.equal(reads[0]?.[0], "hc/visits"); assert.equal(reads[0][1].visit, 41);
     assert.equal(actualField(edit, "actual_start_time").value, "08:00", "the stored times are shown");
+    // In a noValidate form, the browser exposes a half-entered time as an empty string plus badInput.
+    for (const key of ["actual_start_time", "actual_end_time"]) {
+      const input = actualField(edit, key), held = input.value;
+      question = null;
+      input.value = ""; input.validity = {badInput: true};
+      await edit.onsubmit({preventDefault() {}});
+      assert.equal(question, null);
+      assert.equal(writes.length, 0, "a partial time is not a deletion");
+      assert.equal(input.getAttribute("aria-invalid"), "true");
+      assert.match(content(input.closest(".hc-field").querySelector(".field-problem")), /時と分/);
+      input.value = held; input.validity = {badInput: false};
+    }
     actualField(edit, "actual_end_time").value = "08:45";
     await edit.onsubmit({preventDefault() {}}); await settle();
     assert.deepEqual(writes.map(write => write.op), ["visit.update"], "only the times changed: the record is not rewritten");
@@ -8888,6 +8900,15 @@ async function checkPharmacyVisitActualTimes() {
       assert.notEqual(fix.querySelector('[name="reason"]').getAttribute("aria-invalid"), "true", "no reason is asked for");
       if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
     }
+    // A deliberate clear is still allowed, with the existing review.
+    writes.length = 0; question = null;
+    const clear = run("visitRecordForm")(4, record, record, limits, async () => {});
+    await settle();
+    actualField(clear, "actual_end_time").value = "";
+    await clear.onsubmit({preventDefault() {}});
+    assert.match(question.title, /実際の時刻/);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(actualSent(writes[0].body.values), ["08:00", null, null]);
     // Clearing a done visit's times: the review says they go.
     question = null;
     const doneVisit = {...visit, kind: "core.other", note: "", round_id: null, series_id: null,
