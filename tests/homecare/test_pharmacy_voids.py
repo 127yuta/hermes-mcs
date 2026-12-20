@@ -85,6 +85,43 @@ def test_restore_reason_is_audited_separately_from_the_prescription_note(db):
     assert json.loads(event["after_json"]) == {**restored, "reason": "合成の復元理由"}
 
 
+@pytest.mark.parametrize(("op", "params"), [
+    ("update", {"values": {"note": "合成の訂正"}}),
+    ("void", {"kind": "entry_error"}),
+    ("restore", {"note": "合成の復元理由"}),
+    ("confirm-periods", {}),
+])
+def test_existing_prescription_checks_reviewed_patient_and_version(db, op, params):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    other = _patient(db, actor)
+
+    def target(pid):
+        made = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20",
+                                         "lines": [{"drug_name": "合成錠", "started_on": "2026-11-21"}]}, actor=actor)
+        if op == "restore":
+            return prescriptions.void(db, made["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+        return made
+
+    current, wrong = target(patient), target(other)
+    review = {**params, "id": current["prescription_id"], "expected_version": current["version"],
+              "expected_patient_id": patient, "expected_patient_version": 1}
+
+    def submit(**changes):
+        return pharmacy_api.write(db, "prescription." + op, {**review, **changes}, actor=actor, registry=REGISTRY)["record"]
+
+    for change in ({"id": wrong["prescription_id"]}, {"expected_patient_id": True},
+                   {"expected_patient_version": True}, {"expected_version": 0}):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            submit(**change)
+    records.update(db, "patient", patient, {"name": "合成 改名"}, expected_version=1, actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit()
+    assert prescriptions.for_patient(db, patient) == [current]
+    assert prescriptions.for_patient(db, other) == [wrong]
+    assert submit(expected_patient_version=2)["version"] == current["version"] + 1
+
+
 def test_the_void_input_checks(db):
     actor = _staff(db)
     patient = _patient(db, actor)

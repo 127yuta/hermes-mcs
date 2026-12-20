@@ -804,18 +804,23 @@ def _write_prescription_preview(db, body, op, ctx):
             "differences": copying.compare_course(previous["lines"], draft["lines"]) if previous else []}
 
 
+def _prescription_review(body):
+    """Older clients supply only the prescription version."""
+    return {"expected_version": body.get("expected_version"),
+            "expected_patient_id": body.get("expected_patient_id"),
+            "expected_patient_version": body.get("expected_patient_version")}
+
+
 def _write_prescription_update(db, body, op, ctx):
-    actor = ctx.actor
     return {"record": prescriptions.update(db, _id(body.get("id")), body.get("values"),
-                                           expected_version=body.get("expected_version"), actor=actor)}
+                                           actor=ctx.actor, **_prescription_review(body))}
 
 
 def _write_prescription_void(db, body, op, ctx):
-    actor = ctx.actor
     target = body.get("superseded_by")
     return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
                                          superseded_by=None if target in (None, "") else _id(target),
-                                         expected_version=body.get("expected_version"), actor=actor)}
+                                         actor=ctx.actor, **_prescription_review(body))}
 
 
 def _write_coverage_create(db, body, op, ctx):
@@ -862,10 +867,8 @@ def _write_prescription_copy_text(db, body, op, ctx):
 
 
 def _write_prescription_confirm_periods(db, body, op, ctx):
-    actor = ctx.actor
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
-                                                    expected_version=body.get("expected_version"),
-                                                    actor=actor, registry=ctx.registry)}
+                                                    actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
 
 
 def _write_supply_adjust(db, body, op, ctx):
@@ -953,9 +956,8 @@ def _write_usage_preset_import(db, body, op, ctx):
 
 
 def _write_prescription_restore(db, body, op, ctx):
-    actor = ctx.actor
     return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
-                                            expected_version=body.get("expected_version"), actor=actor)}
+                                            actor=ctx.actor, **_prescription_review(body))}
 
 
 def _write_cooperation_enrollment_save(db, body, op, ctx):
