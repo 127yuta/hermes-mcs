@@ -292,3 +292,25 @@ def test_existing_rows_survive_the_migration(db, actor, patient):
     assert row["status"] == "planned"
     assert dict(db.execute("SELECT name FROM patients WHERE patient_id=?",
                            (patient["patient_id"],)).fetchone())["name"] == "合成 花子"
+
+
+def test_episode_lookup_checks_both_visit_and_patient(db, actor, patient):
+    entry = make_episode(db, actor, patient)
+    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor["staff_id"], registry=REGISTRY)
+    query = {"visit": str(entry["visit_id"]), "patient": str(patient["patient_id"])}
+    assert pharmacy_api.read(db, "episodes", query, registry=REGISTRY)["episode"] == entry
+    with pytest.raises(ValueError, match="not_found"):
+        pharmacy_api.read(db, "episodes", {**query, "patient": str(other["patient_id"])}, registry=REGISTRY)
+
+
+@pytest.mark.parametrize("bad", [False, 0, [], {}])
+def test_invalid_due_date_does_not_clear_the_existing_date(db, actor, patient, bad):
+    item = make_work_item(db, actor, patient, due_date="2026-12-28")
+    with pytest.raises(records.InvalidFields) as error:
+        episodes.update_work_item(db, item["work_item_id"], {"due_date": bad},
+                                  expected_version=item["version"], actor=actor["staff_id"])
+    assert error.value.fields == ["due_date"]
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    cleared = episodes.update_work_item(db, item["work_item_id"], {"due_date": ""},
+                                        expected_version=item["version"], actor=actor["staff_id"])
+    assert cleared["due_date"] is None

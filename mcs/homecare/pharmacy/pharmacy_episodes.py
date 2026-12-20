@@ -72,8 +72,10 @@ def episodes_of_patient(db, patient_id, *, limit=PAGE_SIZE, offset=0):
     return [_shape_episode(db, row) for row in rows]
 
 
-def episode_of_visit(db, visit_id):
+def episode_of_visit(db, visit_id, *, patient_id=None):
     row = db.execute("SELECT * FROM pharmacy_visit_episodes WHERE visit_id=?", (visit_id,)).fetchone()
+    if row is not None and patient_id is not None and row["patient_id"] != patient_id:
+        raise ValueError("not_found")
     return None if row is None else _shape_episode(db, row)
 
 
@@ -177,6 +179,15 @@ def update_episode(db, episode_id, values, *, expected_version, actor):
         return update_episode_tx(db, episode_id, values, expected_version=expected_version, actor=actor)
 
 
+def _due_date(values, bad):
+    value = values.get("due_date")
+    if value in (None, ""):
+        return None
+    if not calendar_date(value):
+        bad.append("due_date")
+    return value
+
+
 def _clean_work_item_create(db, values):
     bad = unknown_fields(values, WORK_ITEM_CREATE_FIELDS)
     episode_id = values.get("episode_id")
@@ -193,9 +204,7 @@ def _clean_work_item_create(db, values):
     if assignee is not None and db.execute(
             "SELECT 1 FROM staff WHERE staff_id=? AND active=1", (assignee,)).fetchone() is None:
         bad.append("assignee_staff_id")
-    due_date = values.get("due_date") or None
-    if due_date is not None and not calendar_date(due_date):
-        bad.append("due_date")
+    due_date = _due_date(values, bad)
     if bad:
         raise InvalidFields(bad)
     return {"episode_id": episode_id, "kind": kind, "title": title, "priority": priority,
@@ -242,9 +251,7 @@ def update_work_item_tx(db, work_item_id, values, *, expected_version, actor):
     priority = merged.get("priority", "normal")
     if priority not in PRIORITIES:
         bad.append("priority")
-    due_date = merged.get("due_date") or None
-    if due_date is not None and not calendar_date(due_date):
-        bad.append("due_date")
+    due_date = _due_date(merged, bad)
     if bad:
         raise InvalidFields(bad)
     if before["version"] != expected_version:

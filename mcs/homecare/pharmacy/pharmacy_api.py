@@ -474,7 +474,8 @@ def _read_cooperation_template(db, params, ctx):
 
 def _read_episodes(db, params, ctx):
     if "visit" in params:
-        return {"episode": episodes.episode_of_visit(db, _id(params.get("visit")))}
+        patient_id = _id(params["patient"]) if "patient" in params else None
+        return {"episode": episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)}
     patient = params.get("patient")
     if patient in (None, ""):
         raise ValueError("bad_request")
