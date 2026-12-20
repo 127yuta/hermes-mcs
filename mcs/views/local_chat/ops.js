@@ -66,6 +66,7 @@ function localStampControls(row, room = null) {
   if (typeof hc === "undefined" || row.body_state === "deleted") return null;
   const controls = buildStampControls(row, room);
   stampSources.set(controls, {row, room, permission: hc.stamps});
+  if (controls.dataset.stampKey) syncStampAttempt(controls);
   return controls;
 }
 function syncStampControls(root) {
@@ -159,14 +160,18 @@ function buildStampControls(row, room) {
       if (!sent.pending && sent.generation !== stampGeneration) stampAttempts.delete(id);
     }
   }
-  syncStampAttempt(box);
   return box;
 }
 
 function syncStampAttempt(box) {
   const key = box.dataset.stampKey;
   const attempt = stampAttempts.get(key);
-  if (attempt && (attempt.pending || attempt.generation === state.generation)) return renderStampAttempt(box, attempt);
+  // A manual refresh may have loaded the confirmed state while its receipt was still in flight.
+  // Release only when this post in the current snapshot already shows the requested selection.
+  const shown = stampSources.get(box)?.row;
+  const reflected = attempt?.state === "confirmed" && shown && shown.generation_id === state.generation &&
+    shown.generation_id !== attempt.from && shown.stamps.self === attempt.expected;
+  if (attempt && !reflected && (attempt.pending || attempt.generation === state.generation)) return renderStampAttempt(box, attempt);
   stampAttempts.delete(key);
   // A closed reply can still show a pending operation that the server has since refused.
   const status = box.querySelector(".stamp-status");
@@ -198,11 +203,19 @@ async function sendLocalStamp(row, kind, label, box, room) {
     if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
       previous ? `${label}に変更しました` : `${label}を送信しました`;
     const attempt = {message, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
+    if (status === "confirmed") {
+      attempt.from = row.generation_id;
+      attempt.expected = kind ? stampKinds[kind][1] : "";
+    }
     if (recheck) stampRechecks.set(attempt, recheck);
     if (attempt.locked) stampAttempts.set(key, attempt);
     else stampAttempts.delete(key);
     const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
-    for (const copy of copies) if (copy.dataset.stampKey === key) renderStampAttempt(copy, attempt);
+    for (const copy of copies) {
+      if (copy.dataset.stampKey !== key) continue;
+      if (status === "confirmed") syncStampAttempt(copy);
+      else renderStampAttempt(copy, attempt);
+    }
     if (status === "confirmed" && column && hc.mode === "chats" && document.activeElement === box) {
       stampRefreshTargets.set(box, {attempt, user, top});
       pollSnapshotGeneration();

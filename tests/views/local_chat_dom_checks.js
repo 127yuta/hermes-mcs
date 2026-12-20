@@ -10847,7 +10847,7 @@ async function checkStampRefresh() {
   const {fetch} = sandbox, {querySelectorAll} = document;
   const snapshot = run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
   const picker = () => a1Col("feed").querySelector(".stamp-picker");
-  let generation = "initial", own = "", hold, writes = 0, reads = 0;
+  let generation = "initial", own = "", hold, receipt, writes = 0, reads = 0;
   try {
     residentSession();
     run('hc.login = "synthetic"; hc.readOnly = hc.staffAdmin = hc.personalViewer = false; hc.device = null; state.generation = "initial"; pendingSnapshot(null)');
@@ -10858,7 +10858,7 @@ async function checkStampRefresh() {
           read_only: false, staff_admin: false, personal_viewer: false, homecare: true, stamps: true};
       }
       if (kind === "generation") return {generation_id: generation, generated_at: a1Day};
-      if (kind === "hc/stamp-status") return {state: "confirmed"};
+      if (kind === "hc/stamp-status") return receipt || {state: "confirmed"};
       if (kind === "chats") {
         reads++;
         const row = a1Post(330, {generation_id: generation, stamps: {state: "observed", self: own}});
@@ -10899,6 +10899,17 @@ async function checkStampRefresh() {
     await run("refreshChatDeck()"); await a1Flush();
     assert.equal(picker().querySelector(".stamp-cancel"), null);
     assert.equal(writes, 3);
+    // The screen can get the new post before the read of its command receipt finishes.
+    receipt = new Promise(resolve => {resume = resolve;});
+    await button(picker(), "完了").onclick(); await a1Flush();
+    await run("refreshChatDeck()"); await a1Flush();
+    assert.equal(run("state.generation"), "gen4");
+    assert.ok(button(picker(), "取り消し").disabled);
+    resume({state: "confirmed"}); await a1Flush();
+    assert.equal(picker().querySelector(".stamp-cancel").dataset.stampKind, "completed");
+    assert.equal(button(picker(), "取り消し").disabled, false);
+    assert.equal(picker().querySelector(".stamp-controls").hidden, false);
+    assert.equal(writes, 4);
   } finally {
     document.querySelectorAll = querySelectorAll;
     sandbox.fetch = fetch;
