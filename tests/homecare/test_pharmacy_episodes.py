@@ -215,6 +215,51 @@ def test_work_item_update_edits_only_metadata_and_assign_requires_active_staff(d
                                   expected_version=item["version"], actor=actor["staff_id"])
 
 
+@pytest.mark.parametrize("change, error", [
+    ({"status": "cancelled"}, "visit_cancelled"),
+    ({"kind": "pharmacy.delivery"}, "invalid_visit_kind"),
+])
+def test_episode_writes_follow_the_parent_visit_without_rewriting_history(db, actor, patient, change, error):
+    staff_id = actor["staff_id"]
+    parent = make_episode(db, actor, patient)
+    eid, vid = parent["episode_id"], parent["visit_id"]
+    events = episodes.episode_events(db, eid)
+
+    def write(op, body):
+        return pharmacy_api.write(db, op, body, actor=staff_id, registry=REGISTRY)["record"]
+
+    # Post-visit documentation remains possible. The visit has its own version and lifecycle.
+    done = visits.update(db, REGISTRY, vid, {"status": "done", "actual_start_time": "10:00", "actual_end_time": "10:30"},
+                         expected_version=visits.visit(db, vid)["version"], actor=staff_id)
+    create = {"values": {"episode_id": eid, "title": "合成の報告", "kind": "report"}}
+    item = write("work_item.create", create)
+    target = {"id": item["work_item_id"], "expected_version": item["version"]}
+    blocked = visits.update(db, REGISTRY, vid, change, expected_version=done["version"], actor=staff_id)
+    edit = {"id": eid, "expected_version": parent["version"], "values": {"accompanying": "yes"}}
+    update = {**target, "values": {"priority": "urgent"}}
+    assign = {**target, "staff_id": staff_id}
+    count = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    for op, body in (("episode.update", edit), ("work_item.create", create),
+                     ("work_item.update", update), ("work_item.assign", assign)):
+        with pytest.raises(ValueError, match=error):
+            write(op, body)
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == count
+    assert episodes.episode(db, eid) == parent
+    assert episodes.work_items(db, episode_id=eid, status="open") == [item]
+    assert episodes.episode_events(db, eid) == events
+
+    visits.update(db, REGISTRY, vid, {"status": "planned", "kind": "pharmacy.home_visit"},
+                  expected_version=blocked["version"], actor=staff_id)
+    assert write("episode.update", edit)["accompanying"] == "yes"
+    assert write("work_item.create", create)["work_item_id"] != item["work_item_id"]
+    updated = write("work_item.update", update)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("work_item.assign", assign)
+    assigned = write("work_item.assign", {**assign, "expected_version": updated["version"]})
+    assert assigned["assignee_staff_id"] == staff_id and assigned["priority"] == "urgent"
+    assert episodes.episode_events(db, eid) == events
+
+
 def test_writes_require_an_actor_and_a_transaction(db, actor, patient):
     visit = make_visit(db, actor, patient)
     with pytest.raises(ValueError, match="actor_required"):

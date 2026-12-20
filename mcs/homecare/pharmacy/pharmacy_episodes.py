@@ -114,6 +114,25 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
     return [_shape_work_item(db, row) for row in rows]
 
 
+def _check_home_visit(visit):
+    if visit is None:
+        raise ValueError("not_found")
+    if visit["kind"] != EPISODE_KIND:
+        raise ValueError("invalid_visit_kind")
+
+
+def _episode_visit_for_write(db, episode_id):
+    """Recheck the visit inside each write. A finished visit can still need reports and other follow-up."""
+    visit = db.execute(
+        "SELECT v.patient_id,v.kind,v.status FROM pharmacy_visit_episodes e "
+        "JOIN visits v ON v.visit_id=e.visit_id AND v.patient_id=e.patient_id WHERE e.episode_id=?",
+        (episode_id,)).fetchone()
+    _check_home_visit(visit)
+    if visit["status"] == "cancelled":
+        raise ValueError("visit_cancelled")
+    return visit
+
+
 def create_episode_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("episode write outside transaction")
@@ -130,10 +149,7 @@ def create_episode_tx(db, values, *, actor):
     if bad:
         raise InvalidFields(bad)
     visit = db.execute("SELECT patient_id, kind, status FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
-    if visit is None:
-        raise ValueError("not_found")
-    if visit["kind"] != EPISODE_KIND:
-        raise ValueError("invalid_visit_kind")
+    _check_home_visit(visit)
     if visit["status"] != "planned":
         raise ValueError("visit_not_planned")
     if db.execute("SELECT 1 FROM pharmacy_visit_episodes WHERE visit_id=?", (visit_id,)).fetchone() is not None:
@@ -168,6 +184,7 @@ def update_episode_tx(db, episode_id, values, *, expected_version, actor):
     before = episode(db, episode_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
+    _episode_visit_for_write(db, episode_id)
     db.execute("UPDATE pharmacy_visit_episodes SET accompanying=?,version=version+1,updated_at=?"
                " WHERE episode_id=? AND version=?", (accompanying, time.time(), episode_id, expected_version))
     after = episode(db, episode_id)
@@ -230,10 +247,7 @@ def create_work_item_tx(db, values, *, actor):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     row = _clean_work_item_create(db, values)
-    parent = db.execute("SELECT patient_id FROM pharmacy_visit_episodes WHERE episode_id=?",
-                        (row["episode_id"],)).fetchone()
-    if parent is None:
-        raise ValueError("not_found")
+    parent = _episode_visit_for_write(db, row["episode_id"])
     now = time.time()
     work_item_id = db.execute(
         "INSERT INTO pharmacy_work_items(episode_id,patient_id,kind,title,priority,assignee_staff_id,due_date,"
@@ -261,6 +275,7 @@ def update_work_item_tx(db, work_item_id, values, *, expected_version, actor):
         raise InvalidFields(bad)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
+    _episode_visit_for_write(db, before["episode_id"])
     db.execute("UPDATE pharmacy_work_items SET title=?,priority=?,due_date=?,version=version+1,updated_at=?"
                " WHERE work_item_id=? AND version=?",
                (title, priority, due_date, time.time(), work_item_id, expected_version))
@@ -284,6 +299,7 @@ def assign_work_item_tx(db, work_item_id, staff_id, *, expected_version, actor):
     before = work_item(db, work_item_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
+    _episode_visit_for_write(db, before["episode_id"])
     db.execute("UPDATE pharmacy_work_items SET assignee_staff_id=?,version=version+1,updated_at=?"
                " WHERE work_item_id=? AND version=?", (staff_id, time.time(), work_item_id, expected_version))
     after = work_item(db, work_item_id)
