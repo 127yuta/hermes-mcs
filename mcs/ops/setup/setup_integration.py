@@ -671,6 +671,10 @@ _ENV_REFUSALS = {
 
 def _init_store_secrets(args, login_id) -> int | None:
     """Store the MCS password in Keychain and the .env fallback; return 1 on failure."""
+    # Reject malformed environment keys before changing the Keychain password alone.
+    # The keys themselves are still written only after config.json holds the scope.
+    if _init_api_key_updates() is None:
+        return 1
     updates = {}
     # secrets come from the environment (or getpass) — never argv flags,
     # which persist in shell history and `ps` (FIX-SU1)
@@ -706,9 +710,6 @@ def _init_store_secrets(args, login_id) -> int | None:
         else:
             print(f"Keychain: '{KEYCHAIN_SERVICE}' を登録しました")
 
-    # Validate the API keys now; they are written only after config.json holds the scope.
-    if _init_api_key_updates() is None:
-        return 1
     if _init_write_env(updates):
         return 1
     if keychain_failed:

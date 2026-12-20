@@ -138,6 +138,8 @@ def _format_warning(key, value):
     if key == 'MCS_OPENAI_API_KEY' and value.startswith('sk-ant-'):
         return 'そのキーはAnthropicの形式（sk-ant-で始まる）です。OpenAIの欄に別の提供元のキーを入力しようとしています。'
     expected = KNOWN_PREFIXES.get(key)
+    if expected is not None and value == expected:
+        return f'{dict(KEYS)[key]}のキーの先頭部分しか入力されていません。キー全体をコピーしたか確認してください。'
     if expected is not None and not value.startswith(expected):
         label = dict(KEYS)[key]
         return (f'そのキーは{label}の既知の形式（{expected}で始まる）と合いません。'
