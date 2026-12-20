@@ -119,6 +119,15 @@ def test_session_carries_the_canonical_vocabulary(env):
     assert vocabulary["request_statuses"]["open"] == "受け入れ待ち"
 
 
+def test_session_marks_the_launch_restriction(env):
+    # The copy buttons of office-wide documents key on this flag, never on the display filter (#1206).
+    status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
+    assert status == 200 and json.loads(raw)["office_wide"] is True
+    env.server.allowed = {2}
+    status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
+    assert status == 200 and json.loads(raw)["office_wide"] is False
+
+
 def test_preview_builds_only_server_side_payload(env):
     status, raw = preview(env)
     answer = json.loads(raw)

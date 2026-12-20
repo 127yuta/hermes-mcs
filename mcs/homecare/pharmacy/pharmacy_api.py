@@ -100,31 +100,33 @@ def _hide_names_out_of_range(db, allowed, *row_lists, name_field="name"):
     it; an unlinked patient is outside. ``allowed`` None is the whole office and changes nothing."""
     if allowed is None:
         return
-    inside = {row["patient_id"] for row in homecare_links.current_rows(db) if row["project_id"] in allowed}
+    inside = homecare_links.in_scope_patient_ids(db, allowed)
     for rows in row_lists:
         for row in rows:
             if row["patient_id"] not in inside:
                 row[name_field] = None
 
 
-def _hide_prescription_names(db, allowed, *row_lists):
-    """Keep the dates of office-wide follow-ups without disclosing out-of-range drug and institution names."""
-    if allowed is None:
+def _scope_clause(db, allowed, column):
+    """SQL fragment and its values limiting ``column`` to the launch scope's patients (#1206).
+
+    The fragment starts with AND and is empty for the whole office; an empty in-scope set matches
+    nothing. ``column`` is a fixed literal at the call sites, never request input."""
+    inside = homecare_links.in_scope_patient_ids(db, allowed)
+    if inside is None:
+        return "", ()
+    if not inside:
+        return " AND 0 ", ()
+    return " AND " + column + " IN (" + ",".join("?" for _ in inside) + ") ", tuple(sorted(inside))
+
+
+def _drop_out_of_scope(db, allowed, *row_lists):
+    """Remove every row of a patient outside the launch scope; the whole office keeps all rows."""
+    inside = homecare_links.in_scope_patient_ids(db, allowed)
+    if inside is None:
         return
-    _hide_names_out_of_range(db, allowed, *row_lists)
     for rows in row_lists:
-        for row in rows:
-            if row["name"] is not None:
-                continue
-            # The calculated first date can be present under both the basis and a pharmacist's correction.
-            basis = row.get("basis") or {}
-            first = row.get("first_runout") or {}
-            original = (first.get("human_adjustment") or {}).get("calculated")
-            for item in (row, basis, basis.get("first_runout"), first, original):
-                if isinstance(item, dict):
-                    for key in ("institution", "drug_name", "dose", "usage"):
-                        if key in item:
-                            item[key] = None
+        rows[:] = [row for row in rows if row["patient_id"] in inside]
 
 
 def _read_requirements(db, params, ctx):
@@ -170,13 +172,13 @@ def _read_holiday_prep(db, params, ctx):
     if not calendar_date(start) or not calendar_date(end) or start > end:
         raise ValueError("bad_request")
     prep = pharmacy_holiday_prep.due_during(db, start, end)
-    _hide_prescription_names(db, ctx.allowed, prep["patients"], prep["uncomputable"])
+    _drop_out_of_scope(db, ctx.allowed, prep["patients"], prep["uncomputable"])
     return {"prep": prep}
 
 
 def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
-    _hide_prescription_names(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
+    _drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"])
     return {"overdue": overdue}
 
 
@@ -317,40 +319,40 @@ def _office_list(rows):
 
 
 def _read_missing_starts(db, params, ctx):
+    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
         "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution FROM pharmacy_prescriptions p "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE {prescriptions.EFFECTIVE} AND EXISTS (SELECT 1 FROM pharmacy_prescription_lines l "
-        "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) "
-        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
-    _hide_prescription_names(db, ctx.allowed, items)
+        "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) " + clause +
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (*values, OFFICE_LIST_LIMIT + 1)))
     return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
 def _read_pending_periods(db, params, ctx):
     # Prescriptions a pharmacist has not confirmed yet; ``missing_start`` tells the ones that need a start first.
+    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
         "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution, "
         "EXISTS (SELECT 1 FROM pharmacy_prescription_lines l WHERE l.prescription_id=p.prescription_id "
         "AND l.started_on IS NULL) AS missing_start FROM pharmacy_prescriptions p "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
-        f"WHERE {prescriptions.EFFECTIVE} AND p.period_confirmed_at IS NULL "
-        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
+        f"WHERE {prescriptions.EFFECTIVE} AND p.period_confirmed_at IS NULL " + clause +
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC LIMIT ?", (*values, OFFICE_LIST_LIMIT + 1)))
     for item in items:
         item["missing_start"] = bool(item["missing_start"])
-    _hide_prescription_names(db, ctx.allowed, items)
     return {"items": items, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
 def _read_usage_review(db, params, ctx):
     # Historical rows with no kind: keep the original wording and never derive a proposed prescription.
+    clause, values = _scope_clause(db, ctx.allowed, "p.patient_id")
     rows, truncated = _office_list(db.execute(
         "SELECT l.prescription_id, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
         "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
-        f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} "
-        "ORDER BY p.issued_on DESC, p.prescription_id DESC, l.position LIMIT ?", (OFFICE_LIST_LIMIT + 1,)))
-    _hide_prescription_names(db, ctx.allowed, rows)
+        f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} " + clause +
+        "ORDER BY p.issued_on DESC, p.prescription_id DESC, l.position LIMIT ?", (*values, OFFICE_LIST_LIMIT + 1)))
     return {"items": rows, "truncated": truncated, "limit": OFFICE_LIST_LIMIT}
 
 
@@ -454,7 +456,9 @@ def _read_cooperation_enrollment(db, params, ctx):
 
 
 def _read_cooperation_enrollments(db, params, ctx):
-    return {"items": cooperation.list_enrollments(db, status=params.get("status") or None)}
+    items = cooperation.list_enrollments(db, status=params.get("status") or None)
+    _drop_out_of_scope(db, ctx.allowed, items)
+    return {"items": items}
 
 
 def _read_cooperation_profile(db, params, ctx):
@@ -467,9 +471,11 @@ def _read_cooperation_profile(db, params, ctx):
 
 def _read_cooperation_cases(db, params, ctx):
     patient, status, month = params.get("patient"), params.get("status"), params.get("month")
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     return page(lambda limit, offset: cooperation.list_cases(
         db, patient_id=None if patient in (None, "") else _id(patient),
-        status=status or None, month=month or None, limit=limit, offset=offset), params, size=50)
+        status=status or None, month=month or None, limit=limit, offset=offset,
+        patient_ids=inside), params, size=50)
 
 
 def _read_cooperation_case(db, params, ctx):
@@ -498,8 +504,10 @@ def _read_cooperation_contacts(db, params, ctx):
 
 def _read_cooperation_incidents(db, params, ctx):
     patient = params.get("patient")
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
     return page(lambda limit, offset: cooperation.list_incidents(
-        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset), params, size=50)
+        db, patient_id=None if patient in (None, "") else _id(patient), limit=limit, offset=offset,
+        patient_ids=inside), params, size=50)
 
 
 def _read_cooperation_amount_suggestion(db, params, ctx):
@@ -508,7 +516,8 @@ def _read_cooperation_amount_suggestion(db, params, ctx):
 
 
 def _read_cooperation_settlement(db, params, ctx):
-    return cooperation.settlement_rows(db, params.get("month") or "")
+    inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    return cooperation.settlement_rows(db, params.get("month") or "", patient_ids=inside)
 
 
 def _read_cooperation_performance(db, params, ctx):
@@ -521,6 +530,10 @@ def _read_cooperation_template(db, params, ctx):
     kind = params.get("kind") or ""
     if kind not in templates.KINDS:
         raise ValueError("bad_request")
+    # Office-level copy-out documents are never produced piecemeal: a scoped launch would list only its
+    # in-scope rows, and a partial confirmation or periodic report reads as the whole month (#1206).
+    if ctx.allowed is not None and kind in {"settlement", "performance_report"}:
+        raise ValueError("project_not_allowed")
     for table, key, param in (("pharmacy_cooperation_cases", "case_id", "case"),
                               ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
                               ("pharmacy_cooperation_incidents", "incident_id", "incident")):

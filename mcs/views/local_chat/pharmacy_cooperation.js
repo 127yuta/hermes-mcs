@@ -624,7 +624,10 @@ async function showCooperationScreen(options = {}) {
       rows.body.append(line);
     }
     if (!data.items.length) rows.body.append(emptyRow("この月の精算対象はありません。", 6));
-    const copy = coopTemplateButton("確認文を写す", {kind: "settlement", month: shownMonth});
+    // Office-wide documents are refused in a restricted launch (#1206) — the launch, not the display filter,
+    // decides: the button that would always fail is a note instead.
+    const copy = hc.officeWide ? coopTemplateButton("確認文を写す", {kind: "settlement", month: shownMonth})
+      : el("p", "精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません。", "hc-note");
     const confirmAll = el("button", "未確認をすべて確認済にする", "text-button"); confirmAll.type = "button";
     confirmAll.disabled = !data.unconfirmed;
     confirmAll.onclick = () => update(data.items.filter(row => row.settlement_status === "unconfirmed"), "confirmed");
@@ -644,7 +647,9 @@ async function showCooperationScreen(options = {}) {
       } catch (error) {if (active()) fail(error);}
       if (visible() && !closingSession) await loadSettlement();
     }
-    settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件`, "hc-note"), rows.table, copy, confirmAll);
+    // A restricted launch tallies only its in-scope rows: say so, or the partial sum reads as the month total.
+    const scoped = hc.officeWide ? "" : "（この起動の範囲内だけの集計です）";
+    settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件${scoped}`, "hc-note"), rows.table, copy, confirmAll);
   };
   month.onchange = loadSettlement;
   loadSettlement();
@@ -666,7 +671,8 @@ async function showCooperationScreen(options = {}) {
       `直接連絡 ${row.direct_contact_count}件・算定できない対応 ${row.nonbillable_count}件`,
       `当日共有 ${row.same_day_report_rate == null ? "未集計" : `${row.same_day_report_rate}%`}・事故等 ${Object.values(row.incident_counts).reduce((sum, value) => sum + value, 0)}件`])
       facts.append(el("li", text));
-    const copy = coopTemplateButton("実績報告の下書きを写す", {kind: "performance_report", month: shownMonth, months: 3});
+    const copy = hc.officeWide ? coopTemplateButton("実績報告の下書きを写す", {kind: "performance_report", month: shownMonth, months: 3})
+      : el("p", "実績報告の下書きは事業所全体の文書のため、範囲を限定した起動では写せません。", "hc-note");
     const preview = el("pre", data.text, "hc-preview");
     performanceBox.replaceChildren(facts, copy, preview);
   };

@@ -457,7 +457,7 @@ def test_pending_periods_lists_unconfirmed_prescriptions_and_which_need_a_start(
     cut = pharmacy_api.read(db, "pending-periods", {})
     assert cut["truncated"] is True and [row["prescription_id"] for row in cut["items"]] == [needs_start["prescription_id"]]
     scoped = pharmacy_api.read(db, "pending-periods", {}, allowed={987654})
-    assert [row["name"] for row in scoped["items"]] == [None]
+    assert scoped["items"] == []  # 範囲に結ばれた患者がいない起動では行は返らない（#1206）
 
 
 def test_the_preview_reads_a_draft_without_saving_anything(ledger):

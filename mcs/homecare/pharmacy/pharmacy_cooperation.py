@@ -365,13 +365,21 @@ def update_case(db, case_id, values, *, expected_version, actor):
         return update_case_tx(db, case_id, values, expected_version=expected_version, actor=actor)
 
 
-def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0):
-    """Cases newest first; ``limit=None`` returns every matching case."""
+def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0, patient_ids=None):
+    """Cases newest first; ``limit=None`` returns every matching case.
+
+    ``patient_ids`` bounds the listing to a fixed set of patients (the launch scope of #1206);
+    an empty set matches nothing and None leaves the listing unbounded."""
+    if patient_ids is not None and not patient_ids:
+        return []
     clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
         clauses.append("c.patient_id=?")
         values.append(patient_id)
+    if patient_ids is not None:
+        clauses.append("c.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
+        values.extend(sorted(patient_ids))
     if status:
         if status not in CASE_STATUSES:
             raise ValueError("bad_request")
@@ -726,14 +734,21 @@ def save_incident(db, values, *, actor, expected_version=None, incident_id=None)
         return after
 
 
-def list_incidents(db, *, patient_id=None, limit=50, offset=0):
+def list_incidents(db, *, patient_id=None, limit=50, offset=0, patient_ids=None):
+    """Incidents newest first; ``patient_ids`` bounds the listing like in ``list_cases`` (#1206)."""
+    if patient_ids is not None and not patient_ids:
+        return []
+    clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents WHERE patient_id=? "
-                          "ORDER BY incident_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))
-    else:
-        rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents ORDER BY incident_id DESC LIMIT ? OFFSET ?",
-                          (limit, offset))
+        clauses.append("patient_id=?")
+        values.append(patient_id)
+    if patient_ids is not None:
+        clauses.append("patient_id IN (" + ",".join("?" for _ in patient_ids) + ")")
+        values.extend(sorted(patient_ids))
+    rows = db.execute("SELECT * FROM pharmacy_cooperation_incidents" +
+                      (" WHERE " + " AND ".join(clauses) if clauses else "") +
+                      " ORDER BY incident_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))
     return [dict(row) for row in rows]
 
 
@@ -790,10 +805,10 @@ def _settlement_cases(cases):
     return [row for row in cases if row["status"] not in ("declined", "cancelled")]
 
 
-def settlement_rows(db, month):
+def settlement_rows(db, month, *, patient_ids=None):
     if not _MONTH.match(month or ""):
         raise ValueError("bad_request")
-    rows = _settlement_cases(list_cases(db, month=month, limit=None))
+    rows = _settlement_cases(list_cases(db, month=month, limit=None, patient_ids=patient_ids))
     return {"month": month,
             "items": rows,
             "case_count": len(rows),

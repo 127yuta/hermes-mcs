@@ -179,6 +179,54 @@ def test_all_clinical_routes_reject_direct_references_before_dispatch(db, linked
                 _read(db, route, {key: str(linked["outside"]) for key in keys}, {11})
 
 
+def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked):
+    """The structural completion check of #1147: every pharmacy read route is probed through the core
+    dispatch with the out-of-scope patient's id in both direct keys. A route that answers at all must
+    not have that id anywhere in its answer — the central guard fires before dispatch, so this holds
+    however the route shapes its parameters."""
+    import json as _json
+    import pharmacy_api
+    outside = str(linked["outside"])
+    leaked, answered, unprobeable = [], [], {}
+    for route in sorted(pharmacy_api.READS):
+        try:
+            answer = _read(db, f"pharmacy/{route}", {"patient": outside, "patient_id": outside}, {11})
+        except ValueError:
+            continue  # project_not_allowed か経路自身の検証 — どちらでも漏れない
+        except Exception as error:
+            unprobeable[route] = type(error).__name__  # 患者と無関係な失敗は漏れの見逃しに化けるので黙って飛ばさない
+            continue
+        answered.append(route)
+        if outside in _json.dumps(answer, default=str):
+            leaked.append(route)
+    assert leaked == []
+    assert unprobeable == {}
+    # 少なくとも患者キーを持つ代表経路がプローブで成功応答を返していないことを固定する
+    assert not {"prescriptions", "previsit-sheet", "coverages"} & set(answered)
+
+
+def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
+    """The same structural probe for the core reads: every route outside the scope-aware exemption set
+    is called through the dispatch with the out-of-scope patient in both direct keys."""
+    import json as _json
+    outside = str(linked["outside"])
+    leaked, unprobeable = [], {}
+    for route in sorted(homecare_api.READS):
+        if route in homecare_api._SCOPE_AWARE_READS:
+            continue
+        try:
+            answer = _read(db, route, {"patient": outside, "patient_id": outside}, {11})
+        except ValueError:
+            continue
+        except Exception as error:
+            unprobeable[route] = type(error).__name__
+            continue
+        if outside in _json.dumps(answer, default=str):
+            leaked.append(route)
+    assert leaked == []
+    assert unprobeable == {}
+
+
 def test_indirect_id_reads_follow_the_same_rule(db, linked):
     """Record-id references resolve to their patient: prescription, visit, absence and copy review."""
     actor = linked["actor"]
@@ -211,3 +259,78 @@ def test_indirect_id_reads_follow_the_same_rule(db, linked):
                             "lines": [{"drug_name": "合成薬"}]}, actor=actor)
     answer = _read(db, "pharmacy/prescription-copy", {"id": str(rx_in["prescription_id"]), "format": "full"}, {11})
     assert answer is not None
+
+def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
+    """#1206: office-wide patient-row lists drop every out-of-scope row in a restricted launch,
+    while the whole office keeps them all. Rows exist for both patients, so a missing filter shows."""
+    import pharmacy_cooperation as cooperation
+    actor = linked["actor"]
+    for pid in (linked["inside"], linked["outside"]):
+        historical(db, {"patient_id": pid, "issued_on": "2026-01-01",
+                                  "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+        cooperation.save_enrollment(db, {"patient_id": pid, "status": "active"}, actor=actor)
+        cooperation.create_case(db, {"patient_id": pid, "status": "reported", "requested_at": "2026-01-04T09:00:00+09:00",
+                                     "reported_at": "2026-01-04T11:00:00+09:00",
+                                     "service_category": "emergency_1", "time_band": "night",
+                                     "physician_requested": True, "physician_name": "合成"}, actor=actor)
+        cooperation.save_incident(db, {"patient_id": pid, "incident_kind": "near_miss",
+                                       "occurred_at": "1月4日 10時", "scene": "mcs", "summary": "合成の文面"}, actor=actor)
+    scoped = {11}
+    inside, outside = linked["inside"], linked["outside"]
+
+    for route in ("pharmacy/missing-starts", "pharmacy/pending-periods", "pharmacy/usage-review"):
+        rows = _read(db, route, {}, scoped)["items"]
+        assert rows and all(row["patient_id"] == inside for row in rows), route
+        office_rows = _read(db, route, {}, None)["items"]
+        assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
+
+    for route in ("pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
+                  "pharmacy/cooperation/enrollments"):
+        rows = _read(db, route, {}, scoped)["items"]
+        assert rows and all(row["patient_id"] == inside for row in rows), route
+        office_rows = _read(db, route, {}, None)["items"]
+        assert {row["patient_id"] for row in office_rows} == {inside, outside}, route
+
+    settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, scoped)
+    assert settlement["items"] and all(row["patient_id"] == inside for row in settlement["items"])
+    assert settlement["case_count"] == len(settlement["items"])
+    office_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, None)
+    assert {row["patient_id"] for row in office_settlement["items"]} == {inside, outside}
+
+    # 範囲内に患者がいない起動では全経路が空を返す
+    for route in ("pharmacy/missing-starts", "pharmacy/pending-periods", "pharmacy/usage-review",
+                  "pharmacy/cooperation/cases", "pharmacy/cooperation/incidents",
+                  "pharmacy/cooperation/enrollments"):
+        assert _read(db, route, {}, {13})["items"] == [], route
+    empty_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, {13})
+    assert empty_settlement["items"] == [] and empty_settlement["case_count"] == 0
+
+    # 確認文・実績報告の写しは事業所全体の文書 — 制限した起動では一部だけの文書が全体に見えるため作らせない
+    for kind in ("settlement", "performance_report"):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, "pharmacy/cooperation/template", {"kind": kind, "month": "2026-01"}, scoped)
+    text_office = _read(db, "pharmacy/cooperation/template", {"kind": "settlement", "month": "2026-01"}, None)["text"]
+    assert "合計 2件" in text_office
+    # 患者単位の文書は範囲内なら従来どおり作れる
+    plan = _read(db, "pharmacy/cooperation/template", {"kind": "plan_share", "patient": str(inside)}, scoped)
+    assert plan["text"]
+
+
+def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):
+    """#1206: holiday-prep and expected-overdue remove out-of-scope rows instead of blanking their names."""
+    actor = linked["actor"]
+    for pid in (linked["inside"], linked["outside"]):
+        historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成医院",
+                                  "lines": [{"drug_name": "合成薬", "days": 28, "started_on": "2026-12-01"}]},
+                             actor=actor)
+    inside, outside = linked["inside"], linked["outside"]
+
+    prep = _read(db, "pharmacy/holiday-prep", {"start": "2026-12-28", "end": "2027-01-04"}, {11})["prep"]
+    assert [row["patient_id"] for row in prep["patients"]] == [inside]
+    assert all(row.get("name") for row in prep["patients"])  # 範囲内の行は氏名つきのまま
+    office = _read(db, "pharmacy/holiday-prep", {"start": "2026-12-28", "end": "2027-01-04"}, None)["prep"]
+    assert {row["patient_id"] for row in office["patients"]} == {inside, outside}
+
+    monkeypatch.setattr(visits, "site_today", lambda: "2027-01-10")
+    overdue = _read(db, "pharmacy/expected-overdue", {}, {11})["overdue"]
+    assert [row["patient_id"] for row in overdue["patients"]] == [inside]

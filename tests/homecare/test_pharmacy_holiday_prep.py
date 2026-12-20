@@ -89,7 +89,7 @@ def test_overdue_returns_uncomputable_patients_apart(world):
     assert result["uncomputable"] == [{"patient_id": other, "name": "別の 患者"}, {"patient_id": third, "name": "三人目 患者"}]
 
 
-def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monkeypatch):
+def test_a_scoped_launch_drops_out_of_range_rows(world, monkeypatch):
     import homecare_api
     import homecare_visits
     db, actor, pid, other = world
@@ -115,15 +115,20 @@ def test_a_scoped_launch_keeps_out_of_range_rows_without_their_names(world, monk
                 "holiday": holiday["patients"], "holiday-uncomputable": holiday["uncomputable"],
                 "missing-starts": read("missing-starts")["items"], "usage-review": read("usage-review")["items"]}
 
+    # 事業所全体の起動は従来どおり: 全患者の行が氏名つきで返る
     names = {pid: "合成 患者", other: "別の 患者", third: "三人目 患者"}
+    office = rows(None)
     for allowed, shown in ((None, {pid, other, third}), ({101}, {pid}), ({101, 202}, {pid}), (set(), set())):
         for kind, items in rows(allowed).items():
-            assert items, kind
+            assert office[kind], kind
+            assert items == [row for row in office[kind] if row["patient_id"] in shown], (allowed, kind)
             for row in items:
-                assert row["patient_id"] in names, kind
-                assert row["name"] == (names[row["patient_id"]] if row["patient_id"] in shown else None), (allowed, kind)
-                if row["patient_id"] not in shown:
-                    assert "合成薬" not in repr(row) and "合成医院" not in repr(row)
-                elif kind in ("holiday", "overdue"):
+                assert row["name"] == names[row["patient_id"]], kind
+                if kind in ("holiday", "overdue"):
                     assert row["first_runout"]["drug_name"] == "合成薬"
                     assert row["basis"]["institution"] == "合成医院"
+    scoped = rows({101})
+    for kind in ("overdue", "holiday", "missing-starts", "usage-review"):
+        assert scoped[kind] and all(row["patient_id"] == pid for row in scoped[kind]), kind
+    assert scoped["overdue-uncomputable"] == []
+    assert scoped["holiday-uncomputable"] == []
