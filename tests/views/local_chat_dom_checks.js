@@ -1977,6 +1977,7 @@ async function checkPatientSearchSelection() {
   assert.match(content(rows), /合成 患者66/);
   assert.match(content(byId("directory-count")), /合成 続きの取得失敗/);
   assert.equal(more.disabled, false);
+  assert.equal(run("listedQuery"), search.value.trim(), "paging failure leaves existing search rows navigable");
   assert.match(content(more), /もう一度/);
   fail = false;
   const retry = more.onclick();
@@ -2085,6 +2086,27 @@ async function checkIncrementalSearch() {
     assert.equal(run("state.patientPage.partial_id"), undefined);
     assert.equal(byId("partial-id").checked, false);
     calls.splice(0);
+    for (const changed of [false, true]) {
+      const api = sandbox.api, select = sandbox.selectPatient;
+      try {
+        sandbox.api = async () => {throw new Error("合成エラー");};
+        patient.value = "合成";
+        const lookup = run("loadPatients(false, {selection:'none', live:true})");
+        submit("patient-form");
+        await lookup;
+        let opened = null;
+        sandbox.selectPatient = row => {opened = row.project_id;};
+        sandbox.api = api;
+        if (changed) patient.value = "変更後";
+        await run("state.patientListError.retry()");
+        assert.equal(opened, changed ? null : 101, "retry confirms only the original query");
+        calls.splice(0);
+      } finally {
+        sandbox.api = api;
+        sandbox.selectPatient = select;
+        patient.value = "";
+      }
+    }
     run("state.project = 101; startPatientReads()");
     post.focus();
     edit(post, "途"); edit(post, "途中"); post.listeners.compositionstart();

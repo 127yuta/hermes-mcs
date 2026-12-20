@@ -647,10 +647,10 @@ let patientListRead = null, listedQuery = null;
 function samePatientQuery(value) {
   return value === $("patient-search").value.trim() && !!state.patientPage.partial_id === partialPatientId(value);
 }
-function stopPatientListRead() {
+function stopPatientListRead({keepQuery = false} = {}) {
   patientListRead?.controller?.abort();
   patientListRead = null;
-  listedQuery = null;
+  if (!keepQuery) listedQuery = null;
 }
 function submitPatientSearch() {
   if (patientListRead?.live && samePatientQuery(state.patientPage.q)) {
@@ -677,7 +677,8 @@ async function loadPatients(more = false, {project = null, selection = "single",
     if (partialPatientId(state.patientPage.q)) state.patientPage.partial_id = 1;
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
-  stopPatientListRead();
+  // Existing rows still belong to the same query if loading the next page fails.
+  stopPatientListRead({keepQuery: more});
   const controller = globalThis.AbortController ? new AbortController() : null;
   const read = patientListRead = {controller, live, submitted: false};
   const request = ++state.patientRequest;
@@ -730,7 +731,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, selection, live});
+      // Enter may have confirmed a live read before it failed. Retry that choice
+      // only while the query (including partial ID mode) is unchanged.
+      const retrySelection = !samePatientQuery(params.q) ? "none" : read.submitted ? "single" : selection;
+      return loadPatients(false, {project, selection: retrySelection, live});
     }};
   } finally {
     if (current()) {
