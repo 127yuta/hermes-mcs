@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "処方の補足に書いた回数と単位換算後の1回使用量を照合する",
+  "summary": "1剤に薬が1つのとき、補足の回数や1回使用量が薬の分量と合わない場合は保存を止めます。明記した変換係数がある場合は標準単位でも照合します。",
+  "details": [
+    "外用の1回使用量が総量を超える記載も対象です。注意文から数量を推測せず、補足だけに書いた回数を自動入力しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dosage.py",
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "tests/homecare/test_pharmacy_dosage_supplements.py"
+  ]
+}

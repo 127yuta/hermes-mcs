@@ -57,29 +57,46 @@ def _single_matches(amount, single, count):
     return dose <= daily if count is None else dose * count == daily
 
 
-def single_conflicts(row, text):
-    """Compare a single explicit 181 quantity to an oral or PRN drug, with no conversion."""
+def count_conflicts(row, count):
+    """Check an explicit daily frequency without filling in the saved frequency."""
+    values = row["dosage"]
+    if row["direction"]["form"] != "1" or count is None:
+        return False
+    if values["portions"]:
+        return len(values["portions"]) != count
+    return bool(values["single"]) and not _single_matches(values["amount"], values["single"], count)
+
+
+def single_conflicts(row, text, *, daily_count=None):
+    """Compare a standalone dose in the recorded unit or its explicit equivalent."""
     form, values = row["direction"]["form"], row["dosage"]
-    if form not in ("1", "2"):
+    if form not in ("1", "2", "3"):
         return False
-    unit = values["unit"]
-    # A numeric package size without a separator is ambiguous. Never split it into a dose and unit.
-    separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
-    match = re.fullmatch(r"(?:1回(?:量)? *)?([0-9]+(?:[./][0-9]+)?)" + separator + re.escape(unit),
-                         unicodedata.normalize("NFKC", text))
-    if not match:
+    text = unicodedata.normalize("NFKC", text).strip()
+    units = [(values["unit"], "1")]
+    if values["conversion"]:
+        units.append((values["standard_unit"], values["conversion"]))
+    for unit, factor in units:
+        # A package size starting with a digit needs a separator.
+        separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
+        match = re.fullmatch(r"(?:1回量? *:? *)?([0-9]+(?:[./][0-9]+)?)" + separator + re.escape(unit), text)
+        if match:
+            try:
+                amount = Fraction(match[1]) / Fraction(factor)
+            except ZeroDivisionError:
+                return True
+            break
+    else:
         return False
-    try:
-        amount = Fraction(match[1])
-    except ZeroDivisionError:
-        return True
+    if form == "3":
+        return not amount or amount > Fraction(values["amount"])
     if form == "2":
         return amount != Fraction(values["amount"])
     if values["portions"]:
         return any(amount != Fraction(part) for part in values["portions"])
     if values["single"]:
         return amount != Fraction(values["single"])
-    return not amount or not _single_matches(values["amount"], amount, row["per_day"])
+    return not amount or not _single_matches(values["amount"], amount, row["per_day"] or daily_count)
 
 
 def clean(raw, *, form, daily_count, errors):

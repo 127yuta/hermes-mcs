@@ -187,10 +187,7 @@ def _direction(raw, name, errors):
     return {"form": form, "form_name": label, "code": code, "edition": master.EDITION, "supplements": supplements}, entry
 
 
-def _daily_count(entry, supplements, count, errors):
-    if count is not None and (type(count) is not int or not 1 <= count <= 99):
-        errors.append("per_day")
-        return None
+def _declared_counts(entry, supplements):
     # Only standalone counts in 181, never an upper limit, a condition or a clock time.
     declared = []
     for item in supplements:
@@ -198,6 +195,14 @@ def _daily_count(entry, supplements, count, errors):
             match = re.fullmatch(r"(1日)?([0-9]{1,2})回", _compact(item["text"]))
             if match and (match[1] or entry and entry["specify_count"]):
                 declared.append(int(match[2]))
+    return declared
+
+
+def _daily_count(entry, supplements, count, errors):
+    if count is not None and (type(count) is not int or not 1 <= count <= 99):
+        errors.append("per_day")
+        return None
+    declared = _declared_counts(entry, supplements)
     if not entry:
         # An unlisted 111 still cannot disagree with an explicit count. Never
         # turn a supplement into a value for an omitted field.
@@ -231,12 +236,17 @@ def check_supplements(lines, errors):
         if pos > 1 and lines[pos - 2]["rp_no"] == row["rp_no"]:
             continue  # Already checked the shared fields on the first line.
         multiple = pos < len(lines) and lines[pos]["rp_no"] == row["rp_no"]
-        for n, item in enumerate(row["direction"]["supplements"], 1):
+        supplements = row["direction"]["supplements"]
+        declared = _declared_counts(None, supplements) if not multiple and row["per_day"] is None else []
+        count = declared[0] if declared else None
+        if count is not None and dosage.count_conflicts(row, count):
+            errors.append(f"lines.{pos}.direction.extra")
+        for n, item in enumerate(supplements, 1):
             if item["kind"] == "3" and row["interval_days"] not in (None, 2):
                 if _compact(item["text"]) in ("隔日", "1日おき", "2日ごと"):
                     errors.append(f"lines.{pos}.interval_days")
                     break
-            if item["kind"] == "7" and not multiple and dosage.single_conflicts(row, item["text"]):
+            if item["kind"] == "7" and not multiple and dosage.single_conflicts(row, item["text"], daily_count=count):
                 errors.append(f"lines.{pos}.direction.single.{n}")
 
 
