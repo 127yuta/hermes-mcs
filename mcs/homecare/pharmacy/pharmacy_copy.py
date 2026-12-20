@@ -677,10 +677,6 @@ def _previous(db, rx, key):
          *((key, key) if key is not None else ()))).fetchone()
 
 
-# Why a comparison has no partner; `ok` always carries one. Drift-checked in tests.
-COMPARISON_STATES = ("ok", "first", "no_same_source", "unlinked", "temporary")
-
-
 def select_comparison(db, rx):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
