@@ -169,7 +169,20 @@ function rxHistoryAction(actions, rx, request) {
     const {patient} = await api("hc/patient", {patient: rx.patient_id});
     const check = rxPatientMatches(selected, patient) && rxPatientReview(rx.patient_id, patient, false);
     if (!check) return {notice: RX_PATIENT_CHANGED};
-    return request({id: rx.prescription_id, expected_version: rx.version, ...check});
+    const actor = hc.actor;
+    const action = request({id: rx.prescription_id, expected_version: rx.version, ...check});
+    action.verify = data => {
+      const row = data?.record;
+      if (!row || row.prescription_id !== rx.prescription_id || row.patient_id !== rx.patient_id ||
+          row.version !== rx.version + 1) return false;
+      if (action.op === "pharmacy/prescription.void") {
+        return Number.isFinite(row.voided_at) && row.voided_at > 0 && row.void_kind === action.body.kind &&
+          row.voided_by === actor && row.void_note === action.body.note && row.superseded_by === null;
+      }
+      return action.op === "pharmacy/prescription.restore" && row.voided_at === null && row.void_kind === null &&
+        row.voided_by === null && row.void_note === "" && row.superseded_by === null;
+    };
+    return action;
   });
 }
 function rxVoidForm(rx, reload) {

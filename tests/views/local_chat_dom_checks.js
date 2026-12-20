@@ -20498,9 +20498,14 @@ async function checkPrescriptionPatientReview() {
     // The list may already be fresh while the patient heading still has the old version.
     h.model.patientIdentity = h.patient;
     const source = rxPreviousRecord();
-    const cancel = h.run("rxVoidForm")(source, () => {});
+    let reloads = 0;
+    const reload = () => {reloads++;};
+    const voided = {...source, version: 4, voided_at: 123, void_kind: "entry_error",
+      voided_by: h.run("hc.actor"), void_note: "", superseded_by: null};
+    const restored = {...source, version: 5, voided_at: null, void_kind: null, voided_by: null, void_note: "", superseded_by: null};
+    const cancel = h.run("rxVoidForm")(source, reload);
     cancel.querySelector("select").value = "entry_error";
-    h.writes["pharmacy/prescription.void"] = () => ({ok: true, data: {record: {...source, version: 4}}});
+    h.writes["pharmacy/prescription.void"] = () => ({ok: true, data: {record: voided}});
     for (const patient of [{...fresh, name: "別の氏名"}, {...fresh, patient_id: 9}, {...fresh, version: null}]) {
       h.answers["hc/patient"] = {patient};
       await submit(cancel);
@@ -20509,12 +20514,31 @@ async function checkPrescriptionPatientReview() {
     }
     h.answers["hc/patient"] = {patient: fresh};
     await submit(cancel);
-    const restore = h.run("rxRestore")({...source, version: 4, void_kind: "entry_error"}, () => {});
+    assert.equal(reloads, 1);
+    const restore = h.run("rxRestore")(voided, reload);
     h.review(() => "合成の理由");
-    h.writes["pharmacy/prescription.restore"] = () => ({ok: true, data: {record: {...source, version: 5}}});
+    h.writes["pharmacy/prescription.restore"] = () => ({ok: true, data: {record: restored}});
     h.answers["hc/patient"] = {patient: {...fresh, version: 4}};
     await button(restore, "取消しを戻す").onclick();
+    assert.equal(reloads, 2);
     for (const op of ["void", "restore"]) {
+      const undo = op === "restore";
+      const valid = undo ? restored : voided;
+      for (const record of [null, {...valid, prescription_id: 8}, {...valid, patient_id: 2},
+        {...valid, version: valid.version - 1}, {...valid, voided_at: undefined},
+        {...valid, voided_at: undo ? 123 : null}, {...valid, void_kind: "wrong_patient"},
+        {...valid, voided_by: 9999}, {...valid, void_note: "別の理由"}, {...valid, superseded_by: 9}]) {
+        h.writes["pharmacy/prescription." + op] = () => ({ok: true, data: {record}});
+        const panel = undo ? h.run("rxRestore")(voided, reload) : h.run("rxVoidForm")(source, reload);
+        if (undo) await button(panel, "取消しを戻す").onclick();
+        else {
+          panel.querySelector("select").value = "entry_error";
+          await submit(panel);
+        }
+        assert.match(content(panel), /保存結果を確認できませんでした/);
+        assert.ok(button(panel, "画面を読み直す"));
+        assert.equal(reloads, 2);
+      }
       const body = h.posts.find(([path]) => path.endsWith("prescription." + op))[1];
       assert.deepEqual([body.expected_patient_id, body.expected_patient_version], [1, op === "void" ? 3 : 4]);
       assert.ok(!("expected_allergies_digest" in body));
