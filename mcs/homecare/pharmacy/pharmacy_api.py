@@ -556,28 +556,37 @@ def write(db, op, body, *, actor, registry=None):
         return spec["handler"](db, body, op, ctx)
     raise ValueError("bad_request")
 
+
+def _check_episode_body(body, *fields):
+    # The domain validates values. Reject workflow instructions beside them before saving any metadata.
+    if unknown_fields(body, ("actor", *fields)):
+        raise InvalidFields(["values"])
+
+
 def _write_episode_create(db, body, op, ctx):
+    _check_episode_body(body, "values")
     return {"record": episodes.create_episode(db, body.get("values"), actor=ctx.actor)}
 
 
 def _write_episode_update(db, body, op, ctx):
+    _check_episode_body(body, "id", "expected_version", "values")
     return {"record": episodes.update_episode(db, _id(body.get("id")), body.get("values"),
                                               expected_version=body.get("expected_version"), actor=ctx.actor)}
 
 
 def _write_work_item_create(db, body, op, ctx):
+    _check_episode_body(body, "values")
     return {"record": episodes.create_work_item(db, body.get("values"), actor=ctx.actor)}
 
 
 def _write_work_item_update(db, body, op, ctx):
+    _check_episode_body(body, "id", "expected_version", "values")
     return {"record": episodes.update_work_item(db, _id(body.get("id")), body.get("values"),
                                                 expected_version=body.get("expected_version"), actor=ctx.actor)}
 
 
 def _write_work_item_assign(db, body, op, ctx):
-    # Assignment has no metadata or workflow payload. Reject mixed instructions before changing the assignee.
-    if unknown_fields(body, ("actor", "id", "staff_id", "expected_version")):
-        raise InvalidFields(["values"])
+    _check_episode_body(body, "id", "expected_version", "staff_id")
     return {"record": episodes.assign_work_item(db, _id(body.get("id")), body.get("staff_id"),
                                                 expected_version=body.get("expected_version"), actor=ctx.actor)}
 

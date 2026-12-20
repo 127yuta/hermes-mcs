@@ -401,6 +401,36 @@ def test_work_item_invalid_text_and_empty_edits_leave_versions_and_audit_unchang
     assert result["version"] == item["version"] + 1
 
 
+def test_episode_and_item_api_reject_workflow_instructions_before_saving_metadata(db, actor, patient):
+    visit = make_visit(db, actor, patient)
+    staff_id = actor["staff_id"]
+
+    def save(op, values, forbidden, **target):
+        body = {"actor": staff_id, "values": values, **target}
+        count = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+        for key, value in forbidden.items():
+            for extra in ({key: value}, {"values": {**values, key: value}}):
+                with pytest.raises(records.InvalidFields) as err:
+                    pharmacy_api.write(db, op, body | extra, actor=staff_id, registry=REGISTRY)
+                assert err.value.fields == ["values"]
+        assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == count
+        return pharmacy_api.write(db, op, body, actor=staff_id, registry=REGISTRY)["record"]
+
+    phase = {"phase": "cancelled", "departed_at": 1.0}
+    parent = save("episode.create", {"visit_id": visit["visit_id"]}, phase)
+    eid = parent["episode_id"]
+    updated = save("episode.update", {"accompanying": "yes"}, phase, id=eid, expected_version=parent["version"])
+    assert (updated["phase"], updated["accompanying"], updated["version"]) == ("planned", "yes", 2)
+    assert len(episodes.episode_events(db, eid)) == 1
+
+    state = {"status": "done", "completed_at": 1.0, "completed_by": staff_id, "blocked_reason": "合成の保留"}
+    item = save("work_item.create", {"episode_id": eid, "kind": "report", "title": "合成の報告"}, state)
+    edited = save("work_item.update", {"priority": "urgent"}, state,
+                  id=item["work_item_id"], expected_version=item["version"])
+    assert (edited["status"], edited["priority"], edited["version"]) == ("open", "urgent", 2)
+    assert episodes.work_items(db, episode_id=eid) == [edited]
+
+
 def test_assign_rejects_workflow_instructions_without_updating_the_work_item(db, actor, patient):
     item = make_work_item(db, actor, patient)
     base = {"id": item["work_item_id"], "actor": actor["staff_id"], "staff_id": actor["staff_id"],
