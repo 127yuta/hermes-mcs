@@ -107,13 +107,16 @@ function drugPicker(row, name, line) {
     name.setAttribute("aria-expanded", "false");
     current.textContent = "";
   };
-  const select = item => {
+  const select = (item, picked = false) => {
+    const priorDigest = row.selectionDigest;
     row.selectionDigest = typeof item.selection_digest === "string" && /^[a-f0-9]{64}$/.test(item.selection_digest)
       ? item.selection_digest : null;
     row.selectedIngredient = row.selectionDigest ? item.generic_name : null;
+    row.selectedProduct = picked ? {generic: item.generic, form_code: item.form_code} : null;
     const prior = row.dataset.code;
     const next = item.code || "";
-    if (prior && (prior !== next || row.dataset.system !== item.code_system)) row.checkAmount("薬品を変更");
+    const revised = priorDigest && row.selectionDigest && priorDigest !== row.selectionDigest;
+    if (prior && (prior !== next || row.dataset.system !== item.code_system || revised)) row.checkAmount("薬品を変更");
     // Keep a recorded amount and its unit together when changing products.
     // Doses typed before picking a drug still get that drug's missing unit.
     if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
@@ -155,7 +158,7 @@ function drugPicker(row, name, line) {
         choice.onclick = () => {
           if (choice.disabled || !fresh()) return;
           name.value = item.name;
-          select(item);
+          select(item, true);
           rxNotify(name, {byStaff: true});
           (row.amountTarget?.() || row.inputs.amount).focus();
         };
@@ -226,7 +229,7 @@ function drugPicker(row, name, line) {
   });
   row.closeDrugPicker = close;
   for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
-    row.selectionDigest = row.selectedIngredient = null;
+    row.selectionDigest = row.selectedIngredient = row.selectedProduct = null;
     showManual();
     if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
     if (row.dataset.code) row.checkAmount("薬品の指定を変更");

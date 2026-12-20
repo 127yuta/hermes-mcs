@@ -56,6 +56,13 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   if (!copyFormat && line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))) {
     details.push("一般名 " + line.selectedIngredient);
   }
+  if (!copyFormat && line.selectedProduct) {
+    // Match the prescription form to the master classification, as in pharmacy_rx_products.
+    const included = {"1": "1", "4": "1", "3": "6", "5": "4"}[line.direction?.form];
+    const code = String(line.selectedProduct.form_code || "");
+    const marks = [line.selectedProduct.generic === true && "後発", code !== included && RX_FORM_NAMES[code]].filter(Boolean);
+    if (marks.length) details.push(marks.join("・"));
+  }
   if (!copyFormat && rxPublicDrugCode(line)) {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
     details.push((system || "コード") + " " + line.drug_code);

@@ -1050,7 +1050,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
       };
       const displayLines = checked.lines.map((line, index) => ({
-        ...line, selectedIngredient: rows[index].selectedIngredient,
+        ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
       const controls = [rxTable(displayLines, {...input, ...checked}), ...comparisonParts(checked, true)];
       if (box) {
