@@ -1518,11 +1518,18 @@ async function checkMcsData() {
   assert.match(missing, /設定ファイルがないため、登録データは収集していません/); assert.doesNotMatch(missing, /無効/);
   const pending = run("renderRegistered")({state: "listed", collection_enabled: true, datasets: [
     {dataset: "observation_values", label: "観測値", state: "complete", state_label: "取得済み", item: {name: "合成値A", unit: "mg"}, rows: [{issued_at: "2026-01-01", scalar: 1}], rows_total: 1},
-    {dataset: "observation_values", label: "観測値", state: "unknown", state_label: "未取得・未確認", item: {name: "合成値B", unit: "mmHg", reference: {upper_reference_limit_scalar: 9}}, rows: [], rows_total: 0},
-    {dataset: "observation_values", label: "観測値", state: "unknown", state_label: "未取得・未確認", item: {name: "合成値C", unit: null, reference: {}}, rows: [], rows_total: 0}]});
+    {dataset: "observation_values", label: "観測値", state: "unknown", reason: "not_fetched", state_label: "未取得・未確認", item: {name: "合成値B", unit: "mmHg", reference: {upper_reference_limit_scalar: 9}}, rows: [], rows_total: 0},
+    {dataset: "observation_values", label: "観測値", state: "unknown", reason: "not_fetched", state_label: "未取得・未確認", item: {name: "合成値C", unit: null, reference: {}}, rows: [], rows_total: 0}]});
   const pendingText = content(pending);
   assert.match(pendingText, /観測値（未取得の項目）[\s\S]*未取得 2項目[\s\S]*合成値B[\s\S]*mmHg[\s\S]*〜9[\s\S]*未取得[\s\S]*合成値C[\s\S]*未取得/);
   assert.equal(find(pending, node => node.className === "cards").children.length, 2, "unfetched items share one card");
+  const unknown = reason => ({dataset: "observation_values", label: "観測値", state: "unknown", reason,
+    state_label: "未取得・未確認", item: {name: null}, rows: [], rows_total: 0});
+  const mixedReasons = registered({state: "listed", datasets: ["artifact_invalid", "not_fetched", "association_unverified"].map(unknown)});
+  assert.match(mixedReasons, /記録の読み取り失敗[\s\S]*保存された記録を読み取れませんでした/);
+  assert.match(mixedReasons, /MCS の医療記録との対応付けを確認できません/);
+  assert.match(mixedReasons, /未取得 1項目/);
+  assert.doesNotMatch(mixedReasons, /未取得 [23]項目/);
   const values = run("registeredCard")({dataset: "observation_values", label: "観測値", state: "complete", state_label: "取得済み", item: {name: "合成値", unit: "mmHg"}, rows: [
     {issued_at: "2026-01-02", max: 102, min: 60, left: 0, right: null}, {issued_at: "2026-01-01", max: 100, min: 62, left: null, right: 35}]});
   assert.equal(values.querySelector("table")["aria-label"], "観測値　合成値 mmHg");

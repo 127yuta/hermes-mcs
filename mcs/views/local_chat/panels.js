@@ -583,8 +583,12 @@ function renderRegistered(data) {
   }
   const cards = el("div", null, "cards");
   // Observation items whose values were never fetched are one table of 未取得 rows, not a card each.
-  const unfetched = data.datasets.filter(dataset => dataset.dataset === "observation_values" && dataset.state === "unknown" && !dataset.rows?.length && dataset.item);
-  for (const dataset of data.datasets) if (!unfetched.includes(dataset)) cards.append(registeredCard(dataset));
+  const unfetched = [];
+  for (const dataset of data.datasets) {
+    if (dataset.dataset === "observation_values" && dataset.state === "unknown" &&
+        dataset.reason === "not_fetched" && !dataset.rows?.length && dataset.item) unfetched.push(dataset);
+    else cards.append(registeredCard(dataset));
+  }
   if (unfetched.length) cards.append(unfetchedValues(unfetched));
   if (cards.children.length >= 3) {
     const nav = el("form", null, "dataset-picker"), label = el("label", "登録項目"), picker = el("select");
@@ -623,6 +627,7 @@ function referenceText(reference = {}) {
   return parts.join(" ");
 }
 const registeredReasons = {
+  not_fetched: "まだ取得していません", artifact_invalid: "保存された記録を読み取れませんでした",
   schema_error: "応答の形式を読み取れませんでした", http_error: "MCS がエラーを返しました", forbidden: "閲覧権限がありません",
   session_expired: "ログインの有効期限が切れていました", network_error: "通信エラー", deadline_exceeded: "時間内に終わりませんでした",
   capacity_limit: "取得件数の上限に達しました", scope_changed: "取得範囲が変わりました", fetch_error: "取得に失敗しました",
@@ -727,7 +732,8 @@ function registeredDates(rows) {
   return {zone, dates};
 }
 function registeredCard(dataset) {
-  const actions = [chip(dataset.state_label || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
+  const stateLabel = dataset.reason === "artifact_invalid" ? "記録の読み取り失敗" : dataset.state_label;
+  const actions = [chip(stateLabel || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
   const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
   const box = card(title, [], {wide: true, actions});
   const meta = [dataset.last_complete_at != null && `最終取得 ${postTime(dataset.last_complete_at)}`,
@@ -742,7 +748,7 @@ function registeredCard(dataset) {
   const rows = dataset.rows || [];
   if (!rows.length) {
     if (dataset.state === "empty") box.append(el("p", "取得した範囲に登録はありません。", "panel-head"));
-    else box.append(el("p", `行を表示できません（${dataset.state_label || "状態不明"}）。`, "state-note"));
+    else box.append(el("p", `行を表示できません（${stateLabel || "状態不明"}）。`, "state-note"));
   } else if (dataset.dataset === "medication_periods") {
     box.append(registeredTable(title, ["期間", "薬剤"], rows.map(registeredPeriod), "medications"));
   } else if (dataset.dataset === "observation_items") {
