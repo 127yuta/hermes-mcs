@@ -137,3 +137,35 @@ def test_a_limited_amount_is_not_multiplied_or_replaced_by_a_derived_daily_amoun
 
     mixed = usage.read("1日2錠", "1日2回 1日3錠まで")
     assert mixed["daily_quantity"] == 2 and mixed["per_day"] == 2 and mixed["unread"] == ["1日3錠まで"]
+
+
+@pytest.mark.parametrize("dose, text, unread", [
+    ("", "11日1錠", "11日1錠"), ("1回1錠", "2日1回", "2日1回"), ("1回1錠", "3 日 2回", "3日2回"),
+    ("1日1錠", "2日1回", "2日1回"), ("1回1錠", "1日2回または夜のみ3回", "または"),
+    ("1回1錠", "毎週月曜日1回", "1回"), ("1回1錠", "隔日1回", "1回"),
+    ("1回1錠", "1日2回・1日3回", "1日2回1日3回"), ("1回1錠", "1日2回又は3回", "又は"),
+    ("1回1錠", "1日2-3回に分けて", "2-3回"), ("1回1錠", "1日2回〜1日3回", "2回〜1日3回"),
+    ("1回1錠", "1日2回、3回", "2回3回"), ("1回1錠", "11回ずつ", "11回ずつ"),
+    ("1回1錠", "1日25回", "25回"), ("1回1錠", "1日0回", "0回"),
+    ("", "1日2錠 1日3錠", "1日2錠1日3錠"), ("", "1日2mg/kg", "2mg"),
+])
+def test_variable_or_partial_counts_do_not_fill_a_daily_dose(dose, text, unread):
+    read = usage.read(dose, text)
+    assert read["per_day"] is None and read["daily_quantity"] is None and read["quantity_unit"] == ""
+    assert unread in "".join(read["unread"])
+
+
+@pytest.mark.parametrize("dose", ["11回2錠", "0.1回2錠", "1回1錠 1回2錠", "1回2錠〜3錠", "1回0錠",
+                                  "1回1錠 1回1包", "1日3錠 1回2錠"])
+def test_ambiguous_amount_leaves_an_independent_daily_count(dose):
+    read = usage.read(dose, "1日2回")
+    assert read["per_day"] == 2 and read["daily_quantity"] is None
+    assert read["quantity_unit"] == "" and read["unread"]
+
+
+def test_identical_or_consistent_counts_and_amounts_stay_readable():
+    assert usage.read("1回0.1錠", "1日3回")["daily_quantity"] == 0.3
+    read = usage.read("1回0.1錠 1日0.3錠", "1日3回 毎日3回")
+    assert read["daily_quantity"] == 0.3 and read["per_day"] == 3 and read["unread"] == []
+    other = usage.read("1回1錠 1回1.0錠", "1 日 2回")
+    assert other["daily_quantity"] == 2 and other["per_day"] == 2 and other["unread"] == []
