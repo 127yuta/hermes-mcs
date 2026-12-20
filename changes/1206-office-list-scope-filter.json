@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "restricted 起動で事業所全体のリストに範囲外の患者の行が返る問題を修正",
+  "summary": "閲覧範囲を制限した起動で、薬局の事業所全体のリスト（開始未了・期間未確定・用法の確認・休みの前のまとめ・連携の case と incident の一覧）に、範囲外の患者の行が返る問題を修正しました。これらの行は氏名こそ隠れていましたが、患者 id・処方元・処方日・用法などが残っていました。制限した起動では範囲内の患者の行だけが返り、事業所全体の起動の応答は変わりません。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "対象は pharmacy/missing-starts・pending-periods・usage-review・holiday-prep・expected-overdue・cooperation/cases・cooperation/incidents・cooperation/enrollments・cooperation/settlement です。",
+    "絞り込みは SQL で行うため、件数の上限やページの境界は従来どおり正しく数えられます。",
+    "範囲外の行を落とすだけで、範囲内の行の内容・並び順に変更はありません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "tests/homecare/test_patient_scope_guard.py"
+  ]
+}
