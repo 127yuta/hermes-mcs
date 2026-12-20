@@ -65,7 +65,7 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
         name = homecare_links.channel_name(rooms_by_id, pairs.get(project_id, (project_id,)))
         rows.append({"key": f"mcs:{room['project_id']}", "patient_id": None,
                      "linked_project_id": None, "link_kind": None,
-                     "name": name or f"MCS ID {room['project_id']}", "kana": "", "status": None,
+                     "name": name, "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
                      **channel(project_id)})
     if "unlinked" in filters:
@@ -83,6 +83,11 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
         rows = [row for row in rows if matches_patient(
             row, terms, project_id=row["project_id"], project_ids=row.get("project_ids", ()),
             aliases=row.get("mcs_names", ()), partial_id=partial_id)]
+    # The display label must not make an ID searchable as part of a name, here or in the browser.
+    for row in rows:
+        if not row["ledger"] and not row["name"]:
+            row["name"] = f"MCS ID {row['project_id']}"
+            row["name_is_id"] = True
     rows.sort(key=lambda row: (row["name"], row["patient_id"] or 0, row["project_id"] or 0))
     needs_room = bool(station or filters - {"unlinked", "mine"})
     if rows and (sort != "name" or needs_room):

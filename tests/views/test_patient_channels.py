@@ -120,6 +120,26 @@ class PatientChannelsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bad_arguments"):
                 server.response(self.snapshot, None, route, query)
 
+    def test_unnamed_room_label_does_not_enable_partial_id_search(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT)")
+            db.executemany("INSERT INTO patients VALUES(?,?)",
+                           [(23, "合成"), (12345, None), (9234, "合成二"), (789, "合成２３号")])
+            view = SimpleNamespace(db=db, meta={})
+
+            def listed(query, partial=False):
+                page = patient_directory.people(view, None, self.hc, query=query, partial_id=partial,
+                                                filters=("unlinked",))
+                return {row["project_id"]: row for row in page["items"]}
+
+            for term in ("23", "２３"):
+                self.assertEqual(set(listed(term)), {23, 789})
+                self.assertEqual(set(listed(term, True)), {23, 12345, 9234, 789})
+            unnamed = listed("１２３４５")[12345]
+            self.assertEqual(unnamed["name"], "MCS ID 12345")
+            self.assertTrue(unnamed["name_is_id"])
+
     def test_waiting_selection_uses_the_same_terms_across_both_rooms(self):
         with patch.object(chat, "_settings", return_value=({}, None)), \
                 patch.object(chat, "_live_waiting_reply_table", return_value=False) as live:

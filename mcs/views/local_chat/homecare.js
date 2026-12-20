@@ -514,7 +514,7 @@ function patientDirectoryIndex(rows, unified) {
   return rows.map(person => {
     const kind = directoryState(person);
     const ids = person.patient_id == null ? [] : [String(person.patient_id)];
-    const names = [directoryKey(person.name + " " + (person.kana || ""))];
+    const names = person.name_is_id ? [] : [directoryKey(person.name + " " + (person.kana || ""))];
     if (unified && (kind === "both" || kind === "mcs") && visibleChannel(person)) {
       ids.push(...channelIds(person).map(String));
       for (const alias of person.mcs_names || []) names.push(directoryKey(alias));

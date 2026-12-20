@@ -13163,6 +13163,19 @@ async function checkPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.mode = "patients"; hc.patientView = "unified"; hc.scope = "all"; hc.patient = null');
   const list = byId("patients"), filters = byId("directory-filter"), search = byId("patient-search");
+  // A missing room name is displayed as its ID. Only real names accept a numeric substring by default.
+  {
+    const sample = [{patient_id: null, project_id: 12345, name: "MCS ID 12345", name_is_id: true},
+      {patient_id: null, project_id: 23, name: "合成"}, {patient_id: null, project_id: 789, name: "合成２３号"}];
+    const ids = (typed, partial = false) => {
+      byId("partial-id").checked = partial;
+      sandbox.renderHcPatients(sample, true, "", {typed});
+      return list.querySelectorAll(".patient").filter(row => !row.hidden).map(row => row.dataset.infoProject);
+    };
+    assert.deepEqual(ids("２３"), ["23", "789"]);
+    assert.deepEqual(ids("23", true), ["12345", "23", "789"]);
+    assert.deepEqual(ids("１２３４５"), ["12345"]);
+  }
   let late;
   const rows = [
     {patient_id: 1, project_id: 101, project_ids: [101, 202], name: "合成 同名", kana: "ゴウセイ",
