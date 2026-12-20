@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from functools import lru_cache
 import time
 import unicodedata
 
@@ -69,17 +70,20 @@ _KANA = {n: n + 0x60 for n in range(ord("ぁ"), ord("ゖ") + 1)}
 _FORM_NAMES = {"1": "内用", "4": "注射", "6": "外用"}
 
 
+@lru_cache(maxsize=32768)
+def _normalize_display(value):
+    """Cache only dictionary display strings, never queries, ledger data or eligibility."""
+    return "".join(unicodedata.normalize("NFKC", value).lower().split()).translate(_KANA)
+
+
 def _display_key(row, prescription=False):
     """Mirror rxDrugDisplayKey for medicine codes, which are hidden in the picker."""
-    def normalize(value):
-        return "".join(unicodedata.normalize("NFKC", value).lower().split()).translate(_KANA)
-
     product = row.product
     unit = product.unit
     if prescription:
         unit = products.prescription_unit(product.medicine, unit)
     detail = "・".join(filter(None, (unit, row.generic_name, _FORM_NAMES.get(product.form_code))))
-    return normalize(product.name), normalize(detail), row.generic is True
+    return _normalize_display(product.name), _normalize_display(detail), row.generic is True
 
 
 def search(db, cfg, query, *, today=None, prescription=False):

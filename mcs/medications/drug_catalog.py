@@ -103,8 +103,9 @@ def _rows(dictionary) -> tuple:
     import drug_search_file
     where = drug_search_file.path()
     key = (dictionary.sha256, str(where), drug_search_file.signature(where))
-    if _INDEX[0] == key:
-        return _INDEX[1]
+    cached_key, cached_rows = _INDEX
+    if cached_key == key:
+        return cached_rows
     hints = drug_search_file.load(where)
     # A code match alone can carry the generic mark, never another edition's search terms or ranking.
     same_edition = hints is not None and hints.dict_id == dictionary.dict_id
@@ -136,8 +137,9 @@ def _rows(dictionary) -> tuple:
                          hint[2] if hint else None))
     rows.sort(key=lambda row: (row.name, row.product.medicine))
     # keyed by the stat of the file actually read: a file replaced meanwhile rebuilds next time
-    _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), tuple(rows)]
-    return _INDEX[1]
+    result = tuple(rows)
+    _INDEX[:] = [key if hints is None else key[:2] + (hints.signature,), result]
+    return result
 
 
 def _words(query) -> tuple:
@@ -156,15 +158,19 @@ def _words(query) -> tuple:
     return tuple(words)
 
 
+def _with_unit(row, unit):
+    folded = _search_fold(unit)
+    return row._replace(text=row.text + _SEP + _text_key(folded),
+                        numbers=row.numbers.union(_decimal(n) for n in _NUMBER.findall(folded)))
+
+
 def _matches(row: _Row, words, display_unit=None) -> bool:
     """Every word hits: a number by strength or, from four digits, code head; a code word also by code head."""
     if display_unit:
         product = row.product
         unit = display_unit(product.medicine, product.unit)
         if unit and unit != product.unit:
-            folded = _search_fold(unit)
-            row = row._replace(text=row.text + _SEP + _text_key(folded),
-                               numbers=row.numbers.union(_decimal(n) for n in _NUMBER.findall(folded)))
+            row = _with_unit(row, unit)
     for kind, word, key in words:
         coded = ((kind == "code" or kind == "number" and len(word) >= _CODE_HEAD_DIGITS)
                  and any(code.startswith(word) for code in row.codes))
@@ -204,8 +210,24 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
         return None, [], ranks
-    hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude
-            and _matches(row, words, display_unit)]
+    rows = _rows(dictionary)
+    if len(words) == 1 and words[0][0] == "text":
+        # A display unit only adds text. Most products retain their dictionary unit.
+        key = words[0][2]
+        hits = []
+        for row in rows:
+            product = row.product
+            if product.medicine in exclude:
+                continue
+            if key in row.text:
+                hits.append(row)
+            elif display_unit:
+                unit = display_unit(product.medicine, product.unit)
+                if unit and unit != product.unit and key in _with_unit(row, unit).text:
+                    hits.append(row)
+    else:
+        hits = [row for row in rows if row.product.medicine not in exclude
+                and _matches(row, words, display_unit)]
     if ranks is not None:
         adopted, recent = ranks
         exact = _search_fold(query)
@@ -214,7 +236,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset(), display_unit=None
         def rank(row):
             code = row.product.medicine
             tier = 0 if code in adopted else 1 if code in recent else 2
-            head = any(row.name.startswith(w) or row.kana.startswith(w) for w in heads)
+            head = row.name.startswith(heads) or row.kana.startswith(heads)
             # stable: the default (name, code) order stays within each rank
             return row.name != exact, tier, -recent.get(code, 0) if tier == 1 else 0, not head
         hits.sort(key=rank)
