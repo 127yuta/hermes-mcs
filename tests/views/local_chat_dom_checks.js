@@ -17359,6 +17359,31 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
   } finally {h.restore();}
 }
 
+// #1122 (owner decision 6, 2026-12-20): while 定期・臨時 is left at 未入力, the heading row says the prescription will be
+// read as an estimate; choosing a kind removes the note, and going back to 未入力 brings it back.
+async function checkPrescriptionKindEstimateNote() {
+  const h = rxWorkspaceHarness();
+  try {
+    const text = "未選択です。区別のない処方は推定として扱われます。";
+    const noteOf = form => form.querySelector(".rx-kind-note");
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const kind = form.querySelector('[name="prescription_kind"]');
+    assert.equal(kind.value, "");
+    assert.ok(noteOf(form), "the note sits in the heading row");
+    assert.equal(noteOf(form).textContent, text, "未入力 is said to be read as an estimate");
+    assert.ok(form.querySelector(".rx-sheet-row").querySelector(".rx-kind-note"), "next to the kind, in the heading row of the table");
+    h.type(form, "regular", kind);
+    assert.equal(noteOf(form).textContent, "", "choosing a kind removes the note");
+    h.type(form, "", kind);
+    assert.equal(noteOf(form).textContent, text, "going back to 未入力 brings it back");
+    h.run("trackEditor")(form, false);
+    const saved = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    await settle();
+    assert.equal(noteOf(saved).textContent, "", "a prescription with its kind carries no note");
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, second pass) 2026-12-20: taking a drug out is an unsaved change until it is restored or saved; a
 // draft stays a draft when a field is typed back; each saved line keeps how its breakdown was read.
 async function checkPrescriptionRowsAreEdits() {
@@ -18066,6 +18091,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMenusAndPanels", checkPrescriptionMenusAndPanels);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindEstimateNote", checkPrescriptionKindEstimateNote);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
