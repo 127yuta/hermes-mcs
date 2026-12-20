@@ -82,6 +82,30 @@ def test_series_pending_is_not_no_visits(db, world):
     assert any(f["rule"] == "no_visits_in_period" and f["detail"]["patient_id"] == pid for f in result["findings"])
 
 
+def test_retired_assignee_reopens_only_pending_dates(db, world, monkeypatch):
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    pending, excluded = "2032-02-02", "2032-02-09"
+
+    def check(day):
+        return homecare_checks.run(db, REGISTRY, day, day, patient_ids={pid})
+
+    for day in (pending, excluded):
+        item, = check(day)["findings"]
+        assert item["rule"] == "no_visits_in_period"
+        homecare_checks.dismiss(db, item["rule"], item["target_key"], item["fingerprint"], note="合成確認", actor=actor)
+        assert check(day)["dismissed_count"] == 1
+
+    homecare_series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                          "rule": "weekly", "weekday": 0, "start_date": "2027-01-04",
+                                          "exceptions": [excluded]}, actor=actor)
+    assert not check(pending)["findings"] and not check(pending)["dismissed"]
+    db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (actor,))
+    reopened, = check(pending)["findings"]
+    assert reopened["rule"] == "no_visits_in_period"
+    assert check(excluded)["dismissed_count"] == 1
+
+
 def test_dismiss_reappears_when_visit_changes(db, world):
     actor, pid = world
     day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
