@@ -172,7 +172,7 @@ function visitCard(visit) {
 }
 
 // Capture both filters for the request and its label. A late result must never be printed for a new selection.
-function dayOutputForm(date) {
+function dayOutputForm(date, selectAll = null) {
   const form = el("form", null, "output-form"), target = el("p", null, "output-target");
   let staff, busy = false;
   const fieldset = el("select"), encoding = el("select");
@@ -180,7 +180,13 @@ function dayOutputForm(date) {
   for (const [value, label] of [["utf-8-sig", "UTF-8"], ["cp932", "Shift_JIS系"]]) encoding.append(new Option(label, value));
   const print = el("button", "印刷する", "button"), csv = el("button", "CSVを出力", "button");
   const message = el("p", null, "state-note"); message.setAttribute("role", "status");
-  const none = "担当未定の訪問だけを出力することはできません。「全員」か職員を選んでください。";
+  const none = "担当未定の訪問だけを出力することはできません。";
+  const all = el("button", "担当を全員に切り替える", "button", {type: "button"});
+  all.onclick = async () => {
+    if (!selectAll || staff.key !== "none") return;
+    await selectAll();
+    if (staff.key === "all" && form.isConnected) fieldset.focus();
+  };
   const run = async format => {
     if (busy) return;
     if (staff.key === "none") {message.textContent = none; return;}
@@ -215,10 +221,13 @@ function dayOutputForm(date) {
   print.onclick = () => run("print"); csv.onclick = () => run("csv");
   form.append(el("label", "出力する項目", null, fieldset), el("label", "CSVの文字コード", null, encoding), print, csv);
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
+  const notes = el("div", null, "output-notes");
   const pick = (key, name, shown = []) => {
     staff = {key, name};
-    target.replaceChildren(el("span", `対象: ${name}（担当職員）`), el("span", `患者の範囲　${scopeLabel()}`));
+    target.replaceChildren(el("span", `担当　${name}`), el("span", `患者の範囲　${scopeLabel()}`));
     message.textContent = key === "none" ? none : "";
+    all.hidden = key !== "none" || !selectAll;
+    notes.hidden = form.hidden = key === "none";
     const patientIds = new Map();
     const ambiguous = key !== "none" && shown.some(visit => {
       const patientName = directoryKey(visit.patient_name);
@@ -230,8 +239,8 @@ function dayOutputForm(date) {
     warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに患者IDは入りません。出力前に画面で患者IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
-  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message,
-    el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
+  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message, all, notes);
+  notes.append(el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
     el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};
 }
@@ -786,7 +795,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
     board.append(list);
     return board;
   }
-  const route = routeCard(date), output = dayOutputForm(date);
+  const route = routeCard(date), output = dayOutputForm(date, () => selectStaff("all"));
   route.card.append(output.box);
   board.append(list, route.card);
   // A failed rounds read still leaves individual visits visible.
@@ -817,7 +826,7 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
       });
     };
     people.append(el("label", "担当", null, select));
-  } else if (staff.size > 1) {
+  } else if (staff.size > 1 || who === "none") {
     for (const [key, name] of options) {
       const pick = el("button", name, "chip chip-filter", {type: "button"});
       pick.onclick = () => selectStaff(key);
@@ -833,6 +842,8 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
     output.pick(who, staff.get(who) || "全員", shown);
+    const staffSelect = people.querySelector("select");
+    if (staffSelect) staffSelect.value = String(who);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
     for (const status of Object.keys(VISIT_STATUS)) {

@@ -9254,7 +9254,7 @@ async function checkDayScheduleAndOutput() {
   assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
   assert.equal(page().querySelector(".day-grid").hidden, false);
   assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
-  assert.match(content(page()), /対象: 合成 二/);
+  assert.match(content(page()), /担当　合成 二/);
   assert.doesNotMatch(content(page().querySelector(".day-visits")), /合成 患者1/);
   const grid = run("timeGrid")("2026-06-16", [visit(3, "05:58"), visit(4, "20:26"), visit(5, null)], [],
     [...events, {...events[0], title: "会議", all_day: 0, start_time: "12:09", end_time: "13:05"}]);
@@ -9270,7 +9270,7 @@ async function checkDayScheduleAndOutput() {
   const many = run("dayBoard")("2026-06-16", {items: [1, 2, 3, 4].map(id => ({...visit(id, "12:00"), staff_id: id, staff_name: `合成職員${id}`}))}, {items: []});
   const chosen = many.querySelector(".day-staff").querySelector("select");
   chosen.selectedIndex = 3; chosen.onchange();
-  assert.match(content(many.querySelector(".output-target")), /対象: 合成職員3/);
+  assert.match(content(many.querySelector(".output-target")), /担当　合成職員3/);
   assert.equal(many.querySelectorAll(".time-grid-visit").length, 1);
   assert.equal(many.querySelectorAll(".visit-card").length, 1);
   // The event form: date editable, 終日 clears and locks the times, a switched-off kind stays selectable as held.
@@ -12924,6 +12924,19 @@ async function checkDailyWorkUx() {
   run('hc.actor = 3');
   const other = run("dayBoard")("2026-06-18", {items: [visit(7, 2), visit(8, 3)]}, {items: []});
   assert.doesNotMatch(content(other.querySelector(".day-visits")), /合成患者7/, "another operator does not inherit the choice");
+  const unassigned = {...visit(9, null), staff_name: null};
+  for (const items of [[unassigned], [unassigned, visit(1, 1), visit(2, 2), visit(3, 3)]]) {
+    run('hc.dayStaff = {actor: hc.actor, key: "none"}');
+    const board = run("dayBoard")("2026-06-19", {items}, {items: []});
+    const chooser = board.querySelector(".day-staff"), output = board.querySelector(".output-form");
+    assert.ok(output.hidden, "a remembered unassigned filter must not silently broaden output");
+    assert.ok(chooser.querySelector("select") || button(chooser, "全員"));
+    await button(board, "担当を全員に切り替える").onclick();
+    assert.equal(output.hidden, false);
+    assert.equal(run("hc.dayStaff.key"), "all");
+    assert.equal(board.querySelectorAll(".visit-card").length, items.length);
+    if (chooser.querySelector("select")) assert.equal(chooser.querySelector("select").value, "all");
+  }
   run('hc.actor = null; hc.dayStaff = undefined');
   // The next visit leads the patient's visits, told apart from "none" and from an answer without it.
   const line = data => content(run("nextVisitLine")(data));
