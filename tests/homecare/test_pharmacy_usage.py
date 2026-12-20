@@ -169,3 +169,19 @@ def test_identical_or_consistent_counts_and_amounts_stay_readable():
     assert read["daily_quantity"] == 0.3 and read["per_day"] == 3 and read["unread"] == []
     other = usage.read("1回1錠 1回1.0錠", "1 日 2回")
     assert other["daily_quantity"] == 2 and other["per_day"] == 2 and other["unread"] == []
+
+
+@pytest.mark.parametrize("text", ["1日2回 朝は飲まない", "夕食後は服用しない", "毎食後 昼を除く", "朝夕以外 1日3回",
+                                  "１日２回　朝食後は中止", "頓用不要", "毎日朝食後、金曜は休薬", "朝はなし"])
+def test_exceptions_are_left_for_manual_review(text):
+    result = usage.read("１回１錠", text)
+    assert result == {**usage.read("", ""), "unread": ["１回１錠 " + text]}
+
+
+def test_fullwidth_instructions_keep_the_original_unread_text():
+    assert usage.read("１回０．１ｍＬ", "１日３回 朝昼夕食後") == usage.read("1回0.1mL", "1日3回 朝昼夕食後")
+    assert usage.read("", "週１回 自己注射") == usage.read("", "週1回 自己注射")
+    for text in ("１１日１錠", "１日２～３回", "１日２ｍｇ／ｋｇ", "１日２回まで"):
+        read = usage.read("", text)
+        assert read["daily_quantity"] is None and read["per_day"] is None
+        assert read["unread"] == [text]

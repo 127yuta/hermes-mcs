@@ -8,6 +8,11 @@ TIMING_WORDS = {"morning": "朝", "noon": "昼", "evening": "夕", "bedtime": "�
 LINE_KINDS = {"regular": "内服", "prn": "頓用", "topical": "外用", "injection": "注射", "other": "その他"}
 
 _PRN = re.compile(r"頓服|頓用|必要時|疼痛時|症状時|発作時|その都度|臨時")
+# An exception can refer to a time, a number or the whole instruction. Never apply its positive fragment.
+_EXCEPTION = re.compile(r"以外|を除[きくい]|抜き|休薬|中止|不要|禁止|(?:服用|使用|内服|投与|注射|吸入|塗布|貼付)\s*(?:は)?(?:しない|せず)|"
+                        r"飲ま(?:ない|ず)|使わ(?:ない|ず)|(?:朝|昼|夕|眠前|起床時)(?:食(?:前|後)?)?(?:は)?(?:なし|無し|抜く|除く)")
+# Preserve one character per input position: unread fragments must retain the original spelling.
+_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
 # Conditions alone are not enough to assign a drug kind, but they do rule out a fixed daily schedule.
 _CONDITIONAL = re.compile(r"不眠時|発熱時|便秘時|頭痛時|嘔気時|痛む時|必要に応じ|症状に応じ|の場合|のとき|時のみ")
 # A numeric suffix is not another instruction (11日, 11回, 0.1回). Do not take the second end of a range either.
@@ -34,10 +39,14 @@ _SPAN_PATTERNS = [_PRN, _TOPICAL, _INJECTION, _INTERVAL_SPARSE, _INTERVAL_WEEKLY
 
 def read(dose, usage):
     """Parse one line's dose and usage text. Returns the line fields plus ``unread`` parts; never guesses."""
-    text = f"{dose or ''} {usage or ''}".strip()
+    original = f"{dose or ''} {usage or ''}".strip()
     out = {"line_kind": "", "timings": [], "per_day": None, "daily_quantity": None, "quantity_unit": "",
            "interval_days": None, "unread": []}
-    if not text:
+    if not original:
+        return out
+    text = original.translate(_WIDTH)
+    if _EXCEPTION.search(text):
+        out["unread"] = [original]
         return out
     if _PRN.search(text):
         out["line_kind"] = "prn"
@@ -52,7 +61,7 @@ def read(dose, usage):
     # Leave the whole limited expression in unread, including a short suffix such as 「まで」.
     conditional = out["line_kind"] == "prn" or bool(_CONDITIONAL.search(text))
     variable = _NON_DAILY.search(text) or _ALTERNATIVE.search(text)
-    rest = list(text)
+    rest = list(original)
 
     def fixed(pattern, key):
         if variable or (conditional and pattern is not _PER_DOSE_QTY):
@@ -99,9 +108,10 @@ def read(dose, usage):
     if not conditional and out["line_kind"] == "" and (times or out["per_day"] or out["daily_quantity"]):
         out["line_kind"] = "regular"
     # What is left once every recognized pattern is blanked out is what the rules could not read.
-    rest = "".join(rest)
     for pattern in _SPAN_PATTERNS:
-        rest = pattern.sub(" ", rest)
+        for match in pattern.finditer(text):
+            rest[match.start():match.end()] = " " * len(match[0])
+    rest = "".join(rest)
     # Do not turn an unread range or fraction such as 2-3 or 1/2 into 23 or 12.
     separators = r"[\s、。・/\-]+"
     rest = re.sub(rf"(?<=\d)({separators})(?=\d)|{separators}", r"\1", rest)

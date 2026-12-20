@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "服用しない時点を用法から自動入力しない",
+  "summary": "「朝は飲まない」「昼を除く」などの除外や中止を含む用法は、自動で服用時点などを埋めず、入力した文をそのまま確認できます。",
+  "details": [
+    "全角の数字や小数点、英字でも、半角と同じ書き方の回数と量を読み取ります。読み取れない文字は全角のまま残します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_usage.py",
+    "tests/homecare/test_pharmacy_usage.py"
+  ]
+}
