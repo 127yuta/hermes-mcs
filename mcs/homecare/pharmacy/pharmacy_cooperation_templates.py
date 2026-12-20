@@ -83,7 +83,6 @@ def _contact_response_text(value):
 
 def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=None, incident_id=None, months=3):
     """One copy-ready document. It never sends anything; a person reviews and pastes or submits it."""
-
     patientless = {"settlement", "performance_report", "incident_report"}
     patient = None if kind in patientless else get(db, "patient", patient_id)
     enrollment = {} if patient is None else cooperation.enrollment_of(db, patient_id) or {}
