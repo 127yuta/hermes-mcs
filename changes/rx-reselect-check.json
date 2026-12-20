@@ -3,6 +3,6 @@
   "title": "同じコードの薬を選び直したときの用量確認を修正",
   "summary": "薬剤コードが同じでも、規格や一般名などが変わった候補を選ぶと、入力済みの用量の再確認を求めます。",
   "upgrade": "追加操作は不要です。",
-  "details": ["処方の確認表に、選んだ候補の一般名、後発区分、マスターの剤形をまとめ、区分欄と重なる情報を省いて表示します。"],
-  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_editor.js"]
+  "details": ["履歴から複製した薬も、同一コードで選び直した候補と保存時の薬品名を規格まで含めて照合します。", "処方の確認表に、選んだ候補の一般名、後発区分、マスターの剤形をまとめ、区分欄と重なる情報を省いて表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom_checks.js"]
 }

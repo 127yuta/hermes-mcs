@@ -20784,6 +20784,22 @@ async function checkPrescriptionDrugSearch() {
       await request;
       choices.children[0].onclick();
     };
+    // A saved line has its name and dose, but no live master digest.
+    for (const revised of [false, true]) {
+      const saved = run("rxLineRow")({drug_name: items[0].name, drug_code: items[0].code,
+        code_system: items[0].code_system, dosage: {amount: "2", unit: "錠"}});
+      const savedName = saved.inputs.drug_name;
+      savedName.dispatchEvent = () => {};
+      saved.dispatchEvent = () => {};
+      key(savedName, "ArrowDown");
+      reads.at(-1)[2]({status: "active", items: [{...items[0], name: revised ? "見本錠J 10mg" : items[0].name}]});
+      await settle();
+      key(savedName, "ArrowDown");
+      key(savedName, "Enter");
+      assert.equal(document.activeElement, saved.inputs.amount);
+      assert.equal(saved.inputs.amount.value, "2");
+      assert.equal(Boolean(saved.amountCheck), revised, "a saved dose must be checked after a strength change");
+    }
     dose.value = "2";
     await chooseAgain(items[0]);
     assert.ok(!row.amountCheck, "the same master choice leaves its confirmed dose alone");

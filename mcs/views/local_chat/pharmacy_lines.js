@@ -115,7 +115,9 @@ function drugPicker(row, name, line) {
     row.selectedProduct = picked ? {generic: item.generic, form_code: item.form_code} : null;
     const prior = row.dataset.code;
     const next = item.code || "";
-    const revised = priorDigest && row.selectionDigest && priorDigest !== row.selectionDigest;
+    // A copied prescription retains the recorded name, not a live search digest.
+    const revised = priorDigest && row.selectionDigest ? priorDigest !== row.selectionDigest :
+      picked && rxDrugKey(row.dataset.name) !== rxDrugKey(item.name);
     if (prior && (prior !== next || row.dataset.system !== item.code_system || revised)) row.checkAmount("薬品を変更");
     // Keep a recorded amount and its unit together when changing products.
     // Doses typed before picking a drug still get that drug's missing unit.
