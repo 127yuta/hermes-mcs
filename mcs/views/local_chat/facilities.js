@@ -47,7 +47,7 @@ async function showFacilities(selected = null, section = "") {
     let register;
     const patients = () => register ??= api("hc/patients").then(data => {
       if (!Array.isArray(data.items)) throw new Error("患者一覧の形式を確認できませんでした。");
-      return scopedRows(data.items, "patient");
+      return scopedRows(data.items, "patient").filter(row => row.in_launch_scope !== false);
     }).catch(error => { register = null; throw error; });
     const tools = el("div", null, "facility-tools");
     const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "施設名・住所・ユニット",

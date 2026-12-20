@@ -234,6 +234,52 @@ def test_rounds_drop_out_of_scope_child_visits(world):
     assert _read(db, "rounds", {"date": TODAY}, {13})["items"] == []
 
 
+def test_residency_writes_check_the_launch_scope(world):
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+
+    def restricted(op, **body):
+        return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed={11})
+
+    values = {"facility_id": facility, "started_on": TODAY, "patient_id": outside}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        restricted("residency.start", values=values)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        restricted("facility.import", values={"facility": {"name": "合成別館"}, "started_on": TODAY,
+                                              "residents": [{"patient_id": inside}, {"patient_id": outside}]})
+    assert db.execute("SELECT count(*) FROM patient_residencies").fetchone()[0] == 0
+    _write(db, "residency.start", {"actor": actor, "values": values})
+    stay = _read(db, "facilities", {}, None)["items"][0]["residencies"][0]
+    target = {"id": stay["residency_id"], "expected_version": stay["version"]}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        restricted("residency.update", **target, values={"room_label": "101"})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        restricted("residency.end", **target, ended_on=TODAY)
+    restricted("residency.start", values={**values, "patient_id": inside})
+    rows = _read(db, "facilities", {}, {11})["items"][0]["residencies"]
+    assert [row["patient_id"] for row in rows] == [inside]
+
+
+def test_next_round_skips_hidden_rounds_before_ranking(world, monkeypatch):
+    monkeypatch.setattr(visits, "site_today", lambda: TODAY)
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    rounds = []
+    for pid, start in ((outside, "09:00"), (inside, "10:00")):
+        round_id = db.execute("INSERT INTO visit_rounds(facility_id,round_date,start_time,created_at,updated_at) "
+                              "VALUES(?,?,?,0,0)", (facility, TODAY, start)).lastrowid
+        rounds.append(round_id)
+        visit = _visit(db, actor, pid)
+        db.execute("UPDATE visits SET round_id=? WHERE visit_id=?", (round_id, visit["visit_id"]))
+
+    def next_round(allowed):
+        return _read(db, "facilities", {}, allowed)["items"][0]["next_round"]
+
+    assert next_round(None)["round_id"] == rounds[0]
+    assert next_round({11})["round_id"] == rounds[1]
+    assert next_round({13}) is None
+
+
 def test_facilities_drop_out_of_scope_residents(world):
     db, actor, inside, outside = world
     facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]

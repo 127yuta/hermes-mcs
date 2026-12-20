@@ -10604,7 +10604,10 @@ async function checkFacilityBoard() {
   const counted = new Promise(resolve => {counts = resolve;});
   sandbox.api = async (kind, values) => {
     if (kind === "hc/facilities") return {items: others};
-    if (kind === "hc/patients") return {items: []};
+    if (kind === "hc/patients") return {items: [
+      {patient_id: 41, name: "合成対象", in_launch_scope: true},
+      {patient_id: 42, name: "合成別範囲", in_launch_scope: false},
+      {patient_id: 43, name: "合成全体"}]};
     if (kind === "facility-board") return values?.facility ? sandbox.boardData : counted;
     throw new Error(`unexpected ${kind}`);
   };
@@ -10649,6 +10652,14 @@ async function checkFacilityBoard() {
   assert.equal(document.activeElement, null, "nor the focus on the resident");
   assert.deepEqual(page.querySelectorAll(".facility-card").filter(node => node.open).map(node => node.querySelector("strong").textContent), ["見本ホーム"]);
   assert.equal(run("hc.facilityView.back"), null);
+  await run('showFacilities(2, "people")');
+  await tick();
+  const placement = page.querySelector(".facility-residents");
+  const register = placement.querySelectorAll("button").find(button => button.textContent === "入居を登録");
+  assert.ok(register && !register.disabled);
+  register.onclick();
+  const options = placement.querySelector('[name="patient"]').querySelectorAll("option");
+  assert.deepEqual(options.map(item => item.value).filter(Boolean), ["41", "43"]);
   run("hc.facilitySort = 'name'; hc.facilityView = null");
   sandbox.api = realApi;
 }
