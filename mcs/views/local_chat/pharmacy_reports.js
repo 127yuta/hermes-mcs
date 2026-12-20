@@ -93,7 +93,8 @@ function newReport(patientId, data, read, reload) {
   load();
   return area;
 }
-function provisionForm(report, data, reload) {
+function provisionForm(report, data, doc, reload) {
+  const overview = reportOverview(report, data, doc);
   const form = el("form", null, "pharmacy-note-form report-form", {noValidate: true});
   const issues = formProblems(form);
   const action = recordActions("提供の記録", () => leaveEditors(form, reload));
@@ -104,7 +105,7 @@ function provisionForm(report, data, reload) {
   note.input.rows = 2;
   note.input.maxLength = data.note_limit;
   note.node.append(el("small", `${data.note_limit}字まで`, "hc-quiet"));
-  form.append(rxPatientHeading(report.patient_id), el("p", "実際に提供した方法と日付を選んでください。この操作で送信は行いません。", "hc-quiet"), issues.summary);
+  form.append(el("p", overview[0][1], "rx-person"), el("p", "実際に提供した方法と日付を選んでください。この操作で送信は行いません。", "hc-quiet"), issues.summary);
   action.controls.append(el("div", null, "note-group", method.node, date.node), note.node,
     el("button", "提供の記録を確認", "button button-primary", {type: "submit"}));
   form.append(action.box);
@@ -118,7 +119,7 @@ function provisionForm(report, data, reload) {
     if (issues.show(problems)) return;
     const values = {provided_method: method.input.value, provided_on: date.input.value, provided_note: note.input.value.trim()};
     return action.submit({op: "pharmacy/report.provided", body: {id: report.report_id, expected_version: report.version, values},
-      review: {title: "提供したことを記録しますか？", fields: [...reportOverview(report, data),
+      review: {title: "提供したことを記録しますか？", fields: [...overview,
         ["提供した方法", data.methods[values.provided_method]], ["提供した日", values.provided_on], ["メモ", values.provided_note]],
         description: "記録後は上書きできません。相手への送信や受け取りの確認は行いません。",
         accept: "提供を記録"}, saved: "報告を提供したことを記録しました。", clearDraft: reset});
@@ -169,10 +170,14 @@ function reportDetails(report, data, doc, reload, reread) {
     print.onclick = async () => {
       if (print.disabled) return;
       print.disabled = true;
+      const actor = hc.actor;
       result.textContent = "書面を読み込んでいます…";
       try {
         const fresh = await readReportDocument(report);
-        if (!box.isConnected) return;
+        if (!box.isConnected || box.closest("details")?.open === false || actor !== hc.actor) {
+          result.replaceChildren();
+          return;
+        }
         if (fresh.source_version !== doc.source_version || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
           throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。内容を読み直してください。");
         result.replaceChildren();
@@ -211,7 +216,7 @@ function reportEntry(report, data, reload) {
       }
       if (report.status === "confirmed" && !report.provided_on) {
         const panels = new Map([
-          ["read", ["報告の内容", contents]], ["provided", ["提供したことを記録", () => provisionForm(report, data, reload)]],
+          ["read", ["報告の内容", contents]], ["provided", ["提供したことを記録", () => provisionForm(report, data, doc, reload)]],
         ]);
         recordTasks(body, `報告 ${report.report_id}`, "pharmacy-note", panels, "read", reload);
       } else body.append(contents());

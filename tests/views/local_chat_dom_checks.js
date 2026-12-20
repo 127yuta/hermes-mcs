@@ -57,6 +57,7 @@ class Element {
   }
   get options() {return this.children.filter(node => node.tagName === "option");}
   matches(selector) {
+    if (selector === "[name]") return this.name != null;
     if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
     const attr = selector.match(/^(.*?)\[data-([a-z-]+)="([^"]*)"\]$/);
     if (attr) {
@@ -14281,6 +14282,29 @@ async function checkElementAttributes() {
       const legacy = {...reportDoc(draft, reportName), digest: undefined};
       await button(sandbox.reportDetails(draft, reportData, legacy, () => {}), "報告を確定する").onclick();
       assert.equal(Object.hasOwn(attempts[2][1], "expected_digest"), false);
+      const confirmed = {...draft, status: "confirmed"};
+      const loaded = reportDoc(confirmed, reportName);
+      sandbox.api = async () => ({document: loaded});
+      const confirmedEntry = sandbox.reportEntry(confirmed, reportData, () => {});
+      confirmedEntry.open = true; confirmedEntry.ontoggle(); await settle();
+      let finish;
+      sandbox.api = () => new Promise(resolve => {finish = resolve;});
+      sandbox.showPrintPreview = () => printed.push("report");
+      const preview = button(confirmedEntry, "書面を確認").onclick();
+      confirmedEntry.open = false;
+      finish({document: loaded}); await preview;
+      assert.equal(printed.includes("report"), false, "a delayed preview does not open on top of a different report");
+      confirmedEntry.open = true;
+      await button(confirmedEntry, "提供したことを記録").onclick();
+      const provision = confirmedEntry.querySelector(".report-form");
+      assert.match(content(provision.querySelector(".rx-person")), /合成乙.*患者ID 1/);
+      provision.querySelector('[name="provided_method"]').value = "hand";
+      const day = provision.querySelector('[name="provided_on"]');
+      day.value = "2026-11-15";
+      day.validity = {valid: true};
+      sandbox.reviewAction = async review => {reviews.push(review); return false;};
+      await provision.onsubmit({preventDefault() {}});
+      assert.match(reviews.at(-1).fields[0][1], /合成乙.*患者ID 1/);
       const provided = {...report, provided_on: "2026-11-15", provided_method: "hand"};
       const detail = sandbox.reportDetails(provided, reportData, reportDoc(provided, reportName), () => {});
       assert.match(content(detail), /報告を開いた時点/);
