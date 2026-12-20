@@ -1820,7 +1820,8 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 @media print {
   .pharmacy-document { max-width: none; font-size: 11pt; }
   .pharmacy-document :is(th, td), .pharmacy-document thead th { color: #111; padding: 6pt; border-color: #666; }
-  .pharmacy-document tr { break-inside: avoid; }
+  /* Let a long field start on the current sheet instead of pushing all its lines to the next. */
+  .pharmacy-document tbody { orphans: 3; widows: 3; }
   .pharmacy-document thead { display: table-header-group; }
   .pharmacy-document .draft-watermark { position: fixed; }
 }
