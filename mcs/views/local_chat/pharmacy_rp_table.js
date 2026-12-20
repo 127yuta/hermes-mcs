@@ -254,9 +254,22 @@ function rxGrid(record, options = {}) {
     for (const input of [row.more.daily_quantity, row.more.quantity_unit]) {
       input.addEventListener("input", event => {if (!event?.rxFilled) row.dailyManual = true;});
     }
-    for (const input of [row.inputs.total_quantity, row.inputs.total_unit]) {
-      input.addEventListener("input", event => {if (!event?.rxFilled) {row.totalAuto = false; row.parts.auto.textContent = "";}});
-    }
+    const {total_quantity: total, total_unit: unit} = row.inputs;
+    total.addEventListener("input", event => {
+      if (event?.rxFilled) return;
+      row.totalAuto = false;
+      row.parts.auto.textContent = "";
+    });
+    unit.addEventListener("input", event => {
+      if (event?.rxFilled) return;
+      row.unitEntered = Boolean(unit.value.trim());
+      // A unit edit cannot convert a previously calculated number to the new unit.
+      if (row.totalAuto && unit.value.trim() !== rxDoseAmount(row.inputs.dose.value)?.unit) {
+        total.value = "";
+        row.totalAuto = false;
+        row.parts.auto.textContent = "";
+      }
+    });
     marks();
     return row;
   }
@@ -743,16 +756,24 @@ function rxGrid(record, options = {}) {
     rp.autoTotal = () => {
       for (const row of rowsOf(rp)) {
         const total = row.inputs.total_quantity, unit = row.inputs.total_unit;
-        if (!row.totalAuto && (rp.kind !== "prn" || !totalFollows || total.value)) {row.parts.auto.textContent = ""; continue;}
+        if (!row.totalAuto && (rp.kind !== "prn" || !totalFollows || total.value || total.validity?.badInput)) {
+          row.parts.auto.textContent = "";
+          continue;
+        }
         const dose = rxDoseAmount(row.inputs.dose.value), count = Number(times.value);
-        if (rp.kind !== "prn" || !dose || !(count > 0)) {
-          if (row.totalAuto) {total.value = ""; unit.value = ""; row.totalAuto = false;}
+        if (rp.kind !== "prn" || !dose || !Number.isInteger(count) || count < 1 || count > 999 ||
+            (row.unitEntered && unit.value.trim() !== dose.unit)) {
+          if (row.totalAuto) {
+            total.value = "";
+            if (!row.unitEntered) unit.value = "";
+            row.totalAuto = false;
+          }
           row.parts.auto.textContent = "";
           continue;
         }
         // The server takes a total within 1e-6 of the count times the dose; 1e-7 only trims the float noise.
         total.value = String(Math.round(dose.amount * count * 1e7) / 1e7);
-        if (!unit.value || row.totalAuto) unit.value = dose.unit;
+        if (!row.unitEntered) unit.value = dose.unit;
         row.totalAuto = true;
         row.parts.auto.textContent = "回数×1回量";
       }
@@ -1027,7 +1048,10 @@ function rxGrid(record, options = {}) {
       return {...line, form_code: form, adopted: adopted ? adopted === "1" : null, masterUnit};
     });
     grid.load(saved, prep_groups, mixes);
-    allRows().forEach((row, index) => {row.totalAuto = rows[index].totalAuto;});
+    allRows().forEach((row, index) => {
+      row.totalAuto = rows[index].totalAuto;
+      row.unitEntered = rows[index].unitEntered;
+    });
     rps().forEach((rp, index) => {
       rp.adopt(states[index]);
       rp.autoTotal();

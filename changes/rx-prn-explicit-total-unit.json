@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "頓用の総量を異なる単位で自動入力しないよう修正",
+  "summary": "頓用で1回量と総量の単位が違う場合は、計算した数値を別の単位にそのまま当てはめず、総量の入力欄に案内します。",
+  "details": [
+    "自動計算の後で総量の単位だけを変えると、計算した数値を空欄に戻します。手入力した数値は残ります。",
+    "同じ単位で1回量と回数から求めた値と総量が違う場合は、登録前に該当欄を示します。"
+  ],
+  "upgrade": "追加の操作は不要です。登録済みの値は変更しません。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

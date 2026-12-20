@@ -1399,7 +1399,8 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-unit, .rx-auto { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
 /* Keep the automatic calculation note below the amount and unit, outside their input widths. */
 .rx-total:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 3px; }
-.rx-total .rx-auto { grid-column: 1 / -1; }
+.rx-total :is(.rx-auto, .field-problem) { grid-column: 1 / -1; }
+.rx-grid .field-problem { color: var(--danger); }
 .rx-grid .rx-total input:not([type=checkbox]) { padding-inline: 3px; }
 .rx-was:empty, .rx-auto:empty { display: none; }
 .rx-review-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 2px 0 0; font-size: var(--fs-xs); color: var(--warn-ink); }

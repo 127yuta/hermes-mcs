@@ -20510,6 +20510,35 @@ async function checkPrescriptionPrnTotal() {
     h.type(form, "1", total);
     h.type(form, "4", rp.querySelector('[name="times"]'));
     assert.equal(total.value, "1", "a total typed by hand stays");
+    assert.match(h.run("rxProblems")(form).find(issue => issue.input === total).text, /1回量×回数/);
+
+    const changing = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const body = changing.grid.rps()[0], drug = changing.grid.rows()[0];
+    const {dose, total_quantity: amount, total_unit: unit} = drug.inputs;
+    h.type(changing, "2026-12-19", changing.querySelector('[name="issued_on"]'));
+    h.type(changing, "合成錠", drug.inputs.drug_name);
+    h.type(changing, "prn", body.inputs.line_kind);
+    h.type(changing, "2錠", dose);
+    h.type(changing, "mg", unit);
+    h.type(changing, "3", body.inputs.times);
+    assert.equal(unit.value, "mg");
+    assert.equal(amount.value, "", "typing the unit first must not convert six tablets into six mg");
+    await changing.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 0, "an unpaired unit is never silently dropped");
+    assert.match(h.run("rxProblems")(changing).find(issue => issue.input === amount).text, /総量（mg）/);
+    h.type(changing, "錠", unit);
+    h.type(changing, "4", body.inputs.times);
+    assert.equal(amount.value, "8");
+    h.type(changing, "包", unit);
+    assert.equal(amount.value, "", "changing just the unit discards an automatic number");
+    h.type(changing, "2", amount);
+    h.type(changing, "3", body.inputs.times);
+    assert.equal(amount.value, "2", "a separate quantity in a different unit remains the operator's");
+    await changing.onsubmit({preventDefault() {}});
+    const sent = h.created().at(-1)[1].values.lines[0], kept = changing.grid.rows()[0];
+    assert.deepEqual([sent.total_quantity, sent.total_unit], [2, "包"]);
+    assert.deepEqual([kept.inputs.total_quantity.value, kept.inputs.total_unit.value], ["2", "包"]);
   } finally {h.restore();}
 }
 
@@ -21372,6 +21401,8 @@ async function checkPrescriptionTotalBadInput() {
     const total = rxRps(form)[0].querySelector('[name="total_quantity"]');
     total.value = "";
     total.validity = {valid: false, badInput: true};
+    h.type(form, "3", rxRps(form)[0].inputs.times);
+    assert.equal(total.value, "", "the calculation cannot replace a number while it is being entered");
     const found = h.run("rxProblems")(form).find(item => item.input === total);
     assert.ok(found, "a total typed only part way is never saved as empty");
     assert.match(found.text, /総量/);

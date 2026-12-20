@@ -101,10 +101,17 @@ function rxProblems(form, serverFields = [], askDate = false) {
       if (quantity.validity?.valid === false || (quantity.value && !(Number(quantity.value) > 0))) mark(quantity, "1日の量は0より大きい数で入力してください。");
       if (quantity.value && !row.more.quantity_unit.value.trim()) mark(row.more.quantity_unit, "1日の量の単位を入力してください。");
       // A number typed only part way reads as empty: the field's own validity says it is not.
-      const total = row.inputs.total_quantity;
-      if (RX_TOTAL_KINDS.includes(kind) && (total.value || total.validity?.valid === false)) {
-        if (total.validity?.valid === false || !(Number(total.value) > 0)) mark(total, "総量は0より大きい数で入力してください。");
-        else if (!row.inputs.total_unit.value.trim()) mark(row.inputs.total_unit, "総量の単位を入力してください。");
+      const total = row.inputs.total_quantity, unit = row.inputs.total_unit.value.trim();
+      if (RX_TOTAL_KINDS.includes(kind) && (total.value || unit || total.validity?.valid === false)) {
+        if (!total.value && unit && !total.validity?.badInput) mark(total, `総量（${unit}）を入力してください。`);
+        else if (total.validity?.valid === false || !(Number(total.value) > 0)) mark(total, "総量は0より大きい数で入力してください。");
+        else if (!unit) mark(row.inputs.total_unit, "総量の単位を入力してください。");
+        else if (kind === "prn") {
+          const dose = rxDoseAmount(row.inputs.dose.value), count = Number(get("times").value);
+          if (dose?.unit === unit && count > 0 && Math.abs(Number(total.value) - dose.amount * count) > 1e-6) {
+            mark(total, "総量が1回量×回数と一致しません。");
+          }
+        }
       }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
