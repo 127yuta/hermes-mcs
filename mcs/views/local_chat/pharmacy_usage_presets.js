@@ -86,11 +86,12 @@ function usagePresetsPanel(current, readPart = api) {
   const adder = el("form", null, "rx-preset-add", {"aria-label": "用法を足す", noValidate: true});
   const review = el("section", null, "rx-preset-review", {"aria-label": "取り込みの確認"});
   const list = el("div", null, "rx-preset-list");
+  const readError = el("div", null, "", {hidden: true});
   const footer = el("p", `変更は監査の記録に残ります。${RX_PRESET_EDITORS}`, "hc-quiet rx-preset-status");
   adder.hidden = true; review.hidden = true;
   box.append(el("p", "処方の用法欄で、番号・かな・文字の一部から選べる定型の用法です。事業所全体で使います。", "hc-quiet"),
     el("p", "一覧の並びを変えられます（行を選んで Alt+↑／Alt+↓ でも動かせます）。処方の用法欄の候補は、前回・よく使う用法のあとに番号の順で出ます。", "hc-quiet"),
-    tools, file, importStatus, message, adder, review, list, footer);
+    tools, file, importStatus, message, adder, review, readError, list, footer);
   let data = null, showRemoved = false, editing = null, focusId = null, busy = false, syncReview = null;
   // The open correction is kept across redraws (a toggle, another row moved), so what is typed in it stays.
   let editForm = null;
@@ -110,8 +111,12 @@ function usagePresetsPanel(current, readPart = api) {
   // An import reports its result separately: another file may already be under review.
   const write = async (op, body, done, {note = message, form = null, report = null, keep = () => false} = {}) => {
     if (!hc.actor) {note.textContent = HC_ERRORS.actor_required; return null;}
-    if (busy) return null;
+    if (busy) {
+      if (note !== message) note.textContent = "別の保存処理が終わってから、もう一度保存してください。";
+      return null;
+    }
     busy = true;
+    form?.setAttribute("aria-busy", "true");
     syncReview?.();
     try {
       const result = await hcPost(op, body, {quiet: true});
@@ -120,7 +125,7 @@ function usagePresetsPanel(current, readPart = api) {
       if (report) report(said);
       else {note.textContent = ""; message.textContent = said;}
       // The form can still change while the follow-up read is pending.
-      await load(() => {if (form && editForm === form && !keep()) editing = null;});
+      await load(() => {if (form && editForm?.contains(form) && !keep()) editing = null;});
       return result;
     } catch (error) {
       if (!box.isConnected || !current()) return null;
@@ -132,7 +137,7 @@ function usagePresetsPanel(current, readPart = api) {
         await load();
       }
       return null;
-    } finally {busy = false; syncReview?.();}
+    } finally {form?.setAttribute("aria-busy", "false"); busy = false; syncReview?.();}
   };
 
   const ordered = () => rxPresetOrder(data.items);
@@ -153,11 +158,16 @@ function usagePresetsPanel(current, readPart = api) {
     const own = rxPresetFields(row), note = el("p", "", "rx-preset-note", {role: "status"});
     // The row the correction is based on: the saved one once a save answers, so the next save is at its version.
     let base = row;
-    const cancel = () => {editing = null; focusId = row.preset_id; render();};
+    const cancel = () => leaveEditors(form, () => {editing = null; focusId = row.preset_id; render();}, {closing: true});
     const comparison = el("div", null, "hc-caution", {hidden: true});
     const submit = el("button", "保存する", "button", {type: "submit"});
     form.append(comparison, own.node, note, el("div", null, "rx-preset-form-actions",
       el("button", "やめる", "button", {type: "button", onclick: cancel}), submit));
+    // The saved baseline is the submitted fields, even if the staff kept typing during the write.
+    let baseline = JSON.stringify(own.read());
+    const mark = () => trackEditor(form, JSON.stringify(own.read()) !== baseline, "用法の訂正");
+    form.tabIndex = -1;
+    for (const type of ["input", "change"]) form.addEventListener(type, mark);
     form.onsubmit = async event => {
       event?.preventDefault?.();
       if (submit.disabled) return null;
@@ -167,8 +177,10 @@ function usagePresetsPanel(current, readPart = api) {
       const typedOn = () => JSON.stringify(own.read()) !== JSON.stringify(body);
       const result = await write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: base.version, ...body}, record => {
         if (record.preset_id === row.preset_id) base = record;
+        baseline = JSON.stringify(body);
+        if (form.isConnected) mark();
         return `「${body.text}」を保存しました。`;
-      }, {note, form: tr, keep: typedOn});
+      }, {note, form, keep: typedOn});
       if (result && editForm === tr && editing === row.preset_id && typedOn()) note.textContent = "保存した後に入れた内容は、まだ保存していません。";
       return result;
     };
@@ -218,7 +230,7 @@ function usagePresetsPanel(current, readPart = api) {
     }
     if (row.active) {
       actions.append(el("button", "直す", "text-button", {type: "button", "aria-label": `${row.text}を直す`,
-        onclick: () => {editing = row.preset_id; render();}}),
+        onclick: () => leaveEditors(list, () => {editing = row.preset_id; render();})}),
       el("button", "外す", "text-button", {type: "button", "aria-label": `${row.text}を外す`,
         onclick: () => write("pharmacy/usage-preset.remove", {id: row.preset_id, expected_version: row.version},
           () => `「${row.text}」を外しました。番号つきの候補には出なくなります（患者の前回の処方で使った用法は、前回として番号なしで出ます）。`)}));
@@ -270,11 +282,16 @@ function usagePresetsPanel(current, readPart = api) {
       const next = await readPart("hc/pharmacy/usage-presets");
       if (!box.isConnected || !current() || turn !== loadTurn) return;
       data = {...next, items: next.items || []};
+      readError.hidden = true;
+      readError.replaceChildren();
       beforeRender?.();
       if (editing != null && !data.items.some(row => row.preset_id === editing)) editing = null;
       render();
     } catch (error) {
-      if (box.isConnected && current() && turn === loadTurn) list.replaceChildren(readProblem("用法の候補を読み込めませんでした。", error, () => load()));
+      if (!box.isConnected || !current() || turn !== loadTurn) return;
+      // A failed refresh must not detach an open correction or its navigation guard.
+      readError.hidden = false;
+      readError.replaceChildren(readProblem("用法の候補を読み込めませんでした。", error, () => load()));
     }
   };
   include.onchange = () => {showRemoved = Boolean(include.checked); if (data) render();};
@@ -282,13 +299,15 @@ function usagePresetsPanel(current, readPart = api) {
   // Adding one preset.
   adder.append(el("h3", "用法を足す"), fields.node, addNote, el("div", null, "rx-preset-form-actions",
     el("button", "閉じる", "button", {type: "button", onclick: () => toggleAdder(false)}), save));
+  const resetAdd = guardForm(adder, "用法の追加");
+  adder.revealField = () => {if (adder.hidden) toggleAdder(true);};
   adder.onsubmit = async event => {
     event?.preventDefault?.();
     const body = fields.read(), wrong = fields.problem(body);
     if (wrong) {addNote.textContent = wrong; return null;}
-    const result = await write("pharmacy/usage-preset.create", body, () => `番号 ${body.number}「${body.text}」を足しました。`, {note: addNote});
+    const result = await write("pharmacy/usage-preset.create", body, () => `番号 ${body.number}「${body.text}」を足しました。`, {note: addNote, form: adder});
     // Cleared for the next one only as it was sent: a usage typed while this one saved stays.
-    if (result && box.isConnected && JSON.stringify(fields.read()) === JSON.stringify(body)) {fields.fill(); if (!adder.hidden) fields.focus();}
+    if (result && box.isConnected && JSON.stringify(fields.read()) === JSON.stringify(body)) {fields.fill(); resetAdd(); if (!adder.hidden) fields.focus();}
     return result;
   };
   const toggleAdder = open => {

@@ -19759,6 +19759,61 @@ async function checkPrescriptionKindFollowsDrugMoves() {
   } finally {h.restore();}
 }
 
+async function checkUsagePresetDrafts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const row = (id, text) => ({preset_id: id, number: id, text, reading: "", line_kind: "regular", timings: ["morning"], per_day: 1,
+      interval_days: null, sort_order: id, active: 1, version: 1, use_count: 0});
+    const items = [row(1, "合成朝"), row(2, "合成昼")];
+    h.answers["hc/pharmacy/usage-presets"] = {items, digest: "d".repeat(64)};
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    const open = text => findAll(panel, node => node.getAttribute?.("aria-label") === text + "を直す")[0].onclick();
+    const dirty = form => h.run("hasEditors")(form);
+    const change = (form, key, value) => h.type(form, value, form.querySelector('[name="' + key + '"]'));
+    await open("合成朝");
+    const form = panel.querySelector(".rx-preset-edit");
+    change(form, "number", "2");
+    change(form, "text", "合成訂正");
+    h.writes["pharmacy/usage-preset.update"] = () => ({ok: false, data: {error: "invalid_fields", fields: ["number"]}});
+    await form.onsubmit({preventDefault() {}});
+    assert.match(content(form), /ほかの用法で使っています/);
+    h.review(() => false);
+    await open("合成昼");
+    assert.match(h.reviews.at(-1).title, /未保存/);
+    assert.ok(panel.querySelector(".rx-preset-edit") === form);
+    assert.equal(form.querySelector('[name="text"]').value, "合成訂正");
+    change(form, "number", "1");
+    let finish;
+    h.writes["pharmacy/usage-preset.update"] = body => new Promise(resolve => {
+      finish = () => {
+        items[0] = {...items[0], text: body.text, version: 2};
+        resolve({ok: true, data: {record: items[0]}});
+      };
+    });
+    const saving = form.onsubmit({preventDefault() {}});
+    await settle();
+    change(form, "text", "合成朝");
+    finish();
+    await saving;
+    assert.ok(dirty(form), "typing the old value during a save still differs from what was saved");
+    await open("合成昼");
+    assert.ok(panel.querySelector(".rx-preset-edit") === form);
+    change(form, "text", "合成訂正");
+    assert.equal(dirty(form), false, "the new baseline is the submitted correction");
+    await open("合成昼");
+    assert.ok(panel.querySelector(".rx-preset-edit") !== form);
+    await button(panel, "＋ 用法を足す").onclick();
+    const adder = panel.querySelector(".rx-preset-add");
+    change(adder, "number", "3");
+    change(adder, "text", "合成追加");
+    assert.ok(dirty(adder));
+    h.writes["pharmacy/usage-preset.create"] = () => ({ok: true, data: {record: row(3, "合成追加")}});
+    await adder.onsubmit({preventDefault() {}});
+    assert.equal(dirty(adder), false);
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, third pass) 2026-12-20: a saved correction closes only the form that sent it.
 async function checkUsagePresetsSaveKeepsOtherEdit() {
   const h = rxWorkspaceHarness();
@@ -20375,6 +20430,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionJoinKeepsFocus", checkPrescriptionJoinKeepsFocus);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUndoRpReadsAgain", checkPrescriptionUndoRpReadsAgain);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsTypedWhileSaving", checkUsagePresetsTypedWhileSaving);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetDrafts", checkUsagePresetDrafts);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsSaveKeepsOtherEdit", checkUsagePresetsSaveKeepsOtherEdit);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsFirstLoadLate", checkUsagePresetsFirstLoadLate);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsAddKeepsNext", checkUsagePresetsAddKeepsNext);
