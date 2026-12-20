@@ -50,6 +50,38 @@ def test_variance_from_history(world):
     assert width["expected"] == "2026-02-08" and width["adjusted"] == "2026-02-06"
 
 
+@pytest.mark.parametrize("durations", [(7, 14), (14, 7)])
+def test_variance_pairs_distinct_days_using_the_longest_daily_line(world, durations):
+    db, actor, pid = world
+    for days in durations:
+        _prescription(db, actor, pid, "2026-01-01", days)
+    _prescription(db, actor, pid, "2026-01-15", 14)
+    assert expected.variance(db, pid) is None  # two issue days only
+    _prescription(db, actor, pid, "2026-01-29", 14)
+    stats = expected.variance(db, pid)
+    assert stats["pairs"] == 2 and stats["median_gap"] == 0
+
+
+@pytest.mark.parametrize("days", [1, 14])
+def test_out_of_range_end_or_following_day_does_not_hide_other_patients(world, days):
+    db, actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別人", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    _prescription(db, actor, pid, "9999-12-31", days)
+    _prescription(db, actor, other, "2026-01-01", 14)
+    readings = expected.expected_with_width_many(db, [pid, other])
+    assert readings[pid] is None
+    assert readings[other]["expected"] == "2026-01-15"
+
+
+def test_unrepresentable_width_keeps_the_calculated_expectation(world):
+    db, actor, pid = world
+    for day in ("2026-01-01", "2026-01-15", "9999-12-29"):
+        _prescription(db, actor, pid, day, 1)
+    result = expected.expected_with_width(db, pid)
+    assert result["expected"] == "9999-12-30" and "adjusted" not in result
+
+
 def test_no_lines_no_expectation(world):
     db, actor, pid = world
     assert expected.expected_next(db, pid) is None
