@@ -836,16 +836,20 @@ def _referenced_file_hashes(db_path):
         if os.path.isfile(uncompressed_sidecar):
             sidecar = uncompressed_sidecar
     try:
-        with open(sidecar, encoding="ascii") as handle:
+        # A truncated list can still end on a complete row. Never prune from such a list,
+        # including legacy lists with no checksum: rebuild from the retained database once.
+        length = os.lstat(sidecar).st_size
+        raw = read_regular_nofollow(sidecar, length, ValueError)
+        header, separator, payload = raw.partition(b"\n")
+        if len(raw) == length and separator and header == hashlib.sha256(payload).hexdigest().encode("ascii"):
             known = {}
-            for line in handle.read().splitlines():
-                if line.strip():
-                    sha, size = line.split()
-                    if not valid_hash(sha):
-                        raise ValueError("bad sidecar hash")
-                    known[sha] = int(size)
+            for line in payload.decode("ascii").splitlines():
+                sha, size = line.split()
+                if not valid_hash(sha) or not size.isdecimal() or sha in known:
+                    raise ValueError("bad sidecar entry")
+                known[sha] = int(size)
             return known
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError):
         pass
     try:
         if str(db_path).endswith(COMPRESS_SUFFIX):
@@ -859,18 +863,10 @@ def _referenced_file_hashes(db_path):
     except (OSError, EOFError, lzma.LZMAError, sqlite3.Error):
         return None
     referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
-    tmp = None
-    try:
-        fd, tmp = tempfile.mkstemp(prefix="files-", dir=os.path.dirname(sidecar))
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
-            for sha, size in sorted(referenced.items()):
-                handle.write(f"{sha} {size}\n")
-        os.replace(tmp, sidecar)
-        tmp = None
-    except OSError:
-        if tmp is not None:
-            with suppress(OSError):
-                os.unlink(tmp)
+    payload = "".join(f"{sha} {size}\n" for sha, size in sorted(referenced.items())).encode("ascii")
+    header = hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n"
+    with suppress(OSError):
+        atomic_write(sidecar, lambda out: out.write(header + payload), mode=0o600, tmp_prefix="files-", binary=True)
     return referenced
 
 

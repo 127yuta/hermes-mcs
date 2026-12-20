@@ -329,6 +329,34 @@ def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkey
         assert outside.read_text() == "keep me" and not link.exists()
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+def test_truncated_file_list_never_prunes_referenced_attachments(world, monkeypatch, compressed):
+    import lzma
+
+    _, backups, _ = world
+    store = backups / "homecare_files"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    db_path = backups / "homecare-20261101.db"
+    sidecar = backups / "homecare-20261101.db.files"
+    refs = [_content(store, "x", body) for body in (b"one", b"two")]
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", refs)
+        db.commit()
+    assert local_backup._referenced_file_hashes(db_path) == dict(refs)
+    if compressed:
+        db_path.with_suffix(".db.xz").write_bytes(lzma.compress(db_path.read_bytes()))
+        db_path.unlink()
+    intact = sidecar.read_bytes()
+    for damaged in (b"", b"".join(intact.splitlines(keepends=True)[:-1]), f"{refs[0][0]} 3\n".encode()):
+        sidecar.write_bytes(damaged)
+        counts = local_backup.daily_homecare_files_backup()
+        assert counts["present"] == 2 and counts["pruned"] == 0
+        assert sidecar.read_bytes() == intact
+        assert all((store / sha).is_file() for sha, _ in refs)
+
+
 def test_compressed_rotation_keeps_file_sidecar_and_references(world, monkeypatch, tmp_path):
     homecare, backups, _ = world
     files_live = tmp_path / "data" / "homecare_files"
