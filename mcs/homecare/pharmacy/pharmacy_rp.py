@@ -87,7 +87,7 @@ def kind_errors(line):
 
 
 def rp_errors(lines):
-    """``lines.N.<field>`` for rp numbers that are partly missing, out of order, or rps whose shared fields differ."""
+    """``lines.N.<field>`` for invalid numbering, inconsistent shared fields or impossible packing instructions."""
     numbers = [line.get("rp_no") for line in lines]
     if all(number is None for number in numbers):
         return []
@@ -102,6 +102,11 @@ def rp_errors(lines):
             heads[number], last = line, number
         else:
             errors.append(f"lines.{index}.rp_no")
+    # A shared one-pack instruction can still apply to the other drugs in the same rp.
+    packable = {line["rp_no"] for line in lines if not line.get("pack_exclusion")}
+    for index, line in enumerate(lines, 1):
+        if line["rp_no"] not in packable and any(item["kind"] == "2" for item in line["direction"]["supplements"]):
+            errors.append(f"lines.{index}.pack_exclusion")
     return errors
 
 

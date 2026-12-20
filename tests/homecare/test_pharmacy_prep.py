@@ -104,6 +104,31 @@ def test_groups_mixes_and_exclusions_are_checked(ledger, change, field):
     assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 0
 
 
+def test_one_pack_supplement_needs_a_packable_drug_in_the_same_rp(ledger):
+    db, actor, pid = ledger
+    supplements = [{"kind": "2", "text": "一包化"}]
+    excluded = _line("見本錠B", 2, supplements=supplements, pack_exclusion="moisture")
+    values = _values(pid, [_line("見本錠A", 1), excluded])
+    for submit in (lambda: rx.draft(db, values), lambda: rx.create(db, values, actor=actor)):
+        with pytest.raises(records.InvalidFields) as error:
+            submit()
+        assert "lines.2.pack_exclusion" in error.value.fields
+
+    values["lines"].append(_line("見本錠C", 2, supplements=supplements))
+    saved = rx.create(db, values, actor=actor)
+    assert copying.full_text(saved).count("一包化") == 1
+    key = saved["prescription_id"]
+    correction = {k: saved[k] for k in ("lines", "prep_groups", "mixes")}
+    correction["lines"] = [*saved["lines"][:2], dict(saved["lines"][2], pack_exclusion="light")]
+    with pytest.raises(records.InvalidFields) as error:
+        rx.update(db, key, correction, expected_version=1, actor=actor)
+    assert "lines.3.pack_exclusion" in error.value.fields
+    with pytest.raises(records.InvalidFields) as error:
+        rx.create(db, dict(values, **correction, copied_from=key), expected_source_version=1, actor=actor)
+    assert "lines.2.pack_exclusion" in error.value.fields
+    assert rx.prescription(db, key) == saved
+
+
 def test_groups_need_the_rp_form(ledger):
     db, actor, pid = ledger
     values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [rx_line("合成錠", None, days=7)],

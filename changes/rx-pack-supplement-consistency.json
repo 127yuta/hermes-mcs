@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "一包化を指示した剤のすべての薬を包外にはできないようにする",
+  "summary": "一包化を指示した剤の全薬が包外のとき、登録前に矛盾を知らせます。一部の薬だけを包外にする指示は保存できます。",
+  "details": [
+    "新規登録・訂正・前回Doと、それぞれの入力確認で同じ条件を使います。過去の処方はそのまま参照できます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rp.py",
+    "tests/homecare/test_pharmacy_prep.py"
+  ]
+}
