@@ -5361,12 +5361,19 @@ async function checkChatA1OriginalDensityReturns() {
     density().value = "original"; density().onchange();
     assert.ok(original().open, "原文重視 opens the original");
     original().listeners?.toggle?.({});
+    assert.equal(original().dataset.densityOpen, "1", "scripted opens allow a confirmed stamp to refresh");
     density().value = "standard"; density().onchange();
     assert.ok(!original().open, "back in 標準 the original 原文重視 opened is closed again");
     // An original the reader opened stays open.
     original().open = true; original().listeners?.toggle?.({});
     density().value = "compact"; density().onchange();
     assert.ok(original().open, "an original the reader opened stays open");
+    assert.equal(original().dataset.densityOpen, undefined);
+    original().open = false; original().listeners.toggle({});
+    density().value = "original"; density().onchange();
+    assert.ok(!original().open, "a deliberate close overrides the density");
+    original().open = true; original().listeners.toggle({});
+    assert.equal(original().dataset.densityOpen, undefined, "keep the reader's disclosure protected");
   } finally {await a1Close(saved);}
 }
 

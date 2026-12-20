@@ -374,7 +374,10 @@ function chatDensityLabel(key) {return CHAT_DENSITIES.find(([value]) => value ==
 function chatOriginalDensity(content, cs, key, density) {
   const original = content.querySelector(".post-original");
   if (original) {
-    if (density === "original" && !cs.expandedPostsTouched.has(key)) original.open = true;
+    if (density === "original" && !cs.expandedPostsTouched.has(key)) {
+      original.dataset.densityOpen = "1";
+      original.open = true;
+    }
     // The open/closed original is part of the column state: it survives navigation.
     if (cs.expandedPosts.has(key)) original.open = true;
     // The browser fires "toggle" after a scripted open too. That first event is the page's own
@@ -385,6 +388,7 @@ function chatOriginalDensity(content, cs, key, density) {
         scripted = false;
         if (original.open) return;
       }
+      delete original.dataset.densityOpen;
       cs.expandedPostsTouched.add(key);
       if (original.open) cs.expandedPosts.add(key);
       else cs.expandedPosts.delete(key);
@@ -1688,7 +1692,9 @@ async function refreshConfirmedStamp() {
     pendingSnapshotGeneration && !document.hidden && box.closest(".chat-col-posts")?.scrollTop === target.top &&
     !pageDrafts.size && !hasEditors(document.body) && !snapshotEditing() &&
     !$("detail").classList.contains("open") && !document.body.classList.contains("list-open") &&
-    !document.querySelector?.("dialog[open], .post-original[open], [data-keep-snapshot]") &&
+    // The density setting opens every original again on redraw. Only a reader's own
+    // disclosure needs to defer the focused, confirmed stamp update.
+    !document.querySelector?.("dialog[open], .post-original[open]:not([data-density-open]), [data-keep-snapshot]") &&
     globalThis.getSelection?.()?.isCollapsed !== false && !hasPendingStamps();
   if (!ready()) return;
   target.refreshing = true;
