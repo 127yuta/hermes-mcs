@@ -220,6 +220,8 @@ def _run_batch_call(tups, target, deadline: float,
         # degraded output a single would have repaired. A value the quote
         # leaves open ("attr") alone is kept: the single lane would not
         # repair it either.
+        if drops:
+            extract_quality.record_validation_issues(meta, drops, invalid=v is None)
         if v is not None and not extract_quality.repair_drops(drops):
             v.pop("reply", None)   # batch rows are context-free
             if vital_policy:
@@ -1569,6 +1571,8 @@ class _ExtractPass:
                     self.metas[index] = meta
                     row_meta = {**meta, "completeness_chunks": 1,
                         "completeness": {"0": _hint_coverage(results[index], hints, r["body_text"])}}
+                    # Batch-wide issues belong to the call statistics, not to each accepted row.
+                    row_meta.pop("repair_issues", None)
                     self._handle(r, ctx, results[index], row_meta, lease, {}, qc)
             elif transport == "expired":
                 # Every row was sent in the batch; a residue retry would

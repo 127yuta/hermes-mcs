@@ -228,19 +228,9 @@ def _repair_scope(head, prompt, answer, issues, piece_prior, slot):
         slot=slot)
 
 
-def _repair_issues(drops, candidate, completeness, protected_loss, thin, meta_out):
-    """Record issue codes before the budget check and build the one allowed follow-up."""
+def _repair_issues(drops, candidate, completeness, protected_loss, thin):
+    """Build feedback for the one permitted follow-up."""
     issues = extract_quality.repair_issues(drops, candidate)
-    if meta_out is not None:
-        # codes only, never issue text; counted before the budget
-        # check so it is the denominator of what failed validation
-        hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
-        for code in ("ev", "ev_ambiguous", "conflict", "attr",
-                     "items", "reasons", "labs", "events", "vitals"):
-            hist[code] += len(drops.get(code) or [])
-        hist["structure"] += int(candidate is None)
-        hist["completeness"] += len(completeness)
-        hist["thin"] += int(thin)
     issues.extend(completeness)
     if protected_loss:
         issues.append("保存済みの保護対象にある主体・否定・状態が欠落しています。対象本文の根拠を再確認してください")
@@ -555,10 +545,16 @@ def llm_extract(body: str, *, context: str | None = None,
 
         record = quality_note("dispatch_unknown" if quality_status == "started" or not isinstance(piece_hints, dict)
                               else "pending" if completeness else "hint_gaps_resolved")
-        if document is None or quality_status == "started" or not needs_repair:
+        if document is None or quality_status == "started":
+            return finish(record)
+        # Attribute uncertainty remains observable even when it warrants no second call.
+        if meta_out is not None and (needs_repair or (not quality_status and drops.get("attr"))):
+            extract_quality.record_validation_issues(meta_out, drops, invalid=candidate is None,
+                                                     missing=len(completeness), thin=thin)
+        if not needs_repair:
             return finish(record)
 
-        issues = _repair_issues(drops, candidate, completeness, protected_loss, thin, meta_out)
+        issues = _repair_issues(drops, candidate, completeness, protected_loss, thin)
         repair_deadline = deadline - remaining * _MIN_CALL_S if deadline is not None else None
 
         def checkpoint(status):
