@@ -161,10 +161,13 @@ def _line(row):
 
 def period_end(started_on, days):
     """The last day of a dosing period: start + days - 1 (the first day is the start itself). None without both."""
-    if not started_on or type(days) is not int or days < 1:
+    if not calendar_date(started_on) or type(days) is not int or days < 1:
         return None
     import datetime
-    return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
+    try:
+        return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
+    except OverflowError:
+        return None
 
 
 def _with_lines(db, rows):

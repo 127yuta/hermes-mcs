@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "休日準備と週の訪問集計で日付を検査",
+  "summary": "存在しない日付や開始日と終了日が逆の期間を指定したとき、該当者がいないと誤解しないよう、入力エラーを返します。服用終了日を計算できないときは日付の候補を空欄にします。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["服用開始日を1日目として数える計算方法は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py"]
+}

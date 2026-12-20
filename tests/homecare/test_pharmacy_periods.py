@@ -121,3 +121,19 @@ def test_office_lists_say_when_they_are_cut(db, monkeypatch):
         reply = pharmacy_api.read(db, route, {})
         assert reply["truncated"] is True and reply["limit"] == 2
         assert [row["prescription_id"] for row in reply["items"]] == [made[2]["prescription_id"], made[1]["prescription_id"]]
+
+
+@pytest.mark.parametrize("route,params", [
+    ("holiday-prep", {"start": "2026-02-29", "end": "2026-03-02"}),
+    ("holiday-prep", {"start": "2026-03-02", "end": "2026-03-01"}),
+    ("staff-week-counts", {"week": "2026-02-29"}),
+    ("staff-week-counts", {"week": "9999-12-31"}),
+])
+def test_invalid_report_period_is_not_an_empty_report(db, route, params):
+    with pytest.raises(ValueError, match="bad_request"):
+        pharmacy_api.read(db, route, params)
+
+
+def test_unrepresentable_end_is_not_suggested(db):
+    for start, days in [("9999-12-31", "2"), ("2026-02-29", "1"), ("2026-01-01", "999999999999")]:
+        assert pharmacy_api.read(db, "period-end", {"started_on": start, "days": days})["ended_on"] is None

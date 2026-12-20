@@ -139,7 +139,7 @@ def _read_visit_candidates(db, params, ctx):
 
 def _read_holiday_prep(db, params, ctx):
     start, end = params.get("start") or "", params.get("end") or ""
-    if len(start) != 10 or len(end) != 10:
+    if not calendar_date(start) or not calendar_date(end) or start > end:
         raise ValueError("bad_request")
     prep = pharmacy_holiday_prep.due_during(db, start, end)
     _hide_names_out_of_range(db, ctx.allowed, prep["patients"], prep["uncomputable"])
@@ -258,9 +258,12 @@ def _read_care_plan_review(db, params, ctx):
 def _read_staff_week_counts(db, params, ctx):
     import pharmacy_module
     week = params.get("week") or ""
-    if len(week) != 10:
+    if not calendar_date(week):
         raise ValueError("bad_request")
-    return {"counts": counting.staff_week_counts(db, pharmacy_module.MODULE, week)}
+    try:
+        return {"counts": counting.staff_week_counts(db, pharmacy_module.MODULE, week)}
+    except OverflowError as error:
+        raise ValueError("bad_request") from error
 
 
 def _read_count_exceptions(db, params, ctx):
