@@ -334,7 +334,7 @@ function mountNotificationsTab(container) {
   }
 
   const catSelect = el("select", null, "",
-    new Option("すべての種別", ""),
+    new Option("全種別", ""),
     ...Object.entries(NOTIF_CATEGORIES).map(([k, v]) => new Option(v.label, k)),
   );
   catSelect.value = collabState.notifCategory;
@@ -344,7 +344,7 @@ function mountNotificationsTab(container) {
   };
 
   const sevSelect = el("select", null, "",
-    new Option("すべての重要度", ""),
+    new Option("全重要度", ""),
     new Option("緊急", "urgent"),
     new Option("重要", "important"),
     new Option("通常", "normal"),

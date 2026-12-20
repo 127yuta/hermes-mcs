@@ -2462,8 +2462,9 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .inbox-toolbar.collab-toolbar { gap: 3px; }
   .inbox-toolbar .chips { flex: 1 0 100%; }
   .inbox-toolbar .chip { flex: auto; min-height: 38px; padding-inline: 3px; }
-  .inbox-toolbar .collab-inline-select { min-width: 0; flex: 1 1 6rem; }
-  .inbox-toolbar .collab-inline-select select { width: 100%; min-height: 40px; }
+  .inbox-toolbar .collab-inline-select { min-width: min(100%, 5.25rem); flex: 1 1 calc(29% - 2px); }
+  .inbox-toolbar .chips + .collab-inline-select { flex-basis: calc(42% - 2px); }
+  .inbox-toolbar .collab-inline-select select { width: 100%; min-height: 40px; padding-inline: 6px; }
   .inbox-toolbar .notif-bulk { padding-inline: 4px; min-height: 40px; }
   .inbox-toolbar .button.inbox-prefs { min-width: 40px; min-height: 40px; }
 }
