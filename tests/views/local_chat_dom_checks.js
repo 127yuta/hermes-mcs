@@ -17880,6 +17880,39 @@ async function checkPrescriptionDoAfterSave() {
   } finally {h.restore();}
 }
 
+// Review (second model) 2026-12-20: 前回Do asks before it replaces a heading typed by hand, even with no drug entered yet.
+async function checkPrescriptionDoAsksForTypedHeading() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = rxPreviousRecord();
+    const source = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+      institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
+    h.answers["hc/pharmacy/prescriptions"] = params => params.id ? {items: [previous], more: false} : {items: [previous], more: false, previous: [source]};
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const institution = form.querySelector('[name="institution"]'), issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "合成の手入力の医院", institution);
+    h.type(form, "2026-12-19", issued);
+    h.review(() => false);
+    const asked = h.reviews.length;
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(h.reviews.length, asked + 1, "前回Do asks before replacing a heading typed by hand");
+    assert.match(JSON.stringify(h.reviews.at(-1).description || ""), /医療機関/, "the question names the heading it replaces");
+    assert.equal(institution.value, "合成の手入力の医院", "declined, the typed heading stays");
+    assert.equal(issued.value, "2026-12-19");
+    // Nothing typed: 前回Do copies at once, as before.
+    h.review(options => options.collect ? options.collect() : true);
+    const fresh = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const before = h.reviews.length;
+    await fresh.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(h.reviews.length, before, "an empty form is filled without a question");
+    assert.equal(fresh.querySelector('[name="institution"]').value, "合成クリニック");
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, third pass) 2026-12-20: each saved line keeps how its usage was read when the prescription is saved as
 // it was opened; a row moved into another rp takes that rp's read, since the breakdown it describes is the rp's.
 async function checkPrescriptionRowReadKept() {
@@ -17904,6 +17937,57 @@ async function checkPrescriptionRowReadKept() {
     await settle();
     assert.deepEqual(h.updated().at(-1)[1].values.lines.map(line => line.usage_read), ["rule", "rule"],
       "a row moved into a new rp takes that rp's read of the breakdown it was given");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: an rp whose drugs of two forms left its kind undecided decides it again, in
+// what is saved too, once a drug leaves it: taken out, moved to another or a new rp, split off; joined, it is undecided again.
+async function checkPrescriptionKindFollowsDrugMoves() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.answers["hc/pharmacy/drug-search"] = params => ({status: "active", more: 0, items: [String(params.q).startsWith("見本軟膏") ?
+      {name: "見本軟膏S 1%", code: "2640000S1", code_system: "mhlw_medicine", unit: "g", form_code: "6", adopted: true, recent: false, generic: null} :
+      {name: "見本錠K 5mg", code: "2140000K1", code_system: "mhlw_medicine", unit: "錠", form_code: "1", adopted: true, recent: false, generic: null}]});
+    const mixed = async () => {
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const rp = rxRps(form)[0];
+      const pick = async (input, word) => {
+        input.focus();
+        h.type(form, word);
+        h.flush();
+        await settle();
+        h.press(form, "ArrowDown");
+        h.press(form, "Enter");
+        await settle();
+      };
+      const tablet = rp.querySelector(".rx-drug");
+      await pick(tablet.inputs.drug_name, "見本錠");
+      const ointment = form.grid.insertRow(rp, tablet);
+      await pick(ointment.inputs.drug_name, "見本軟膏");
+      assert.equal(ointment.inputs.drug_name.value, "見本軟膏S 1%");
+      assert.equal(rp.kind, "", "two forms leave the kind to a person");
+      form.querySelector('[name="issued_on"]').value = "2026-12-19";
+      return {form, rp, tablet, ointment};
+    };
+    const savedKinds = async form => {
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      return h.created().at(-1)[1].values.lines.map(line => line.line_kind);
+    };
+    let case_ = await mixed();
+    case_.form.grid.removeRow(case_.ointment);
+    assert.equal(case_.rp.kind, "regular", "taken out: the drug left decides the kind");
+    assert.deepEqual(await savedKinds(case_.form), ["regular"], "taken out: the decided kind is saved");
+    case_ = await mixed();
+    case_.form.grid.moveRow(case_.ointment, null);
+    assert.deepEqual(rxRps(case_.form).map(rp => rp.kind), ["regular", "topical"], "moved to a new rp: both decide");
+    assert.deepEqual(await savedKinds(case_.form), ["regular", "topical"]);
+    case_ = await mixed();
+    case_.form.grid.split(case_.ointment);
+    assert.deepEqual(rxRps(case_.form).map(rp => rp.kind), ["regular", "topical"], "split off: both decide");
+    case_.form.grid.joinPrevious(rxRps(case_.form)[1]);
+    assert.equal(rxRps(case_.form)[0].kind, "", "joined again: two forms are undecided again");
   } finally {h.restore();}
 }
 
@@ -18402,7 +18486,9 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUndoDropsFilledDaily", checkPrescriptionUndoDropsFilledDaily);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionTotalBadInput", checkPrescriptionTotalBadInput);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAfterSave", checkPrescriptionDoAfterSave);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAsksForTypedHeading", checkPrescriptionDoAsksForTypedHeading);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsSaveKeepsOtherEdit", checkUsagePresetsSaveKeepsOtherEdit);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsFirstLoadLate", checkUsagePresetsFirstLoadLate);
   if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsAddKeepsNext", checkUsagePresetsAddKeepsNext);
