@@ -368,17 +368,17 @@ def _read_usage_candidates(db, params, ctx):
     # A local shorthand number and an official code are independent, even if their labels match.
     if params.get("master") not in (None, "1"):
         raise ValueError("bad_request")
-    master = params.get("master") == "1"
     form = params.get("form", "")
-    if not isinstance(form, str) or form and (not master or form not in directions.FORMS):
+    if not isinstance(form, str) or form and form not in directions.FORMS:
         raise ValueError("bad_request")
-    result = usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
-                                     code_system=params.get("code_system") or None,
-                                     drug_code=params.get("drug_code") or None,
-                                     rp_index=_optional_id(params.get("rp_index")),
-                                     exclude_id=_optional_id(params.get("exclude_id")), shortcuts_only=master)
-    if master:
-        result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"), form=form)}
+    # Keep validation for earlier callers without considering a patient's history in the result.
+    patient_id = _optional_id(params.get("patient_id"))
+    rp_index = _optional_id(params.get("rp_index"))
+    _optional_id(params.get("exclude_id"))
+    if patient_id is not None and rp_index is not None:
+        records_get(db, "patient", patient_id)
+    result = usage_presets.candidates(db, params.get("q"))
+    result["master"] = {"edition": usage_master.EDITION, "items": usage_master.search(params.get("q"), form=form)}
     return result
 
 
@@ -967,7 +967,7 @@ def _write_adopted_drug_import(db, body, op, ctx):
 
 
 def _usage_preset_values(body):
-    return {field: body[field] for field in usage_presets.FIELDS if field in body}
+    return {key: value for key, value in body.items() if key not in ("actor", "id", "expected_version")}
 
 
 def _write_usage_preset_create(db, body, op, ctx):

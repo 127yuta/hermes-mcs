@@ -1564,18 +1564,18 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 
 /* The usage presets screen. */
 .rx-preset { container: usage-presets / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
-.rx-preset > p, .rx-preset-message:empty, .rx-preset-note:empty, .rx-preset-status:empty { margin: 0; }
-.rx-preset-message:empty, .rx-preset-note:empty, .rx-preset-status:empty { display: none; }
+.rx-preset > p { margin: 0; }
+.rx-preset-message:empty, .rx-preset-note:empty { display: none; }
 .rx-preset-tools, .rx-preset-actions, .rx-preset-form-actions, .rx-preset-review-actions, .rx-preset-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .rx-preset-actions { margin-inline-start: auto; }
 .rx-preset :is(.button, .text-button) { min-height: 44px; }
 .rx-preset-add, .rx-preset-review, .rx-preset-edit { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); }
 .rx-preset-review h3, .rx-preset-review p, .rx-preset-review ul, .rx-preset-add h3 { margin: 0; }
-.rx-preset-fields { display: grid; gap: 8px 12px; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); }
-.rx-preset-fields :is(.hc-field, input, select, .rx-timings) { min-inline-size: 0; }
-.rx-preset-fields .rx-timings { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; border: 0; }
-@container usage-presets (min-width: 26rem) {
-  .rx-preset-fields .rx-timings { grid-column: span 2; }
+.rx-preset-fields { display: grid; gap: 8px 12px; grid-template-columns: 5.5rem minmax(0, 2fr) minmax(0, 1fr); }
+.rx-preset-fields :is(.hc-field, input) { min-inline-size: 0; }
+@container usage-presets (max-width: 32rem) {
+  .rx-preset-fields { grid-template-columns: 5rem minmax(0, 1fr); }
+  .rx-preset-fields .hc-field:last-child { grid-column: 2; }
 }
 .rx-preset-review-list { padding-inline-start: 1.2em; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .rx-preset-review-taken { max-height: 18rem; overflow-y: auto; }
@@ -1589,8 +1589,8 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .rx-preset-rows td { padding: 0; border: 0; min-width: 0; max-width: 100%; }
   .rx-preset-row td:nth-child(2) { flex: 1 0 70%; }
   .rx-preset-row td:empty { display: none; }
-  .rx-preset-row td:nth-child(6)::before { content: "使った回数 "; }
-  .rx-preset-row td:nth-child(7)::before { content: "最終更新 "; }
+  .rx-preset-row td:nth-child(4)::before { content: "同じ記載（90日） "; }
+  .rx-preset-row td:nth-child(5)::before { content: "最終更新 "; }
   .rx-preset-rows td:last-child { flex-basis: 100%; }
 }
 .rx-preset-entry { margin: 8px 0 0; }

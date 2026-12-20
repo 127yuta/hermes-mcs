@@ -22614,7 +22614,8 @@ async function checkUsagePresetsTypedWhileSaving() {
     await settle();
     findAll(panel, node => node.tagName === "button" && /を外す$/.test(node.getAttribute?.("aria-label") || ""))[0].onclick();
     await settle();
-    assert.match(content(panel), /前回として番号なしで出ます/, "taking out says the patient's previous use still shows");
+    assert.match(content(panel), /を外しました/);
+    assert.doesNotMatch(content(panel), /前回として番号なしで出ます/, "removed numbers do not become historical suggestions");
   } finally {h.restore();}
 }
 
@@ -23109,7 +23110,7 @@ async function checkUsagePresetDrafts() {
     assert.equal(dirty(form), false, "the new baseline is the submitted correction");
     await open("合成昼");
     assert.ok(panel.querySelector(".rx-preset-edit") !== form);
-    await button(panel, "＋ 用法を足す").onclick();
+    await button(panel, "＋ 検索語を追加").onclick();
     const adder = panel.querySelector(".rx-preset-add");
     change(adder, "number", "3");
     change(adder, "text", "合成追加");
@@ -23163,7 +23164,7 @@ async function checkUsagePresetsFirstLoadLate() {
     h.writes["pharmacy/usage-preset.create"] = body => ({ok: true, data: {record: {preset_id: 5, number: body.number, text: body.text}}});
     const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
     await settle();
-    await button(panel, "＋ 用法を足す").onclick();
+    await button(panel, "＋ 検索語を追加").onclick();
     const adder = panel.querySelector(".rx-preset-add");
     h.type(panel, "5", adder.querySelector('[name="number"]'));
     h.type(panel, "合成 足した用法", adder.querySelector('[name="text"]'));
@@ -23189,7 +23190,7 @@ async function checkUsagePresetsAddKeepsNext() {
     });
     const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
     await settle();
-    await button(panel, "＋ 用法を足す").onclick();
+    await button(panel, "＋ 検索語を追加").onclick();
     const adder = panel.querySelector(".rx-preset-add");
     const number = adder.querySelector('[name="number"]'), text = adder.querySelector('[name="text"]');
     h.type(panel, "101", number);
@@ -23727,7 +23728,7 @@ async function checkUsagePresetsPanel() {
     assert.equal(primaries(panel).length, 1, "one green button");
     // Adding: a duplicate number comes back as the server's refusal, said plainly.
     h.writes["pharmacy/usage-preset.create"] = () => ({ok: false, status: 400, data: {error: "invalid_fields", fields: ["number"]}});
-    await button(panel, "＋ 用法を足す").onclick();
+    await button(panel, "＋ 検索語を追加").onclick();
     const adder = panel.querySelector(".rx-preset-add");
     assert.ok(adder && !adder.hidden);
     h.type(panel, "1", adder.querySelector('[name="number"]'));
@@ -23738,7 +23739,9 @@ async function checkUsagePresetsPanel() {
     const created = h.posts.filter(([path]) => path.endsWith("usage-preset.create")).at(-1);
     assert.ok(created, "adding goes through usage-preset.create");
     assert.equal(created[1].number, 1);
-    assert.equal(created[1].text, "1日1回 昼食後");
+    assert.deepEqual(created[1], {number: 1, text: "1日1回 昼食後", reading: "ちゅうしょく", actor: 1});
+    for (const name of ["line_kind", "timing", "per_day", "interval_days"]) assert.equal(adder.querySelector(`[name="${name}"]`), null);
+    assert.doesNotMatch(content(panel), /区分|時点|内訳|前回・よく使う用法/);
     assert.match(content(panel), /番号 1 はほかの用法で使っています/);
     // Only office editors may change the list.
     h.writes["pharmacy/usage-preset.remove"] = () => ({ok: false, status: 403, data: {error: "not_qualified"}});
@@ -23778,7 +23781,7 @@ async function checkUsagePresetsPanel() {
     h.answers["hc/pharmacy/usage-presets"] = {items: [{...listing.items[2], sort_order: 0}, listing.items[0], listing.items[1]], digest: "f".repeat(64)};
     const second = h.run("usagePresetsPanel")(() => true, sandbox.api);
     await settle();
-    const include = findAll(second, node => node.tagName === "label" && content(node).includes("外した用法も表示"))[0].querySelector("input");
+    const include = findAll(second, node => node.tagName === "label" && content(node).includes("外した検索語も表示"))[0].querySelector("input");
     include.checked = true;
     include.onchange();
     text = content(second);
@@ -23788,7 +23791,7 @@ async function checkUsagePresetsPanel() {
     assert.equal(moves(rowOf("合成の外した用法")).length, 0, "a removed preset does not move");
     assert.ok(moves(rowOf("1日2回 朝夕食後")).find(node => node.textContent === "下へ").disabled, "the last row in use moves no further down");
     // A number outside 1–999 is said before anything is sent.
-    await button(second, "＋ 用法を足す").onclick();
+    await button(second, "＋ 検索語を追加").onclick();
     const adder2 = second.querySelector(".rx-preset-add");
     h.type(second, "1000", adder2.querySelector('[name="number"]'));
     h.type(second, "合成の用法", adder2.querySelector('[name="text"]'));

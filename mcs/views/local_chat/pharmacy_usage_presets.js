@@ -1,17 +1,17 @@
 "use strict";
-// #1084 group 4: the office's usage presets, the numbered usages offered in a prescription's usage field.
+// #1084 group 4: the office's usage presets, numbered shortcuts for official usage searches.
 // Editors add, correct, remove and restore them, move them with Alt+↑/↓ or the row buttons, and import a CSV
 // (one line = number,usage,reading) that the server checks before anything is saved.
 const RX_PRESET_EDITORS = "用法の候補を変えられるのは管理者・薬剤師・事務です。";
 const RX_PRESET_CSV_BYTES = 64 * 1024;
 // The fields a correction changes; a move changes only the order and the version.
-const RX_PRESET_EDITED = ["number", "text", "reading", "line_kind", "timings", "per_day", "interval_days", "active"];
+const RX_PRESET_EDITED = ["number", "text", "reading", "active"];
 const RX_PRESET_CSV_LINES = 500;
 const RX_PRESET_PROBLEMS_SHOWN = 20;
 const RX_PRESET_MAX_NUMBER = 999;
 const RX_PRESET_ROW_ERRORS = {columns: "列が足りないか多すぎます（1行に「番号,用法,かな」）", number: "番号が読めません",
   text: "用法が空か長すぎます", reading: "かなが読めません", duplicate: "ファイルの中で番号が重複しています"};
-const RX_PRESET_COLUMNS = ["番号", "用法", "かな", "区分", "内訳（時点・1日の回数・間隔）", "使った回数", "最終更新", ""];
+const RX_PRESET_COLUMNS = ["番号", "用法の検索語", "かな", "同じ記載（90日）", "最終更新", ""];
 
 function rxUsagePresetsEntry() {
   return el("p", null, "rx-preset-entry",
@@ -22,10 +22,6 @@ function rxUsagePresetsEntry() {
 function rxPresetOrder(items) {
   return [...items].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) ||
     (a.sort_order ?? 0) - (b.sort_order ?? 0) || (a.number ?? 0) - (b.number ?? 0));
-}
-function rxPresetBreakdown(row) {
-  return [Object.keys(RX_TIMINGS).filter(key => row.timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・"),
-    row.per_day ? `1日${row.per_day}回` : "", row.interval_days ? `${row.interval_days}日ごと` : ""].filter(Boolean).join("、");
 }
 // A CSV's lines as written; only the blank lines at the end go, so each line keeps its number in the file.
 function rxPresetLines(text) {
@@ -38,38 +34,23 @@ function rxPresetFields(values = {}) {
   const number = el("input", null, "", {type: "number", name: "number", min: 1, max: RX_PRESET_MAX_NUMBER, step: 1, inputMode: "numeric", required: true});
   const text = el("input", null, "", {type: "text", name: "text", autocomplete: "off", required: true});
   const reading = el("input", null, "", {type: "text", name: "reading", autocomplete: "off"});
-  const kind = el("select", null, "", {name: "line_kind"}, el("option", "指定なし", "", {value: ""}),
-    Object.entries(RX_LINE_KINDS).map(([key, label]) => el("option", key === "regular" ? "内服（定時）" : label, "", {value: key})));
-  const checks = Object.fromEntries(Object.keys(RX_TIMINGS).map(key => [key, el("input", null, "", {type: "checkbox", name: "timing", value: key})]));
-  const perDay = el("input", null, "", {type: "number", name: "per_day", min: 1, step: 1, inputMode: "numeric"});
-  const interval = el("input", null, "", {type: "number", name: "interval_days", min: 1, step: 1, inputMode: "numeric"});
   const fill = (next = {}) => {
     number.value = next.number == null ? "" : String(next.number);
-    text.value = next.text || ""; reading.value = next.reading || ""; kind.value = next.line_kind || "";
-    for (const [key, box] of Object.entries(checks)) box.checked = Boolean(next.timings?.includes(key));
-    perDay.value = next.per_day == null ? "" : String(next.per_day);
-    interval.value = next.interval_days == null ? "" : String(next.interval_days);
+    text.value = next.text || ""; reading.value = next.reading || "";
   };
   fill(values);
-  const optional = input => input.value.trim() ? Number(input.value) : null;
-  const read = () => ({number: number.value.trim() ? Number(number.value) : null, text: text.value.trim(), reading: reading.value.trim(),
-    line_kind: kind.value || "", timings: Object.keys(RX_TIMINGS).filter(key => checks[key].checked),
-    per_day: optional(perDay), interval_days: optional(interval)});
-  // What is wrong before sending, in plain words; "" when the form can go.
-  const problem = body => !Number.isInteger(body.number) || body.number < 1 || body.number > RX_PRESET_MAX_NUMBER ?
-    `番号は1〜${RX_PRESET_MAX_NUMBER} の番号で入れてください。` :
-    !body.text ? "用法を入れてください。" :
-      [body.per_day, body.interval_days].some(value => value != null && !(Number.isInteger(value) && value >= 1)) ?
-        "1日の回数と間隔は1以上の整数で入れてください。" : "";
+  const read = () => ({number: number.value.trim() ? Number(number.value) : null,
+    text: text.value.trim(), reading: reading.value.trim()});
+  const problem = body => {
+    if (!Number.isInteger(body.number) || body.number < 1 || body.number > RX_PRESET_MAX_NUMBER) return `番号は1〜${RX_PRESET_MAX_NUMBER}で入力してください。`;
+    if (!body.text) return "用法の検索語を入力してください。";
+    if ([...body.text].length > 100) return "用法の検索語は100文字以内です。";
+    return [...body.reading].length > 40 ? "かなは40文字以内です。" : "";
+  };
   const node = el("div", null, "rx-preset-fields",
     el("label", null, "hc-field rx-preset-number", el("span", "番号"), number),
-    el("label", null, "hc-field rx-preset-text", el("span", "用法（処方の用法欄に入る文字）"), text),
-    el("label", null, "hc-field", el("span", "かな（探すときの読み）"), reading),
-    el("label", null, "hc-field", el("span", "区分"), kind),
-    el("fieldset", null, "rx-timings", el("legend", "時点"),
-      Object.entries(checks).map(([key, box]) => el("label", null, "rx-timing", box, el("span", RX_TIMINGS[key])))),
-    el("label", null, "hc-field", el("span", "1日の回数"), perDay),
-    el("label", null, "hc-field", el("span", "間隔（日ごと）"), interval));
+    el("label", null, "hc-field rx-preset-text", el("span", "用法の検索語"), text),
+    el("label", null, "hc-field", el("span", "かな"), reading));
   return {node, read, problem, fill, focus: () => number.focus()};
 }
 
@@ -79,25 +60,23 @@ function usagePresetsPanel(current, readPart = api) {
   const importStatus = el("p", "", "rx-preset-note", {role: "status"});
   const include = el("input", null, "", {type: "checkbox", name: "include_removed"});
   const file = el("input", null, "rx-preset-file", {type: "file", accept: ".csv,.txt,text/csv,text/plain", hidden: true});
-  const add = el("button", "＋ 用法を足す", "button button-primary", {type: "button", "aria-expanded": "false"});
-  const csv = el("button", "一覧から取り込む（CSV）", "button", {type: "button", onclick: () => file.click()});
+  const add = el("button", "＋ 検索語を追加", "button button-primary", {type: "button", "aria-expanded": "false"});
+  const csv = el("button", "CSV取込", "button", {type: "button", onclick: () => file.click()});
   const tools = el("div", null, "rx-preset-tools",
-    el("label", null, "rx-timing", include, el("span", "外した用法も表示")), el("span", null, "rx-preset-actions", csv, add));
-  const adder = el("form", null, "rx-preset-add", {"aria-label": "用法を足す", noValidate: true});
+    el("label", null, "rx-timing", include, el("span", "外した検索語も表示")), el("span", null, "rx-preset-actions", csv, add));
+  const adder = el("form", null, "rx-preset-add", {"aria-label": "検索語を追加", noValidate: true});
   const review = el("section", null, "rx-preset-review", {"aria-label": "取り込みの確認"});
   const list = el("div", null, "rx-preset-list");
   const readError = el("div", null, "", {hidden: true});
-  const footer = el("p", `変更は監査の記録に残ります。${RX_PRESET_EDITORS}`, "hc-quiet rx-preset-status");
   adder.hidden = true; review.hidden = true;
-  box.append(el("p", "処方の用法欄で、番号・かな・文字の一部から選べる定型の用法です。事業所全体で使います。", "hc-quiet"),
-    el("p", "一覧の並びを変えられます（行を選んで Alt+↑／Alt+↓ でも動かせます）。処方の用法欄の候補は、前回・よく使う用法のあとに番号の順で出ます。", "hc-quiet"),
-    tools, file, importStatus, message, adder, review, readError, list, footer);
+  box.append(el("p", "処方入力で番号やかなを使って公式の用法を検索できます。", "hc-quiet"),
+    tools, file, importStatus, message, adder, review, readError, list);
   let data = null, showRemoved = false, editing = null, focusId = null, busy = false, syncReview = null;
   // The open correction is kept across redraws (a toggle, another row moved), so what is typed in it stays.
   let editForm = null;
   const fields = rxPresetFields();
   const addNote = el("p", "", "rx-preset-note", {role: "status"});
-  const save = el("button", "足す", "button", {type: "submit"});
+  const save = el("button", "追加", "button", {type: "submit"});
   // One green button: the import's acceptance while it is reviewed, else saving an open form, else opening it.
   const primary = () => {
     add.className = review.hidden && adder.hidden ? "button button-primary" : "button";
@@ -201,8 +180,7 @@ function usagePresetsPanel(current, readPart = api) {
       comparison.replaceChildren(el("p", latest.active ?
         "用法が変わりました。下の入力は未保存です。最新の内容と比べてください。" :
         "この用法は候補から外されました。下の入力は未保存です。外した用法には保存できません。"),
-        el("p", `最新の内容　番号 ${latest.number}「${latest.text}」　かな ${latest.reading || "なし"}　` +
-          `区分 ${RX_LINE_KINDS[latest.line_kind] || "指定なし"}　内訳 ${rxPresetBreakdown(latest) || "なし"}`));
+        el("p", `最新の内容　番号 ${latest.number}「${latest.text}」　かな ${latest.reading || "なし"}`));
       if (latest.active) comparison.append(el("button", "最新の内容を確認した", "button", {type: "button", onclick: () => {
         base = latest;
         tr.compareWith(latest);
@@ -223,8 +201,8 @@ function usagePresetsPanel(current, readPart = api) {
     const actions = el("span", null, "rx-preset-row-actions");
     if (row.active) {
       const inUse = shown.filter(item => item.active), at = inUse.indexOf(row);
-      const up = el("button", "上へ", "text-button", {type: "button", "aria-label": `${row.text}を上へ`, onclick: () => move(row, -1)});
-      const down = el("button", "下へ", "text-button", {type: "button", "aria-label": `${row.text}を下へ`, onclick: () => move(row, 1)});
+      const up = el("button", "上へ", "text-button", {type: "button", title: "Alt+↑", "aria-label": `${row.text}を上へ`, onclick: () => move(row, -1)});
+      const down = el("button", "下へ", "text-button", {type: "button", title: "Alt+↓", "aria-label": `${row.text}を下へ`, onclick: () => move(row, 1)});
       up.disabled = at === 0; down.disabled = at === inUse.length - 1;
       actions.append(up, down);
     }
@@ -233,7 +211,7 @@ function usagePresetsPanel(current, readPart = api) {
         onclick: () => leaveEditors(list, () => {editing = row.preset_id; render();})}),
       el("button", "外す", "text-button", {type: "button", "aria-label": `${row.text}を外す`,
         onclick: () => write("pharmacy/usage-preset.remove", {id: row.preset_id, expected_version: row.version},
-          () => `「${row.text}」を外しました。番号つきの候補には出なくなります（患者の前回の処方で使った用法は、前回として番号なしで出ます）。`)}));
+          () => `「${row.text}」を外しました。`)}));
     } else {
       actions.append(el("button", "戻す", "text-button", {type: "button", "aria-label": `${row.text}を戻す`,
         onclick: () => write("pharmacy/usage-preset.restore", {id: row.preset_id, expected_version: row.version},
@@ -241,8 +219,8 @@ function usagePresetsPanel(current, readPart = api) {
     }
     const updated = [row.updated_by_name, row.updated_at ? fmt(row.updated_at, {year: "numeric", month: "2-digit", day: "2-digit"}) : ""]
       .filter(Boolean).join("・");
-    const tr = plainRow([String(row.number ?? ""), name, row.reading, RX_LINE_KINDS[row.line_kind] || "", rxPresetBreakdown(row),
-      `${row.use_count || 0}回`, updated, actions]);
+    const tr = plainRow([String(row.number ?? ""), name, row.reading,
+      `${row.use_count || 0}件`, updated, actions]);
     tr.className = row.active ? "rx-preset-row" : "rx-preset-row rx-preset-removed";
     tr.tabIndex = 0;
     tr.dataset.presetId = String(row.preset_id);
@@ -259,8 +237,8 @@ function usagePresetsPanel(current, readPart = api) {
     const shown = visible();
     const table = rowTable(RX_PRESET_COLUMNS, {label: "用法の候補の一覧", className: "hc-table rx-preset-rows"});
     if (!shown.length) {
-      table.body.append(emptyRow(data.items.length ? "外していない用法はありません。「外した用法も表示」で外した用法を見られます。" :
-        "用法の候補はまだありません。「＋ 用法を足す」か CSV から入れられます。", RX_PRESET_COLUMNS.length));
+      table.body.append(emptyRow(data.items.length ? "有効な検索語はありません。「外した検索語も表示」で確認できます。" :
+        "検索語はまだありません。", RX_PRESET_COLUMNS.length));
     }
     let target = null;
     for (const row of shown) {
@@ -269,7 +247,7 @@ function usagePresetsPanel(current, readPart = api) {
       table.body.append(tr);
     }
     const active = data.items.filter(row => row.active).length;
-    list.replaceChildren(el("p", `使っている用法 ${active}件${data.items.length > active ? `・外した用法 ${data.items.length - active}件` : ""}`, "hc-quiet"), table.table);
+    list.replaceChildren(el("p", `検索語 ${active}件${data.items.length > active ? `・除外 ${data.items.length - active}件` : ""}`, "hc-quiet"), table.table);
     const form = editing != null && table.body.querySelector(".rx-preset-editing");
     if (form && review.hidden) form.focusForm(); else target?.focus();
     focusId = null;
@@ -297,7 +275,7 @@ function usagePresetsPanel(current, readPart = api) {
   include.onchange = () => {showRemoved = Boolean(include.checked); if (data) render();};
 
   // Adding one preset.
-  adder.append(el("h3", "用法を足す"), fields.node, addNote, el("div", null, "rx-preset-form-actions",
+  adder.append(el("h3", "検索語を追加"), fields.node, addNote, el("div", null, "rx-preset-form-actions",
     el("button", "閉じる", "button", {type: "button", onclick: () => toggleAdder(false)}), save));
   const resetAdd = guardForm(adder, "用法の追加");
   adder.revealField = () => {if (adder.hidden) toggleAdder(true);};

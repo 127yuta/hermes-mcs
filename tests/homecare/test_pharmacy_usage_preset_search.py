@@ -25,14 +25,14 @@ def _read(db, **params):
 def test_master_search_uses_only_active_office_shortcuts_and_never_derives_a_code(db):
     actor = first_staff(db)["staff_id"]
     name = "合成の朝用法"
-    rows = [presets.create(db, {"number": number, "text": name, "reading": reading, "timings": ["morning"],
-                                "per_day": 1}, actor=actor)
+    rows = [presets.create(db, {"number": number, "text": name, "reading": reading}, actor=actor)
             for number, reading in ((503, "ごうせいえー"), (502, "ごうせいびー"), (501, "ごうせいしー"))]
     presets.remove(db, rows[-1]["preset_id"], expected_version=1, actor=actor)
     expected = [{"number": number, "text": name, "reading": reading}
                 for number, reading in ((503, "ごうせいえー"), (502, "ごうせいびー"))]
     for query in ("朝用法", "ごうせい", "ゴウセイ"):
         result = _read(db, master="1", q=query)
+        assert result == _read(db, q=query)
         assert result["items"] == expected and result["more"] == 0
         assert result["master"] == {"edition": master.EDITION, "items": master.search(query)}
     assert _read(db, master="1", q="００５０２")["items"] == expected[1:]
@@ -46,15 +46,22 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
     historical(db, {"patient_id": pid, "issued_on": "2026-12-19",
                     "lines": [{"drug_name": "合成薬", "usage": "旧記録の自由記載", "per_day": 3}]}, actor=actor)
     params = {"patient_id": str(pid), "rp_index": "1"}
-    previous = _read(db, **params)["items"][0]
-    assert previous["source"] == "previous" and previous["per_day"] == 3
 
     def unexpected(*args, **kwargs):
         raise AssertionError("electronic search must not read previous lines or usage counts")
 
-    monkeypatch.setattr(presets, "_previous_lines", unexpected)
     monkeypatch.setattr(presets, "use_counts", unexpected)
-    assert not _read(db, master="1", q="旧記録", **params)["items"]
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        for mode in ({}, {"master": "1"}):
+            assert not _read(db, q="旧記録", **mode, **params)["items"]
+            assert _read(db, q="", **mode, **params) == _read(db, q="")
+            scoped = pharmacy_api.read(db, "usage-candidates", {**mode, **params}, registry=REGISTRY, allowed=set())
+            assert scoped == _read(db, q="")
+    finally:
+        db.set_trace_callback(None)
+    assert queries and not any("pharmacy_prescription" in sql.lower() for sql in queries)
     result = _read(db, master="1", q="1011000400000000", **params)
     assert result["master"]["items"][0] == master.get("1011000400000000")
     assert result["items"] == []
@@ -65,13 +72,12 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
     assert all(set(item) == {"number", "text", "reading"} for item in blank["items"])
 
 
-def test_extended_query_limit_applies_only_to_master_and_preserves_id_checks(db):
-    assert _read(db, q="合" * 100)["items"] == []
-    assert _read(db, master="1", q="合" * 150)["items"] == []
-    for params in ({"q": "合" * 101}, {"master": "1", "q": "合" * 151}, {"master": "1", "q": 1},
-                   {"master": "0"}, {"master": "1", "patient_id": "0"}, {"master": "1", "exclude_id": "-1"},
-                   {"master": "1", "rp_index": "x"}):
+@pytest.mark.parametrize("mode", [{}, {"master": "1"}])
+def test_query_limit_and_id_checks_are_identical_for_default_and_explicit_master(db, mode):
+    assert _read(db, q="合" * 150, **mode)["items"] == []
+    for params in ({"q": "合" * 151}, {"q": 1}, {"master": "0"}, {"patient_id": "0"},
+                   {"exclude_id": "-1"}, {"rp_index": "x"}):
         with pytest.raises(ValueError, match="^bad_request$"):
-            _read(db, **params)
+            _read(db, **{**mode, **params})
     with pytest.raises(ValueError, match="^not_found$"):
-        _read(db, master="1", patient_id="123", rp_index="1")
+        _read(db, **mode, patient_id="123", rp_index="1")
