@@ -6609,6 +6609,24 @@ async function checkChatA2bSinceFieldRules() {
     await a1Flush();
     assert.deepEqual(reads, [], "a time before 1970 is not read");
     assert.match(content(visit()), /1970年より前/, "and the panel says why");
+
+    // The next operator must see the whole list, without replaying the previous period.
+    const cs = a1Run('chatColumnState.get("p101")');
+    a1Run('chatSetFilters(chatColumnState.get("p101"), new Set(["action"]))');
+    form.querySelector("input").value = a2bJstField(-3600).text;
+    await form.onsubmit({preventDefault() {}});
+    await a1Flush();
+    assert.ok(cs.visitSince && reads.length && cs.unfilteredPlace && cs.filters.size);
+    reads.length = 0;
+    a1Run("hc.actor = 2; chatCheckEpoch()");
+    await a1Flush();
+    assert.deepEqual(reads.map(([kind]) => kind), ["hc/sheet-brief"], "reopen at the default instead of the previous time range");
+    assert.equal(visit().querySelector(".chat-visit-since"), null);
+    assert.equal(cs.visitSinceText, "");
+    assert.equal(cs.visitSince, null);
+    assert.equal(cs.filters.size, 0);
+    assert.equal(cs.unfilteredPlace, null);
+    assert.ok(a1Col("p101").querySelector(".post"), "the previous filter no longer hides the post");
   } finally {await a2Close(saved);}
 }
 

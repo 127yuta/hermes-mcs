@@ -64,6 +64,16 @@ function chatKey(project) {
   const ids = row ? channelIds(row) : [];
   return "p" + (ids.length ? ids[0] : project);
 }
+function chatReadingConditions() {
+  return {
+    // Quick filters: the selected conditions (OR), whether the second row is open, whether
+    // undecidable posts are shown too, and where the unfiltered reader was.
+    filters: new Set(), filtersMore: false, showUndecided: false, unfilteredPlace: null,
+    // The period of 「…の変化」 (null takes the default, chatVisitPeriod) and the start typed for
+    // 「指定日時以降」: the field as typed, its second once accepted, and why it was not.
+    visitPeriod: null, visitSinceText: "", visitSince: null, visitSinceProblem: null,
+  };
+}
 function chatColumn(key) {
   let cs = chatColumnState.get(key);
   if (!cs) {
@@ -85,12 +95,7 @@ function chatColumn(key) {
       scrollTop: 0, expandedPosts: new Set(), expandedPostsTouched: new Set(), newestKey: null, reviewedKey: null, width: null,
       pendingDiff: chatEmptyDiff(),
       feedView: "time", viewPlaces: {}, expandedGroups: new Set(), groupOrder: null,
-      // Quick filters: the selected conditions (OR), whether the second row is open, whether
-      // undecidable posts are shown too, and where the unfiltered reader was.
-      filters: new Set(), filtersMore: false, showUndecided: false, unfilteredPlace: null, filterEls: null,
-      // The period of 「…の変化」 (null takes the default, chatVisitPeriod) and the start typed for
-      // 「指定日時以降」: the field as typed, its second once accepted, and why it was not.
-      visitChanges: null, visitChangesOpen: false, visitPeriod: null, visitSinceText: "", visitSince: null, visitSinceProblem: null,
+      ...chatReadingConditions(), filterEls: null, visitChanges: null, visitChangesOpen: false,
       // This column's density over the deck-wide one (null follows the deck); the threads
       // opened inside cards (keys, and the read sections kept for re-renders).
       density: null, openReplies: new Set(), inlineThreads: new Map(),
@@ -1488,6 +1493,8 @@ function chatForgetState(reason) {
   chatRoomUnits.clear();
   for (const [key, cs] of [...chatColumnState]) {
     chatStopVisitChanges(cs);
+    // An open panel starts reading immediately. Reset the previous operator's dates before drawing.
+    if (everything) Object.assign(cs, chatReadingConditions());
     // Off the chat screen the column elements are stale: the panel reads again when it remounts.
     if (cs.el && hc.mode === "chats") syncChatVisitChanges(cs);
     if (!chatWorkspace.columns.includes(key)) {
@@ -2084,8 +2091,7 @@ function syncChatVisitChanges(cs, box = null) {
   const periodNow = chatVisitPeriod(cs);
   // A period chosen with the ledger that is not offered now (the ledger went) falls back to the default.
   if (cs.visitChanges && cs.visitChanges.period !== periodNow) chatStopVisitChanges(cs);
-  // An open panel whose read was dropped (a refresh, or a scope, operator or generation
-  // change) reads again as soon as it is drawn.
+  // An open panel reads again after a refresh or a change of operator, scope or generation.
   if (cs.visitChangesOpen && !cs.visitChanges) void readChatVisitChanges(cs);
   if (!cs.visitChangesOpen) {
     const restore = box.contains(document.activeElement);
