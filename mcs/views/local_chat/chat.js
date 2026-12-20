@@ -1781,8 +1781,7 @@ function chatSavedCompareProblem(a, b, ledgerShared) {
 // cannot be read, and then nothing compares.
 function chatReadLedgerShared() {
   if (!chatFlowAvailable()) return Promise.resolve(new Set());
-  chatPeopleCache = null;
-  return chatPeopleMap().then(map => {
+  return chatPeopleMap({refresh: true}).then(map => {
     const shared = new Set();
     for (const link of map.values()) {
       if (link.linkKind !== "facility_group" || link.project == null) continue;
@@ -3409,9 +3408,11 @@ let chatFlowSheet = null;
 let chatFlowEnded = null;   // why the last flow ended, shown in the column the reader is on until dismissed
 let chatPeopleCache = null; // {sig, generation, map: patient_id -> {project, state}}
 function chatFlowAvailable() {return Boolean(hc.enabled);}
-async function chatPeopleMap() {
+async function chatPeopleMap({refresh = false} = {}) {
   const sig = chatScopeSig(), generation = state.generation ?? null;
-  if (chatPeopleCache?.sig === sig && chatPeopleCache.generation === generation) return chatPeopleCache.map;
+  if (!refresh && chatPeopleCache?.sig === sig && chatPeopleCache.generation === generation && chatPeopleCache.map) return chatPeopleCache.map;
+  const entry = {sig, generation, map: null};
+  chatPeopleCache = entry;
   const data = await api("people", scopeParams({}));
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   const map = new Map();
@@ -3420,7 +3421,7 @@ async function chatPeopleMap() {
     map.set(row.patient_id, {project: row.project_id ?? null, state: row.mcs_state || null,
       linkKind: row.link_kind || null});
   }
-  chatPeopleCache = {sig, generation, map};
+  entry.map = map;  // a late read cannot replace a newer map or undo invalidation
   return map;
 }
 // Why a visit cannot open a chat, in words that name the next step; null when it can.
@@ -3596,8 +3597,8 @@ async function chatFlowGo(at, {from = null} = {}) {
   const flow = chatFlow;
   if (!flow || !flow.steps[at]) return false;
   const step = flow.steps[at];
-  const mode = hc.mode, link = hc.linkRequest;
-  const left = () => (from && !from.isConnected) || hc.mode !== mode || hc.linkRequest !== link || hc.mode !== "chats";
+  const mode = hc.mode, link = hc.linkRequest, active = chatWorkspace.activeKey;
+  const left = () => chatWorkspace.activeKey !== active || (from && !from.isConnected) || hc.mode !== mode || hc.linkRequest !== link || hc.mode !== "chats";
   const end = message => {
     chatFlow = null;
     chatFlowEnded = message;
@@ -3607,8 +3608,7 @@ async function chatFlowGo(at, {from = null} = {}) {
   if (chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
   let current;
   try {
-    chatPeopleCache = null;  // the link is checked again at every step, not taken from the picker's read
-    const [schedule, people] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap()]);
+    const [schedule, people] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true})]);
     const visit = (schedule?.visits || []).find(row => row.visit_id === step.visitId);
     current = visit && chatFlowStep(visit, people);
   } catch {
@@ -3713,7 +3713,11 @@ function syncChatFlowBars({focus = false} = {}) {
   if (nextStep) {
     const next = el("button", null, "button button-primary chat-flow-next", {type: "button"});
     next.append(el("span", "次の患者へ"), el("small", `${nextStep.name}（患者ID ${nextStep.patientId}）`));
-    next.onclick = () => chatFlowGo(chatFlow.at + 1, {from: next});
+    next.onclick = () => {
+      if (next.disabled) return;
+      next.disabled = true;
+      return chatFlowGo(chatFlow.at + 1, {from: next});
+    };
     moves.append(next);
   } else moves.append(el("span", "選んだ患者はこれで最後です。", "chat-flow-last"));
   const schedule = el("button", "訪問の予定へ", "text-button chat-flow-schedule", {type: "button"});
@@ -3731,6 +3735,7 @@ function syncChatFlowBars({focus = false} = {}) {
 }
 // From the schedule, the rounds and the residents: open this ledger patient's chat. A patient
 // without an allowed MCS link says why beside the button instead of opening anything.
+let chatOpenTurn = 0;
 function chatOpenButton(patientId, name) {
   const wrap = el("span", null, "chat-open-from");
   const button = el("button", null, "text-button chat-open-chat", {type: "button"});
@@ -3739,16 +3744,18 @@ function chatOpenButton(patientId, name) {
   const note = el("small", null, "chat-open-note", {role: "status"});
   button.onclick = async () => {
     note.textContent = "";
-    // Moving on while the link is read keeps the reader where they went.
-    const mode = hc.mode, request = hc.linkRequest;
+    // Only the latest choice may navigate, and a link can change without a new MCS snapshot.
+    const turn = ++chatOpenTurn, mode = hc.mode, request = hc.linkRequest, scope = chatScopeSig();
+    const current = () => turn === chatOpenTurn && button.isConnected && hc.mode === mode &&
+      hc.linkRequest === request && chatScopeSig() === scope;
     try {
-      const link = (await chatPeopleMap()).get(patientId) || {project: null, state: "missing"};
+      const link = (await chatPeopleMap({refresh: true})).get(patientId) || {project: null, state: "missing"};
+      if (!current()) return;
       const problem = chatFlowProblem({patientId, project: link.project, state: link.state});
       if (problem) {note.textContent = problem; return;}
-      if (!button.isConnected || hc.mode !== mode || hc.linkRequest !== request) return;
       await setScreen("chats", {project: link.project});
     } catch {
-      note.textContent = "連携を確かめられませんでした。もう一度押してください。";
+      if (current()) note.textContent = "連携を確かめられませんでした。もう一度押してください。";
     }
   };
   wrap.append(button, note);

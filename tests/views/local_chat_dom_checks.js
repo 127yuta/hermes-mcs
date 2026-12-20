@@ -4271,7 +4271,11 @@ async function checkChatVisitFlow() {
     sandbox.setScreen = saved.setScreen;
     assert.deepEqual(screens, [["visits", date]], "the schedule lead opens the flow's day");
     run("chatFlow.back = null");
-    bar()[0].querySelector(".chat-flow-next").onclick();
+    const one = bar()[0].querySelector(".chat-flow-next");
+    const beforeCount = asked.filter(k => k === "hc/schedule").length;
+    one.onclick();
+    one.onclick();
+    assert.equal(asked.filter(k => k === "hc/schedule").length, beforeCount + 1);
     await flush();
     assert.equal(run("chatWorkspace.activeKey"), "p202");
     assert.ok(col("p202").querySelector(".chat-flow-bar"), "the bar moves with the flow");
@@ -4386,6 +4390,15 @@ async function checkChatVisitFlow() {
     run("chatFlowEnded = null; syncChatFlowBars()");
 
     // From the schedule's screens: a linked patient opens the chat, an unlinked one says why.
+    {
+      await run("chatPeopleMap()");
+      const previous = people[1];
+      people[1] = {...previous, project_id: null, mcs_state: "on_hold"};
+      const blocked = run('chatOpenButton(2, "合成 次郎")');
+      await blocked.querySelector(".chat-open-chat").onclick();
+      assert.match(blocked.querySelector(".chat-open-note").textContent, /連携を保留/);
+      people[1] = previous;
+    }
     const held = run('chatOpenButton(3, "合成 三郎")');
     await held.querySelector(".chat-open-chat").onclick();
     assert.match(held.querySelector(".chat-open-note").textContent, /連携を保留/);
