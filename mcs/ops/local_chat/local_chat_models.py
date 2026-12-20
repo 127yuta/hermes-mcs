@@ -128,25 +128,31 @@ def tenant(server, settings):
 
 
 def sample_host(server):
-    """Called from the resident service loop, at most once per five minutes."""
-    now = time.time()
-    if (server.allowed is not None or getattr(server, "read_only", False)
-            or now < getattr(server, "_model_sample_after", 0)):
+    """Called from the resident service loop, at most once per five minutes.
+
+    Sampling is best-effort telemetry: a failed sample is missing data, never a service error,
+    so every failure stays inside this function and nothing propagates to the service loop."""
+    try:
+        now = time.time()
+        if (server.allowed is not None or getattr(server, "read_only", False)
+                or now < getattr(server, "_model_sample_after", 0)):
+            return
+        server._model_sample_after = now + 300
+        settings = profile()
+        if settings.get("monitor") is not True or not tenant(server, settings):
+            return
+        import llm_monitor
+        import operational_status
+        report = operational_status.stored_status(llm_monitor.home(), {}, now=now)
+        pressure = system_value("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
+        metrics = host_metrics(settings)
+        active = None
+        if not any((sw.ROOT / key).exists() for key in ("pending", "restore.json")):
+            active = settings.get("preset", "inkling") if (sw.ROOT / "active").exists() else "qwen"
+        llm_monitor.sample(now, int(pressure) if pressure in ("1", "2", "4") else None,
+                           metrics.get("swap"), report, active)
+    except Exception:
         return
-    server._model_sample_after = now + 300
-    settings = profile()
-    if settings.get("monitor") is not True or not tenant(server, settings):
-        return
-    import llm_monitor
-    import operational_status
-    report = operational_status.stored_status(llm_monitor.home(), {}, now=now)
-    pressure = system_value("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
-    metrics = host_metrics(settings)
-    active = None
-    if not any((sw.ROOT / key).exists() for key in ("pending", "restore.json")):
-        active = settings.get("preset", "inkling") if (sw.ROOT / "active").exists() else "qwen"
-    llm_monitor.sample(now, int(pressure) if pressure in ("1", "2", "4") else None,
-                       metrics.get("swap"), report, active)
 
 
 def status(handler):
