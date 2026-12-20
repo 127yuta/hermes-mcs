@@ -730,6 +730,89 @@ function collabRecordLinks(item) {
   return controls;
 }
 
+// Replies and task notes can outlive their card. Only retry the original request,
+// with its original key and deadline, even when the operator edits the next draft.
+function bindCollabReply({form, input, submit, retry, status, kind, id, onSaved}) {
+  const task = kind === "task", op = task ? "task.comment" : "message.create";
+  const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
+  const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
+  const current = () => hc.actor === actor && !closingSession && form.isConnected;
+  function sync() {
+    const sent = pending.get(slot);
+    submit.disabled = Boolean(sent);
+    retry.hidden = !sent?.key || Boolean(sent.busy);
+    retry.disabled = Boolean(sent?.busy);
+  }
+  function finish(sent, notice) {
+    if (sent && input.value.trim() === sent) {
+      input.value = "";
+      reset();
+    }
+    if (notice) status.textContent = notice;
+    sync();
+  }
+  const existing = pending.get(slot);
+  if (existing?.busy) existing.finish = finish;
+  finish(null, existing?.notice);
+  input.addEventListener("input", sync);
+  async function send(text, retrying = null) {
+    const previous = pending.get(slot);
+    if (!current() || previous?.busy || (previous && previous !== retrying)) return;
+    const at = retrying?.at ?? Date.now();
+    const key = retrying?.key || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
+    const body = task ? {task_id: id, body: text} : {values: {parent_id: id, body: text}};
+    if (key) body.request_key = key;
+    const attempt = {busy: true, finish};
+    pending.set(slot, attempt);
+    status.textContent = "";
+    setButtonBusy(submit, true, task ? "追加中…" : "送信中…");
+    sync();
+    try {
+      await hcPost(op, body, {quiet: true});
+    } catch (err) {
+      if (pending.get(slot) !== attempt) return;
+      pending.delete(slot);
+      let notice = err.message || (task ? "追記できませんでした。" : "返信できませんでした。");
+      if (err.code === "outcome_unknown" || (retrying && !err.requestKeyUnused)) {
+        const retryKey = key && !err.requestKeyUnused ? key : null;
+        notice = (task ? "経過メモの保存結果" : "返信の送信結果") + "を確認できません。" +
+          (retryKey ? "再送には最初の内容を使います。" : "画面を更新して確認してください。");
+        if (retryKey) pending.set(slot, {text, key: retryKey, at, notice});
+      }
+      setButtonBusy(submit, false);
+      attempt.finish(null, notice);
+      return;
+    }
+    if (pending.get(slot) !== attempt) return;
+    pending.delete(slot);
+    setButtonBusy(submit, false);
+    attempt.finish(text);
+    if (closingSession || hc.actor !== actor) return;
+    notifState.pollEtag = "";
+    broadcastNotifSync();
+    pollNotifications({force: true});
+    await onSaved(text);
+  }
+  retry.onclick = () => {
+    const sent = pending.get(slot);
+    if (!current() || !sent?.key || retry.disabled || sent.busy) return;
+    const elapsed = Date.now() - sent.at;
+    if (elapsed < 0 || elapsed > RESEND_WINDOW_MS) {
+      const notice = "最初の送信から時間がたったため、再送しませんでした。画面を更新して記録を確認してください。";
+      pending.set(slot, {notice});
+      finish(null, notice);
+      return;
+    }
+    return send(sent.text, sent);
+  };
+  bindCtrlEnterSubmit(input, form);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!submit.disabled && text) return send(text);
+  };
+}
+
 function buildMessageCard(msg, handlers) {
   const {staffName, onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
   const reloadCard = (opts = {}) => (onRefreshSingle ? onRefreshSingle(msg.message_id, opts) : onReloadAll?.());
@@ -1041,83 +1124,8 @@ function buildMessageCard(msg, handlers) {
   const replyResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
-  const resetReply = guardForm(replyForm, "メッセージの返信");
-  const actor = hc.actor;
-  const pending = collabState.pendingReplies;
-  const slot = actor + "/message/" + msg.message_id;
-  const syncReplyButtons = () => {
-    const send = pending.get(slot);
-    replySubmit.disabled = Boolean(send?.busy || send?.key);
-    replyResend.hidden = !send?.key || Boolean(send.busy);
-    replyResend.disabled = Boolean(send?.busy);
-  };
-  // Only an outstanding request needs a reference to the most recently mounted form.
-  const finishReply = (sent, notice) => {
-    if (sent && replyInput.value.trim() === sent) {
-      replyInput.value = "";
-      resetReply();
-    }
-    if (notice) status.textContent = notice;
-    syncReplyButtons();
-  };
-  const existing = pending.get(slot);
-  if (existing?.busy) existing.finish = finishReply;
-  finishReply(null, existing?.notice);
-  replyInput.addEventListener("input", syncReplyButtons);
-  const sendReply = async (sentBody, reuseKey = null) => {
-    const previous = pending.get(slot);
-    if (hc.actor !== actor || previous?.busy || (previous?.key && previous.key !== reuseKey)) return;
-    const startedAt = previous?.at ?? Date.now();
-    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("message.create") ? newRequestKey() : null);
-    const body = key ? {values: {parent_id: msg.message_id, body: sentBody}, request_key: key}
-      : {values: {parent_id: msg.message_id, body: sentBody}};
-    const send = {busy: true, key, finish: finishReply};
-    pending.set(slot, send);
-    setButtonBusy(replySubmit, true, "送信中…");
-    syncReplyButtons();
-    try {
-      await hcPost("message.create", body, {quiet: true});
-    } catch (err) {
-      pending.delete(slot);
-      let notice = err.message || "返信できませんでした";
-      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        const retryKey = key && !err.requestKeyUnused ? key : null;
-        notice = retryKey
-          ? "返信の送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。"
-          : "返信の送信結果を確認できません。画面を更新して確認してください。";
-        if (retryKey) pending.set(slot, {body: sentBody, key: retryKey, at: startedAt, notice});
-      }
-      setButtonBusy(replySubmit, false);
-      send.finish(null, notice);
-      return;
-    }
-    pending.delete(slot);
-    setButtonBusy(replySubmit, false);
-    send.finish(sentBody);
-    notifState.pollEtag = "";
-    broadcastNotifSync();
-    pollNotifications({force: true});
-    await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
-  };
-  replyResend.onclick = () => {
-    const uncertainReply = pending.get(slot);
-    if (!uncertainReply?.key || replyResend.disabled || uncertainReply.busy) return;
-    if (Date.now() - uncertainReply.at > RESEND_WINDOW_MS) {
-      pending.delete(slot);
-      status.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
-      syncReplyButtons();
-      return;
-    }
-    sendReply(uncertainReply.body, uncertainReply.key);
-  };
-  bindCtrlEnterSubmit(replyInput, replyForm);
-  replyForm.onsubmit = async event => {
-    event.preventDefault();
-    if (replySubmit.disabled) return;
-    const sentBody = replyInput.value.trim();
-    if (!sentBody) return;
-    await sendReply(sentBody);
-  };
+  bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
+    status, kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
   card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, status, thread].filter(Boolean));
@@ -1696,69 +1704,9 @@ function buildTaskCard(task, handlers) {
   const commentResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
     el("div", null, "card-actions", commentBtn, commentResend));
-  const resetComment = guardForm(commentForm, "タスクの経過メモ");
-  let uncertainComment = null;
-  let commentInFlight = false;
-  const syncCommentButtons = () => {
-    // A keyed uncertain save owns the form until the same key resolves it; see the reply form.
-    const keyed = Boolean(uncertainComment && uncertainComment.key);
-    commentBtn.disabled = commentInFlight || keyed;
-    commentResend.hidden = !keyed;
-  };
-  commentInput.addEventListener("input", syncCommentButtons);
-  const sendComment = async (sentComment, reuseKey = null) => {
-    const startedAt = Date.now();
-    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("task.comment") ? newRequestKey() : null);
-    const body = key ? {task_id: task.task_id, body: sentComment, request_key: key}
-      : {task_id: task.task_id, body: sentComment};
-    commentInFlight = true;
-    setButtonBusy(commentBtn, true, "追加中…");
-    commentResend.disabled = true;
-    try {
-      await hcPost("task.comment", body, {quiet: true});
-      uncertainComment = null;
-      if (commentInput.value.trim() === sentComment) commentInput.value = "";
-      resetComment();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await patchCard(null, {forceCommentsOpen: true, sentCommentText: sentComment});
-    } catch (err) {
-      setButtonBusy(commentBtn, false);
-      commentResend.disabled = false;
-      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainComment = {body: sentComment, key: key && !err.requestKeyUnused ? key : null,
-          at: uncertainComment?.at ?? startedAt};
-        statusLine.textContent = uncertainComment.key
-          ? "経過メモの保存結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
-          : "経過メモの保存結果を確認できません。画面を更新して確認してください。";
-      } else {
-        if (err.requestKeyUnused) uncertainComment = null;
-        statusLine.textContent = err.message || "追記できませんでした";
-      }
-    } finally {
-      commentInFlight = false;
-      syncCommentButtons();
-    }
-  };
-  commentResend.onclick = () => {
-    if (!uncertainComment?.key || commentResend.disabled || commentInFlight) return;
-    if (Date.now() - uncertainComment.at > RESEND_WINDOW_MS) {
-      uncertainComment = null;
-      statusLine.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
-      syncCommentButtons();
-      return;
-    }
-    sendComment(uncertainComment.body, uncertainComment.key);
-  };
-  bindCtrlEnterSubmit(commentInput, commentForm);
-  commentForm.onsubmit = async event => {
-    event.preventDefault();
-    if (commentBtn.disabled) return;
-    const sentComment = commentInput.value.trim();
-    if (!sentComment) return;
-    await sendComment(sentComment);
-  };
+  bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
+    status: statusLine, kind: "task", id: task.task_id,
+    onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
   commentBox.append(commentList, commentForm);
 
   card.append(...[head, detailNode, editSlot, checklist.node, doneNote, actions, statusLine, commentBox].filter(Boolean));

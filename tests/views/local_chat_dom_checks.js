@@ -10734,7 +10734,9 @@ async function checkResidentExpiry() {
     assert.deepEqual(paths, []);
     assert.equal(document.documentElement.hidden, false);
     sandbox.fetch = async () => denied(true);
+    run('collabState.pendingReplies.set("fixture", {text: "合成の送信待ち"})');
     await run("checkSnapshotGeneration()");
+    assert.equal(run("collabState.pendingReplies.size"), 0, "the closed session drops all retry data");
     assert.equal(document.documentElement.hidden, true);
     const result = await run('csrfPost("api/hc/patient.update", {}, hc.csrf)');
     assert.equal(result.unknown, false);
@@ -18945,6 +18947,75 @@ async function checkCollabWriteSafety(run) {
     };
     const patches = [];
     const buildTask = run("buildTaskCard");
+    // The task note, like the reply above, owns a single request even across remounts.
+    {
+      const pending = run("collabState.pendingReplies"), notes = [], patched = [];
+      const lost = () => Object.assign(Error("interrupted"), {code: "outcome_unknown"});
+      let lose, firstAt;
+      sandbox.hcPost = async (op, body) => {
+        assert.equal(op, "task.comment");
+        notes.push(body);
+        if (notes.length === 1) return new Promise((_, reject) => {lose = reject;});
+        if (notes.length !== 3) throw lost();
+        return {ok: true};
+      };
+      const editor = (id, value) => {
+        const card = buildTask({...task, task_id: id}, {staffName, preserveCommentDraft: value,
+          onRecordPatched: (id, record, options) => patched.push([id, options.sentCommentText])});
+        host.append(card);
+        const form = card.querySelector(".collab-reply-form");
+        const control = text => form.querySelectorAll("button").find(b => content(b).trim() === text);
+        return {card, form, input: form.querySelector("textarea"), submit: () => form.onsubmit({preventDefault() {}}),
+          send: control("メモを追加"), retry: control("同じ内容で再送")};
+      };
+      const a = editor(88, "合成の追記");
+      const sending = a.submit();
+      await flush();
+      assert.equal(notes.length, 1);
+      a.card.remove();
+      const other = editor(89, "");
+      assert.equal(other.send.disabled, false);
+      other.card.remove();
+      const again = editor(88, "次の下書き");
+      assert.ok(again.send.disabled && again.retry.hidden);
+      await again.submit(); await again.retry.onclick();
+      assert.equal(notes.length, 1);
+      lose(lost());
+      await sending;
+      assert.equal(again.retry.hidden, false);
+      const slot = run("hc.actor") + "/task/88";
+      firstAt = pending.get(slot).at;
+      run("hc.actor = 2");
+      const another = editor(88, "");
+      assert.ok(!another.send.disabled && another.retry.hidden);
+      await again.retry.onclick();
+      assert.equal(notes.length, 1);
+      another.card.remove();
+      run("hc.actor = 1");
+      await again.retry.onclick();
+      assert.equal(notes.length, 2);
+      assert.equal(pending.get(slot).at, firstAt, "failed retry must not extend the retention window");
+      again.card.remove();
+      const restored = editor(88, "次の下書き");
+      await restored.retry.onclick();
+      assert.ok(notes[0].request_key);
+      assert.deepEqual(notes[1], notes[0]);
+      assert.deepEqual(notes[2], notes[0]);
+      assert.equal(restored.input.value, "次の下書き");
+      assert.ok(!restored.send.disabled && restored.retry.hidden);
+      assert.deepEqual(patched, [[88, "合成の追記"]]);
+      await restored.submit();
+      pending.get(slot).at = 1;
+      await restored.retry.onclick();
+      assert.match(content(restored.card), /時間がたった/);
+      restored.card.remove();
+      const expired = editor(88, "次の下書き");
+      await expired.submit(); await expired.retry.onclick();
+      assert.ok(expired.send.disabled && expired.retry.hidden);
+      assert.equal(notes.length, 4, "reopening cannot bypass the expired key");
+      pending.delete(slot);
+      expired.card.remove();
+    }
     const record = (version, aDone, bDone) => ({
       ...task, version, checklist: [
         {id: 1, text: "手順A", done: aDone},
