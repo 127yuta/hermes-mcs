@@ -63,3 +63,17 @@ def test_distinct_supplement_records_are_not_flattened_for_comparison():
         "変更 合成錠（用法補足 用法の続き 「合成指示、隔日 奇数日」 → 用法の続き 合成指示、隔日 奇数日）"]
     assert copying.compare_lines([before, after], [after, before]) == []
     assert "「合成指示、隔日 奇数日」" in copying.line_text({"lines": [before], "voided_at": None}, 1)
+
+
+def test_same_code_precedes_equal_dose_from_another_system():
+    def yj(amount):
+        return _oral(1, "朝食後", amount, code_system="yj", drug_code="A")
+
+    other = _oral(2, "朝食後", "1")
+    for current in ([yj("2"), other], [other, yj("2")]):
+        rows = copying.compare_lines([yj("1")], current)
+        assert any("1日量 1錠 → 2錠" in row for row in rows)
+        assert any(row.startswith("追加 合成錠 1日量 1錠") for row in rows)
+    rows = copying.compare_lines([yj("1")], [yj("2"), yj("3"), other])
+    assert sum(row.startswith("対応未確定") for row in rows) == 3
+    assert any(row.startswith("追加 合成錠 1日量 1錠") for row in rows)

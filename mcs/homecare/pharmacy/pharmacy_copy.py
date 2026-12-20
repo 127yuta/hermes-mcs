@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from decimal import Decimal
+from fractions import Fraction
 import hashlib
 import json
 import re
@@ -240,19 +241,22 @@ def _prepared_line(rx, position, line, *, single=False):
     return {**line, "drug_name": f"{line['drug_name']}［{'・'.join(marks)}］"}
 
 
+def _number_duplicates(lines):
+    counts = Counter(drug_map.fold(line["drug_name"]) for line in lines)
+    return [{**line, "drug_name": f"{line['drug_name']}［{pos}行目］"}
+            if counts[drug_map.fold(line["drug_name"])] > 1 else line
+            for pos, line in enumerate(lines, 1)]
+
+
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
     lines = rx["lines"]
     if not rp.is_rp_form(lines):
         return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
     # Keep references in preparation instructions and the corresponding drug rows identical.
-    counts = Counter(drug_map.fold(line["drug_name"]) for line in lines)
-    named = []
+    named = _number_duplicates(lines)
     rps = {}
-    for pos, line in enumerate(lines, 1):
-        if counts[drug_map.fold(line["drug_name"])] > 1:
-            line = {**line, "drug_name": f"{line['drug_name']}［{pos}行目］"}
-        named.append(line)
+    for pos, line in enumerate(named, 1):
         rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
     return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
@@ -280,7 +284,9 @@ def _selected_line(rx, position):
 
 def line_text(rx, position):
     """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
-    text = _line_text(_prepared_line(rx, position, _selected_line(rx, position), single=True))
+    _selected_line(rx, position)
+    line = _number_duplicates(rx["lines"])[position - 1]
+    text = _line_text(_prepared_line(rx, position, line, single=True))
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
 
@@ -376,12 +382,25 @@ def _unique_pairs(pairs):
     return {(i, j) for i, j in pairs if left[i] == right[j] == 1}
 
 
+def _same_strength_spelling(left, right):
+    """Only a decimal spelling may differ. Never convert units or infer compound strengths."""
+    def key(surface):
+        strength = surface["strength"]
+        match = re.fullmatch(r"([0-9]+(?:[.][0-9]+)?)(mg|μg|mcg|g|ml|%)", strength or "")
+        name = drug_map.fold(surface["surface"])
+        if match and name.count(strength) == 1:
+            return name.partition(strength)[::2], Decimal(match[1]), match[2]
+        return None
+
+    first = key(left)
+    return first is not None and first == key(right)
+
+
 def compare_lines(previous, current, generics=None):
     """Line-level difference: added / not written this time / changed (before → after).
 
-    Match unchanged lines regardless of order or spelling, pairing identical codes and two
-    uncoded lines before mixing the two. What remains pairs in stages of declining evidence:
-    the same official code, the same generic name in the approved dictionary (``generics``, a brand
+    Match identical rows first, then reserve the same official code before matching unchanged
+    rows across systems. What remains pairs by the same generic name in the approved dictionary (``generics``, a brand
     change), the same folded name, and finally the same base of the surface (a strength or form change —
     a product's code differs per strength, so code-only matching would report those as stop+add).
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
@@ -442,10 +461,14 @@ def compare_lines(previous, current, generics=None):
 
     # One projection per line, shared by matching and output. Electronic fields supersede their legacy mirrors.
     doses = {}
+    single_keys = {}
     for item in lines:
         if item.get("dosage"):
             fields = _dose_fields(item)
             if "single" in fields:
+                dosage = item["dosage"]
+                amount = dosage["single"] or dosage["amount"]
+                single_keys[id(item)] = (Fraction(amount), dosage["unit"], fields.get("dose"))
                 fields["dose"] = " ".join(fields[k] for k in ("single", "dose") if k in fields)
             doses[id(item)] = {"potency": "力価以外", **fields}
 
@@ -457,6 +480,8 @@ def compare_lines(previous, current, generics=None):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
         if field == "supplements":
             return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
+        if field == "dose" and id(old) in single_keys and id(line) in single_keys:
+            return single_keys[id(old)] != single_keys[id(line)]
         if field == "usage" or (field == "dose" and not (old.get("dosage") and line.get("dosage"))):
             return _instruction_key(value(old, field)) != _instruction_key(value(line, field))
         return _shown(value(old, field)) != _shown(value(line, field))
@@ -481,6 +506,8 @@ def compare_lines(previous, current, generics=None):
             except ValueError:
                 reasons = set()
             if reasons == {"strength_difference"}:
+                if same_code(old, line) and _same_strength_spelling(left, right):
+                    return "薬品名の表記変更"
                 return "規格の変更"
             if reasons == {"form_difference"}:
                 return "剤形の変更"
@@ -494,18 +521,18 @@ def compare_lines(previous, current, generics=None):
         used[i] = True
         partner[j] = i
 
-    # Preserve exact matches (including repeated identical rows) before judging ambiguity.
-    for stage in (identical, exact):
-        for j, line in enumerate(after):
-            if partner[j] is not None:
-                continue
-            for i, old in enumerate(before):
-                if not used[i] and stage(old, line):
-                    pair(i, j)
-                    break
-
+    # Reserve same-code matches (including ambiguous ones) before matching across systems.
     uncertain_before, uncertain_after = set(), set()
-    for stage in (same_code, same_generic, same_fold, same_base):
+    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
+        if stage is identical or stage is exact:
+            for j, line in enumerate(after):
+                if partner[j] is not None or j in uncertain_after:
+                    continue
+                for i, old in enumerate(before):
+                    if not used[i] and i not in uncertain_before and stage(old, line):
+                        pair(i, j)
+                        break
+            continue
         candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
                       for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
         if not candidates:

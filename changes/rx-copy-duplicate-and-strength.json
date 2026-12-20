@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "同名薬の写しに行番号を付け、同じ薬の用量と規格を正しく比較する",
+  "summary": "同じ名前の薬が複数あるとき、1行だけ写しても元の行番号が分かります。前回との比較では同じ薬品コードを優先し、単位が同じで等しい1回量の小数・分数表記を区別しません。",
+  "details": [
+    "同一製品の規格の小数点表記だけが違う場合は薬品名の表記変更とします。単位の異なる規格を換算しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_copy_electronic.py",
+    "tests/homecare/test_pharmacy_duplicate_directions.py"
+  ]
+}

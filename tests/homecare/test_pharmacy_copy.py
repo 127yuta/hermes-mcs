@@ -70,7 +70,7 @@ def test_copy_review_checks_patient_selected_line_and_comparison_before_recordin
     with pytest.raises(homecare_store.Conflict):
         output("diff", diff)
     assert count() == before
-    assert output("line", single, 2) == "患者名 合成 花子\n合成薬A 1日量 1錠 内服 夕 7日分"
+    assert output("line", single, 2) == "患者名 合成 花子\n合成薬A［2行目］ 1日量 1錠 内服 夕 7日分"
     records.update(db, "patient", patient, {"name": "合成 変更"}, expected_version=single["patient"]["version"],
                    actor=actor, registry=REGISTRY)
     with pytest.raises(homecare_store.Conflict):
@@ -81,7 +81,7 @@ def test_copy_review_checks_patient_selected_line_and_comparison_before_recordin
         output("line", fresh, 2)
     assert count() == before + 1
     text = output("line", copying.review(db, key, "line", 2), 2)
-    assert text.startswith("患者名 合成 変更\n取消し済み（") and text.endswith("\n合成薬A 1日量 1錠 内服 夕 7日分")
+    assert text.startswith("患者名 合成 変更\n取消し済み（") and text.endswith("\n合成薬A［2行目］ 1日量 1錠 内服 夕 7日分")
 
 
 def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
@@ -389,7 +389,7 @@ def test_lines_of_the_same_drug_stay_apart(db):
     assert "追加 合成錠A 1日量・1回量 2錠 内服 夕食後 14日分" in diff
     assert "変更" not in diff and "記載なし" not in diff
     # identical lines are each addressable by position; an out-of-range position is not found
-    assert copying.line_text(current, 3) == "合成錠A 1日量・1回量 1錠 内服 夕食後 14日分"
+    assert copying.line_text(current, 3) == "合成錠A［3行目］ 1日量・1回量 1錠 内服 夕食後 14日分"
     with pytest.raises(ValueError, match="not_found"):
         copying.line_text(current, 4)
 
@@ -554,8 +554,8 @@ def test_copy_names_the_prepared_row_and_limits_single_line_scope(db):
     full = copying.full_text(rx)
     assert "Rp1 合成錠［1行目］" in full and "Rp2 合成錠［2行目］" in full
     assert "一包化: 合成包(朝) 合成錠［1行目］ 調剤メモ" in full and "包外: 合成錠［2行目］（吸湿）" in full
-    assert copying.line_text(rx, 1) == "合成錠［一包化1(朝)］ 1日量 1錠 内服 朝食後 14日分"
-    assert copying.line_text(rx, 2) == "合成錠［包外］ 1日量 1錠 内服 夕食後 14日分"
+    assert copying.line_text(rx, 1) == "合成錠［1行目］［一包化1(朝)］ 1日量 1錠 内服 朝食後 14日分"
+    assert copying.line_text(rx, 2) == "合成錠［2行目］［包外］ 1日量 1錠 内服 夕食後 14日分"
     assert copying.line_text(rx, 3) == "合成軟膏A［混合1］ 総量 1g 外用 塗布"
 
 

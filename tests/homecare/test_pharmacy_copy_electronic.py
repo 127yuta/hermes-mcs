@@ -128,6 +128,9 @@ def test_receipt_numbers_are_private_even_for_same_name_products(monkeypatch):
         diff = copying._diff_text(_rx(b), {"previous": _rx(a), "state": "ok"})
         assert diff.endswith(f"変更 合成薬甲（{product}の変更）")
         both = _rx(a, b)
+        for pos, item in enumerate((a, b), 1):
+            plain = copying.line_text(_rx(item), 1)
+            assert copying.line_text(both, pos) == plain.replace("合成薬甲", f"合成薬甲［{pos}行目］", 1)
         added = copying.compare_lines([a], [a, b])[0]
         removed = copying.compare_lines([a, b], [b])[0]
         assert f"今回2行目・同名の別{product}" in added
@@ -156,3 +159,20 @@ def test_duration_of_total_quantity_forms_in_full_line_and_differences():
             assert "総量 3錠" in text and text.endswith("3日間")
         legacy = dict(line, direction=None, dosage=None)
         assert copying.line_text(_rx(legacy), 1).endswith("3日分")
+
+
+def test_equivalent_single_amount_keeps_recorded_spelling_and_extra_instructions():
+    a, b = _line(dose="1/2錠"), _line(dose="0.5錠")
+    a["dosage"]["single"], b["dosage"]["single"] = "1/2", "0.5"
+    assert copying.compare_lines([a], [b]) == []
+    for item in (a, b):
+        assert item["dose"] in copying.line_text(_rx(item), 1)
+    assert copying.compare_lines([a], [dict(b, dose="合成指示")])
+
+
+def test_same_code_decimal_strength_spelling_requires_same_unit():
+    old = _line("合成錠5mg", code_system="yj", drug_code="A")
+    assert copying.compare_lines([old], [dict(old, drug_name="合成錠5.00mg")]) == [
+        "変更 合成錠5mg → 合成錠5.00mg（薬品名の表記変更）"]
+    for name in ("合成錠5g", "合成錠5.01mg"):
+        assert "規格の変更" in copying.compare_lines([old], [dict(old, drug_name=name)])[0]
