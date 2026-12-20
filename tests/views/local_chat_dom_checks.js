@@ -22502,8 +22502,7 @@ async function checkPrescriptionReviewConsistency() {
     assert.equal(same(cleaned, {...input, selection_digest: "b".repeat(64)}), true);
     const preview = h.run("rxTable")([{...cleaned, selectedIngredient: "架空の成分",
       selectedProduct: {generic: true, form_code: "1"}}]);
-    assert.match(content(preview), /一般名 架空の成分/);
-    assert.match(content(preview), /後発/);
+    assert.match(content(preview), /一般名 架空の成分・後発/);
     assert.doesNotMatch(content(preview), /レセ電|690000001|b{64}|内用/);
     const flags = h.run("rxPrepDetails");
     const topical = rxElectronicLine("合成軟膏", {form: "3", selectedProduct: {generic: false, form_code: "6"}});

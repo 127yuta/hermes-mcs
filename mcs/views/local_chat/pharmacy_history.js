@@ -53,15 +53,15 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
-  if (!copyFormat && line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))) {
-    details.push("一般名 " + line.selectedIngredient);
-  }
-  if (!copyFormat && line.selectedProduct) {
+  if (!copyFormat && (line.selectedIngredient || line.selectedProduct)) {
+    const ingredient = line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))
+      ? "一般名 " + line.selectedIngredient : "";
     // Match the prescription form to the master classification, as in pharmacy_rx_products.
     const included = {"1": "1", "4": "1", "3": "6", "5": "4"}[line.direction?.form];
-    const code = String(line.selectedProduct.form_code || "");
-    const marks = [line.selectedProduct.generic === true && "後発", code !== included && RX_FORM_NAMES[code]].filter(Boolean);
-    if (marks.length) details.push(marks.join("・"));
+    const code = String(line.selectedProduct?.form_code || "");
+    const marks = [ingredient, line.selectedProduct?.generic === true && "後発", code !== included && RX_FORM_NAMES[code]];
+    const info = marks.filter(Boolean).join("・");
+    if (info) details.push(info);
   }
   if (!copyFormat && rxPublicDrugCode(line)) {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
