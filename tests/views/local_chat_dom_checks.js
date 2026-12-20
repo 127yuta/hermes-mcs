@@ -7799,6 +7799,11 @@ async function checkChatC5EntriesEverywhere() {
     const previousRecovery = a1Run("connection.recovery");
     try {
       a1Run("connection.recovery = {}");
+      ioFire(a1Col("p101"), false, options => options.rootMargin === "0px");
+      assert.equal(a1Run('chatColumn("p101").near && !chatColumn("p101").inView'), true);
+      await a1Run('chatPerformRead(chatColumn("p101"), "first")');
+      assert.ok(a1Run("connection.recovery"), "an offscreen prefetch cannot finish recovery for the folded feed");
+      ioFire(a1Col("p101"), true, options => options.rootMargin === "0px");
       await a1Run('chatPerformRead(chatColumn("p101"), "first")');
       assert.equal(a1Run("connection.recovery"), null, "the visible patient read completes recovery with an active folded feed");
     } finally {a1Run("connection").recovery = previousRecovery;}

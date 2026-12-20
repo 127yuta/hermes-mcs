@@ -1632,7 +1632,8 @@ async function chatPerformRead(cs, kind) {
     renderChatPosts(cs, {top: showTop, extend: !first});
     if (recovery && first && live() && chatColumnShown(cs)) {
       const folded = !mobileColumns() && chatWorkspace.activeKey === "feed" && chatWorkspace.feedCollapsed;
-      if (cs.key === chatWorkspace.activeKey || folded) screenReadSucceeded(recovery);
+      const visibleFallback = folded && (!globalThis.IntersectionObserver || cs.inView);
+      if (cs.key === chatWorkspace.activeKey || visibleFallback) screenReadSucceeded(recovery);
     }
     if (known && !cs.el?.classList.contains("chat-col-hidden") && chatReaderStayed(reader.from)) chatFocusAdded(cs, known);
     chatContinueSeek(cs);
@@ -3009,7 +3010,8 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
 // Lazy reads: a column reads its first page when it comes near the viewport, and never
 // while it is hidden (mobile's inactive columns stay unloaded until selected). Two watchers
 // stay attached for the column's lifetime: "near" (with the PC prefetch margin) decides
-// whether a column is shown, "in view" (no margin) only ranks waiting reads. Callbacks for
+// whether a column should load. "In view" (no margin) ranks reads and excludes prefetches
+// from recovery when the active feed is folded. Callbacks for
 // an element the column no longer owns (closed, remounted) are ignored.
 let chatObservers = null;
 function chatWatchers() {
