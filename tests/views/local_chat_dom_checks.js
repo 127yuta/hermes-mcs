@@ -9545,7 +9545,8 @@ async function checkFacilityRounds() {
   const oldApi = sandbox.api, current = run("hc"), oldScope = current.scope;
   current.scope = "all";
   current.meta.visit_kinds["pharmacy.delivery"] = "配薬のみ";
-  sandbox.api = async () => ({facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: "b".repeat(64),
+  let candidatesDigest = "b".repeat(64);
+  sandbox.api = async () => ({facility_id: 2, unit_id: 5, round_date: "2026-11-24", digest: candidatesDigest,
     items: [{patient_id: 33, name: "合成 追加", absence_kind: "hospital"}]});
   try {
     for (const suggested of ["pharmacy.home_visit", null, "unavailable"]) {
@@ -9564,6 +9565,13 @@ async function checkFacilityRounds() {
         assert.equal(added.length, 0);
       }
       kind.value = "pharmacy.delivery"; kind.onchange();
+      area.open = false; await area.listeners.toggle();
+      area.open = true; await area.listeners.toggle();
+      assert.equal(who.value, "33");
+      assert.equal(kind.value, "pharmacy.delivery");
+      assert.equal(form.dataset.unsaved, "true");
+      assert.equal(form.querySelector("button").disabled, false);
+      who.selectedIndex = 1;  // the DOM stub does not synchronise selectedIndex on value assignment
       await form.onsubmit({preventDefault() {}});
       const [[op, values, candidate, digest]] = added;
       assert.equal(op, "round.add");
@@ -9572,6 +9580,13 @@ async function checkFacilityRounds() {
       assert.equal(digest, "b".repeat(64));
       const review = run("roundDecision")(round, op, values, candidate);
       assert.match(JSON.stringify(review.fields), /合成 追加.*入院中.*訪問種別.*配薬のみ/);
+      area.open = false; await area.listeners.toggle();
+      candidatesDigest = "c".repeat(64);
+      area.open = true; await area.listeners.toggle();
+      assert.equal(who.value, "");
+      assert.ok(form.querySelector("button").disabled);
+      assert.match(content(area), /候補が変わりました/);
+      candidatesDigest = "b".repeat(64);
       area.remove();
     }
   } finally {

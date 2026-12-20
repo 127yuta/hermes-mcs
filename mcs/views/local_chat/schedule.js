@@ -435,16 +435,16 @@ function roundAdder(round, send) {
   form.append(el("label", "追加する入居者", "hc-field", who), kindField, add);
   const resetAdd = guardForm(form, "巡回への入居者追加");
   area.append(el("summary", "入居者を巡回に追加"), status, form);
-  let turn = 0, digest = "";
+  let turn = 0, digest = "", draft = null;
   const load = async () => {
     const request = ++turn, scope = hc.scope;
+    if (digest) draft = {digest, patient: who.value, kind: kind.value};
     digest = "";
     if (!area.open) return;
     status.textContent = "入居者を読み込んでいます…";
     who.disabled = kind.disabled = add.disabled = true;
     kind.value = suggested;
     who.replaceChildren(new Option("入居者を選択", ""));
-    resetAdd();
     const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
     if (turn !== request || !area.isConnected || scope !== hc.scope) return;
     if (!data?.digest || data.facility_id !== round.facility_id || data.unit_id !== (round.unit_id ?? null) ||
@@ -460,13 +460,25 @@ function roundAdder(round, send) {
     }
     status.textContent = left.length ? "" : "この範囲で追加できる入居者はいません。";
     who.disabled = kind.disabled = !left.length;
+    who.value = "";
     resetAdd();
+    // Closing the disclosure is not a request to discard edits. Revalidate the
+    // candidate set before restoring the resident, including the current scope.
+    if (draft && left.length) {
+      if (draft.digest === digest && (!draft.patient || left.some(row => String(row.patient_id) === draft.patient))) {
+        who.value = draft.patient;
+        kind.value = draft.kind;
+        add.disabled = !who.value || !kind.value;
+        resetAdd.compare();
+      } else if (draft.patient) status.textContent = "候補が変わりました。入居者を選び直してください。";
+    }
+    draft = null;
   };
   area.addEventListener("toggle", load);
   who.onchange = kind.onchange = () => {add.disabled = !who.value || !kind.value;};
   form.onsubmit = async event => {
     event.preventDefault();
-    if (add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || !scopeAllowsPatient(Number(who.value))) return;
+    if (!area.open || add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || !scopeAllowsPatient(Number(who.value))) return;
     const result = await send("round.add", {patient_id: Number(who.value), kind: kind.value},
       who.options[who.selectedIndex].textContent, digest);
     if (result) resetAdd();
