@@ -569,6 +569,39 @@ def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
     assert [row["date"] for row in schedules.rows(db, REGISTRY, "facility", second, "2020-01")] == [day]
 
 
+@pytest.mark.parametrize("transfer,return_later", [(True, False), (False, False), (True, True)])
+def test_facility_and_unit_closure_follow_the_list_on_a_transfer_day(db, monkeypatch, transfer, return_later):
+    monkeypatch.setattr(facilities.visits, "site_today", lambda: TODAY)
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 転居")
+    old, old_unit = _place(db, actor)
+    new, new_unit = _place(db, actor)
+    # Imported rows can meet on a single day and arrive in reverse order.
+    insert = "INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,ended_on) VALUES(?,?,?,?,?)"
+    with db:
+        if transfer:
+            db.execute(insert, (patient, new, new_unit, TODAY, "2026-06-16" if return_later else None))
+        db.execute(insert, (patient, old, old_unit, "2026-06-01", TODAY))
+        if return_later:
+            db.execute(insert, (patient, old, old_unit, "2026-06-17", None))
+    listed = {row["facility_id"]: row for row in facilities.list_facilities(db)}
+    assert listed[old]["residents"] == int(not transfer)
+    assert listed[new]["residents"] == int(transfer)
+    for facility, unit, in_use in ((old, old_unit, not transfer or return_later), (new, new_unit, transfer)):
+        assert bool(listed[facility]["residencies"]) == in_use
+        values = {"actor": actor, "values": {"active": 0}}
+        close_unit = {**values, "id": unit, "expected": listed[facility]["units"][0]}
+        close_facility = {**values, "id": facility, "expected_version": listed[facility]["version"]}
+        if in_use:
+            with pytest.raises(homecare_store.Conflict, match="unit_in_use"):
+                _write(db, "unit.update", close_unit)
+            with pytest.raises(homecare_store.Conflict, match="facility_in_use"):
+                _write(db, "facility.update", close_facility)
+        else:
+            assert _write(db, "unit.update", close_unit)["record"]["active"] == 0
+            assert _write(db, "facility.update", close_facility)["record"]["active"] == 0
+
+
 def test_facility_kind_choices_are_enforced(db):
     actor = _actor(db)
     with pytest.raises(records.InvalidFields) as raised:
