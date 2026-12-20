@@ -70,8 +70,11 @@ def test_official_names_are_exact_and_missing_supplements_stop_each_entry(desk):
             supplements.append({"kind": "5", "text": "1日11回" if entry["specify_count"] else
                                 "合成の時刻 7時" if entry["clock"] else "合成の条件"})
         form = {"1": "1", "2": "3", "3": "5", "4": "5"}[code[0]]
+        if code[0] == "1" and code[2] == "5":
+            form = "2"
         drug = line(form=form, code=code, usage=entry["name"], supplements=supplements,
-                    days=7 if form == "1" else None, per_day=11 if entry["specify_count"] else None)
+                    days=7 if form == "1" else None, times=7 if form == "2" else None,
+                    per_day=11 if entry["specify_count"] else None)
         result = rx.draft(db, _values(pid, drug))["lines"][0]
         assert result["usage"] == entry["name"] and result["direction"]["code"] == code
         assert result["direction"]["supplements"] == supplements
@@ -152,3 +155,36 @@ def test_old_lines_can_be_read_but_not_saved_or_copied_as_free_text(desk):
     with pytest.raises(ValueError, match="stale_client"):
         rx.update(db, old["prescription_id"], {"lines": plain["lines"]}, expected_version=2, actor=actor)
     assert rx.prescription(db, old["prescription_id"]) == fixed
+
+
+def test_copy_and_update_need_explicit_clear_of_details(desk):
+    db, actor, pid = desk
+    first = line("合成甲", days=14, amount="4", portions=["1", "1", "2"],
+                 supplements=[{"kind": "3", "text": "隔日"}])
+    second = line("合成乙", 2, days=3, amount="2", single="2/3", per_day=3, unit="包")
+    second["dosage"].update(standard_unit="g", conversion="0.5")
+    third = line("合成丙", 3, form="9")
+    third["direction"]["form_name"] = "合成"
+    source = rx.create(db, _values(pid, first, second, third), actor=actor)
+    key = source["prescription_id"]
+    for index, field, name in ((0, "direction", "supplements"), (0, "dosage", "portions"), (1, "dosage", "single"),
+                               (1, "dosage", "conversion"), (1, "dosage", "standard_unit"), (2, "direction", "form_name")):
+        drug = deepcopy([first, second, third][index])
+        del drug[field][name]
+        # Clear the other half to keep a valid conversion pair: the missing key itself must still block the write.
+        if name in ("conversion", "standard_unit"):
+            drug[field]["conversion" if name == "standard_unit" else "standard_unit"] = ""
+        patch = {"lines": [first, second, third], "prep_groups": [], "mixes": []}
+        patch["lines"][index] = drug
+        copy = _values(pid, *patch["lines"]) | {"copied_from": key}
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.draft(db, patch, prescription_id=key)
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.update(db, key, patch, expected_version=1, actor=actor)
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.create(db, copy, expected_source_version=1, actor=actor)
+    assert rx.prescription(db, key) == source
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+    raw = _values(pid, line("合成甲", days=14, amount="4")) | {"copied_from": key}
+    clear = rx.create(db, raw, expected_source_version=1, actor=actor)["lines"][0]
+    assert clear["dosage"]["portions"] == [] and clear["direction"]["supplements"] == []

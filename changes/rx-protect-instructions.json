@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方を写すときの指示の抜けを防ぐ",
+  "summary": "訂正や前回Doで、不均等量や補足などを読み取れない画面からの登録を止めます。",
+  "details": [
+    "指示を明示的に消す操作と、項目の送信漏れを区別します。",
+    "承認済みの辞書で薬品名が一致しても単位が空なら、確認画面で照合が必要だと示します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_directions.py"
+  ]
+}

@@ -367,9 +367,18 @@ def _check_carry_over(before, values, *, copying=False):
     lines = values.get("lines")
     if not isinstance(lines, list):
         return
-    if any(line["direction"] for line in before["lines"]) and any(
-            isinstance(line, dict) and (not line.get("direction") or not line.get("dosage")) for line in lines):
-        raise ValueError("stale_client")
+    if any(line["direction"] for line in before["lines"]):
+        # An older editor can echo a code or the daily amount while silently dropping the
+        # subdivisions or a site. Only explicit blanks can clear a previously used field.
+        for group, keys in (("direction", ("form_name", "supplements")),
+                            ("dosage", ("portions", "single", "standard_unit", "conversion"))):
+            required = {key for line in before["lines"] for key in keys if (line[group] or {}).get(key)}
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue  # the normal field check reports this row
+                sent = line.get(group)
+                if not isinstance(sent, dict) or not sent or required - sent.keys():
+                    raise ValueError("stale_client")
     if any(isinstance(line, dict) and line.get("rp_no") is not None for line in lines):
         missing = [key for key in ("prep_groups", "mixes") if key not in values]
         if missing and (not copying or _rp_form(before)):

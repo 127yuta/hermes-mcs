@@ -39,6 +39,16 @@ def test_one_approved_lookup_and_no_cross_system_join(monkeypatch):
     assert calls == [{"900000001", "900000002"}]
 
 
+def test_missing_approved_unit_stays_unverified(monkeypatch):
+    _stub(monkeypatch, {"900000001": {"name": "合成名", "unit": ""},
+                        "900000002": {"name": "合成名"},
+                        "900000003": {"name": "合成名", "unit": "錠"}})
+    bad = []
+    assert products.validate([_line(), _line("900000002"), _line("900000003")], bad) == [1, 2]
+    assert not bad
+    assert _errors(_line(name="合成別名")) == ["lines.1.drug_name"]
+
+
 def test_transcription_without_an_approved_match(monkeypatch):
     calls = _stub(monkeypatch, {})
     assert not _errors(_line("9999999A1234", "yj"), _line("9999999A1ZZZ", "general_name"),

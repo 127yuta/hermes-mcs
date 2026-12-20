@@ -106,7 +106,7 @@ def validate(lines, bad):
     unverified = []
     for position, prefix, line in products:
         item = known.get(line["drug_code"], {}) if line["code_system"] == "mhlw_medicine" else {}
-        if not item:
+        if not (item.get("unit") or "").strip():
             unverified.append(position)
         if item and item["name"] != line["drug_name"]:
             bad.append(prefix + "drug_name")
