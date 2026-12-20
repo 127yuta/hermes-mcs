@@ -293,10 +293,11 @@ function rxLineRow(line = {}) {
   const codes = el("div", null, "rx-product-codes", system, code);
   const nameCell = el("td", null, "rx-c-name", el("div", null, "rx-name", marks, name), picker, codes);
   if (line.drug_name && !line.direction) {
-    const history = [line.usage, line.dose && "1回量 " + line.dose,
+    const history = [RX_LINE_KINDS[line.line_kind], line.usage, line.dose && "用量 " + line.dose,
       line.daily_quantity != null && "1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit),
       line.total_quantity != null && "総量 " + rxQuantity(line.total_quantity, line.total_unit),
-      line.per_day && "1日" + line.per_day + "回", rxTimings(line.timings)].filter(Boolean).join(" ／ ");
+      line.per_day && "1日" + line.per_day + "回", rxTimings(line.timings),
+      line.interval_days && "間隔 " + line.interval_days + "日"].filter(Boolean).join(" ／ ");
     if (history) nameCell.append(el("details", null, "rx-recorded-text", el("summary", "登録時の原文"), el("p", history)));
   }
   row.append(el("th", null, "rx-c-no", {scope: "rowgroup"}), nameCell,

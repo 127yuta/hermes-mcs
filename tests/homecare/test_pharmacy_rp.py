@@ -200,6 +200,8 @@ def test_sixty_electronic_prescription_lines_round_trip(ledger):
     (_prn_line("合成頓", 1, days=10), "lines.1.days"),                                 # 頓用は日数と回数を両方持たない
     (_prn_line("合成頓", 1, times=1000, total_quantity=None, total_unit=""), "lines.1.times"),
     (_rp_line("合成錠", 1, kind_source="guess"), "lines.1.kind_source"),
+    (_rp_line("合成錠", 1, kind_source="usage"), "lines.1.kind_source"),
+    (_rp_line("合成錠", 1, kind_source="master"), "lines.1.kind_source"),
     (_rp_line("合成錠", 1, pack_exclusion="damp"), "lines.1.pack_exclusion"),
     (_rp_line("合成錠", 1, pack_exclusion="other"), "lines.1.pack_exclusion_note"),    # 「その他」は補足が必須
     (_rp_line("合成錠", 1, pack_exclusion_note="理由だけ"), "lines.1.pack_exclusion_note"),
@@ -214,8 +216,8 @@ def test_each_kind_takes_only_its_own_fields(ledger, line, field):
 
 def test_the_fields_each_kind_takes_are_saved(ledger):
     db, actor, pid = ledger
-    lines = [_prn_line("合成頓用錠", 1, kind_source="usage", pack_exclusion="prn"),
-             drug("合成軟膏", 2, form="3", usage="合成塗布", amount="50", unit="g", kind_source="master",
+    lines = [_prn_line("合成頓用錠", 1, kind_source="manual", pack_exclusion="prn"),
+             drug("合成軟膏", 2, form="3", usage="合成塗布", amount="50", unit="g", kind_source="manual",
                   started_on="2026-12-02"),
              drug("合成注射液", 3, form="5", unit="袋", route="central_venous", administration="持続 40mL/時",
                   days=14, kind_source="manual", started_on="2026-12-02"),
@@ -224,7 +226,7 @@ def test_the_fields_each_kind_takes_are_saved(ledger):
     assert [(line["times"], line["total_quantity"], line["total_unit"]) for line in saved["lines"]] == [
         (10, 10.0, "錠"), (None, 50.0, "g"), (None, 1.0, "袋"), (None, None, "")]
     assert [(line["route"], line["administration"]) for line in saved["lines"]][2] == ("central_venous", "持続 40mL/時")
-    assert [line["kind_source"] for line in saved["lines"]] == ["usage", "master", "manual", ""]
+    assert [line["kind_source"] for line in saved["lines"]] == ["manual", "manual", "manual", ""]
     assert [(line["pack_exclusion"], line["pack_exclusion_note"]) for line in saved["lines"]] == [
         ("prn", ""), ("", ""), ("", ""), ("other", "合成の理由")]
 

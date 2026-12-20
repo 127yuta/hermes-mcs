@@ -306,7 +306,12 @@ function rxGrid(record, options = {}) {
     const rp = el("tbody", null, pending ? "rx-new-rp" : "rx-rp");
     const first = lines[0] || {};
     const legacy = {regular: "1", prn: "2", topical: "3", injection: "5"};
-    const initial = first.direction?.form || legacy[first.line_kind] || "";
+    // A saved guess from either the old text parser or the product dictionary must not
+    // turn into a manual selection on correction, copying or a previous-prescription draft.
+    const inferred = !first.direction && (first.kind_source === "usage" || first.kind_source === "master" ||
+      first.usage_read === "rule" && first.kind_source !== "manual");
+    const initial = first.direction ? first.direction.form : !inferred && legacy[first.line_kind] || "";
+    const schedule = first.direction || !inferred && first.usage_read === "manual" ? first : {};
     const form = rxEnter(rxSelect("form", {"": "剤形", ...RX_EP_FORMS}, initial));
     const formName = rxControl("form_name", first.direction?.form_name, "剤形名");
     const formNameBox = rxLabeled("剤形名", formName);
@@ -314,14 +319,14 @@ function rxGrid(record, options = {}) {
     const integer = (name, value) => input(name, value, {type: "number", inputMode: "numeric"});
     // Only historical as-needed records once stored the count in days. In-progress
     // electronic edits must retain both fields across a split or undo, even if invalid.
-    const oldCount = !first.direction && initial === "2" && first.times == null;
+    const oldCount = !first.direction && first.line_kind === "prn" && first.times == null;
     const days = rxEnter(integer("days", oldCount ? null : first.days));
     const times = rxEnter(integer("times", oldCount ? first.days : first.times));
     const daysLabel = el("span", "日分", "rx-unit");
     const daysBox = el("label", null, "rx-cell rx-days", days, daysLabel);
     const timesBox = el("label", null, "rx-cell rx-times", times, el("span", "回分", "rx-unit"));
     const perDay = integer("per_day", first.direction ? first.per_day : null);
-    const interval = integer("interval_days", first.interval_days);
+    const interval = integer("interval_days", schedule.interval_days);
     const started = input("started_on", first.started_on, {type: "date"});
     const ended = input("ended_on", first.ended_on, {type: "date"});
     const route = rxSelect("route", {"": "選ぶ", ...RX_ROUTES}, first.route);
@@ -341,7 +346,7 @@ function rxGrid(record, options = {}) {
         el("div", null, "rx-instruction-meta", supplements.panel, periodText), rp.periodWarning),
       el("td", null, "rx-c-op", op));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) =>
-      el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (first.timings || []).includes(key)}),
+      el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (schedule.timings || []).includes(key)}),
         el("span", label)));
     const timingBoxes = timings.map(label => label.querySelector("input"));
     const routeBox = el("fieldset", null, "rx-detail-group rx-route", el("legend", "注射"),

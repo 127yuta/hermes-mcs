@@ -20307,14 +20307,33 @@ async function checkPrescriptionCopySafety() {
     await settle();
     check(draft.querySelector("form"));
     const oldRecord = rxPreviousRecord({lines: [{...previous.lines[0], direction: null, dosage: null, usage: "旧記載の用法",
-      dose: "旧記載の分量"}], rp_numbers: [1], prep_groups: [], mixes: []});
+      dose: "1日4錠", usage_read: "rule", kind_source: "usage", timings: ["morning"], interval_days: 2}], rp_numbers: [1], prep_groups: [], mixes: []});
     const legacy = h.run("rxDraftFrom")(oldRecord, async () => {});
     await button(legacy, "下書きを作る").onclick();
     await settle();
     const draftForm = legacy.querySelector("form");
     assert.equal(draftForm.grid.rows()[0].inputs.drug_name.value, oldRecord.lines[0].drug_name);
     assert.equal(draftForm.grid.rows()[0].inputs.amount.value, "");
-    assert.equal(rxRps(draftForm)[0].inputs.usage.value, "");
+    const transcribe = form => {
+      const rp = rxRps(form)[0], original = form.grid.rows()[0].querySelector(".rx-recorded-text");
+      assert.ok(!original.open);
+      assert.match(content(original), /旧記載の用法.*用量 1日4錠.*朝.*間隔 2日/);
+      assert.doesNotMatch(content(original), /1回量 1日4錠/);
+      for (const name of ["usage", "form", "per_day", "interval_days"]) assert.equal(rp.inputs[name].value, "");
+      assert.equal(rp.values().timings.length, 0);
+      assert.equal(form.grid.rows()[0].inputs.amount.value, "");
+    };
+    transcribe(draftForm);
+    const correcting = h.run("rxForm")(1, oldRecord, () => {});
+    await settle();
+    transcribe(correcting);
+    const inferred = {...oldRecord, lines: [{...oldRecord.lines[0], kind_source: "master"}]};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [inferred], previous: [inferred], more: false};
+    const reuse = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await reuse.querySelector(".rx-do").onclick();
+    await settle();
+    transcribe(reuse);
     h.type(draftForm, "2026-12-19", draftForm.querySelector('[name="issued_on"]'));
     await draftForm.onsubmit({preventDefault() {}});
     assert.equal(h.created().length, 0, "old free text cannot authorize a new prescription");

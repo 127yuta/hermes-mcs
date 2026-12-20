@@ -17,7 +17,8 @@ ROUTES = {"subcutaneous": "皮下", "intravenous": "静脈", "intramuscular": "�
           "central_venous": "中心静脈", "other": "その他"}
 PACK_EXCLUSIONS = {"moisture": "吸湿", "light": "遮光", "size": "大きさ", "shape": "形", "physician": "医師の指示",
                    "preference": "本人や家族の希望", "prn": "頓用", "other": "その他"}
-KIND_SOURCES = ("", "master", "usage", "manual")
+# An electronic form is chosen on the prescription. Historical sources are read as stored.
+KIND_SOURCES = ("", "manual")
 PREP_KINDS = {"one_pack": "一包化", "crush": "粉砕", "separate": "別包"}
 # A total is written for what is not taken every day; a daily line's amount follows from its days.
 TOTAL_KINDS = ("prn", "topical", "injection", "other")
