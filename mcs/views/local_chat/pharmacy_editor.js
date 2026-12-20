@@ -403,6 +403,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       for (const [input, key] of [[institution, "institution"], [department, "department"], [prescriber, "prescriber"], [kind, "prescription_kind"]]) {
         input.value = previous[key] || "";
       }
+      // A value written here fires no input event: the note on an unset kind follows it the same way.
+      syncKindNote();
       note.value = previous.note || "";
       issued.value = "";
       if (!received.value) received.value = rxReceivedNow();
