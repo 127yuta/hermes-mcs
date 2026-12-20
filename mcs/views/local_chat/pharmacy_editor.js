@@ -314,6 +314,17 @@ async function rxResolveConflict(record, active, label, open, sameVersion, editi
     fields, controls: [rxTable(latest.lines, latest)], accept: editing ? "入力を破棄して最新を開く" : "最新を開く"});
   if (accepted && active()) await open(latest);
 }
+// Clean corrections and period confirmations have no draft to trigger the shared leave guard.
+async function rxWrite(form, button, write) {
+  if (hasEditors(form)) return write();
+  button.setAttribute("aria-busy", "true");
+  trackEditor(button, true, "処方");
+  try {return await write();}
+  finally {
+    trackEditor(button, false);
+    button.removeAttribute("aria-busy");
+  }
+}
 function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
@@ -347,10 +358,10 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     confirm.disabled = true;
     lock?.(true);
     try {
-      const {record: saved} = await hcPost("pharmacy/prescription.confirm-periods",
+      const {record: saved} = await rxWrite(form, confirm, () => hcPost("pharmacy/prescription.confirm-periods",
         {id: record.prescription_id, expected_version: record.version, ...review}, {verify: ({record: item}) =>
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
-          Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor)});
+          Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor)}));
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved));
     } catch (error) {
@@ -1105,8 +1116,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const send = async approved => {
     const {op, body, checked} = approved;
     try {
-      const result = await saveRecord(op, body, "prescription_id", current, patientId, record =>
-        rxMatchesReview(record, checked) && (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor)));
+      const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, record =>
+        rxMatchesReview(record, checked) && (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
       pending = null;
       blocked = false;

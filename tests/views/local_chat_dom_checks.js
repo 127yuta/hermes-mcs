@@ -20575,6 +20575,40 @@ async function checkPrescriptionPatientReview() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionWriteNavigation() {
+  for (const edit of [false, true]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const source = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+      let reloads = 0;
+      const item = h.run("rxEntry")(source, () => {reloads++;});
+      item.open = true;
+      item.ontoggle();
+      if (edit) await button(item, "直す").onclick();
+      await settle();
+      let release;
+      h.writes[edit ? "pharmacy/prescription.update" : "pharmacy/prescription.confirm-periods"] =
+        sent => new Promise(resolve => {release = () => resolve({ok: true, data: {record: {...source, ...sent.values,
+          version: 4, period_confirmed_by: 1, period_confirmed_at: 1750000000}}});});
+      const pending = edit ? item.querySelector(".rx-workspace").onsubmit({preventDefault() {}}) :
+        button(item, "服用期間を確定する（薬剤師）").onclick();
+      await settle();
+      assert.equal(typeof release, "function");
+      h.review(() => false);
+      const target = button(item, edit ? "内容" : "直す");
+      await target.onclick();
+      assert.equal(target.getAttribute("aria-pressed"), "false");
+      assert.equal(h.reviews.at(-1).title, "保存結果を確認しています");
+      release();
+      await pending;
+      assert.equal(reloads, 1);
+      assert.equal(h.run("hasEditors")(item), false);
+      await target.onclick();
+      assert.equal(target.getAttribute("aria-pressed"), "true");
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionHistoryConfirmation() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const open = source => {
@@ -24773,6 +24807,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPatientReview", checkPrescriptionPatientReview);
+  if (pharmacyLoaded) await collectCheck("checkPrescriptionWriteNavigation", checkPrescriptionWriteNavigation);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionHistoryConfirmation", checkPrescriptionHistoryConfirmation);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCopySafety", checkPrescriptionCopySafety);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious);
