@@ -1,24 +1,6 @@
-"""薬局の書面。画面内の印刷とHTMLへ同じ行を渡し、下書きを用紙にも明記する。"""
-import html
+"""薬局の書面の互換経路。本体は core の `homecare_document_render`（documents A04, #1102）。
 
-
-def document(title, fields, *, draft, missing="未登録"):
-    """Render from text only. Keep the existing standalone HTML for other consumers."""
-    watermark = "下書き" if draft else ""
-    rows = [(label, str(value) if value else missing) for label, value in fields]
-    content = "".join(f'<tr><th scope="row">{html.escape(label)}</th><td>{html.escape(value)}</td></tr>'
-                      for label, value in rows)
-    name = html.escape(title)
-    mark = f'<div class="watermark">{watermark}</div>' if draft else ""
-    status = "下書き" if draft else "確定済み"
-    rendered = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{name}（{status}）</title>
-<style>
-body{{font-family:sans-serif;margin:1rem auto;max-width:48rem;padding:0 1rem;overflow-wrap:anywhere}}
-table{{width:100%;border-collapse:collapse;table-layout:fixed}}h1{{font-size:1.4rem}}
-th,td{{border:1px solid #888;padding:.5rem;text-align:left;vertical-align:top;white-space:pre-wrap}}
-th{{width:28%}}.watermark{{position:fixed;top:42%;left:25%;font-size:4rem;transform:rotate(-20deg);
-color:#ead9d9;z-index:-1}}tr{{break-inside:avoid}}@media print{{body{{margin:0;padding:0}}}}
-</style></head><body>{mark}<h1>{name}</h1><table>
-<thead><tr><th colspan="2">{status}</th></tr></thead><tbody>{content}</tbody></table></body></html>"""
-    return {"title": title, "fields": rows, "watermark": watermark, "html": rendered}
+画面内の印刷とHTMLへ同じ行を渡し、下書きを用紙にも明記する共有レンダラは core へ移り、
+ここは既存の呼出元のための re-export だけを持つ。新しい利用は core 側を直接 import する。
+"""
+from homecare_document_render import document  # noqa: F401
