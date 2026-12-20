@@ -250,7 +250,7 @@ async function showOfficeSystem() {
     if (current()) {
       const panel = el("div");
       hcMain(officePage("system", ...systemDetails(data), panel));
-      if (hc.tenantAdmin === true) loadModelPanel(panel, current);
+      if (localAIAllowed()) loadModelPanel(panel, current);
     }
   } catch {if (current()) officeReadProblem("system");}
 }

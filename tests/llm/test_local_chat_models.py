@@ -51,18 +51,14 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.h._send.call_count, 2)
         self.h._send.assert_called_with(403)
 
-    def test_local_workspace_also_requires_an_admin(self):
+    def test_the_local_workspace_authenticates_by_the_holding_token(self):
+        # The local workspace resolves no session user at all: the holding token is the credential,
+        # same as office settings, and the acting staff's administrator bar is the screen's concern.
         self.h.server.tailnet_host = None
-        self.h.user["admin"] = False
-        panel.status(self.h)
-        panel.change(self.h, self.body)
-        self.assertEqual(self.h._send.call_count, 2)
-        self.h._send.assert_called_with(403)
-        self.h._send.reset_mock()
-        self.h.user["admin"] = True
+        self.h.user = None
         self.assertTrue(panel.allowed(self.h))
 
-    def test_a_missing_session_never_passes(self):
+    def test_a_missing_session_never_passes_in_the_resident_workspace(self):
         self.h.user = None
         self.assertFalse(panel.allowed(self.h))
 

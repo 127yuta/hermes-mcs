@@ -23,9 +23,14 @@ _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_loca
 def allowed(handler):
     if getattr(handler.server, "allowed", None) is not None or getattr(handler.server, "read_only", False):
         return False
-    # Tenant administrators only, in the resident and the local workspace alike: the switch interrupts
-    # every extraction on the host, so the same bar applies wherever the screen is opened.
-    return bool(handler.user and handler.user.get("admin"))
+    if handler.server.tailnet_host:
+        # Tenant administrators only: the switch interrupts every extraction on the host, and a
+        # resident session is a real verified identity to hold to that bar.
+        return bool(handler.user and handler.user.get("admin"))
+    # The local workspace resolves no session user at all — the holding token is its credential,
+    # same as office settings. The acting staff's administrator bar is applied by the screen
+    # (staffCanManage), exactly like staff management and every other administrator feature there.
+    return True
 
 
 def profile():

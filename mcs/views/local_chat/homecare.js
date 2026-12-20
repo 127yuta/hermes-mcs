@@ -376,7 +376,10 @@ const OFFICE_SECTIONS = new Map([
   ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function localAIAllowed() {
-  return hc.enabled && !hc.readOnly && hc.tenantAdmin === true;
+  if (!hc.enabled || hc.readOnly) return false;
+  // The resident bar is the verified session's administrator flag; the local workspace has no
+  // session, so it applies the same bar to the acting staff member, exactly like staff management.
+  return hc.resident ? hc.tenantAdmin === true : staffCanManage();
 }
 
 async function showLocalAI() {
