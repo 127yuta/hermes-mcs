@@ -145,10 +145,12 @@ def test_unmerge_restores_prescriptions_created_edited_or_backfilled_during_merg
     assert sources.key_of(db, current) == sources.find(db, spelling, "内科") == target
     assert copying.select_comparison(db, current)["previous"]["prescription_id"] == second["prescription_id"]
     assert [row["source_id"] for row in sources.for_patient(db, patient)] == [target]
+    assert [row["effective_source_id"] for row in sources.previous_for_patient(db, patient)] == [target]
     sources.unmerge(db, original, "別の医院と確認", expected_version=merged["version"], actor=actor)
     assert sources.key_of(db, edited) == sources.key_of(db, current) == original
     assert [row["source_id"] for row in sources.for_patient(db, other)] == [original]
     assert copying.select_comparison(db, current)["previous"]["prescription_id"] == first["prescription_id"]
+    assert [row["effective_source_id"] for row in sources.previous_for_patient(db, patient)] == [original, target]
     assert [row["prescription_id"] for row in sources.previous_for_patient(db, patient)] == [
         current["prescription_id"], second["prescription_id"]]
 

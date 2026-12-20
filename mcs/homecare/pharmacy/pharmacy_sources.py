@@ -122,9 +122,10 @@ def previous_for_patient(db, patient_id):
     """
     from pharmacy_prescriptions import EFFECTIVE
     return [dict(row) for row in db.execute(f"""
-        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind
+        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind,
+               effective_source_id
         FROM (
-          SELECT p.*, row_number() OVER (
+          SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id, row_number() OVER (
             PARTITION BY coalesce(s.merged_into, p.source_id),
                          CASE WHEN p.source_id IS NULL THEN p.institution END,
                          CASE WHEN p.source_id IS NULL THEN p.department END
