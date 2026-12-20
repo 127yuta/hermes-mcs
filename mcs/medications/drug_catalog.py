@@ -6,6 +6,7 @@ import re
 from typing import NamedTuple
 
 import drug_map
+from mcs_util import search_fold
 
 CODE_SYSTEM = "mhlw_medicine"
 
@@ -204,6 +205,20 @@ def search_page(cfg, query, *, limit=20, preferred=None) -> dict:
                        "generic": row.generic, "adopted": row.product.medicine in adopted,
                        "recent": row.product.medicine in recent} for row in rows],
             "more": more}
+
+
+def lookup_names(cfg, names) -> dict:
+    """Group all exact product matches by normalized name, independent of search pagination."""
+    wanted = {search_fold(name) for name in names}
+    matches = {}
+    if wanted:
+        dictionary, _ = _dictionary(cfg)
+        if dictionary is not None:
+            for row in _rows(dictionary):
+                key = search_fold(row.product.name)
+                if key in wanted:
+                    matches.setdefault(key, []).append(_item(dictionary, row.product, row.generic_name))
+    return matches
 
 
 def lookup_many(cfg, codes) -> dict:

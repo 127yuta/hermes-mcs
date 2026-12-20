@@ -193,6 +193,7 @@ function adoptedDrugsPanel(current, readPart = api) {
     const skipped = [...preview.ambiguous.map(row => ({...row, problem: "ambiguous"})),
       ...preview.missing.map(row => ({...row, problem: "missing"}))].sort((a, b) => a.line - b.line);
     const problems = skipped.map(row => `${row.line}行目「${row.text}」` + (row.problem === "missing" ? "はマスターに見つかりません。入れません。" :
+      row.matching_codes ? `は同じ品名に複数のコードがあります（${row.matching_codes.join("／")}${row.count > row.matching_codes.length ? " ほか" : ""}）。入れません。該当するコードで書いてください。` :
       row.count > 1 ? `は規格が複数あります（${candidates(row)}）。入れません。規格を足した名前かコードで書いてください。` :
         `は名前が完全には一致しません（候補: ${candidates(row)}）。入れません。品名どおりかコードで書いてください。`));
     const items = el("ul", null, "rx-adopted-review-list", {"aria-label": "入れない行"});

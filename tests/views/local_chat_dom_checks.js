@@ -16496,6 +16496,7 @@ async function checkPrescriptionDrugSearch() {
     answer = path => path.endsWith("adopted-drug.preview") ? {ok: true, data: {status: "active", codes: ["6200000J1"],
       digest: "d".repeat(64), resolved: [{line: 1, text: "6200000J1", code: "6200000J1", name: "見本錠J 5mg"}],
       ambiguous: [{line: 2, text: "見本錠R", candidates: ["見本錠R 5mg", "見本錠R 10mg"], count: 2},
+        {line: 6, text: "同名錠", candidates: ["同名錠", "同名錠"], matching_codes: ["A01", "A02"], count: 2},
         {line: 5, text: "見本軟膏", candidates: ["見本軟膏L 0.1%"], count: 1}],
       missing: [{line: 4, text: "見本錠Z 1mg"}]}} : {ok: true, data: {record: {added: 1, readopted: 0, unchanged: 0}}};
     let finishRead;
@@ -16516,13 +16517,14 @@ async function checkPrescriptionDrugSearch() {
     await delayed;
     assert.equal(button(panel, "この内容で採用する"), null, "a stale preview cannot be accepted");
     answer = previewAnswer;
-    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n");
-    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏"], actor: 1}],
+    await choose("採用薬.csv", "6200000J1\n見本錠R\n\n見本錠Z 1mg\n見本軟膏\n同名錠\n");
+    assert.deepEqual(posts.at(-1), ["api/hc/pharmacy/adopted-drug.preview", {lines: ["6200000J1", "見本錠R", "", "見本錠Z 1mg", "見本軟膏", "同名錠"], actor: 1}],
       "blank lines are sent too, so each line keeps its number in the file");
     text = content(panel);
     assert.match(text, /まだ保存していません/);
     assert.match(text, /1行目「6200000J1」→ 見本錠J 5mg（6200000J1）/, "each line that will be adopted names its drug and code");
     assert.match(text, /2行目「見本錠R」は規格が複数/);
+    assert.match(text, /6行目「同名錠」は同じ品名に複数のコードがあります（A01／A02）/);
     assert.match(text, /5行目「見本軟膏」は名前が完全には一致しません（候補: 見本軟膏L 0\.1%）/);
     assert.match(text, /4行目「見本錠Z 1mg」はマスターに見つかりません/);
     assert.deepEqual(primaries(panel).map(node => node.textContent), ["この内容で採用する"],

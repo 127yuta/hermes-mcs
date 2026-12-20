@@ -142,6 +142,20 @@ def test_listing_shows_removed_rows_and_marks_a_drug_gone_from_the_master(db, ad
     assert unknown["catalog"]["status"] == "unapproved"
 
 
+@pytest.mark.parametrize("prefix_count", [199, 200])
+def test_csv_exact_names_are_not_cut_by_the_search_limit(adopted, tmp_path, prefix_count):
+    products = [(str(900000000 + i), f"A{i}見本錠" if i < prefix_count else "見本錠") for i in range(201)]
+    preview = adopted.preview(_cfg(tmp_path, products), ["見本錠", "見本 錠", "900000000", "", "未登録"])
+    assert [row["line"] for row in preview["missing"]] == [5]
+    if prefix_count == 199:
+        assert preview["codes"] == ["900000000"]
+        assert preview["ambiguous"][0]["matching_codes"] == ["900000199", "900000200"]
+        assert [(row["line"], row["count"]) for row in preview["ambiguous"]] == [(1, 2), (2, 2)]
+    else:
+        assert preview["codes"] == ["900000200", "900000000"]
+        assert [row["line"] for row in preview["resolved"]] == [1, 2, 3]
+
+
 def test_csv_preview_resolves_codes_and_names_and_reports_the_rest_without_saving(db, adopted, tmp_path):
     cfg = _cfg(tmp_path)
     lines = ["900000501", "見本錠R", "見本錠Z 1mg", "", "見本軟膏L 0.1%", "900000501", "見本錠J 5mg"]
