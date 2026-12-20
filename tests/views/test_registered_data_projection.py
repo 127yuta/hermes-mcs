@@ -226,6 +226,53 @@ def _lab(i, name):
     return {"lab_test_item": {**DEFINITION["lab_test_item"], "id": i, "name": name}}
 
 
+def test_failed_value_card_names_only_a_verified_item_with_no_prior_result(context_db, monkeypatch):
+    from types import SimpleNamespace
+
+    import local_chat_view
+    import mcs_util
+    from mcs_contract import MCSError
+    from project_metadata import sync_metadata
+
+    store = context_db
+    _clinical(store, monkeypatch)
+    monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({"clinical_metadata": True}, "read"))
+    view = SimpleNamespace(db=store.db, meta={})
+
+    def cards():
+        data = local_chat_view.registered(view, {1}, 1)
+        return [d for d in data["datasets"] if d["dataset"] == "observation_values"]
+
+    def fail(*args, **kwargs):
+        raise MCSError("network_error")
+
+    items = [_lab(9001, "合成の失敗項目"), _lab(9002, "合成の未取得項目"), _lab(9003, "合成の成功項目")]
+    pin = _metadata(store, "observation_items", items)
+    _metadata(store, "observation_values", [VALUE], item_id=9003, definition=items[2], pin=pin)
+    adapter = SimpleNamespace(_token=True, _get=fail)
+    attempt = sync_metadata(store, adapter, 1, "observation_values", enabled=True, item_id=9001,
+                            definition_source_artifact_id=pin, now=101)
+    failed, waiting, fetched = cards()
+    assert (failed["state"], failed["reason"], failed["rows"]) == ("failed", "network_error", [])
+    assert failed["item"] == {"name": "合成の失敗項目", "unit": "架空単位", "reference": {}}
+    assert (waiting["state"], waiting["reason"], waiting["item"]["name"]) == ("unknown", "not_fetched", "合成の未取得項目")
+    assert fetched["state"] == "complete" and fetched["rows"][0]["scalar"] == 23
+    assert not {"item_id", "definition_source_artifact_id", "definition_fingerprint"}.intersection(failed)
+    assert get_project_metadata(store.db, 1, "observation_values", item_id=9001, now=110)["definition"] is None
+
+    # A new list with the same definitions is still a match. Reassigning an ID is not.
+    _metadata(store, "observation_items", items, at=102)
+    assert cards()[0] == failed
+    _metadata(store, "observation_items", [_lab(9001, "合成の別項目"), *items[1:]], at=103)
+    changed = cards()[0]
+    assert changed["item"]["name"] is None and changed["state"] == "failed"
+    # An unreadable old pin cannot hide the failure or adopt a new label.
+    invalid = _payload(store, attempt["artifact_id"])
+    invalid["definition_source_artifact_id"] = 123456
+    store.artifact_add(ARTIFACT_KIND, json.dumps(invalid), project_id=1)
+    assert cards()[0] == changed
+
+
 EMPTY_ROW = {"observation_issued_at": "2026-10-01T09:00:00+09:00"}     # every measurement missing
 
 

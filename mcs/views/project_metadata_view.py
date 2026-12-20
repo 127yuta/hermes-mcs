@@ -192,7 +192,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                          include_chat: bool = False,
                          now: float | None = None, max_age_s: float = 86400,
                          care_team_as_of: float | None = None,
-                         index: MetadataIndex | None = None) -> dict[str, JSON]:
+                         index: MetadataIndex | None = None,
+                         name_failed_item: bool = False) -> dict[str, JSON]:
     """Show last complete data as historical after failures/expiry, never as current.
 
     Reads ledger or snapshot only. Empty is a complete empty acquisition; unknown
@@ -202,12 +203,14 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
     omitted/False never inspects chat. No identity matching or authority is assigned.
     Attempts are selected through a MetadataIndex (built here, or ``index``, one of this connection and
     patient, to share across many targets of one patient); care_team_as_of and consultations keep their own
-    queries, whose predicates differ.
+    queries, whose predicates differ. For a list that already displays the item definitions,
+    name_failed_item also names a never-successful read when its stored pin still matches.
     """
     from mcs_contract import valid_id as _valid_id
 
     try:
         invalid = (type(show_names) is not bool or type(include_chat) is not bool
+            or type(name_failed_item) is not bool or (name_failed_item and dataset != "observation_values")
             or (include_chat and dataset not in CLINICAL_DATASETS)
             or type(max_age_s) not in (int, float)
             or not math.isfinite(max_age_s) or max_age_s < 0
@@ -394,6 +397,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                 provenance["complete_artifact_id"] = complete["artifact_id"]
             if care_team_as_of is not None:
                 result["complete_artifact_id"] = complete["artifact_id"]
+        elif name_failed_item and result["state"] == "failed":
+            result["definition"] = _failed_item_definition(index, target, item_id, latest["content"], now, max_age_s)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):
         result.update(state="unknown", reason="artifact_invalid", rows=[],
                       definition=None, http_status=None, attempted_at=None,
@@ -409,6 +414,22 @@ def _check_roster_scope(record, entity_id):
             or record["entity_id"] != entity_id
             or record.get("item_id") is not None):
         raise SchemaError("metadata view: roster scope invalid")
+
+
+def _failed_item_definition(index, target, item_id, content, now, max_age_s):
+    """Name a failed attempt only from its verified item list, never from a failed response."""
+    from mcs_contract import valid_id
+    from mcs_util import strict_json
+    try:
+        attempt = strict_json(content)
+        pin = attempt.get("definition_source_artifact_id")
+        if not valid_id(pin) or not _definition_pin_mapped(
+                index.db, index.project_id, target, item_id, attempt, pin, index=index, now=now, max_age_s=max_age_s):
+            return None
+        matches = [row for row in index.definition(now, max_age_s)["rows"] if row["lab_test_item"]["id"] == item_id]
+        return matches[0] if len(matches) == 1 else None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):
+        return None  # A damaged reference does not erase the failed attempt or its reason.
 
 
 def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s):
