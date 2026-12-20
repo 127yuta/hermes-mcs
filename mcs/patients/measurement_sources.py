@@ -54,6 +54,14 @@ _VALUE_CORRECTION = re.compile(
     r"(?:誤入力|入力ミス|転記ミス)(?!(?:では|じゃ)(?:ない|ありません|なく)|して(?:いない|いません))")
 _REPLACEMENT_START = re.compile(r"(?:正しくは|実際は)[\s:：、,，]*")
 _REPLACEMENT_NUMBER = re.compile(r"[+＋−-]?\d+(?:[.．]\d+)?(?:\s*[/／]\s*\d+)?")
+# Read source units independently of extraction metadata. No value is inferred or converted.
+_WRITTEN_UNIT = rf"(?:℃|°C|度|mmHg|(?:(?:回|拍)\s*)?/\s*分|bpm|{clinical_labs._READING_UNIT})"
+_SOURCE_UNIT = re.compile(rf"(?<=\d)\s*{_WRITTEN_UNIT}$", re.I)
+# In '132/80、正しくは120/75に訂正', the explicit replacement already identifies
+# an item. Do not also read its final verb as a retraction of every item in the sentence.
+_SCOPED_CORRECTION = re.compile(
+    rf"(?<=\d)((?:\s*{_WRITTEN_UNIT})?(?:\s*[、,])?\s*{_REPLACEMENT_START.pattern}"
+    rf"{_REPLACEMENT_NUMBER.pattern}(?:\s*(?:{_WRITTEN_UNIT}|時(?:\d+分)?|:\d{{2}}))?\s*[にへと])訂正", re.I)
 _CORRECTION = re.compile(
     r"誤り(?!では(?:ない|ありません|なく))|誤記|正しく(?:ない|ありません|なく)|"
     r"間違(?!いでは(?:ない|ありません|なく)|って(?:いない|いません))|"
@@ -169,6 +177,8 @@ def _immediate_reading(before, label, target, unit):
     text = re.sub(r"(?:でした|です|であり|と記載)$", "", text).rstrip()
     if unit and text.casefold().endswith(unit):
         text = text[:-len(unit)].rstrip()
+    else:
+        text = _SOURCE_UNIT.sub("", text)
     kind = clinical_values._VITAL_CLASS.get(target)
     numbers = clinical_values._vital_numbers(text) if kind else _REPLACEMENT_NUMBER.finditer(text)
     number = next((m for m in numbers if m.end() == len(text)), None)
@@ -186,6 +196,8 @@ def _immediate_reading(before, label, target, unit):
 
 def _replacement_unit_matches(tail, value, kind, target):
     """Check an explicit replacement unit when the original omitted it."""
+    if kind == "bt" and tail[value.end():].lstrip().startswith("度"):
+        return True
     written = clinical_values._UNIT_AFTER.match(tail, value.end())
     if written and kind:
         return kind in clinical_values._UNIT_CLASSES[written.lastgroup]
@@ -217,9 +229,9 @@ def _replacement_for(sentence, start, label, unit, *, target, before):
         return direct is not False
     if not direct:
         return False
-    if re.match(r"(?:です|でした|となります|[。！？!?;、,]|$)", suffix):
+    if re.match(r"(?:[でにへとをがはの。、!?;,）)]|$)", suffix):
         return True
-    return not expected and _replacement_unit_matches(tail, value, kind, target)
+    return _replacement_unit_matches(tail, value, kind, target)
 
 
 def measurement_retracted(body, span, *, target, unit=None):
@@ -227,7 +239,10 @@ def measurement_retracted(body, span, *, target, unit=None):
     context = measurement_sentence(body, span)
     if not context:
         return False
-    if _correction_candidate(context, measurement_context=True):
+    whole = context
+    if "訂正" in context:
+        whole = _SCOPED_CORRECTION.sub(r"\1", clinical_values.fold_width(context))
+    if _correction_candidate(whole, measurement_context=True):
         return True
     label = _target_label(target, clinical_values._VITAL_CLASS.get(target))
     for start in _REPLACEMENT_START.finditer(context):

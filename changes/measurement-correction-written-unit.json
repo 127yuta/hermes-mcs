@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "原文にある単位から測定値の訂正を確認",
+  "summary": "検査値の抽出結果に単位がなくても、原文にある単位と項目名を使って訂正前の値を除きます。体温の「度」と「℃」を区別せず、血圧の訂正を同じ投稿の別の測定値に広げません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "「正しくは」に続く数値や単位、時刻を読み分け、測定値を訂正する文と時刻だけを訂正する文を区別します。"
+  ],
+  "refs": [
+    "mcs/patients/measurement_sources.py",
+    "tests/patients/test_measurement_sources.py",
+    "tests/patients/test_rollup_measurement_time.py"
+  ]
+}

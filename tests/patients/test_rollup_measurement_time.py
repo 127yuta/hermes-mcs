@@ -772,7 +772,10 @@ def test_unrelated_or_negated_correction_does_not_retract_vital(store, suffix):
     assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == ({"bt": 36.4}, "2026-10-02")
 
 
-@pytest.mark.parametrize("tail", ["、正しくは120/75 mmHg。", "。正しくは、120/75です。"])
+@pytest.mark.parametrize("tail", [
+    "、正しくは120/75 mmHg。", "。正しくは、120/75です。",
+    "、正しくは120/75でお願いします。", "、正しくは120/75に訂正。",
+])
 def test_retracted_pressure_does_not_remove_a_separate_temperature(store, tail):
     body = "本人の2026-10-02測定で体温36.4℃、血圧132/80 mmHg" + tail
     values = {"bt": 36.4, "sbp": 132, "dbp": 80}

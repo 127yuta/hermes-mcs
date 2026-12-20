@@ -397,6 +397,7 @@ def test_sampling_date_uses_the_whole_source_sentence(tail, expected):
     ("。正しくはCr 0.5 mg/dLです。", False),
     ("、正しくは0.5です。", True), ("。正しくは、０．５でした。", True),
     ("、正しくは14時です。", False), ("、正しくは14:30です。", False),
+    ("、正しくは14時に訂正。", False),
     ("、脈拍85、正しくは89。", False),
 ])
 def test_corrected_lab_is_bound_to_its_name_or_unit(tail, held):
@@ -413,6 +414,8 @@ def test_corrected_lab_is_bound_to_its_name_or_unit(tail, held):
     ("体温36.4℃", "。正しくは、38.4でした。"),
     ("体温36.4℃", "、実際は38.4。"),
     ("体温36.4", "。正しくは３８．４です。"),
+    ("体温36.4度", "、正しくは38.4。"),
+    ("体温36.4℃", "、正しくは38.4度です。"),
 ])
 def test_immediate_vital_correction_may_omit_a_unit(reading, tail):
     body = "本人の2026-10-02測定で" + reading + tail
@@ -421,6 +424,16 @@ def test_immediate_vital_correction_may_omit_a_unit(reading, tail):
     [record], invalid = measurement_sources._vitals(message, {"vitals": {"bt": 36.4}}, 1, True)
     assert invalid == 0 and record["verification"] == "unverified"
     assert measurement_sources.unretracted_vitals(body, {"bt": 36.4}) == {}
+
+
+@pytest.mark.parametrize("tail", ["、正しくは0.5。", "。正しくは0.5 mg/dLです。"])
+def test_correction_reads_the_written_unit_if_the_extraction_omits_it(tail):
+    quote = "2026-10-02受診時の検査結果 CRP 5.2 mg/dL"
+    message = {"project_id": 1, "message_id": 1, "content_hash": "a" * 64,
+               "posted_at": "2026-10-03T09:00:00+09:00", "body_text": quote + tail}
+    lab = {**_lab(quote, 5.2), "name": "CRP", "unit": None, "measured_on": "2026-10-02"}
+    [record], invalid = measurement_sources._labs(message, {"labs": [lab]}, 1, None, True)
+    assert invalid == 0 and record["verification"] == "unverified"
 
 
 def test_same_unit_does_not_assign_one_labs_correction_to_another():
