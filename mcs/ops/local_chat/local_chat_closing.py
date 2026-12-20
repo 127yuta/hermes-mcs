@@ -183,15 +183,7 @@ def carryover(handler, query):
     db = None
     try:
         db = _live(handler)
-        row = db.execute(
-            "SELECT unconfirmed_json FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT 1",
-            (close_date,)).fetchone()
-        ids = []
-        if row is not None:
-            try:
-                ids = _stored_ids(json.loads(row["unconfirmed_json"] or "[]"))
-            except (TypeError, ValueError, RecursionError):
-                ids = []
+        ids = closing_view.carryover_ids(db, close_date)
         items = closing_view.carryover_rows(db, ids, handler.server.allowed)
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")

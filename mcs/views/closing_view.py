@@ -73,6 +73,44 @@ def without_initial_history(db, rows):
     return [row for row in rows if row["message_id"] not in history] if history else rows
 
 
+def carryover_ids(db, close_date):
+    """Use the newest close covering each room, including closes with no leftovers."""
+    if not table_exists(db, "daily_closings"):
+        return []
+    if table_exists(db, "daily_closing_scopes"):
+        sql = ("SELECT unconfirmed_json,project_ids_json FROM daily_closings "
+               "LEFT JOIN daily_closing_scopes USING(closing_id) WHERE close_date=? ORDER BY version DESC")
+    else:
+        sql = ("SELECT unconfirmed_json,NULL FROM daily_closings "
+               "WHERE close_date=? ORDER BY version DESC LIMIT 1")
+    covered = set()
+    carried = set()
+    for raw_ids, raw_scope in db.execute(sql, (close_date,)):
+        try:
+            ids = json.loads(raw_ids)
+            scope = json.loads(raw_scope) if raw_scope is not None else None
+        except (TypeError, ValueError, RecursionError):
+            break
+        if not isinstance(ids, list) or not all(type(mid) is int for mid in ids):
+            break
+        rooms = None
+        if scope is not None and scope != "all":
+            if not isinstance(scope, list) or not all(type(pid) is int and pid > 0 for pid in scope):
+                break
+            rooms = set(scope)
+        if ids:
+            for mid, pid in db.execute(
+                    "SELECT message_id,project_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))",
+                    (raw_ids,)):
+                if pid not in covered and (rooms is None or pid in rooms):
+                    carried.add(mid)
+        # A legacy version supplies known leftovers but cannot establish which older rooms survived.
+        if rooms is None:
+            break
+        covered.update(rooms)
+    return sorted(carried)
+
+
 def carryover_rows(db, message_ids, allowed=None):
     """The posts a closing left unconfirmed, with the patient name and post time a list shows; no post bodies."""
     if not message_ids:
@@ -115,21 +153,12 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
         "SELECT message_id,project_id,posted_at_ts FROM messages WHERE first_seen>=? AND first_seen<?" + scope_sql,
         [start, end, *params]).fetchall()]
     previous_day = (date.fromisoformat(close_date) - timedelta(days=1)).isoformat()
-    carried = []
-    if table_exists(db, "daily_closings"):
-        previous = db.execute(
-            "SELECT unconfirmed_json FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT 1",
-            (previous_day,)).fetchone()
-        if previous is not None:
-            try:
-                carried = [mid for mid in json.loads(previous["unconfirmed_json"] or "[]") if type(mid) is int]
-            except (TypeError, ValueError, RecursionError):
-                carried = []
+    carried = carryover_ids(db, previous_day)
     if carried:
-        marks = ",".join("?" for _ in carried)
         rows.extend(dict(row) for row in db.execute(
-            f"SELECT message_id,project_id,posted_at_ts FROM messages WHERE message_id IN ({marks})" + scope_sql,
-            [*carried, *params]).fetchall())
+            "SELECT message_id,project_id,posted_at_ts FROM messages "
+            "WHERE message_id IN (SELECT value FROM json_each(?))" + scope_sql,
+            [json.dumps(carried), *params]).fetchall())
     rows = without_initial_history(db, list({row["message_id"]: row for row in rows}.values()))
     # archived rooms are out of collection, as in the system status counts
     uncounted = [row["project_id"] for row in db.execute(
