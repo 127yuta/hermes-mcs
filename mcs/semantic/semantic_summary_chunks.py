@@ -273,7 +273,7 @@ def summary_reservation(db, artifact_id, reservation_id):
     try:
         if (evidence.get("result", {}).get("answer_finish_reason_v1") == "length"
                 or cloud_usage_record._validation_failures(SimpleNamespace(db=db), reservation_id, reservation)):
-            raise ValueError("cloud_answer_rejected")
+            raise ValueError("cloud_answer_invalid")
     except cloud_client.CloudError as error:
         raise ValueError("cloud_receipt_invalid") from error
     return reservation
