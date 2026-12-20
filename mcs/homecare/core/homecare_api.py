@@ -10,6 +10,7 @@ from itertools import islice
 import json
 import sqlite3
 
+import homecare_locations
 import homecare_registry
 import patient_channels
 import homecare_links as links
@@ -217,9 +218,7 @@ def _check_proposal_scope(db, params, ids):
 
 
 def _read_visit_proposal(db, params, ctx):
-    origin = None
-    if params.get("origin_lat") and params.get("origin_lon"):
-        origin = (float(params["origin_lat"]), float(params["origin_lon"]))
+    origin = homecare_locations.optional_coordinates(params.get("origin_lat"), params.get("origin_lon"))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
     _check_proposal_scope(db, params, ids)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,

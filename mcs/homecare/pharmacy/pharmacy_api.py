@@ -1,6 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+import homecare_locations
 import homecare_registry
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
 from homecare_store import Conflict, transaction
@@ -98,9 +99,7 @@ def _hide_names_out_of_range(db, allowed, *row_lists):
 
 
 def _read_requirements(db, params, ctx):
-    office = None
-    if params.get("office_lat") and params.get("office_lon"):
-        office = (float(params["office_lat"]), float(params["office_lon"]))
+    office = homecare_locations.optional_coordinates(params.get("office_lat"), params.get("office_lon"))
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
                                                params.get("month") or "", office=office)}
 

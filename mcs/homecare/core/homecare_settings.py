@@ -3,6 +3,7 @@ import json
 import math
 import time
 
+import homecare_locations as locations
 import homecare_records as records
 from homecare_store import audit
 
@@ -237,20 +238,10 @@ def stored_value(db, settings, key):
 
 
 def office_coordinates(db, registry):
-    """Return ``(lat, lon)`` when both office coordinates are stored as finite numbers, else ``None``."""
+    """Return ``(lat, lon)`` when both office coordinates are stored within geographic bounds, else ``None``."""
     lat = value(db, registry, "core.office.lat")
     lon = value(db, registry, "core.office.lon")
-    for v in (lat, lon):
-        if type(v) not in (int, float) or isinstance(v, bool):
-            return None
-    try:
-        lat, lon = float(lat), float(lon)
-    except OverflowError:
-        # A hand-edited ledger can hold an integer beyond float range; no coordinates then.
-        return None
-    if not (math.isfinite(lat) and math.isfinite(lon)):
-        return None
-    return (lat, lon)
+    return (float(lat), float(lon)) if locations.valid_coordinates(lat, lon) else None
 
 
 def history(db, registry, *, limit=50, offset=0):

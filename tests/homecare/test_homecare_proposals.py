@@ -237,3 +237,13 @@ def test_proposal_retry_must_match_the_confirmed_visits_and_actor(world):
     proposals.batches.revert(db, REGISTRY, original["batch"]["batch_id"], actor=actor)
     with pytest.raises(homecare_store.Conflict, match="batch_stale"):
         send()
+
+
+@pytest.mark.parametrize("lat, lon", [("NaN", "135"), ("34", "Infinity"), ("91", "135"), ("34", ""), ("34", "-181")])
+def test_invalid_origin_is_not_used_for_a_proposal(world, lat, lon):
+    import homecare_api
+    db, actor, pid = world
+    params = {"day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patients": str(pid),
+              "origin_lat": lat, "origin_lon": lon}
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_api.read(db, "visit-proposal", params, registry=REGISTRY)
