@@ -1682,8 +1682,9 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
     # The next page carries on where the first stopped: no gap, no repeat, however long the history.
     assert len(rest["items"]) == 13 and rest["more"] is False
     assert {v["visit_id"] for v in first["items"]}.isdisjoint(v["visit_id"] for v in rest["items"])
+    assert first["history_revision"] == rest["history_revision"] == "63"
     assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "5000"}, registry=REGISTRY,
-                             mcs_patients=scope) == {"items": [], "more": False}
+                             mcs_patients=scope) == {"items": [], "more": False, "history_revision": "63"}
     for offset in ("-1", "x", "1.5"):
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": offset}, registry=REGISTRY,
