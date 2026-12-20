@@ -160,6 +160,7 @@ const chatReadQueue = [];
 // Restoring ten columns is not ten requests; these keep the two apart.
 const chatReadStats = {requests: 0, peak: 0};
 function chatReadPriority(cs) {
+  if (!cs) return -1;  // The deck's refresh determines which generation the columns should read.
   if (cs.key === chatWorkspace.activeKey) return 0;
   return cs.inView ? 1 : 2;
 }
@@ -173,7 +174,7 @@ function chatPumpReads() {
     if (job.side) {
       // A card's read: dropped when what asked for it is gone, held back while its column is hidden.
       if (!job.live()) {job.drop(); continue;}
-      if (!chatColumnShown(job.cs)) {job.cs.sideWaiting.push(job); continue;}
+      if (job.cs && !chatColumnShown(job.cs)) {job.cs.sideWaiting.push(job); continue;}
     } else {
       if (job.cs.queued !== job) continue;  // superseded or cancelled before it started
       job.cs.queued = false;
@@ -199,12 +200,13 @@ function chatQueueRead(cs, kind, run) {
 // the column is hidden and start when it is shown (chatEnsureRead). The answer settles the promise; a
 // read whose asker is gone (live() false) before it starts is never sent and rejects as aborted.
 // run receives the column's signal for card reads: closing the column aborts the ones in flight.
+// The deck's own refresh has no column. The generation and patient-list readers own their signals.
 function chatQueueSideRead(cs, run, live = () => true) {
   return new Promise((resolve, reject) => {
     const job = {cs, kind: "side", side: true, live,
       run: () => {
-        if (!cs.sideAbort && globalThis.AbortController) cs.sideAbort = new AbortController();
-        return run(cs.sideAbort?.signal ?? null).then(resolve, reject);
+        if (cs && !cs.sideAbort && globalThis.AbortController) cs.sideAbort = new AbortController();
+        return run(cs?.sideAbort?.signal ?? null).then(resolve, reject);
       },
       drop: () => reject(Object.assign(new Error("chat_read_dropped"), {name: "AbortError"}))};
     chatReadQueue.push(job);
@@ -1576,10 +1578,15 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 // its first page, and positions, expansions and the hash survive. What arrived shows in the
 // per-column pill by kind — a full reload would drop all of that context. Hidden columns
 // (mobile's unselected ones, those scrolled far away) only take a mark and read when shown.
-async function refreshChatDeck() {
+function refreshChatDeck() {
+  // Adopting a snapshot can immediately reopen threads. Keep a slot for the sidebar until its read settles.
+  const screen = hc.view;
+  return chatQueueSideRead(null, () => chatPerformRefresh(screen));
+}
+async function chatPerformRefresh(screen) {
+  if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // A generation published since the last periodic probe must be adopted before the columns read:
   // otherwise every answer is rejected as belonging to the generation the screen does not know yet.
-  const screen = hc.view;
   await checkSnapshotGeneration();
   if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // The visit panels re-read with the posts: a cached answer would otherwise outlive the

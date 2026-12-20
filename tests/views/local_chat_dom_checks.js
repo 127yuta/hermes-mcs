@@ -5776,7 +5776,8 @@ async function checkChatA2InlineThreadsQueued() {
   const saved = a1Saved(), generation = a1Run("state.generation");
   const projects = Array.from({length: 10}, (_, at) => 101 + at);
   const threads = [];
-  let inflight = 0, peak = 0;
+  let inflight = 0, peak = 0, patients = 0, probes = 0;
+  let waiting, release;
   try {
     a2ForgetUnits();
     a1Run('state.generation = "g-a24-1"; pendingSnapshot(null)');
@@ -5784,9 +5785,12 @@ async function checkChatA2InlineThreadsQueued() {
       inflight += 1;
       peak = Math.max(peak, inflight);
       try {
+        if (kind === "patients") patients++;
+        if (kind === "generation") probes++;
         await tick();
         if (kind === "thread") {
           threads.push(values.project);
+          if (waiting) await waiting;
           return {project_id: values.project, items: [a1Post(2, {project_id: values.project, parent_id: 1, body_text: `合成の返信 ${values.project}`})], next_cursor: null};
         }
         if (kind !== "chats") return {items: [], next_cursor: null};
@@ -5801,16 +5805,33 @@ async function checkChatA2InlineThreadsQueued() {
     await a1Flush();
     threads.length = 0;
     peak = inflight;
+    patients = 0;
     a1Run('pendingSnapshot({generation_id: "g-a24-2", generated_at: "2026-12-20T00:00:00Z"})');
     await a1Run("refreshChatDeck()");
     await a1Flush();
     assert.deepEqual(threads.filter(project => project > 103), [], "hidden columns read no thread on a new generation");
+    assert.equal(patients, 1, "the refreshed list shares the slots with open threads");
     assert.ok(peak <= 3, `at most three reads run at once (peak ${peak})`);
     assert.deepEqual([...threads].sort(), [101, 102, 103], "each shown column reads its open thread once");
     ioFire(a1Col("p105"), true);
     await a1Flush();
     assert.deepEqual(threads.filter(project => project > 103), [105], "a hidden column reads its thread when shown");
+
+    // Reopening three more threads fills every slot. A refresh that waits until the reader leaves is obsolete.
+    waiting = new Promise(resolve => {release = resolve;});
+    for (const id of [106, 107, 108]) ioFire(a1Col(`p${id}`), true);
+    await a1Flush();
+    assert.equal(inflight, 3);
+    const checks = probes;
+    const queued = a1Run("refreshChatDeck()");
+    await tick();
+    assert.equal(probes, checks, "the generation check waits too");
+    await a1Run('setScreen("today")');
+    release();
+    await queued;
+    assert.equal(probes, checks, "no queued probe starts after leaving the deck");
   } finally {
+    release?.();
     a1Run("pendingSnapshot(null); state.generation = " + JSON.stringify(generation));
     await a2Close(saved);
   }
