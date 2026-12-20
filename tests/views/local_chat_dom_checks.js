@@ -21773,6 +21773,9 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     const misplaced = h.run("rxProblems")(prior, ["lines.1.direction.site_mismatch.2"])[0];
     assert.match(misplaced.text, /用法と部位/);
     assert.equal(misplaced.input, guide.fields[1].input);
+    const conflict = h.run("rxProblems")(prior, ["lines.1.direction.form.product"])[0];
+    assert.match(conflict.text, /薬品と剤形/);
+    assert.equal(conflict.input, rxRps(prior)[0].inputs.form);
     // The harness stores the creation spelling. Real HTML elements expose uppercase tagName.
     assert.equal(guide.panel.tagName.toUpperCase(), "DETAILS");
     guide.panel.tagName = "DETAILS";

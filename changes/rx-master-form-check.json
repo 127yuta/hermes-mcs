@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "注射薬を内服として登録するなどの剤形の矛盾を防ぐ",
+  "summary": "承認済みの薬品辞書と電子処方の区分を照合し、内服・内服滴剤、外用、注射の明確な矛盾は登録前に知らせます。",
+  "details": [
+    "頓服や不明から投与経路を決めつけず、辞書に区分がない場合も剤形を自動入力しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/homecare/test_pharmacy_product_forms.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

@@ -99,6 +99,7 @@ const RX_EP_ERRORS = {
   "drug_code.patient_choice": "患者希望用の請求コードは使用できません。処方の薬品コードを原本で確認してください。",
   usage: "正式な用法名を確認してください。原文は150バイトまでです。",
   "direction.form": "用法に合う剤形を選んでください。",
+  "direction.form.product": "薬品と剤形が合いません。原本を確認してください。",
   "direction.form_name": "剤形名は不明の場合のみ6バイトまでです。",
   "direction.code": "用法を検索し直して、候補から選んでください。",
   "direction.edition": "用法マスタの版が変わりました。再読み込みが必要です。",

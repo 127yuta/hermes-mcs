@@ -14,6 +14,9 @@ _CODES = {
     # The ninth character can be a letter for an exception in the general-name master.
     "general_name": re.compile(r"[0-9]{7}[A-Z][A-Z0-9]ZZZ"),
 }
+# 処方編別表13 → 医薬品マスター第28項目。頓服・不明から投与経路は推定しない。
+_MASTER_FORM = {"1": "1", "4": "1", "3": "6", "5": "4"}
+
 # 201: discontinued placeholders. The unit annex also excludes the inpatient variants.
 _UNAVAILABLE = {"666660000", "2000000X0000", "777770000", "630011001", "630011002", "632923201"}
 
@@ -132,6 +135,10 @@ def validate(lines, bad):
             unverified.append(position)
         if item and item["name"] != line["drug_name"]:
             bad.append(prefix + "drug_name")
+        expected = _MASTER_FORM.get(line["direction"]["form"])
+        actual = item.get("form_code")
+        if expected and actual in _MASTER_FORM.values() and actual != expected:
+            bad.append(prefix + "direction.form.product")
         if line.get("dosage") and line["code_system"] != "mhlw_material":
             conflict = _unit_error(line, item)
             if conflict:
