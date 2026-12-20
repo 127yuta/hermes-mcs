@@ -150,14 +150,18 @@ function receiveAddress() {
       "この端末用の新しい登録コードか登録リンクを貼り付けてください。";
   }
 }
-function cancelResume() {
-  if (!resumeCheck) return;
+function cancelResume(signedOut = false) {
+  if (signedOut && personalLoginAttempt) {
+    personalLoginAttempt.cancelled = true;
+    personalLoginAttempt = null;
+    token.readOnly = false;
+  } else if (!resumeCheck) return;
   resumeCheck = null;
   keyBusy = passkey.disabled = alternate.disabled = false;
 }
 function loadAddress() {
-  cancelResume();
   const {word} = arrival(location.hash);
+  cancelResume(word === "#signed-out");
   const setup = word === "#passkey" && mode === "personal";
   const incoming = linkCode(location);
   const signedOut = word === "#signed-out";
@@ -182,7 +186,7 @@ function loadAddress() {
 // The first visit may omit a Strict cookie. Only a successful same-origin
 // check on a personal device can resume. The server permits one automatic
 // navigation per minute across tabs. A second visit offers a manual return.
-let resumeCheck = null;
+let resumeCheck = null, personalLoginAttempt = null;
 async function resumeSession(said = "", manual = false, retry = true) {
   const check = resumeCheck = {said, offline: false, reconnected: false};
   keyBusy = passkey.disabled = alternate.disabled = true;
@@ -228,8 +232,9 @@ if (mode === "personal" && globalThis.BroadcastChannel) {
   try {
     const channel = new BroadcastChannel("mcs-resident");
     channel.onmessage = ({data}) => {
-      if (data !== "signout" || !resumeCheck || token.readOnly || token.value) return;
-      cancelResume();
+      if (data !== "signout") return;
+      if (!personalLoginAttempt && (!resumeCheck || token.readOnly || token.value)) return;
+      cancelResume(true);
       verifiedSession = returnTo = null;
       item = "";
       byId("destination").hidden = true;
@@ -300,8 +305,10 @@ async function readSession(automatic = false) {
   staffId(session);
   return session;
 }
-async function registeredStaff() {
-  verifiedSession = await readSession();
+async function registeredStaff(attempt = null) {
+  const session = await readSession();
+  if (attempt?.cancelled) return null;
+  verifiedSession = session;
   return verifiedSession?.user.staff_id ?? null;
 }
 async function register(code) {
@@ -502,6 +509,8 @@ async function usePasskey(action, code) {
   if (keyBusy) return;
   resumeCheck = null;
   const creating = action === "register";
+  // A logout from another tab can arrive before WebAuthn starts or while it is open.
+  const attempt = personalLoginAttempt = mode === "personal" && !creating ? {} : null;
   const csrf = creating && !shared ? verifiedSession?.csrf : null;
   const primary = creating && shared ? button : passkey;
   const label = primary.textContent;
@@ -511,6 +520,7 @@ async function usePasskey(action, code) {
   primary.textContent = "本人確認を待っています…";
   try {
     const {publicKey} = await exchange("begin", {action, code}, csrf);
+    if (attempt?.cancelled) return;
     started = true;
     publicKey.challenge = bytes(publicKey.challenge);
     if (creating) {
@@ -518,6 +528,7 @@ async function usePasskey(action, code) {
       for (const item of publicKey.excludeCredentials || []) item.id = bytes(item.id);
     }
     const key = creating ? await navigator.credentials.create({publicKey}) : await navigator.credentials.get({publicKey});
+    if (attempt?.cancelled) return;
     const reply = key.response;
     const credential = {type: key.type, id: key.id, attachment: key.authenticatorAttachment, clientDataJSON: encoded(reply.clientDataJSON)};
     if (creating) credential.attestationObject = encoded(reply.attestationObject);
@@ -526,18 +537,20 @@ async function usePasskey(action, code) {
     primary.textContent = creating ? "登録しています…" : "ログインを確認しています…";
     submitted = true;
     const result = await exchange("finish", {credential, remember: !shared && byId("remember").checked}, csrf);
+    if (attempt?.cancelled) return;
     if (creating && result.registered === true) {
       token.value = "";
       if (!shared) return openWorkspace();
       showLogin();
       notice.textContent = "パスキーを登録しました。続けてログインしてください。";
       passkey.focus();
-    } else if (!creating && result.ok && staffId(result) === await registeredStaff()) {
-      return openWorkspace();
-    } else {
+    } else if (!creating && result.ok && staffId(result) === await registeredStaff(attempt)) {
+      if (!attempt?.cancelled) return openWorkspace();
+    } else if (!attempt?.cancelled) {
       message.textContent = "ログインを確認できません。このサイトのデータ保存を許可して、いつも開くアドレスから開き直してください。";
     }
   } catch (error) {
+    if (attempt?.cancelled) return;
     // Only the personal login *start* can signal an already verified session.
     // The new request to / still has to pass the normal session and device checks.
     if (mode === "personal" && !creating && !started) {
@@ -564,7 +577,8 @@ async function usePasskey(action, code) {
     }
     message.focus();
   } finally {
-    if (!resuming) {
+    if (personalLoginAttempt === attempt) personalLoginAttempt = null;
+    if (!resuming && !attempt?.cancelled) {
       keyBusy = primary.disabled = alternate.disabled = token.readOnly = false;
       if (!primary.hidden) primary.textContent = label;
     }

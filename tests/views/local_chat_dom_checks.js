@@ -17716,6 +17716,7 @@ async function checkPasskeyLogin(source, item) {
     const location = {hash: item, search: "", pathname: "/"};
     const history = enrollmentHistory(location, visits);
     let cancel = true, failure = null, prompts = 0, signedIn = false, deviceMode = null;
+    let pause = null, broadcast;
     const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
       response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
     const navigator = {credentials: {create: async ({publicKey}) => {
@@ -17723,12 +17724,14 @@ async function checkPasskeyLogin(source, item) {
       return answer;
     }, get: async () => {
       prompts++;
+      if (pause?.step === "prompt") await pause.wait;
       if (cancel) throw Object.assign(Error("cancelled"), {name: "NotAllowedError"});
       return answer;
     }}};
     const fetch = async (path, options) => {
       const body = options.body && JSON.parse(options.body);
       calls.push({path, body, options});
+      if (pause && path.endsWith(pause.step)) await pause.wait;
       if (failure && path.endsWith(failure.step)) return {ok: false, json: async () => ({error: failure.error})};
       if (path === "api/session" || path === "api/session?resume") return {ok: true, json: async () => signedIn
         ? {resident: true, user: {staff_id: 5}, device: {mode: deviceMode}} : {resident: true, authenticated: false}};
@@ -17738,6 +17741,11 @@ async function checkPasskeyLogin(source, item) {
         ? {ok: true, registered: true} : {ok: true, user: {staff_id: 5}}};
     };
     vm.runInNewContext(source, {document, location, history, fetch, navigator, PublicKeyCredential: class {},
+      BroadcastChannel: class {
+        set onmessage(fn) {broadcast = fn;}
+        postMessage() {}
+        close() {}
+      },
       URLSearchParams, atob: value => Buffer.from(value, "base64").toString("binary"),
       btoa: value => Buffer.from(value, "binary").toString("base64"), sessionStorage: memoryStorage()});
     await new Promise(setImmediate);
@@ -17808,6 +17816,27 @@ async function checkPasskeyLogin(source, item) {
     assert.deepEqual(visits, shared ? [] : ["/" + item]);
     if (shared) assert.match(fields.m.textContent, /ログイン状態が変わり/);
     else assert.equal(fields.m.textContent, "");
+    if (!shared) {
+      visits.length = 0;
+      failure = null;
+      for (const step of ["prompt", ".finish", "api/session"]) {
+        let release;
+        pause = {step, wait: new Promise(done => {release = done;})};
+        calls.length = 0;
+        const opening = fields.passkey.onclick();
+        await new Promise(setImmediate);
+        const expected = ["api/hc/passkey.begin", "api/hc/passkey.finish", "api/session"]
+          .slice(0, step === "prompt" ? 1 : step === ".finish" ? 2 : 3);
+        assert.deepEqual(calls.map(req => req.path), expected, step);
+        broadcast({data: "signout"});
+        assert.equal(fields.passkey.disabled, false);
+        release();
+        await opening;
+        assert.deepEqual(calls.map(req => req.path), expected, "no further requests after logout");
+        assert.deepEqual(visits, []);
+        assert.match(fields.notice.textContent, /ログアウトしました/);
+      }
+    }
   }
 }
 
@@ -17824,13 +17853,14 @@ async function checkLoginResume(source, item) {
   // and minute, and only an allowed reopen extends the record.
   const newServer = () => ({marks: {}});
   const load = async ({device = "personal", hash = "", session = {resident: true, user: {staff_id: 5},
-    device: {mode: "personal"}}, server = newServer(), fail = false, pending = null, rejectBegin = false} = {}) => {
-    const fields = {}, calls = [], visits = [], events = {};
+    device: {mode: "personal"}}, server = newServer(), fail = false, pending = null, rejectBegin = false, heldBegin = null} = {}) => {
+    const fields = {}, calls = [], visits = [], events = {}, prompts = [];
     const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
     const location = {hash, search: "", pathname: "/"};
     const history = enrollmentHistory(location, visits);
     const fetch = async (path, options) => {
       calls.push([path, options.method, options.mode]);
+      if (heldBegin && path.endsWith(".begin")) return await heldBegin;
       if (rejectBegin && path.endsWith(".begin")) return {ok: false, json: async () => ({error: "passkey_invalid"})};
       if (rejectBegin && path.endsWith("?resume")) return {ok: true, json: async () => ({resident: true, authenticated: false})};
       const disconnected = fail;
@@ -17851,8 +17881,8 @@ async function checkLoginResume(source, item) {
         postMessage() {}
         close() {}
       },
-      PublicKeyCredential: class {}, navigator: {credentials: {create() {}, get() {}}}});
-    return {fields, calls, visits, location, events, network: online => {fail = !online;}, settle: () => new Promise(setImmediate)};
+      PublicKeyCredential: class {}, atob, navigator: {credentials: {create() {}, get() {prompts.push(true);}}}});
+    return {fields, calls, visits, location, events, prompts, network: online => {fail = !online;}, settle: () => new Promise(setImmediate)};
   };
   {
     const server = newServer(), page = await load({hash: item, server});
@@ -17943,6 +17973,26 @@ async function checkLoginResume(source, item) {
     assert.equal(page.fields.passkey.disabled, false);
     assert.equal(page.fields.passkey.textContent, "パスキーでログイン");
     assert.match(page.fields.notice.textContent, /ログアウトしました/);
+  }
+  for (const ended of ["broadcast", "hashchange"]) {
+    for (const error of ["screen_changed", "passkey_invalid", null]) {
+      const page = await load({rejectBegin: true, heldBegin: new Promise(done => {release = done;})});
+      await page.settle();
+      const opening = page.fields.passkey.onclick();
+      await page.settle();
+      assert.equal(page.fields.passkey.disabled, true);
+      if (ended === "broadcast") page.events.broadcast({data: "signout"});
+      else {page.location.hash = "#signed-out"; page.events.hashchange();}
+      release({ok: !error, json: async () => error ? {error} : {publicKey: {challenge: "AA"}}});
+      await opening;
+      assert.deepEqual(page.visits, [], ended + " cancels even an outstanding passkey start");
+      assert.deepEqual(page.calls.map(row => row[0]), ["api/session?resume", "api/hc/passkey.begin"]);
+      assert.deepEqual(page.prompts, [], "a cancelled challenge must not open a prompt");
+      assert.equal(page.fields.passkey.disabled, false);
+      assert.equal(page.fields.passkey.textContent, "パスキーでログイン");
+      assert.equal(page.fields.t.readOnly, false);
+      assert.match(page.fields.notice.textContent, /ログアウトしました/);
+    }
   }
   const pending = new Promise(resolve => {release = resolve;});
   const waiting = await load({pending, session: {resident: true, authenticated: false}});
