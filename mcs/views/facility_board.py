@@ -49,7 +49,7 @@ def _merge_days(boards):
 
 def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
     """Residents on the board's day with their MCS state, plus the per-facility outside and unselected counts."""
-    found, upcoming = patient_board.board_and_visits(
+    found, upcoming, current = patient_board.board_and_visits(
         view, allowed, homecare_db=hc_db, now=now, patient_ids=None if patient_ids is None else set(patient_ids))
     today = found["days"][-1]
     residents = homecare_facilities.resident_rows(hc_db, today=today, facility_id=facility_id)
@@ -72,7 +72,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
             if row["patient_id"] in wanted and row["kind"] == "patient_room":
                 personal.setdefault(row["patient_id"], []).append(row["project_id"])
     # The same rooms the patient directory pauses: staff holds, chart discrepancies and inactive rooms.
-    held = homecare_links.unavailable_sources(hc_db, mcs_db=view.db, allowed=allowed)
+    active = homecare_links.personal_channels(current, allowed=allowed)
     by_room = {}
     for item in found["items"]:
         for project_id in item.get("project_ids", [item["project_id"]]):
@@ -84,7 +84,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
         if rooms and not visible:
             outside[resident["facility_id"]] = outside.get(resident["facility_id"], 0) + 1
             continue
-        usable = [room for room in visible if room not in held]
+        usable = active.get(resident["patient_id"], [])
         boards = list({id(by_room[room]): by_room[room] for room in usable if room in by_room}.values())
         state = ("unlinked" if not rooms else "on_hold" if not usable else "missing" if not boards else "ok")
         next_visit = upcoming.get(resident["patient_id"])

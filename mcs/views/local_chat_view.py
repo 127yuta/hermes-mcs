@@ -1650,14 +1650,16 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         from patient_read_scope import patient_available_sql
         projects = [row["project_id"] for row in view.db.execute(
             "SELECT project_id FROM patients WHERE " + patient_available_sql() + " ORDER BY project_id")]
-    if projects:
-        # Scope selection names rooms directly: a revoked room never reads through any branch. An archived
-        # room stays out of every feed, while a directly opened column keeps its already collected history.
+    if rooms is not None:
+        # A directly opened column retains archived history, but never revoked rooms.
+        revoked = {row["project_id"] for row in rooms
+                   if patient_channels.inactive({**row, "is_archived": False})}
+        projects = [pid for pid in projects if pid not in revoked]
+    elif projects and allowed is not None:
+        from patient_read_scope import patient_available_sql
         excluded = {row[0] for row in view.db.execute(
-            "SELECT project_id FROM patients WHERE (fetch_state = 'forbidden' OR COALESCE(fetch_reason, '') IN "
-            "('forbidden', 'permission_denied', 'access_revoked') OR (? IS NULL AND is_archived != 0))"
-            " AND project_id IN (" + ",".join("?" for _ in projects) + ")",
-            (project, *projects))}
+            "SELECT project_id FROM patients WHERE NOT " + patient_available_sql()
+            + " AND project_id IN (" + ",".join("?" for _ in projects) + ")", projects)}
         projects = [pid for pid in projects if pid not in excluded]
     if project is not None:
         # The column names the rooms it reads; empty only when every room was closed to it. A room the

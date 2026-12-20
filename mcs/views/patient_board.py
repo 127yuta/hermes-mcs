@@ -49,12 +49,12 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
     never be read as proof that nothing changed there.
     """
-    result, _ = board_and_visits(view, allowed, homecare_db=homecare_db, now=now, patient_ids=patient_ids)
+    result, _, _ = board_and_visits(view, allowed, homecare_db=homecare_db, now=now, patient_ids=patient_ids)
     return result
 
 
 def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
-    """Return the public room board and a separate internal patient-to-date index for the facility board."""
+    """Return the public board, upcoming visits and usable links for the facility board."""
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
@@ -71,6 +71,7 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
         import homecare_links
         current, _, pairs = homecare_links.snapshot_pairs(homecare_db, patients, allowed=allowed)
     else:
+        current = []
         pairs = patient_channels.pairs(patients, separate=getattr(view, "separate_projects", ()))
 
     def primary(project_id):
@@ -129,8 +130,8 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
         project_ids = {patient["project_id"] for patient in patients}
         for row in rows:
             for project_id in links.get(row["patient_id"], set()) & project_ids:
-                marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
-                    _mark("visit", 1, [{"visit_id": row["visit_id"]}]))
+                day_marks = marks.setdefault(project_id, {}).setdefault(row["visit_date"], [])
+                add_mark(day_marks, "visit", 1, [{"visit_id": row["visit_id"]}])
         for patient_id, visit_date in upcoming.items():
             for project_id in links.get(patient_id, set()) & project_ids:
                 next_visits[project_id] = min(visit_date, next_visits.get(project_id, visit_date))
@@ -166,4 +167,4 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
     return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed,
-            "open_computed": open_computed}, upcoming
+            "open_computed": open_computed}, upcoming, current
