@@ -414,3 +414,54 @@ def test_report_confirmation_checks_the_name_and_footer_seen_by_the_pharmacist(w
     assert current["version"] == 1 and current["status"] == "draft"
     assert len({original["digest"], renamed["digest"], current["digest"]}) == 3
     assert confirm(current)["status"] == "confirmed"
+
+
+def test_report_review_uses_the_live_visit_without_changing_the_document(world):
+    import pharmacy_api
+
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
+                                           actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, record["record_id"], "physician", actor=clerk)
+    report_id = report["report_id"]
+
+    def read(version):
+        params = {"id": str(report_id), "patient_id": str(pid), "version": str(version)}
+        return pharmacy_api.read(db, "report-document", params, registry=REGISTRY)["document"]
+
+    def write(action, seen, **extra):
+        return pharmacy_api.write(db, action, {
+            "id": report_id, "expected_version": seen["version"], "expected_visit_version": seen["visit"]["version"],
+            **extra}, actor=pharmacist, registry=REGISTRY)["record"]
+
+    legacy = pharmacy_api.read(db, "report-document", {"id": str(report_id)}, registry=REGISTRY)["document"]
+    assert "visit" not in legacy
+    original = read(1)
+    assert original == {**legacy, "visit": original["visit"]}
+    assert original["visit"]["visit_id"] == visit_id
+    current = original
+    for change in ({"actual_start_time": "23:40", "actual_end_time": "00:20", "actual_end_next_day": True},
+                   {"status": "cancelled"}, {"status": "planned", "visit_date": "2026-12-15"}):
+        homecare_visits.update(db, REGISTRY, visit_id, change,
+                               expected_version=current["visit"]["version"], actor=pharmacist)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write("report.confirm", current, expected_record_version=current["source_version"],
+                  expected_digest=current["digest"])
+        current = read(1)
+        assert current == {**legacy, "visit": current["visit"]}
+        assert all(current["visit"][k] == v for k, v in change.items())
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='report.confirm'").fetchone()
+    assert write("report.confirm", current, expected_record_version=2, expected_digest=legacy["digest"])["status"] == "confirmed"
+    printed = read(2)
+    homecare_visits.update(db, REGISTRY, visit_id, {"status": "done"},
+                           expected_version=printed["visit"]["version"], actor=pharmacist)
+    values = {"provided_method": "hand", "provided_on": "2020-01-01"}
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("report.provided", printed, values=values)
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='report.provided'").fetchone()
+    refreshed = read(2)
+    assert printed["visit"]["version"] < refreshed["visit"]["version"]
+    assert printed["html"] == refreshed["html"] and printed["digest"] == refreshed["digest"]
+    assert write("report.provided", refreshed, values=values)["version"] == 3
