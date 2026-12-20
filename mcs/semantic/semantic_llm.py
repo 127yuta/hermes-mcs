@@ -425,13 +425,9 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         error_out.pop("llm_failure", None)
         error_out.pop("llm_failure_detail", None)
 
-    answered = [False]
-
     def result(value, reason: str | None = None, validation_code=None):
         if error_out is not None and validation_code is not None:
             error_out["code"] = validation_code
-        if validation_code is not None and answered[0]:
-            semantic_transport.record_cloud_validation_failure(validation_code)
         return (value, reason) if return_reason else value
 
     target = next((m for m in bundle["members"]
@@ -525,7 +521,6 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
-        answered[0] = answered[0] or isinstance(response, str)
         if (not fixed_parts and response is None and failed and len(part) > 1
                 and failure_after[1] in ("length_stop", "long_ceiling")):
             detail = failure_after[2] if isinstance(failure_after[2], dict) else {}
@@ -544,6 +539,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         # (_obtain_summary._output_overlong_failure), exactly as before parts
         answer, claims_in, limitations_in, code = _part_answer(response, facts, part)
         if code is not None:
+            if isinstance(response, str):
+                semantic_transport.record_cloud_validation_failure(code)
             return result(None, "model", code)
         if chunks.answer_at_bound(claims_in, limitations_in, part):
             if not fixed_parts and len(part) > 1:
