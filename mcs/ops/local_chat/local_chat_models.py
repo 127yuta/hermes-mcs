@@ -20,8 +20,16 @@ _RUN = None
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts/evaluation/compare_local_backends.py"
 
 
+def permitted(server):
+    """Whether this launch may operate or watch the host models at all. The switch is host-wide, so it
+    belongs to the full operational workspace only: never a patient-scoped board, never read-only,
+    and never the ledger-less viewer — a viewing credential must not administer the host."""
+    return (getattr(server, "allowed", None) is None and not getattr(server, "read_only", False)
+            and getattr(server, "homecare", None) is not None)
+
+
 def allowed(handler):
-    if getattr(handler.server, "allowed", None) is not None or getattr(handler.server, "read_only", False):
+    if not permitted(handler.server):
         return False
     if handler.server.tailnet_host:
         # Tenant administrators only: the switch interrupts every extraction on the host, and a

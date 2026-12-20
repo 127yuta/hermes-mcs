@@ -1266,6 +1266,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.user and not reader:
             device["round_batch"] = local_chat_rounds.batch_limits(self)
         return {**device, "csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
+                "local_ai": local_chat_models.permitted(self.server),
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
                 "personal_viewer": bool(self.user and getattr(self.server, "viewer_login", None)

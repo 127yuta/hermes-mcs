@@ -376,7 +376,7 @@ const OFFICE_SECTIONS = new Map([
   ["closing", ["締めの履歴", showClosingHistory]], ["settings", ["設定", showOfficeSettings]], ["local-ai", ["ローカルAI", showLocalAI]], ["system", ["システムの状態", showOfficeSystem]],
 ]);
 function localAIAllowed() {
-  if (!hc.enabled || hc.readOnly) return false;
+  if (!hc.enabled || hc.readOnly || hc.localAI !== true) return false;
   // The resident bar is the verified session's administrator flag; the local workspace has no
   // session, so it applies the same bar to the acting staff member, exactly like staff management.
   return hc.resident ? hc.tenantAdmin === true : staffCanManage();
@@ -2808,6 +2808,7 @@ async function initHomecare() {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.tenantAdmin = session.staff_admin === true;
+    hc.localAI = session.local_ai === true;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
     hc.roundBatch = session.round_batch;
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}

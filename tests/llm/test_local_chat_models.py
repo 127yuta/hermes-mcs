@@ -31,6 +31,7 @@ class PanelTests(unittest.TestCase):
         self.h = Mock(user={"admin": True, "staff_id": "synthetic"})
         self.h.server.tailnet_host = "test"
         self.h.server.allowed = None
+        self.h.server.homecare = "/synthetic/homecare.db"
         self.h.server.access_log_dir = self.root / "data"
         scope = patch.object(panel, "tenant", return_value=True)
         scope.start()
@@ -50,6 +51,20 @@ class PanelTests(unittest.TestCase):
         panel.change(self.h, self.body)
         self.assertEqual(self.h._send.call_count, 2)
         self.h._send.assert_called_with(403)
+
+    def test_a_patient_scoped_or_readonly_or_ledgerless_launch_never_passes(self):
+        self.h.server.allowed = frozenset({101})
+        self.assertFalse(panel.allowed(self.h))
+        self.h.server.allowed = None
+        self.h.server.read_only = True
+        self.assertFalse(panel.allowed(self.h))
+        self.h.server.read_only = False
+        # The ledger-less viewer is a viewing credential: it must not administer the host,
+        # in the local workspace either.
+        self.h.server.tailnet_host = None
+        self.h.server.homecare = None
+        self.h.user = None
+        self.assertFalse(panel.allowed(self.h))
 
     def test_the_local_workspace_authenticates_by_the_holding_token(self):
         # The local workspace resolves no session user at all: the holding token is the credential,
