@@ -111,7 +111,7 @@ def test_summary_before_saving_lists_features_by_section_with_the_recommended_va
            "urgency_escalation": {"mode": "shadow", "room_cooldown_min": 30}}
     lines = setup_wizard.feature_summary(cfg)
     by_section = {line.split("］")[0].split("［")[1]: line for line in lines}
-    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["通知カードからのMCS操作"]
+    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["MCSの操作（ケアボード・通知カード共通）"]
     assert "薬情報の更新確認: オフ（推奨: オン）" in by_section["更新と保守"]
     assert "緊急投稿の再確認通知: 記録だけ（通知は送らない）（推奨: 使わない）" in by_section["確認が必要な内容の通知"]
     assert "既読の返信も通知: 未設定（その版の既定）" in by_section["通知のまとめ方と対象期間"]
@@ -269,6 +269,14 @@ def test_summary_names_the_missing_operator_when_the_account_is_set():
     cfg["stamps"]["operators"].append("slack:T1:U1")
     line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
     assert "MCSへのスタンプ送信: オン（推奨: オン）" in line
+
+
+def test_shared_stamp_switch_does_not_require_a_card_operator_for_a_board_operator():
+    cfg = {"notify": {"interactive": "slack"}, "mcs_account_user_id": 1,
+           "remote_access": {"tailnet_host": "synthetic.example.ts.net"}, "stamps": {"operators": ["homecare:8"]}}
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
+    assert "今の通知先の操作者を設定するまで送信しません" not in line
+    assert "通知カード: 今の通知先の操作者が未登録" in setup_wizard._stamp_summary(cfg)
 
 
 def test_summary_morning_delivery_toggles_are_shown_with_their_defaults():

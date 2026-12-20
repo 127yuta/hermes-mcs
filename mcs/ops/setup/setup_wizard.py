@@ -127,7 +127,7 @@ def _reply_cards_apply(cfg):
 
 
 def _stamp_operators_set(cfg):
-    """Sending needs cards and an operator; without them the choice could not take effect."""
+    """The card setup offers the shared switch only when an operator is already configured."""
     from stamp_contract import operator_set
     return _cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
 
@@ -287,9 +287,9 @@ WIZARD = [
          "要対応も新着もない静かな朝は、日次サマリーを送らず省略しますか？（いいえ=毎朝送信）",
          _digest_on),
     ]),
-    ("通知カードからのMCS操作", [
+    ("MCSの操作（ケアボード・通知カード共通）", [
         ("stamps.enabled", "bool", True,
-         "通知カードからMCSへスタンプを送れるようにしますか？",
+         "登録した操作者がMCSへスタンプを送れるようにしますか？",
          _stamp_operators_set),
     ]),
     ("取り込む投稿と履歴", [
@@ -441,7 +441,7 @@ FEATURES = {
         "自動更新の同意を登録済みのMacでは、自動の適用はその同意に従い、ここでは変わりません"
         "（止めるときは mcs update auto-disable）。"),
     "stamps.enabled": ("MCSへのスタンプ送信",
-        "通知カードの操作でMCSの投稿へスタンプを送れるようにします。送信のたびに操作者本人の操作と承認の記録が必要です。"),
+        "書き込み可能なケアボードと通知カードに共通の設定です。送信のたびに操作者本人の操作と承認の記録が必要です。"),
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
         "添付された画像やPDFの文字をこのMacの中で読み取り、原資料として保存します。"),
     "extract.patient_context.enabled": ("患者コンテキストの作成",
@@ -1046,11 +1046,50 @@ def _stamps_waiting(cfg):
     """Why stamp sending, switched on, still sends nothing; None once stamp_write would send."""
     import mcs_account
     import stamp_write
-    if stamp_write.enabled(cfg):
+    if stamp_write.configured(cfg):
         return None
     if mcs_account.account_user_id(cfg) is None:
         return "MCSアカウントのユーザーIDを設定するまで送信しません"
     return "今の通知先の操作者を設定するまで送信しません"
+
+
+def _stamp_summary(cfg):
+    """Describe the saved settings for each surface without testing a live session or listing identities."""
+    import mcs_account
+    import stamp_contract
+    import stamp_write
+    from mcs_config import remote_access
+
+    stamps = cfg.get("stamps", {})
+    if stamp_contract.config_error(stamps):
+        return "  MCSスタンプ送信: ケアボード・通知カード共通の stamps 設定を確認してください。"
+    if stamps.get("enabled") is False:
+        return "  MCSスタンプ送信: 現在の設定では無効（ケアボード・通知カード共通）。"
+
+    remote = remote_access(cfg)
+    ready = "設定上は利用可能。操作者の個別操作と承認記録が必要です。"
+    account = mcs_account.account_user_id(cfg)
+    if not remote:
+        board = "書き込み可能な固定URLの設定が必要です。"
+    elif remote.get("viewer") and not remote.get("https_identity"):
+        board = "閲覧専用のため送信できません。"
+    elif account is None:
+        board = "共有MCSアカウントの確認が必要です。"
+    elif any(stamp_write.enabled_local(cfg, actor) for actor in stamp_contract.operator_set(stamps)):
+        board = ready
+    else:
+        board = "操作者の職員が未登録です。"
+    if not _cards_on(cfg):
+        cards = "カード通知を使用しません。"
+    elif account is None:
+        cards = "共有MCSアカウントの確認が必要です。"
+    else:
+        cards = ready if stamp_write.enabled(cfg) else "今の通知先の操作者が未登録です。"
+    return ("  MCSスタンプ送信"
+            f"\n    ケアボード: {board}"
+            f"\n    通知カード: {cards}"
+            "\n    ケアボードで送信を許可する職員は、共有MCSアカウントを確認した後、"
+            "stamps.operators に homecare:<職員ID> の形式で登録します。管理者にも登録が必要です。")
 
 
 # A feature that is on in the settings but waits for another condition: what it still waits for, or None.
@@ -1093,7 +1132,6 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     preview applies that pending review instead of today's missing record."""
     import account_setup
     import external_transfer
-    import stamp_write
     import local_llm
     import semantic_policy
     from semantic_policy import semantic_config
@@ -1265,10 +1303,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
           "\n  定期的な薬情報更新確認: "
           + ("無効" if cfg.get("drug_info_watch") is False else "有効（強制再取得できるTinyFish経路のみ）"))
     _tell("\n4. MCSへの操作と保存する内容")
-    _tell("  MCSの既読: 定期収集には、取得完了と取得時刻を確認した対象を既読にする経路があります。"
-          "\n  MCSスタンプ送信: "
-          + ("設定上は利用可能。操作者の個別操作と承認記録を経て送信します。"
-             if stamp_write.enabled(cfg) else "現在の設定では無効。"))
+    _tell("  MCSの既読: 定期収集には、取得完了と取得時刻を確認した対象を既読にする経路があります。")
+    _tell(_stamp_summary(cfg))
     _tell("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
           "渡された追加解析キーの.env保存。辞書は続く専用手順で選択・承認後に作成します。")
     if mode == "hermes" and interactive in ("slack", "discord"):
