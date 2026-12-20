@@ -136,8 +136,9 @@ REVIEWED = {
 PINNED = {
     # An optional system part and history that no extraction request passes: the body each call
     # sends, the sampling the model runs with and the stored outputs are unchanged.
-    # Switching only guards transport; no page schema, prompt or Qwen payload change.
-    ('local_llm', 'chat'): '03a7c5b413f39480d9e9efd5689f4e7b4eab4264e92613e367c2553e7255b68c',
+    # Pre-POST deferral and idle checks use the actual switch/slot. Page payload,
+    # response parsing and stored fields are unchanged on both backends.
+    ('local_llm', 'chat'): '3add4ba8363673075153e940500563407e1e14ddd47531ccfb0557881c15c0a6',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
