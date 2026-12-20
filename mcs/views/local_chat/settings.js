@@ -238,7 +238,21 @@ async function showOfficeSettings() {
       const residentBlocked = Boolean(meta.resident_required && !hc.resident);
       const editable = isAdmin && !residentBlocked;
       const control = settingControl(key, meta, !editable);
-      controls.set(key, {control, meta, editable});
+      const input = el("div", null, "settings-input", control);
+      let unset = null;
+      if (editable && meta.invalid && (meta.type === "str" || meta.nullable)) {
+        // An untouched blank must never repair a different setting as a side effect.
+        unset = el("input", null, "setting-unset", {type: "checkbox", checked: false, "aria-label": meta.label + "を未設定に戻す"});
+        unset.oninput = () => {
+          if (unset.checked) {
+            control.value = "";
+            control.setCustomValidity?.("");
+          }
+        };
+        control.oninput = () => {unset.checked = false;};
+        input.append(el("label", null, "hc-field hc-check", unset, el("span", "未設定に戻す")));
+      }
+      controls.set(key, {control, meta, editable, unset});
       const badges = el("span", null, "chips");
       if (meta.invalid) {
         badges.append(chip("要再設定", "warn"));
@@ -252,7 +266,7 @@ async function showOfficeSettings() {
       const label = el("label", meta.label, "settings-label", {htmlFor: control.id});
       const row = el("div", null, "settings-row",
         el("div", null, "settings-head", label, badges),
-        el("div", null, "settings-input", control));
+        input);
       const notes = [];
       if (meta.description) notes.push(meta.description);
       if (residentBlocked && isAdmin) notes.push(HC_ERRORS.resident_required);
@@ -274,7 +288,8 @@ async function showOfficeSettings() {
   });
 
   resetBtn.onclick = () => {
-    for (const {control, meta} of controls.values()) {
+    for (const {control, meta, unset} of controls.values()) {
+      if (unset) unset.checked = false;
       if (meta.invalid) control.value = "";
       else if (meta.type === "bool") control.checked = Boolean(meta.value);
       else control.value = meta.value == null ? "" : String(meta.value);
@@ -289,17 +304,18 @@ async function showOfficeSettings() {
     if (!isAdmin) return;
     const changes = [];
     const diffFields = [];
-    for (const [key, {control, meta, editable}] of controls) {
+    for (const [key, {control, meta, editable, unset}] of controls) {
       if (!editable) continue;
       control.setCustomValidity?.("");
-      const parsed = readSettingControl(control, meta);
+      const clearing = unset?.checked && control.value === "";
+      const parsed = clearing ? {ok: true, value: meta.nullable ? null : ""} : readSettingControl(control, meta);
       if (!parsed.ok) {
         control.setCustomValidity?.(parsed.message);
         control.reportValidity?.();
         control.focus();
         return;
       }
-      if (!parsed.unchanged && parsed.value !== meta.value) {
+      if (clearing || (!parsed.unchanged && parsed.value !== meta.value)) {
         changes.push({key, value: parsed.value, expected_version: meta.version});
         diffFields.push([meta.label, `${meta.invalid ? "無効な設定" : formatSettingValue(meta.value, meta)} → ${formatSettingValue(parsed.value, meta)}`]);
       }

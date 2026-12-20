@@ -9835,6 +9835,9 @@ async function checkOfficeReloads() {
       floor: {...broken, label: "下限", type: "int", default: 500},
       names: {...broken, label: "職員名", type: "bool", default: true},
       level: {...broken, label: "範囲", type: "enum", default: "read_only", enum: ["read_only"]},
+      office: {...broken, label: "事業所名", type: "str", default: ""},
+      lat: {...broken, label: "緯度", type: "number", nullable: true, default: null},
+      restricted: {...broken, label: "制限", type: "str", default: "", resident_required: true},
     }} : {items: [], more: false};
     let approved;
     sandbox.reviewAction = async review => {approved = review.fields; return false;};
@@ -9853,6 +9856,30 @@ async function checkOfficeReloads() {
     assert.equal(approved[1][1], "無効な設定 → 無効");
     button(repair, "入力を元に戻す").onclick();
     assert.equal(choices[0].value, "");
+    const unset = repair.querySelectorAll(".setting-unset");
+    assert.equal(unset.length, 2, "only editable invalid settings that allow a blank");
+    const lat = numbers.find(node => node.name === "lat");
+    const clear = box => {box.checked = true; box.oninput(); repair.listeners.input();};
+    clear(unset[1]);
+    assert.equal(button(repair, "変更を確認して保存").disabled, false);
+    lat.value = "35"; lat.oninput(); repair.listeners.input();
+    assert.equal(unset[1].checked, false);
+    await repair.onsubmit({preventDefault() {}}); await new Promise(setImmediate);
+    assert.equal(approved[0][1], "無効な設定 → 35");
+    clear(unset[1]);
+    assert.equal(lat.value, "");
+    button(repair, "入力を元に戻す").onclick();
+    assert.ok(unset.every(box => !box.checked));
+    assert.equal(button(repair, "変更を確認して保存").disabled, true);
+    clear(unset[0]); clear(unset[1]);
+    let submitted;
+    sandbox.reviewAction = async review => {approved = review.fields; return "合成理由";};
+    sandbox.hcPost = async (op, body) => {submitted = {op, body}; throw new Error("合成失敗");};
+    await repair.onsubmit({preventDefault() {}}); await new Promise(setImmediate);
+    assert.equal(approved[1][1], "無効な設定 → 未設定");
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted)), {op: "settings.update", body: {
+      reason: "合成理由", changes: [{key: "office", value: "", expected_version: 3}, {key: "lat", value: null, expected_version: 3}],
+    }});
     run("trackEditor")(repair, false);
   } finally {
     Object.assign(sandbox, previous);
