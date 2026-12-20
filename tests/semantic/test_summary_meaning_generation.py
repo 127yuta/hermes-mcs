@@ -192,14 +192,15 @@ def test_a_failed_replacement_keeps_the_earlier_generation_summary_shown(store, 
     assert _state(store, cfg) == "legacy_passed"
 
 
-@pytest.mark.parametrize("stop", ["unsent", "partial", "crash"])
+@pytest.mark.parametrize("stop", ["unsent", "unreachable", "partial", "crash"])
 def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, stop):
     import time
     import semantic_job_audit
     import semantic_transport
     from semantic_testkit import _FakeJev, _llm
 
-    cfg = _cfg(loop_mode="off")
+    # Isolate repair reservations from the daily cap and the outage circuit breaker.
+    cfg = _cfg(loop_mode="off", budget=200)
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
     _evaluated(store, cfg, "history_import")
     old = _shown(store, cfg)
@@ -230,7 +231,7 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
             observed.append(pending_count())
             if stop == "crash":
                 raise RuntimeError("synthetic_repair_crash")
-            error = semantic_runtime.LLMNotSent("llm_unreachable")
+            error = semantic_runtime.LLMNotSent("llm_admission:held" if stop == "unsent" else "llm_unreachable")
             error.prior_send = stop == "partial"
             raise error
         return _llm(prompt)
@@ -241,8 +242,8 @@ def test_repair_keeps_findings_and_legacy_pass_until_resume(store, monkeypatch, 
             (semantic_policy.KIND_SUMMARY, semantic_policy.KIND_AUDIT))]
 
     before = pair_ids()
-    spent = stop != "unsent"
-    attempts = 1 if spent else 51
+    spent = stop in ("partial", "crash")
+    attempts = 51 if stop == "unsent" else 1
     for attempt in range(attempts):
         if attempt:
             with store.db:
