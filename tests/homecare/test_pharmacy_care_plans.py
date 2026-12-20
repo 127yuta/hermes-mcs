@@ -141,6 +141,26 @@ def test_review_deadline_follows_the_site_day(world, monkeypatch):
     assert status["deadline"] == "2026-02-28" and status["days"] == 7 and status["state"] == "due_soon"
 
 
+@pytest.mark.parametrize("confirmed, deadline", [
+    ("2026-07-31", "2026-08-31"),
+    ("2026-03-31", "2026-04-30"),
+    ("2028-01-31", "2028-02-29"),
+    ("2026-12-30", "2027-01-30"),
+])
+def test_review_deadline_keeps_the_site_day_until_the_end_of_next_month(world, monkeypatch, confirmed, deadline):
+    import datetime
+    import homecare_visits
+    db, pharmacist, _, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+        care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=pharmacist)
+    stamp = datetime.datetime.fromisoformat(confirmed + "T00:30:00+09:00").timestamp()
+    db.execute("UPDATE pharmacy_care_plans SET confirmed_at=? WHERE plan_id=?", (stamp, plan["plan_id"]))
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: deadline)
+    status = care_plans.review_status(db, pid)
+    assert status["deadline"] == deadline and status["days"] == 0 and status["state"] == "due_soon"
+
+
 def test_care_plan_review_reads_the_comparison_without_writing(world):
     import pharmacy_api
     db, pharmacist, clerical, pid = world

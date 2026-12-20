@@ -2,6 +2,7 @@
 
 確定は薬剤師だけ、下書きの入力は事務も可。版は追記だけの履歴に残し、3年保存を妨げないよう削除しない。
 見直しの期限は確定から1か月。期限切れや未作成は「確認が必要」と出し、算定の可否は断定しない。"""
+import calendar
 import datetime
 import json
 import time
@@ -161,8 +162,8 @@ def review_status(db, patient_id):
                            (patient_id,)).fetchone()
         return {"state": "draft_open" if draft else "missing", "label": "確認が必要"}
     confirmed = datetime.datetime.fromtimestamp(plan["confirmed_at"] or 0, homecare_visits.SITE_TIME).date()
-    deadline = datetime.date(confirmed.year + (confirmed.month == 12), confirmed.month % 12 + 1,
-                             min(confirmed.day, 28))
+    year, month = confirmed.year + (confirmed.month == 12), confirmed.month % 12 + 1
+    deadline = datetime.date(year, month, min(confirmed.day, calendar.monthrange(year, month)[1]))
     today = datetime.date.fromisoformat(homecare_visits.site_today())
     days = (deadline - today).days
     if days < 0:
