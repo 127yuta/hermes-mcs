@@ -4,8 +4,8 @@ from __future__ import annotations
 import time
 from datetime import date, datetime, timedelta
 
-from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor, text_field,
-                              unknown_fields)
+from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor,
+                              require_write_target, text_field, unknown_fields)
 from site_time import JST
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
@@ -116,7 +116,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
     # An unrelated edit (including cancellation) must remain possible on a legacy mismatched visit.
-    check_link = requested is None or "series_id" in requested or "patient_id" in requested
+    check_link = requested is None or "series_id" in requested
     if check_link and "patient_id" not in bad and "series_id" not in bad and row["series_id"] is not None and db.execute(
             "SELECT 1 FROM visit_series WHERE series_id=? AND patient_id=?",
             (row["series_id"], row["patient_id"])).fetchone() is None:
@@ -178,11 +178,9 @@ def leaves_round(before, after):
 
 def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
     """The checked visit edit inside a caller's transaction."""
-    if not db.in_transaction:
-        raise RuntimeError("visit write outside transaction")
-    if not isinstance(values, dict) or type(expected_version) is not int:
+    require_write_target(db, actor, "visit", visit_id)
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
         raise InvalidFields(["values"])
-    require_actor(db, actor)
     before = visit(db, visit_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
@@ -202,8 +200,6 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
 
 def update(db, registry, visit_id, values, *, expected_version, actor):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
-        raise InvalidFields(["values"])
     with transaction(db):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 

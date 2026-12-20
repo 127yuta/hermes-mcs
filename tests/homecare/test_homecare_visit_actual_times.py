@@ -402,3 +402,62 @@ def test_a_visit_ending_on_the_next_day_counts_once_on_its_start_day_week_and_mo
     assert sum(row["done"] for row in visits.week(db, "2026-06-01")) == 0
     assert [row["visit_id"] for row in visits.for_day(db, start)] == [made["visit_id"]]
     assert visits.for_day(db, "2026-06-01") == []
+
+
+def test_actual_times_cannot_be_moved_to_another_patient_or_applied_to_an_aliased_visit_id(db):
+    actor, patient = _world(db)
+    other = _patient(db, actor, "合成 次郎")
+    done = _visit(db, actor, patient, status="done", actual_start_time="23:40", actual_end_time="00:25",
+                  actual_end_next_day=True)
+    assert done["visit_id"] == 1
+    with homecare_store.transaction(db):
+        for target in (True, 1.0, "1", 2**63):
+            with pytest.raises(records.InvalidFields) as error:
+                visits.update_tx(db, REGISTRY, target, {"actual_end_time": "00:30"},
+                                 expected_version=done["version"], actor=actor)
+            assert error.value.fields == ["visit_id"]
+        for change in ({"patient_id": other}, {"round_id": None}):
+            with pytest.raises(records.InvalidFields, match="invalid_fields"):
+                visits.update_tx(db, REGISTRY, done["visit_id"], change, expected_version=done["version"], actor=actor)
+    assert visits.visit(db, done["visit_id"]) == done
+    assert visits.for_patient(db, other) == []
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='visit.update'").fetchone()
+
+
+def test_an_overnight_edit_after_batch_reversal_has_its_own_history_and_keeps_the_audit_private(db):
+    actor, patient = _world(db)
+    first = _visit(db, actor, patient, note="合成の備考")
+    second = _visit(db, actor, patient)
+    vid = first["visit_id"]
+    applied = visit_batches.apply(db, REGISTRY, "core.reassign", [
+        {"op": "update", "visit_id": vid, "expected_version": first["version"], "values": {"status": "cancelled"}}],
+        actor=actor, request_key="synthetic-request", source={"detail": "合成の操作元"})
+    batch_id = applied["batch"]["batch_id"]
+    restored, = visit_batches.revert(db, REGISTRY, batch_id, actor=actor)["reverted"]
+    reverted_id = visit_batches.list_batches(db, visit_id=vid, kind="core.revert")[0]["batch_id"]
+    done = _write(db, "visit.update", {"id": vid, "expected_version": restored["version"],
+                                       "values": {"status": "done", "actual_start_time": "23:40",
+                                                  "actual_end_time": "00:25", "actual_end_next_day": True}}, actor)["record"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "visit.update", {"id": vid, "expected_version": restored["version"],
+                                    "values": {"status": "cancelled"}}, actor)
+    assert visits.visit(db, second["visit_id"]) == second
+    assert _actual(visits.visit(db, vid)) == ("23:40", "00:25", 1)
+
+    def history(route, **params):
+        return homecare_api.read(db, f"history/{route}", params, registry=REGISTRY, mcs_patients=list)
+
+    changes = history("visit", id=str(vid))["items"]
+    assert changes == [row for row in history("patient", patient=str(patient))["items"] if row["entity_id"] == vid]
+    assert [(row["version"], [b["batch_id"] for b in row.get("batches", [])]) for row in changes] == [
+        (done["version"], []), (restored["version"], [reverted_id]), (applied["visits"][0]["version"], [batch_id]),
+        (first["version"], [])]
+    assert {"field": "終了は翌日", "before": None, "after": 1} in changes[0]["fields"]
+    batch = history("batch", id=str(batch_id))
+    reversal = next(row for row in batch["entries"] if row["kind"] == "visit_batch.revert")
+    assert {"field": "reverted_items", "before": None, "after": [vid]} in reversal["fields"]
+    snapshot = db.execute("SELECT before_json FROM audit_events WHERE kind='visit_batch.revert' AND entity_id=?",
+                          (batch_id,)).fetchone()[0]
+    for marker in ("合成の備考", "合成の操作元", "synthetic-request"):
+        assert marker in snapshot
+        assert marker not in str(batch)
