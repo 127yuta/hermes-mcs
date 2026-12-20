@@ -517,7 +517,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             subdivide(key, part, chunks.facts_per_part(cap))
             continue
         failure_before = semantic_transport.llm_failure_state()
-        cloud_part = part_store is not None and semantic_transport.inference_provider() != "local"
+        cloud_part = semantic_transport.inference_provider() != "local"
         rejected = False
         try:
             with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
@@ -527,13 +527,13 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         except runtime.LLMRejected:
             rejected = True
         if cloud_part and semantic_transport.inference_provider() == "local":
-            # The transport replaced cloud work. Never combine its restored
-            # parts with local replies. Keep the reply just obtained when
-            # the local plan asks for exactly this same part.
+            # A local takeover replaces all earlier cloud parts of this input,
+            # including answers obtained during this pass. Reuse the new
+            # local reply only if its part still belongs to the new plan.
             local_only = True
             key = chunks.part_key(
                 model, saved_prompt, semantic_transport.summary_output_cap(local_llm_chars=len(saved_prompt)), schema)
-            if restored_parts and any(p != "local" for p in providers):
+            if any(p != "local" for p in providers):
                 answers.clear()
                 providers.clear()
                 restored_parts.clear()
