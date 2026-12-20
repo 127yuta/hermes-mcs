@@ -200,3 +200,32 @@ def test_relations_naming_the_same_contact_get_separate_contact_rows(world):
     assert first["contact"] is not second["contact"]
     first["contact"]["name"] = "変更"
     assert second["contact"]["name"] == "合成 医師"
+
+
+@pytest.mark.parametrize("changed", ["organization", "contact", "removed"])
+def test_link_checks_displayed_directory_versions(world, changed):
+    db, actor, pid = world
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+    oid = org["organization_id"]
+    with homecare_store.transaction(db):
+        person = organizations.add_contact_tx(db, {"organization_id": oid, "name": "合成 A"}, actor=actor)
+    cid = person["contact_id"]
+    values = {"patient_id": pid, "organization_id": oid, "organization_version": org["version"],
+              "contact_id": cid, "contact_version": person["version"], "relation": "other", "started_on": "2026-01-01"}
+    with homecare_store.transaction(db):
+        if changed == "organization":
+            organizations.update_tx(db, oid, {"name": "合成 別医院"}, expected_version=1, actor=actor)
+        elif changed == "contact":
+            organizations.update_contact_tx(db, cid, {"name": "合成 B"}, expected_version=1, actor=actor)
+        else:
+            db.execute("DELETE FROM organization_contacts WHERE contact_id=?", (cid,))
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"), homecare_store.transaction(db):
+        organizations.link_tx(db, values, actor=actor)
+    assert organizations.of_patient(db, pid) == []
+    if changed == "removed":
+        values.update(contact_id=None, contact_version=None)
+    else:
+        values[f"{changed}_version"] = 2
+    with homecare_store.transaction(db):
+        record = organizations.link_tx(db, values, actor=actor)
+    assert record["contact_id"] == organizations.of_patient(db, pid)[0]["contact_id"] == values["contact_id"]

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者と機関の紐付け前に担当者の変更を検出する",
+  "summary": "選んだ関係機関や担当者が確認中に変わった場合は、古い選択のまま患者に紐付けません。画面を読み直しても期間とメモを残し、最新の機関と担当者を選び直せます。",
+  "details": [
+    "保存時に画面に表示した機関と担当者の版・所属を照合し、応答でも担当者の一致を確認します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/core/homecare_organizations.py",
+    "mcs/views/local_chat/organizations.js",
+    "tests/homecare/test_homecare_organizations.py"
+  ]
+}
