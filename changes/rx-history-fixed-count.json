@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "前回処方や訂正を開いたときも正式用法の回数を保つ",
+  "summary": "前回の処方を使うときや訂正するときも、用法で決まる回数は表示したまま固定します。元の回数と矛盾があれば上書きせず、確認して直せます。",
+  "details": [
+    "用法の版・コード・名称が一致する場合に限ってマスタの情報を使います。保存済みの薬剤行は書き換えません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/homecare/test_pharmacy_directions.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

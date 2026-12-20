@@ -33,6 +33,21 @@ def _rejected(db, pid, entry, *fields):
     assert set(exc.value.fields) >= {"lines.1." + field for field in fields}
 
 
+def test_history_restores_fixed_master_counts_without_changing_lines(desk):
+    import pharmacy_api
+    db, actor, pid = desk
+    official = master.get("1011000400000000")
+    first = line(days=7, code=official["code"], usage=official["name"])
+    second = line("合成薬B", 2, days=7)
+    created = rx.create(db, _values(pid, first, second), actor=actor)
+    page = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "previous": "1"})
+    detail = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "id": str(created["prescription_id"])})
+    for record in (page["items"][0], detail["items"][0]):
+        assert record["direction_masters"] == {official["code"]: official}
+        assert record["lines"] == created["lines"]
+        assert rx.draft(db, _values(pid, *record["lines"]))["lines"] == created["lines"]
+
+
 def test_quantity_basis_and_stored_precision_for_all_forms(desk):
     db, actor, pid = desk
     lines = [line(form="1", days=999, amount="2.000", single="2/3", per_day=3),

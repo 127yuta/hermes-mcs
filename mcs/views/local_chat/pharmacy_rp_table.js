@@ -159,6 +159,12 @@ function rxInstructionReview(rp, hasDrug) {
   };
 }
 
+function rxStoredLines(record) {
+  return (record?.lines || []).map(line => ({
+    ...line, direction_master: record.direction_masters?.[line.direction?.code],
+  }));
+}
+
 // The rp table. ``options.patientId`` asks for usage candidates; ``options.changed`` is told of every change.
 function rxGrid(record, options = {}) {
   const table = el("table", null, "rx-grid", {"aria-label": "処方の剤と薬剤"});
@@ -913,7 +919,7 @@ function rxGrid(record, options = {}) {
   };
   grid.leave = () => options.leave?.();
   newPending();
-  grid.load(record?.lines || [], record?.prep_groups, record?.mixes, record?.rp_numbers);
+  grid.load(rxStoredLines(record), record?.prep_groups, record?.mixes, record?.rp_numbers);
   return grid;
 }
 function rxOverLimit(count) {

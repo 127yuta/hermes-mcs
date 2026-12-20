@@ -218,8 +218,13 @@ function rxSupplementFields(saved, changed) {
 
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
-  let selected = dir?.code ? {code: dir.code, name: first.usage, edition: dir.edition} : null;
-  let fixed = false;
+  const entry = first.direction_master;
+  const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
+  let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
+  // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
+  const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
+  let fixed = canFix(selected);
+  if (fixed) perDay.value = String(selected.per_day);
   let linkedCount = null;
   const usage = rxEnter(rxControl("usage", dir ? first.usage : "", "用法", {role: "combobox", "aria-autocomplete": "list",
     "aria-expanded": "false", placeholder: "用法・かな・番号"}));
@@ -250,7 +255,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     selected = {...entry, edition: RX_EP_EDITION};
     usage.value = entry.name;
     const previous = perDay.value;
-    fixed = Boolean(entry.per_day && (hadFixed || !previous || Number(previous) === entry.per_day));
+    fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
     if (fixed || hadFixed) perDay.value = String(entry.per_day || "");
     const required = supplements.required(entry);
     if (required && entry.specify_count && !perDay.value) {
@@ -267,6 +272,10 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     else next();
   };
   perDay.addEventListener("input", () => {
+    if (!fixed && perDay.value && canFix(selected)) {
+      fixed = true;
+      perDay.readOnly = true;
+    }
     if (linkedCount && supplements.fields.some(field => field.kind.value === "5" && field.input === linkedCount)) {
       linkedCount.value = perDay.value ? "1日" + perDay.value + "回" : "";
       supplements.refresh();

@@ -20375,6 +20375,8 @@ async function checkPrescriptionLatestDo() {
     const note = form.querySelector('[name="note"]');
     h.type(form, "入力したメモ", note);
     latest = rxPreviousRecord({prescription_id: 8, issued_on: "2026-12-01", effective_source_id: 31});
+    latest.direction_masters = {[RX_TEST_AM.code]: RX_TEST_AM};
+    latest.lines[0].per_day = null;
     latest.lines[0].drug_name = "合成新薬";
     latest.lines[0].drug_code = "690000008";
     await pick(); await settle();
@@ -20387,6 +20389,11 @@ async function checkPrescriptionLatestDo() {
     assert.equal(note.value, "入力したメモ", "a merge can change the source without changing the prescription");
     await pick(); await settle();
     assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成新薬");
+    const copied = rxRps(form)[0];
+    assert.equal(copied.inputs.per_day.readOnly, true);
+    assert.equal(copied.values().per_day, 1);
+    assert.equal(copied.directions.selected().forms.includes("2"), false);
+    assert.ok(!("direction_master" in form.grid.collect().lines[0]));
     h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
     h.type(form, "競合時のメモ", note);
     h.writes["pharmacy/prescription.create"] = () => {
@@ -22792,6 +22799,14 @@ async function checkPrescriptionDailyCount() {
     assert.equal(line.per_day, 3);
 
     const pending = rxRps(form)[0], afterSave = form.grid.rows()[0];
+    const correction = h.run("rxForm")(1, rxPreviousRecord({
+      direction_masters: {[RX_TEST_MEALS.code]: RX_TEST_MEALS},
+      lines: [rxElectronicLine("合成錠", {entry: RX_TEST_MEALS, per_day: null})],
+      rp_numbers: [1], prep_groups: [], mixes: [],
+    }), () => {});
+    await settle();
+    assert.equal(rxRps(correction)[0].inputs.per_day.readOnly, true);
+    assert.equal(rxRps(correction)[0].values().per_day, 3);
     let finish;
     h.answers["hc/pharmacy/usage-candidates"] = () => new Promise(resolve => {finish = () => resolve(rxOfficial([RX_TEST_MEALS]));});
     h.type(form, "毎食", pending.inputs.usage);
@@ -22811,6 +22826,7 @@ async function checkPrescriptionDailyCount() {
     assert.equal(h.updated().length, 0);
     assert.equal(pending.inputs.per_day.getAttribute("aria-invalid"), "true");
     h.type(form, "3", pending.inputs.per_day);
+    assert.equal(pending.inputs.per_day.readOnly, true);
     await form.onsubmit({preventDefault() {}});
     assert.equal(h.updated()[0][1].values.lines[0].dosage.amount, "6");
 

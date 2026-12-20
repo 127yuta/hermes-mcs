@@ -420,6 +420,17 @@ def _read_prescriptions(db, params, ctx):
         result["history_revision"] = str(db.execute(
             "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
             (patient_id,)).fetchone()[0])
+    # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
+    for record in result["items"]:
+        masters = {}
+        for line in record["lines"]:
+            direction = line.get("direction") or {}
+            if direction.get("edition") == usage_master.EDITION:
+                entry = usage_master.get(direction.get("code"))
+                if entry and entry["name"] == line["usage"]:
+                    masters[entry["code"]] = entry
+        if masters:
+            record["direction_masters"] = masters
     if params.get("previous") == "1":
         result["previous"] = sources.previous_for_patient(db, patient_id)
     return result
