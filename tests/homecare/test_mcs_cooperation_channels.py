@@ -251,7 +251,7 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(self.events()[-1][1:], (patient, "linked", 71))
         self.assertEqual(self.scan()["relinked"], 0)
 
-    def test_personal_room_without_chart_turning_shared_does_not_update_the_patient(self):
+    def turn_personal_room_into_group(self):
         with self.ledger:
             self.ledger.execute("UPDATE patients SET karte_id=NULL WHERE project_id=22")
         patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
@@ -260,12 +260,37 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
         with self.ledger:
             self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
+        return patient
+
+    def test_personal_room_without_chart_turning_shared_does_not_update_the_patient(self):
+        patient = self.turn_personal_room_into_group()
         self.post(1)
         self.assertEqual(self.scan()["unlinked"], 1)
         self.assertEqual(self.events(), [(1, None, "unlinked", None)])
         self.assertEqual(self.scan()["relinked"], 0)
         self.assertEqual(cooperation.list_cases(self.hc, patient_id=patient), [])
         self.assertEqual(homecare_links.confirmed_sources(self.hc), {(patient, 22)})
+
+    def test_shared_templates_and_pending_bodies_do_not_follow_the_room_back_to_a_patient(self):
+        patient = self.turn_personal_room_into_group()
+        self.post(1)
+        self.post(2, state="snippet")
+        self.assertEqual(self.scan()["pending"], 1)
+        with self.ledger:
+            self.ledger.execute("UPDATE patients SET project_type='patient' WHERE project_id=22")
+        self.post(3, body=REPLY, parent=1)
+        self.post(4)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events(), [(1, None, "unlinked", None), (3, None, "unlinked", None),
+                                         (4, patient, "linked", None)])
+        with self.ledger:
+            self.ledger.execute("UPDATE messages SET body_state='full' WHERE message_id=2")
+        self.assertEqual(self.scan()["unlinked"], 1)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events()[1], (2, None, "unlinked", None))
+        self.assertEqual(len(cooperation.list_cases(self.hc, patient_id=patient)), 1)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
+            self.hc.execute("UPDATE pharmacy_cooperation_events SET source_shared=0 WHERE message_id=1")
 
     def test_current_collection_supersedes_stale_channel_without_disabling_its_other_side(self):
         patient = self.confirmed_patient()
