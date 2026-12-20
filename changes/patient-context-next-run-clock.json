@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "時計が戻ったときの患者コンテキストの次回予定を修正",
+  "summary": "端末の時計が戻り、記録から見積もった時刻に患者コンテキストを作成できない場合、ケアボードの次の作成予定を「不明」と表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["作成記録の時刻に時計が追いつくと、通常の予定表示に戻ります。作成上限、作成間隔、保存形式は変わりません。"],
+  "refs": ["mcs/patients/patient_context_quota.py", "tests/patients/test_context_next_run_line.py"],
+  "meaning_contract": "unchanged"
+}

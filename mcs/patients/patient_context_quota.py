@@ -197,6 +197,12 @@ def next_generation(db, pid, *, now):
             at_reset = _decision(history, None, decision["next_at"], False)
             if at_reset["reason"] == "patient_context_generation_interval":
                 decision = at_reset
+        # After a clock rollback, a future row can become readable before the estimated
+        # slot and move the interval. Verify only estimates that used unresolved rows.
+        _, unresolved = history
+        at = decision["next_at"]
+        if unresolved and _time(at) and not _decision(_history(db, pid, at), None, at, False)["allowed"]:
+            return unknown
     except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError):
         return unknown
     state = {"patient_context_generation_active": "active",

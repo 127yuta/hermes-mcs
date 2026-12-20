@@ -85,6 +85,18 @@ def test_late_fourth_generation_keeps_its_interval_across_midnight(db):
     assert quota.next_generation(db, 1, now=midnight + 2 * HOUR)["state"] == "open"
 
 
+def test_next_run_does_not_promise_an_earlier_slot_after_clock_rollback(db):
+    generation(db, at=NOW + 300)
+    generation(db, at=NOW - 300, key="b")
+    provisional = NOW - 300 + quota.INTERVAL
+    actual = NOW + 300 + quota.INTERVAL
+    assert quota.inspect(db, 1, "e" * 64, now=NOW)["next_at"] == provisional
+    assert quota.inspect(db, 1, "e" * 64, now=provisional)["next_at"] == actual
+    assert next_line(db) == "次の作成予定: 不明"
+    assert quota.next_generation(db, 1, now=NOW + 360) == {"state": "interval", "at": actual}
+    assert quota.inspect(db, 1, "e" * 64, now=actual)["allowed"]
+
+
 def test_next_run_rounds_up_the_display_only_even_across_new_year(db):
     midnight = datetime(2027, 1, 1, tzinfo=JST).timestamp()
     until = midnight - 0.25
