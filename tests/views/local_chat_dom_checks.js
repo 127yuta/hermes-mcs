@@ -17752,6 +17752,286 @@ async function checkUsagePresetsEditAfterMove() {
   } finally {h.restore();}
 }
 
+// Review (CodeRabbit, third pass) 2026-12-20: a kind read from the usage leaves when the usage can no longer be read;
+// a hand choice stays.
+async function checkPrescriptionUsageKindLeaves() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.writes["pharmacy/usage.preview"] = body => ({ok: true, data: {read: {...h.emptyRead, line_kind: body.usage === "頓用" ? "prn" : ""}}});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], usage = rp.querySelector('[name="usage"]'), select = rp.querySelector('[name="line_kind"]');
+    h.type(form, "合成の見本薬", rp.querySelector('[name="drug_name"]'));
+    const leave = async text => {h.type(form, text, usage); usage.listeners.blur(); await rp.usageRead; await settle();};
+    await leave("頓用");
+    assert.equal(rp.kind, "prn", "a usage read decides the kind of a drug the master does not know");
+    await leave("合成の読めない用法");
+    assert.equal(rp.kind, "", "the kind read from the usage before leaves when the usage can no longer be read");
+    assert.match(content(rp.querySelector(".rx-kind")), /未定/);
+    assert.equal(select.hidden, false, "the kind is asked for");
+    await leave("頓用");
+    select.hidden = false;
+    select.value = "other";
+    select.listeners.change?.({target: select});
+    await leave("合成のもう一つの読めない用法");
+    assert.equal(rp.kind, "other", "a kind chosen by hand stays");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: a total the screen filled (count × dose) follows the count of the rp its row is
+// moved or joined into; the totals already in that rp stay.
+async function checkPrescriptionAutoTotalFollowsRp() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = (rp, name, times) => ({drug_name: name, dose: "1錠", usage: "痛いとき", days: null, times, line_kind: "prn", timings: [],
+      rp_no: rp, total_quantity: null, total_unit: ""});
+    const old = {prescription_id: 13, patient_id: 1, version: 1, issued_on: "2026-10-01", institution: "合成医院", department: "", prescriber: "",
+      prescription_kind: "", received_at: null, note: "", entry_method: "manual", period_confirmed_at: null, voided_at: null,
+      lines: [line(1, "見本錠H 5mg", 2), line(2, "見本錠J 5mg", 7), line(3, "見本錠L 5mg", 4)], rp_numbers: [1, 2, 3], prep_groups: [], mixes: []};
+    const form = h.run("rxForm")(1, old, () => {});
+    await settle();
+    const [rp1, rp2, rp3] = rxRps(form);
+    const [moved, staying, joined] = [rp1, rp2, rp3].map(rp => rp.querySelector(".rx-drug"));
+    h.type(form, "3", rp1.querySelector('[name="times"]'));
+    assert.equal(moved.inputs.total_quantity.value, "3");
+    form.grid.moveRow(moved, rp2);
+    assert.equal(moved.inputs.total_quantity.value, "7", "a moved total follows the count of the rp it went into");
+    assert.equal(staying.inputs.total_quantity.value, "", "a total already in that rp stays");
+    h.type(form, "5", rp3.querySelector('[name="times"]'));
+    assert.equal(joined.inputs.total_quantity.value, "5");
+    form.grid.joinPrevious(rp3);
+    assert.equal(joined.inputs.total_quantity.value, "7", "a joined total follows the count of the rp it joined");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: a daily amount the usage read filled leaves with the drug taken out, so the
+// drug restored after the usage changed is read for the new usage, not saved with the old one.
+async function checkPrescriptionUndoDropsFilledDaily() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.writes["pharmacy/usage.preview"] = body => ({ok: true, data: {read: {...h.emptyRead, line_kind: "regular",
+      daily_quantity: body.usage.includes("毎食後") ? 3 : 1, quantity_unit: "錠"}}});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const rp = rxRps(form)[0], row = rp.querySelector(".rx-drug"), usage = rp.querySelector('[name="usage"]');
+    h.type(form, "見本錠A 5mg", row.inputs.drug_name);
+    h.type(form, "1錠", row.inputs.dose);
+    h.type(form, "1日1回 朝食後", usage);
+    usage.listeners.blur();
+    await settle();
+    assert.equal(row.more.daily_quantity.value, "1");
+    form.grid.removeRow(row);
+    h.type(form, "1日3回 毎食後", usage);
+    form.grid.undo();
+    assert.equal(row.more.daily_quantity.value, "", "the restored drug does not bring back the amount read for the old usage");
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().at(-1)[1].values.lines[0].daily_quantity, 3, "the save reads the usage now");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: a total typed only part way (a number field reports it as empty) is a problem,
+// not an empty total.
+async function checkPrescriptionTotalBadInput() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = {prescription_id: 14, patient_id: 1, version: 1, issued_on: "2026-10-01", institution: "合成医院", department: "", prescriber: "",
+      prescription_kind: "", received_at: null, note: "", entry_method: "manual", period_confirmed_at: null, voided_at: null,
+      lines: [{drug_name: "見本錠H 5mg", dose: "1錠", usage: "痛いとき", days: null, times: 2, line_kind: "prn", timings: [], rp_no: 1,
+        total_quantity: null, total_unit: ""}], rp_numbers: [1], prep_groups: [], mixes: []};
+    const form = h.run("rxForm")(1, old, () => {});
+    await settle();
+    const total = rxRps(form)[0].querySelector('[name="total_quantity"]');
+    total.value = "";
+    total.validity = {valid: false, badInput: true};
+    const found = h.run("rxProblems")(form).find(item => item.input === total);
+    assert.ok(found, "a total typed only part way is never saved as empty");
+    assert.match(found.text, /総量/);
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: 前回Do answered after the prescription was saved is not laid over the saved form.
+async function checkPrescriptionDoAfterSave() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = rxPreviousRecord();
+    const source = {patient_id: 1, prescription_id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+      institution: previous.institution, department: previous.department, prescription_kind: previous.prescription_kind};
+    let release = null;
+    h.answers["hc/pharmacy/prescriptions"] = params => !params.id ? {items: [previous], more: false, previous: [source]} :
+      new Promise(resolve => {release = () => resolve({items: [previous], more: false});});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    h.type(form, "見本錠Z 10mg", form.querySelector('[name="drug_name"]'));
+    const reading = form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.ok(release, "前回Do is reading");
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length, 1, "the prescription was saved while 前回Do read");
+    release();
+    await reading;
+    await settle();
+    assert.equal(rxRps(form).length, 1, "前回Do answered after the save copies nothing");
+    assert.equal(form.querySelector('[name="drug_name"]').value, "見本錠Z 10mg", "the saved rows stay");
+    assert.match(content(form), /前回Do を写していません/);
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: each saved line keeps how its usage was read when the prescription is saved as
+// it was opened; a row moved into another rp takes that rp's read, since the breakdown it describes is the rp's.
+async function checkPrescriptionRowReadKept() {
+  const h = rxWorkspaceHarness();
+  try {
+    const shared = {usage: "1日1回 朝食後", line_kind: "regular", kind_source: "master", timings: ["morning"], per_day: 1, interval_days: null,
+      days: 14, times: null, started_on: "2026-12-01", ended_on: "2026-12-14", route: "", administration: "", rp_no: 1};
+    const old = {prescription_id: 15, patient_id: 1, version: 1, issued_on: "2026-12-01", institution: "合成医院", department: "", prescriber: "",
+      prescription_kind: "regular", received_at: null, note: "", entry_method: "manual", period_confirmed_at: null, voided_at: null,
+      lines: [{...shared, drug_name: "見本錠A 5mg", dose: "1錠", usage_read: "rule"}, {...shared, drug_name: "見本錠B 10mg", dose: "1錠", usage_read: "manual"}],
+      rp_numbers: [1, 1], prep_groups: [], mixes: []};
+    const form = h.run("rxForm")(1, old, () => {});
+    await settle();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(h.updated().at(-1)[1].values.lines.map(line => line.usage_read), ["rule", "manual"],
+      "a prescription saved as it was opened keeps each line's read");
+    const again = h.run("rxForm")(1, old, () => {});
+    await settle();
+    again.grid.moveRow(rxRps(again)[0].querySelectorAll(".rx-drug")[1], null);
+    await again.onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(h.updated().at(-1)[1].values.lines.map(line => line.usage_read), ["rule", "rule"],
+      "a row moved into a new rp takes that rp's read of the breakdown it was given");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: a saved correction closes only the form that sent it.
+async function checkUsagePresetsSaveKeepsOtherEdit() {
+  const h = rxWorkspaceHarness();
+  try {
+    const row = (id, text) => ({preset_id: id, number: id, text, reading: "", line_kind: "regular", timings: ["morning"], per_day: 1,
+      interval_days: null, sort_order: id, active: 1, version: 1, use_count: 0, updated_at: 1796000000, updated_by_name: "合成 五月"});
+    h.answers["hc/pharmacy/usage-presets"] = {items: [row(1, "1日1回 朝食後"), row(2, "1日1回 昼食後")], digest: "d".repeat(64)};
+    let release = null;
+    h.writes["pharmacy/usage-preset.update"] = body => new Promise(resolve => {
+      release = () => resolve({ok: true, data: {record: {...row(1, body.text), version: 2}}});
+    });
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    const open = text => findAll(panel, node => node.tagName === "button" && node.getAttribute?.("aria-label") === `${text}を直す`)[0].onclick();
+    await open("1日1回 朝食後");
+    const first = panel.querySelector(".rx-preset-edit");
+    h.type(panel, "1日1回 朝食後（直した）", first.querySelector('[name="text"]'));
+    const saving = first.onsubmit({preventDefault() {}});
+    await settle();
+    await open("1日1回 昼食後");
+    h.type(panel, "1日1回 昼食後（入力中）", panel.querySelector(".rx-preset-edit").querySelector('[name="text"]'));
+    release();
+    await saving;
+    await settle();
+    const still = panel.querySelector(".rx-preset-edit");
+    assert.ok(still, "the correction opened on another row stays open");
+    assert.equal(still.querySelector('[name="text"]').value, "1日1回 昼食後（入力中）", "what is typed in it stays");
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: the first read of the list, answered late, never replaces the list read after
+// a save.
+async function checkUsagePresetsFirstLoadLate() {
+  const h = rxWorkspaceHarness();
+  try {
+    const listing = text => ({items: [{preset_id: 5, number: 5, text, reading: "", line_kind: "", timings: [], per_day: null, interval_days: null,
+      sort_order: 1, active: 1, version: 1, use_count: 0, updated_at: 1796000000, updated_by_name: "合成 五月"}], digest: "d".repeat(64)});
+    let firstRead = null, reads = 0;
+    h.answers["hc/pharmacy/usage-presets"] = () => ++reads === 1 ?
+      new Promise(resolve => {firstRead = () => resolve(listing("合成 古い一覧の用法"));}) : listing("合成 足した用法");
+    h.writes["pharmacy/usage-preset.create"] = body => ({ok: true, data: {record: {preset_id: 5, number: body.number, text: body.text}}});
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    await button(panel, "＋ 用法を足す").onclick();
+    const adder = panel.querySelector(".rx-preset-add");
+    h.type(panel, "5", adder.querySelector('[name="number"]'));
+    h.type(panel, "合成 足した用法", adder.querySelector('[name="text"]'));
+    await adder.onsubmit({preventDefault() {}});
+    await settle();
+    const list = panel.querySelector(".rx-preset-list");
+    assert.match(content(list), /合成 足した用法/);
+    firstRead();
+    await settle();
+    assert.match(content(list), /合成 足した用法/, "the first read answered late never replaces the list read after the save");
+    assert.doesNotMatch(content(list), /合成 古い一覧の用法/);
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: the next usage typed while an addition is saved is not cleared by its answer.
+async function checkUsagePresetsAddKeepsNext() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.answers["hc/pharmacy/usage-presets"] = {items: [], digest: "d".repeat(64)};
+    let release = null;
+    h.writes["pharmacy/usage-preset.create"] = body => new Promise(resolve => {
+      release = () => resolve({ok: true, data: {record: {preset_id: 1, number: body.number, text: body.text}}});
+    });
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    await button(panel, "＋ 用法を足す").onclick();
+    const adder = panel.querySelector(".rx-preset-add");
+    const number = adder.querySelector('[name="number"]'), text = adder.querySelector('[name="text"]');
+    h.type(panel, "101", number);
+    h.type(panel, "合成 最初の用法", text);
+    const saving = adder.onsubmit({preventDefault() {}});
+    await settle();
+    h.type(panel, "102", number);
+    h.type(panel, "合成 次の用法", text);
+    release();
+    await saving;
+    await settle();
+    assert.equal(number.value, "102", "the number typed while the first was saved stays");
+    assert.equal(text.value, "合成 次の用法", "the usage typed while the first was saved stays");
+    assert.match(content(panel), /番号 101「合成 最初の用法」を足しました/);
+  } finally {h.restore();}
+}
+
+// Review (CodeRabbit, third pass) 2026-12-20: the answer to an older file's import never speaks over the review of the file
+// chosen after it; the list is still read again.
+async function checkUsagePresetsOldImportQuiet() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.answers["hc/pharmacy/usage-presets"] = {items: [], digest: "d".repeat(64)};
+    h.writes["pharmacy/usage-preset.preview"] = body => ({ok: true, data: body.lines[0].startsWith("1,") ?
+      {digest: "a".repeat(64), rows: [{line: 1, number: 1, text: "合成 古い", reading: "", existing: false}]} :
+      {digest: "b".repeat(64), rows: [{line: 1, number: 2, text: "合成 新しい", reading: "", existing: false}]}});
+    let release = null;
+    h.writes["pharmacy/usage-preset.import"] = () => new Promise(resolve => {
+      release = () => resolve({ok: false, status: 409, data: {error: "version_conflict"}});
+    });
+    const panel = h.run("usagePresetsPanel")(() => true, sandbox.api);
+    await settle();
+    const fileInput = find(panel, node => node.tagName === "input" && node.type === "file");
+    const choose = async (name, text) => {
+      const bytes = new TextEncoder().encode(text);
+      fileInput.files = [{name, size: bytes.length, arrayBuffer: async () => bytes.buffer}];
+      await fileInput.onchange();
+      await settle();
+    };
+    await choose("古い.csv", "1,合成 古い\n");
+    const importing = button(panel, "この内容で取り込む").onclick();
+    await settle();
+    await choose("新しい.csv", "2,合成 新しい\n");
+    const listReads = h.reads.filter(([kind]) => kind === "hc/pharmacy/usage-presets").length;
+    release();
+    await importing;
+    await settle();
+    assert.match(content(panel), /新しい\.csv/, "the newer file's review stays");
+    assert.doesNotMatch(content(panel.querySelector(".rx-preset-message")), /ほかの人が先に/,
+      "the older file's refusal is not said over the newer file's review");
+    assert.equal(button(panel, "この内容で取り込む").disabled, false, "the newer file can still be imported");
+    assert.ok(h.reads.filter(([kind]) => kind === "hc/pharmacy/usage-presets").length > listReads, "the list is read again");
+  } finally {h.restore();}
+}
+
 // Design 3.8/3.9: the kind is decided from the master forms, else from the usage; the select appears only when neither
 // decides; a hand choice is marked and kept. The table says 内服, the select 内服（定時）.
 async function checkPrescriptionKindDecision() {
@@ -18117,6 +18397,16 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOutlookComparison", checkPrescriptionOutlookComparison);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionProblemLinkAndConfirmation", checkPrescriptionProblemLinkAndConfirmation);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindEstimateNote", checkPrescriptionKindEstimateNote);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageKindLeaves", checkPrescriptionUsageKindLeaves);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoTotalFollowsRp", checkPrescriptionAutoTotalFollowsRp);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUndoDropsFilledDaily", checkPrescriptionUndoDropsFilledDaily);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionTotalBadInput", checkPrescriptionTotalBadInput);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAfterSave", checkPrescriptionDoAfterSave);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsSaveKeepsOtherEdit", checkUsagePresetsSaveKeepsOtherEdit);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsFirstLoadLate", checkUsagePresetsFirstLoadLate);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsAddKeepsNext", checkUsagePresetsAddKeepsNext);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkUsagePresetsOldImportQuiet", checkUsagePresetsOldImportQuiet);
   await checkTenantCollabAndNotifications();
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

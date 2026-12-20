@@ -28,6 +28,13 @@ def db(tmp_path):
     connection.close()
 
 
+@pytest.fixture(autouse=True)
+def _site_today(monkeypatch):
+    """The routes read the site's calendar day: fixed to TODAY, so the synthetic issue dates never age out of the window."""
+    import homecare_visits
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY.isoformat())
+
+
 @pytest.fixture
 def presets():
     # Imported here so a missing module fails each test by name instead of the collection.
@@ -193,6 +200,7 @@ def test_listing_puts_active_first_in_order_and_counts_ninety_days_of_use(db, pr
     patient = _patient(db, actor)
     _prescribe(db, actor, patient, [_line("1日3回 毎食後"), _line("1日3回毎食後")], days_ago=5)
     _prescribe(db, actor, patient, [_line("１日３回　毎食後")], days_ago=89)
+    _prescribe(db, actor, patient, [_line("1日3回 毎食後")], days_ago=90)  # today and the 89 days before are the 90 days
     _prescribe(db, actor, patient, [_line("1日3回 毎食後")], days_ago=91)  # outside the 90 days
     voided = _prescribe(db, actor, patient, [_line("1日3回 毎食後")], days_ago=2)
     prescriptions.void(db, voided["prescription_id"], "entry_error", "合成", expected_version=voided["version"],
