@@ -10889,7 +10889,12 @@ async function checkPrescriptionCopyShortcut() {
   for (const source of [{days: 10}, {times: 10}]) {
     const line = {drug_name: "合成薬", line_kind: "prn", ...source};
     assert.ok(copyLine(line, 0).endsWith("10回分"));
-    assert.ok(content(h.run("rxTable")([line])).includes("10回分"));
+    const table = h.run("rxTable")([line]);
+    assert.ok(content(table).includes("10回分"));
+    const cells = table.querySelectorAll("td");
+    assert.equal(cells[3].dataset.label, "用法");
+    assert.equal(cells[4].dataset.label, "回数");
+    assert.equal(cells[4].textContent, "10回分");
   }
   assert.ok(copyLine({drug_name: "合成薬", line_kind: "regular", days: 3}, 0).endsWith("3日分"));
   const realNow = h.run("Date.now");

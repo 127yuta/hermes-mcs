@@ -67,7 +67,7 @@ function rxTable(lines, prep = {}) {
       const more = details[column] || [];
       const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
       for (const text of more) cell.append(el("small", text));
-      cell.dataset.label = column === 3 ? (line.line_kind === "prn" ? "回数" : "日数") : labels[column];
+      cell.dataset.label = labels[column] === "日数・回数" ? (line.line_kind === "prn" || line.times ? "回数" : "日数") : labels[column];
       row.append(cell);
     });
     body.append(row);
