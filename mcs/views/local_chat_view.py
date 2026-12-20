@@ -689,7 +689,7 @@ class _PageReads:
     parents present, newest replies, observed edits, who pressed each stamp, attachment OCR states and the
     settings the summary state reads. Parents and replies stay bound to the post's own room."""
 
-    def __init__(self, view, rows):
+    def __init__(self, view, rows, *, parent_cards=None):
         db = view.db
         ids = [row["message_id"] for row in rows]
         marks = ",".join("?" * len(ids))
@@ -698,11 +698,14 @@ class _PageReads:
         self.posts = {r["message_id"]: r for r in db.execute(
             "SELECT m.message_id,m.profession,m.organization,m.sender_id,m.content_hash,p.is_archived "
             f"FROM messages m LEFT JOIN patients p USING(project_id) WHERE m.message_id IN ({marks})", ids)}
-        parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
-        # (room, message) of each parent that is stored in that room
-        self.parents = {(r[0], r[1]) for r in db.execute(
-            f"SELECT project_id,message_id FROM messages WHERE project_id IN ({room_marks}) "
-            f"AND message_id IN ({','.join('?' * len(parents))})", [*projects, *parents])} if parents else set()
+        if parent_cards is not None:
+            # The feed already selects each stored parent in its own room, including deleted roots.
+            self.parents = parent_cards.keys()
+        else:
+            parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
+            self.parents = {(r[0], r[1]) for r in db.execute(
+                f"SELECT project_id,message_id FROM messages WHERE project_id IN ({room_marks}) "
+                f"AND message_id IN ({','.join('?' * len(parents))})", [*projects, *parents])} if parents else set()
         roots = [row["message_id"] for row in rows if not row.get("parent_id")]
         root_marks = ",".join("?" * len(roots))
         # (room, root) -> the root's newest stored reply in the same room
@@ -1645,7 +1648,8 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         reply_rows, replies_next_cursor = reply_page["items"], reply_page["next_cursor"]
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
-    reads = _PageReads(view, both)
+    excerpts = _reply_parent_excerpts(view.db, reply_rows)
+    reads = _PageReads(view, both, parent_cards=excerpts)
     # Names, units and kinds come from the rooms read once: the column's own rooms, or for the feed the
     # scope's rooms paired once per page, so a feed row's unit is the first room of its own column.
     if project is not None:
@@ -1670,7 +1674,6 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
 
     messages = [build(row) for row in rows]
     replies = [build(row) for row in reply_rows]
-    excerpts = _reply_parent_excerpts(view.db, reply_rows)
     for row, message in zip(reply_rows, replies):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
     return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,

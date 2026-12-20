@@ -473,6 +473,26 @@ def test_chats_reply_pages_reach_every_reply_once_in_order(tmp_path, count, same
     assert all(row["reply_card"]["parent_id"] == row["parent_id"] for page in pages for row in page["replies"])
 
 
+def test_chats_parent_availability_reuses_room_bound_cards(tmp_path):
+    posts = [(1, 1, None, FEED_TS - 1, "deleted"), (2, 2, None, FEED_TS - 1, "full")]
+    posts += [(100 + parent, 1, parent, FEED_TS + parent, "full") for parent in (1, 2, 3)]
+    view = mcs_view.View(_feed_snapshot(tmp_path, posts))
+    statements = []
+    try:
+        view.db.set_trace_callback(statements.append)
+        replies = local_chat_view.chats(view, {1, 2})["replies"]
+    finally:
+        view.close()
+    by_parent = {row["parent_id"]: row for row in replies}
+    assert by_parent[1]["parent_available"] is True
+    assert by_parent[1]["reply_card"]["snippet"] is None
+    for parent in (2, 3):
+        assert by_parent[parent]["parent_available"] is False
+        assert by_parent[parent]["reply_card"] is None
+    assert not any(sql.startswith("SELECT project_id,message_id FROM messages WHERE project_id IN")
+                   for sql in statements)
+
+
 def test_chats_reply_cursor_is_bound_to_scope_kind_and_generation(tmp_path):
     posts = [(1, 1, None, FEED_TS, "full"), (2, 2, None, FEED_TS, "full")]
     posts += [(1000 + n, 1, 1, FEED_TS + n, "full") for n in range(35)]
