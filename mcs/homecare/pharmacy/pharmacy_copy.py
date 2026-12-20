@@ -22,17 +22,20 @@ def _voided_head(rx):
     return f"取消し済み（{prescriptions.VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）"
 
 
-def _total(line):
-    quantity = line.get("total_quantity")
+def _quantity(quantity, unit):
     if quantity is None:
         return ""
-    # The text also determines whether two totals differ. Preserve the stored precision without exponents.
+    # The text also determines whether two quantities differ. Preserve the stored precision without exponents.
     amount = format(Decimal(str(quantity)), "f").removesuffix(".0")
-    unit = line.get("total_unit") or ""
+    unit = unit or ""
     # Keep a package size or decimal point in the unit from extending the quantity.
     if unit[:1].isdigit() or unit.startswith((".", "．", ",", "，")):
         return f"{amount} {unit}"
     return amount + unit
+
+
+def _total(line):
+    return _quantity(line.get("total_quantity"), line.get("total_unit"))
 
 
 def _count(line):
@@ -188,11 +191,13 @@ def generic_resolver():
 
 # The compared fields and their names; a line identical in all of them is no difference. The rp form adds the
 # count, the total, the route, the administration and the exclusion (design 2.11); old lines have them empty.
-_COMPARED = (("dose", "用量"), ("usage", "用法"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
+_COMPARED = (("dose", "用量"), ("usage", "用法"), ("daily", "1日量"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
              ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"))
 
 
 def _compared(line, field):
+    if field == "daily":
+        return _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
     if field == "total":
         return _total(line)
     if field == "route":

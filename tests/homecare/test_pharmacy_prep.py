@@ -6,7 +6,8 @@ from contextlib import closing
 import pytest
 
 import homecare_records as records
-from homecare_testkit import connect, first_staff, patient
+from homecare_testkit import REGISTRY, connect, first_staff, patient
+import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_prescriptions as rx
 
@@ -178,6 +179,28 @@ def test_numeric_units_stay_separate_from_the_quantity(before, after, old_text, 
                                for amount, unit in (before, after)])
     assert copying.line_text({"voided_at": None, "lines": [old]}, 1).endswith(" " + old_text)
     assert copying.compare_lines([old], [new]) == [f"変更 合成薬（総量 {old_text} → {new_text}）"]
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ((2, "mg"), (2, "g"), "2mg → 2g"),
+    ((1.000001, "g"), (1.000002, "g"), "1.000001g → 1.000002g"),
+    ((1, "25mL瓶"), (12, "5mL瓶"), "1 25mL瓶 → 12 5mL瓶"),
+    ((0.0000001, "g"), (None, ""), "0.0000001g → （空）"),
+])
+def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, before, after, expected):
+    db, actor, pid = ledger
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    old, new = [_line("合成薬", 1, dose="", daily_quantity=amount, quantity_unit=unit, usage_read="manual")
+                for amount, unit in (before, after)]
+    first = rx.create(db, _values(pid, [old]), actor=actor)
+    preview = pharmacy_api.write(db, "comparison.preview", {
+        "patient": pid, "lines": [new], "institution": first["institution"], "issued_on": "2026-12-02"},
+        actor=actor, registry=REGISTRY)
+    change = f"変更 合成薬（1日量 {expected}）"
+    assert preview["rows"] == [change] and preview["basis"]["prescription_id"] == first["prescription_id"]
+    second = rx.create(db, dict(_values(pid, [new]), issued_on="2026-12-02"), actor=actor)
+    assert copying.comparison(db, second)["prescription_diff"].endswith("\n" + change)
+    assert copying.compare_lines([old, new], [new, old]) == []
 
 
 def test_exclusion_note_alone_is_a_difference():
