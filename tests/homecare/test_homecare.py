@@ -33,6 +33,7 @@ import local_chat_homecare as hc
 import mcs_local_chat as chat
 
 import homecare_testkit
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_testkit.REGISTRY
 first_staff = homecare_testkit.first_staff
@@ -693,18 +694,27 @@ def test_writes_need_same_origin_csrf_json_and_length(server, headers, status):
         "SELECT count(*) FROM staff").fetchone()[0] == 0
 
 
-def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
+@pytest.fixture
+def rx_catalog(monkeypatch):
+    import drug_catalog
+    import pharmacy_drug_search
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: {})
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: {})
+
+
+def test_only_prescription_entry_accepts_a_full_sixty_line_body(server, rx_catalog):
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     try:
         actor = first_staff(db)["staff_id"]
         pid = patient(db, actor)["patient_id"]
     finally:
         db.close()
-    line = {"drug_name": "合成" * 50, "dose": "仮" * 60, "usage": "仮" * 100, "comment": "仮" * 200}
+    line = rx_line("合成" * 30, usage="仮" * 50, days=14, comment="仮" * 200)
     values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [line] * 60}
     payload = json.dumps({"actor": actor, "values": values}, ensure_ascii=False).encode()
     assert chat.MAX_BODY < len(payload) < chat.MAX_PRESCRIPTION_BODY
     assert post(server, payload, op="pharmacy/usage.preview")[0] == 413
+    assert post(server, payload, op="staff.create")[0] == 413
     create = "pharmacy/prescription.create"
     assert post(server, payload, without("X-MCS-CSRF", length=len(payload)), op=create)[0] == 403
     status, data, _ = post(server, payload, op=create)
@@ -713,10 +723,12 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
     assert len(saved["lines"]) == 60 and saved["lines"][-1]["comment"] == line["comment"]
     update = "pharmacy/prescription.update"
     change = {"actor": actor, "id": saved["prescription_id"], "expected_version": saved["version"],
-              "values": {"lines": values["lines"]}}
-    assert post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)[0] == 200
+              "values": {"lines": values["lines"], "prep_groups": [], "mixes": []}}
+    status, data, _ = post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)
+    assert status == 200 and json.loads(data)["record"]["lines"] == saved["lines"]
     preview = "pharmacy/prescription.preview"
-    assert post(server, payload, op=preview)[0] == 200
+    status, data, _ = post(server, payload.ljust(chat.MAX_PRESCRIPTION_BODY), op=preview)
+    assert status == 200 and json.loads(data)["lines"] == saved["lines"]
     for op in (create, update, preview):
         assert post(server, b"x" * (chat.MAX_PRESCRIPTION_BODY + 1), op=op)[0] == 413
 
@@ -1519,7 +1531,7 @@ def test_visit_create_tx_rejects_non_integer_round_ids_before_the_round_lookup(d
         assert error.value.fields == ["round_id"]
 
 
-def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_and_enter_prescriptions(db):
+def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_and_enter_prescriptions(db, rx_catalog):
     me = first_staff(db)
     clerk = staff(db, me["staff_id"])
     row = patient(db, me["staff_id"])
@@ -1538,7 +1550,7 @@ def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_
                                                          staff_id=clerk["staff_id"]), actor=clerk["staff_id"])
     assert delivered["status"] == "done"
     rx = prescriptions.create(db, {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
-                                   "lines": [{"drug_name": "合成錠A"}]}, actor=clerk["staff_id"])
+                                   "lines": [rx_line("合成錠A", days=14)]}, actor=clerk["staff_id"])
     assert rx["lines"][0]["drug_name"] == "合成錠A"
     assert REGISTRY.describe()["done_requires"]["pharmacy.home_visit"] == ["pharmacy.pharmacist"]
     assert "pharmacy.delivery" not in REGISTRY.describe()["done_requires"]
@@ -1568,43 +1580,53 @@ def test_staff_without_qualifications_can_be_registered_but_never_complete_or_ho
     assert done["status"] == "done"
 
 
-def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
+def test_prescriptions_keep_electronic_lines_in_order_and_require_the_master_code(db, rx_catalog):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
+    tablet = rx_line("合成錠A", days=14, single="1", usage="１日１回朝食後　服用", code="1011000400000000")
+    powder = rx_line("合成散B", days=7, unit="g", drug_code="9999999F1020", code_system="yj")
     values = {"patient_id": row["patient_id"], "issued_on": "2026-11-20", "institution": "合成クリニック",
-              "lines": [{"drug_name": "合成錠A", "code_system": "mhlw_medicine", "drug_code": "1234567F1020",
-                         "dose": "1錠", "usage": "朝食後", "days": 14}, {"drug_name": "合成散B"}]}
-    for line, field in (({"drug_name": ""}, "lines.1.drug_name"), ({"drug_name": "x", "drug_code": "1"},
-                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days"),
-                        ({"drug_name": "x", "code_system": "yj\n", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": "yj", "drug_code": "1149019F1020\n"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": " yj", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": "yj", "drug_code": "A" * 20 + "\n"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "started_on": "2026-02-31"}, "lines.1.started_on")):
+              "lines": [tablet, powder | {"rp_no": 2}]}
+    for change, field in (({"drug_name": ""}, "drug_name"), ({"drug_code": "1"}, "drug_code"),
+                          ({"drug_code": None}, "drug_code"), ({"days": 0}, "days"),
+                          ({"code_system": "yj\n", "drug_code": "9999999F1020"}, "code_system"),
+                          ({"code_system": "yj", "drug_code": "9999999F1020\n"}, "drug_code"),
+                          ({"code_system": " yj", "drug_code": "9999999F1020"}, "code_system"),
+                          ({"code_system": "yj", "drug_code": "A" * 20 + "\n"}, "drug_code"),
+                          ({"started_on": "2026-02-31"}, "started_on")):
         with pytest.raises(records.InvalidFields) as error:
-            prescriptions.create(db, values | {"lines": [line]}, actor=me["staff_id"])
-        assert error.value.fields == [field]
+            prescriptions.create(db, values | {"lines": [tablet | change]}, actor=me["staff_id"])
+        assert error.value.fields == ["lines.1." + field]
     with pytest.raises(records.InvalidFields) as error:
         prescriptions.create(db, values | {"lines": []}, actor=me["staff_id"])
     assert error.value.fields == ["lines"]
+    legacy = {"lines": [{"drug_name": "合成散B", "dose": "1g", "usage": "朝食後", "days": 7}]}
+    with pytest.raises(records.InvalidFields) as error:
+        prescriptions.create(db, values | legacy, actor=me["staff_id"])
+    assert {"lines.1.direction", "lines.1.dosage"} <= set(error.value.fields)
     created = prescriptions.create(db, values, actor=me["staff_id"])
     assert [line["drug_name"] for line in created["lines"]] == ["合成錠A", "合成散B"]
     assert created["lines"][0]["started_on"] is None and created["lines"][0]["ended_on"] is None
+    assert created["lines"][0]["direction"] == tablet["direction"] and created["lines"][0]["dose"] == "1錠"
+    assert created["lines"][1]["dosage"] == powder["dosage"]
     period = prescriptions.create(db, values | {"issued_on": "2026-11-21", "lines": [
-        {"drug_name": "合成錠A", "started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
+        tablet | {"started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
     assert period["lines"][0]["started_on"] == "2026-11-21" and period["lines"][0]["ended_on"] == "2026-12-04"
     with pytest.raises(records.InvalidFields) as error:
-        prescriptions.create(db, values | {"lines": [{"drug_name": "x", "started_on": "2026-12-04",
-                                                      "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
+        prescriptions.create(db, values | {"lines": [tablet | {"started_on": "2026-12-04",
+                                                               "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
     assert error.value.fields == ["lines.1.ended_on", "lines.1.started_on"]
-    updated = prescriptions.update(db, created["prescription_id"], {"lines": [{"drug_name": "合成散B"}]},
+    with pytest.raises(ValueError, match="^stale_client$"):
+        prescriptions.update(db, created["prescription_id"], legacy, expected_version=1, actor=me["staff_id"])
+    updated = prescriptions.update(db, created["prescription_id"],
+                                   {"lines": [powder], "prep_groups": [], "mixes": []},
                                    expected_version=1, actor=me["staff_id"])
     assert updated["version"] == 2 and [line["drug_name"] for line in updated["lines"]] == ["合成散B"]
     assert [item["prescription_id"] for item in prescriptions.for_patient(db, row["patient_id"])] == [
         period["prescription_id"], created["prescription_id"]]
 
 
-def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
+def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, rx_catalog):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
     links.link(db, row["patient_id"], 11, actor=me["staff_id"])
@@ -1619,7 +1641,7 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
     done = write("visit.create", {"values": visit_values(row["patient_id"], visit_date="2026-11-01",
                                                          staff_id=me["staff_id"], status="done")})
     write("pharmacy/prescription.create", {"values": {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
-                                                      "lines": [{"drug_name": "合成錠A"}]}})
+                                                      "lines": [rx_line("合成錠A", days=14)]}})
     assert homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                              mcs_patients=scope)["patient"]["patient_id"] == row["patient_id"]
     sheet = homecare_api.sheet(db, row["patient_id"], registry=REGISTRY, mcs_patients=scope, today="2026-11-20")

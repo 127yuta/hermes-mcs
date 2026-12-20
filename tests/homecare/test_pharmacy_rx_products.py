@@ -1,0 +1,83 @@
+"""処方編201・211の薬品と単位の照合を、合成コードと辞書スタブで検証する。"""
+import pharmacy_rx_products as products
+
+
+def _line(code="900000001", system="mhlw_medicine", *, form="1", name="合成名", unit="錠", standard="", factor=""):
+    return {"drug_name": name, "drug_code": code, "code_system": system, "direction": {"form": form},
+            "dosage": {"amount": "1", "unit": unit, "standard_unit": standard, "conversion": factor,
+                       "potency": "1", "portions": [], "single": ""}}
+
+
+def _errors(*lines):
+    bad = []
+    products.validate(list(lines), bad)
+    return bad
+
+
+def _stub(monkeypatch, known):
+    import drug_catalog
+    import pharmacy_drug_search
+    calls = []
+    config = object()
+
+    def lookup(cfg, codes):
+        assert cfg is config
+        calls.append(set(codes))
+        return known
+
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: config)
+    monkeypatch.setattr(drug_catalog, "lookup_many", lookup)
+    return calls
+
+
+def test_one_approved_lookup_and_no_cross_system_join(monkeypatch):
+    calls = _stub(monkeypatch, {"900000001": {"name": "合成名", "unit": "ｍＬ"}})
+    assert _errors(_line(unit="mL"), _line(name="別規格", unit="瓶"),
+                   _line(unit="瓶", standard="mL", factor="10"), _line(unit="瓶", standard="mg", factor="10"),
+                   _line("900000002"), _line("900000001", "mhlw_material", form="6", name="合成材料")) == [
+        "lines.2.drug_name", "lines.2.dosage.conversion", "lines.4.dosage.standard_unit"]
+    assert calls == [{"900000001", "900000002"}]
+
+
+def test_transcription_without_an_approved_match(monkeypatch):
+    calls = _stub(monkeypatch, {})
+    assert not _errors(_line("9999999A1234", "yj"), _line("9999999A1ZZZ", "general_name"),
+                       _line("900000003", "mhlw_material", form="6"))
+    assert calls == []
+    assert not _errors(_line(name="仮" * 60), _line(name="A" * 180))
+    assert calls == [{"900000001"}]
+    for name in ("", "仮" * 60 + "a", "A" * 181, "合,成", "合\n成", "仮\ud800", "仮\u200b"):
+        assert _errors(_line(name=name)) == ["lines.1.drug_name"]
+
+
+def test_codes_and_materials_are_not_interchangeable(monkeypatch):
+    calls = _stub(monkeypatch, {})
+    assert _errors(_line(None, None)) == ["lines.1.code_system", "lines.1.drug_code"]
+    for line in (_line(form="6"), _line(system="mhlw_material"), _line("9999999A1234", "yj", form="6"),
+                 _line("9999999A1ZZZ", "general_name", form="6"), _line(system="local")):
+        assert _errors(line) == ["lines.1.code_system"]
+    for code in (None, "", "000000000", "９０００００００１", "90000000", "9000000010", "900000001\n"):
+        assert _errors(_line(code)) == ["lines.1.drug_code"]
+    for code in products._UNAVAILABLE:
+        assert _errors(_line(code, "yj" if len(code) == 12 else "mhlw_medicine")) == ["lines.1.drug_code"]
+    for system, code in (("yj", "9999999A1ZZZ"), ("yj", "9999999a1234"), ("general_name", "9999999A1ZZ"),
+                         ("general_name", "9999999A1ZZ!"), ("general_name", "000000000000")):
+        assert _errors(_line(code, system)) == ["lines.1.drug_code"]
+    assert not calls
+
+
+def test_published_unit_exceptions_take_priority_over_the_billing_unit(monkeypatch):
+    code = "900000001"
+    _stub(monkeypatch, {code: {"name": "合成名", "unit": "錠"}})
+    monkeypatch.setattr(products, "_SHEETS", {code})
+    monkeypatch.setattr(products, "_STARTER", {"9999999A1234"})
+    assert not _errors(_line(unit="シート"), _line(), _line("9999999A1234", "yj", unit="カプセル"))
+    assert _errors(_line(unit="シート", standard="錠", factor="28")) == ["lines.1.dosage.conversion"]
+    assert _errors(_line("9999999A1234", "yj", unit="シート", standard="カプセル", factor="7")) == [
+        "lines.1.dosage.conversion"]
+    monkeypatch.setattr(products, "_ENZYMES", {"900000002"})
+    assert not _errors(_line("900000002", unit="20000単位"), _line("900000002", unit="g", standard="20000単位", factor="2"))
+    assert _errors(_line("900000002", unit="g", standard="20000単位", factor="1")) == ["lines.1.dosage.conversion"]
+    monkeypatch.setattr(products, "_FIXED_UNITS", {"900000003": "枚"})
+    assert not _errors(_line("900000003", unit="枚"))
+    assert _errors(_line("900000003")) == ["lines.1.dosage.conversion"]

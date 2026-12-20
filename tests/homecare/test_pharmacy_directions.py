@@ -1,0 +1,154 @@
+"""処方編の用法・分量を一つの経路で確認し、合成台帳で保存から前回Doまで検証する。"""
+from contextlib import closing
+from copy import deepcopy
+
+import pytest
+
+import drug_catalog
+from homecare_records import InvalidFields
+from homecare_testkit import connect, first_staff, patient
+import pharmacy_directions as directions
+import pharmacy_drug_search
+import pharmacy_prescriptions as rx
+import pharmacy_usage_master as master
+from rx_testkit import historical, line
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: {})
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: {})
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor = first_staff(db)["staff_id"]
+        yield db, actor, patient(db, actor)["patient_id"]
+
+
+def _values(pid, *lines):
+    return {"patient_id": pid, "issued_on": "2026-12-19", "lines": list(lines), "prep_groups": [], "mixes": []}
+
+
+def _rejected(db, pid, entry, *fields):
+    with pytest.raises(InvalidFields) as exc:
+        rx.draft(db, _values(pid, entry))
+    assert set(exc.value.fields) >= {"lines.1." + field for field in fields}
+
+
+def test_quantity_basis_and_stored_precision_for_all_forms(desk):
+    db, actor, pid = desk
+    lines = [line(form="1", days=999, amount="2.000", single="2/3", per_day=3),
+             line("合成薬B", 2, form="2", times=999, amount="0.00001", unit="粒"),
+             *[line("合成品" + form, pos, form=form, amount="999999.99999", unit="mL", days=13)
+               for pos, form in enumerate("34569", 3)]]
+    values = _values(pid, *lines)
+    draft = rx.draft(db, values)
+    assert not db.execute("SELECT 1 FROM pharmacy_prescriptions").fetchone()
+    assert draft["unverified_products"] == list(range(1, 8))
+    created = rx.create(db, values, actor=actor)
+    assert draft["lines"] == created["lines"]
+    assert [directions.dispensing_quantity(row) for row in created["lines"]] == [999, 999, 1, 1, 1, 1, 1]
+    oral, prn, *rest = created["lines"]
+    assert oral["daily_quantity"] == 2 and oral["dose"] == "2/3錠" and oral["dosage"]["amount"] == "2"
+    assert prn["dose"] == "0.00001粒" and prn["total_quantity"] == 0.00999 and prn["days"] is None
+    assert all(row["total_quantity"] == 999999.99999 and row["dose"] == "" for row in rest)
+    assert [row["direction"]["form"] for row in rest] == list("34569")
+    updated = rx.update(db, created["prescription_id"], {"note": "合成追記"}, expected_version=1, actor=actor)
+    assert updated["lines"] == created["lines"]
+    copied = rx.create(db, _values(pid, *updated["lines"]) | {"copied_from": updated["prescription_id"]},
+                       expected_source_version=2, actor=actor)
+    assert copied["lines"] == updated["lines"] and copied["entry_method"] == "copy"
+
+
+def test_official_names_are_exact_and_missing_supplements_stop_each_entry(desk):
+    db, _, pid = desk
+    required = 0
+    for code in master._index():
+        entry = master.get(code)
+        supplements = []
+        if entry["site"] in (2, 3):
+            supplements.append({"kind": "6", "text": "左側" if entry["site"] == 2 else "合成部位"})
+        if entry["guide"] or entry["condition"] or entry["timing"] or entry["interval"] or entry["clock"]:
+            supplements.append({"kind": "5", "text": "1日11回" if entry["specify_count"] else
+                                "合成の時刻 7時" if entry["clock"] else "合成の条件"})
+        form = {"1": "1", "2": "3", "3": "5", "4": "5"}[code[0]]
+        drug = line(form=form, code=code, usage=entry["name"], supplements=supplements,
+                    days=7 if form == "1" else None, per_day=11 if entry["specify_count"] else None)
+        result = rx.draft(db, _values(pid, drug))["lines"][0]
+        assert result["usage"] == entry["name"] and result["direction"]["code"] == code
+        assert result["direction"]["supplements"] == supplements
+        if supplements:
+            required += 1
+            for i, omitted in enumerate(supplements):
+                other = deepcopy(drug)
+                other["direction"]["supplements"].pop(i)
+                _rejected(db, pid, other, "direction.site" if omitted["kind"] == "6" else "direction.extra")
+    assert required == 595
+
+
+def test_official_version_counts_and_sites(desk):
+    db, _, pid = desk
+    oral = line(code="1013044400000000", usage="１日３回朝昼夕食後　服用", days=7)
+    accepted = rx.draft(db, _values(pid, oral))["lines"][0]
+    assert accepted["per_day"] == 3
+    _rejected(db, pid, oral | {"per_day": 2}, "per_day")
+    _rejected(db, pid, oral | {"usage": oral["usage"].replace("　", " ")}, "usage")
+    _rejected(db, pid, line(usage="1日3回 朝昼夕食後 服用", days=7), "direction.code")
+    for key, value in (("edition", "20251031"), ("code", "3211100000000000"), ("code", "101"), ("code", [])):
+        _rejected(db, pid, oral | {"direction": {**oral["direction"], key: value}}, "direction." + key)
+    entry = next(row for row in master.search("点眼", 50) if row["site"] == 2 and not row["guide"] and not row["condition"])
+    incomplete = line(form="3", usage=entry["name"], code=entry["code"], supplements=[{"kind": "6", "text": "眼"}])
+    _rejected(db, pid, incomplete, "direction.side")
+    guide = line(form="3", code="2K7Z000000000000", usage="１日○回　うがい", per_day=12,
+                 supplements=[{"kind": "5", "text": "1日11回"}])
+    _rejected(db, pid, guide, "direction.extra")
+    assert rx.draft(db, _values(pid, guide | {"per_day": 11}))["lines"][0]["usage"] == guide["usage"]
+
+
+def test_rp_supplements_and_derived_fields_cannot_diverge(desk):
+    db, actor, pid = desk
+    left = line("合成甲", days=7, supplements=[{"kind": "5", "text": "合成 朝"}])
+    right = line("合成乙", days=7, supplements=[{"kind": "5", "text": "合成 昼"}])
+    with pytest.raises(InvalidFields) as exc:
+        rx.create(db, _values(pid, left, right), actor=actor)
+    assert "lines.2.direction" in exc.value.fields
+    for key, value in (("dose", "1錠"), ("daily_quantity", 2), ("daily_quantity", True), ("total_unit", "袋"),
+                       ("total_quantity", 1), ("line_kind", "other"), ("usage_read", "rule")):
+        _rejected(db, pid, left | {key: value}, key)
+    prn = line(form="2", times=3, amount="0.25", unit="a" * 18)
+    _rejected(db, pid, prn | {"total_quantity": 0.5}, "total_quantity")
+    assert rx.draft(db, _values(pid, prn))["lines"][0]["total_quantity"] == 0.75
+    _rejected(db, pid, line(), "days")
+    _rejected(db, pid, line(form="2", days=5), "times")
+    _rejected(db, pid, line(form="2", days=5, times=2), "days")
+
+
+def test_limits_and_malformed_inputs_are_field_errors(desk):
+    db, _, pid = desk
+    for label in ("あ" * 50, "a" * 150):
+        assert rx.draft(db, _values(pid, line(usage=label, days=1)))["lines"][0]["usage"] == label
+        _rejected(db, pid, line(usage=label + "a", days=1), "usage")
+    for label in (" 合成", "合成\n", "合成,末", "合成\udc01", "合成\x00", None, False, []):
+        _rejected(db, pid, line(usage=label, days=1), "usage")
+    for bad in (None, 3, {}, [False], [{"kind": "9", "text": "部位"}], [{"kind": "5", "text": "あ" * 51}],
+                [{"kind": "6", "text": "合成"}] * 2, [{"kind": "7", "text": str(i)} for i in range(100)]):
+        drug = line(days=1)
+        drug["direction"]["supplements"] = bad
+        with pytest.raises(InvalidFields) as exc:
+            rx.draft(db, _values(pid, drug))
+        assert any(field.startswith("lines.1.direction.supplements") for field in exc.value.fields)
+
+
+def test_old_lines_can_be_read_but_not_saved_or_copied_as_free_text(desk):
+    db, actor, pid = desk
+    plain = _values(pid, {"drug_name": "合成旧薬", "usage": "合成用法", "dose": "合成自由欄", "days": 3})
+    old = historical(db, plain, actor=actor)
+    for data in (plain, {**plain, "copied_from": old["prescription_id"]}):
+        with pytest.raises(InvalidFields):
+            rx.create(db, data, actor=actor)
+        with pytest.raises(InvalidFields):
+            rx.draft(db, data)
+    assert rx.prescription(db, old["prescription_id"])["lines"][0]["dose"] == "合成自由欄"
+    fixed = rx.update(db, old["prescription_id"], {"lines": [line(days=3)], "prep_groups": [], "mixes": []},
+                      expected_version=1, actor=actor)
+    with pytest.raises(ValueError, match="stale_client"):
+        rx.update(db, old["prescription_id"], {"lines": plain["lines"]}, expected_version=2, actor=actor)
+    assert rx.prescription(db, old["prescription_id"]) == fixed

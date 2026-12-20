@@ -9,6 +9,7 @@ import homecare_conditions
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_prescriptions as prescriptions
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -32,7 +33,7 @@ def _patient(db, actor):
 
 def _rx(db, patient, actor, issued_on="2026-11-20"):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on,
-                                     "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+                                     "lines": [rx_line("合成錠A", days=7)]}, actor=actor)
 
 
 def test_a_void_keeps_the_row_drops_the_calculations_and_restores(db):
@@ -72,7 +73,7 @@ def test_restore_reason_is_audited_separately_from_the_prescription_note(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     created = pharmacy_api.write(db, "prescription.create", {"values": {
-        "patient_id": patient, "issued_on": "2026-11-20", "note": "合成の処方メモ", "lines": [{"drug_name": "合成錠"}]}},
+        "patient_id": patient, "issued_on": "2026-11-20", "note": "合成の処方メモ", "lines": [rx_line("合成錠", days=7)]}},
         actor=actor, registry=REGISTRY)["record"]
     target = {"id": created["prescription_id"]}
     pharmacy_api.write(db, "prescription.void", {**target, "expected_version": 1, "kind": "other", "note": "合成の取消理由"},
@@ -100,7 +101,7 @@ def test_existing_prescription_checks_reviewed_patient_and_version(db, op, param
 
     def target(pid):
         made = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20",
-                                         "lines": [{"drug_name": "合成錠", "started_on": "2026-11-21"}]}, actor=actor)
+                                         "lines": [rx_line("合成錠", days=7, started_on="2026-11-21")]}, actor=actor)
         if op == "restore":
             return prescriptions.void(db, made["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
         return made
@@ -129,7 +130,7 @@ def test_prescription_checks_allergies_seen_on_patient_screen(db, op):
     actor = _staff(db)
     patient = _patient(db, actor)
     values = {"patient_id": patient, "issued_on": "2026-11-20",
-              "lines": [{"drug_name": "合成錠", "started_on": "2026-11-21"}]}
+              "lines": [rx_line("合成錠", days=7, started_on="2026-11-21")]}
     if op == "create":
         body = {"values": values, "confirm_periods": True}
     else:

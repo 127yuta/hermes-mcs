@@ -18,6 +18,7 @@ import mcs_local_chat as chat
 import mcs_util
 import pharmacy_prescriptions as prescriptions
 import remote_access_setup as remote
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 HOST = "mac.example.ts.net"
@@ -269,7 +270,8 @@ def test_inner_record_functions_check_their_input(db):
 def test_inner_prescription_functions_check_their_input_and_keep_the_patient(db):
     me = first_staff(db)
     one, other = patient(db, me["staff_id"]), patient(db, me["staff_id"])
-    values = {"patient_id": one["patient_id"], "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠A"}]}
+    values = {"patient_id": one["patient_id"], "issued_on": "2026-11-20",
+              "lines": [rx_line("合成錠A", days=7, code_system="yj", drug_code="9999999Z1001")]}
     with homecare_store.transaction(db):
         with pytest.raises(records.InvalidFields):
             prescriptions.create_tx(db, ["合成"], actor=me["staff_id"])

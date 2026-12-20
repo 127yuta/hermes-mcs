@@ -14,6 +14,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical
 from medications_testkit import _source_document
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -77,8 +78,8 @@ def _adopt(db, actor, code, removed=False):
 
 def _prescribe(db, actor, patient, codes, days_ago, system="mhlw_medicine"):
     lines = [{"drug_name": f"合成薬{code}", "code_system": system, "drug_code": code} for code in codes]
-    return prescriptions.create(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
-                                     "lines": lines}, actor=actor)
+    return historical(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
+                           "lines": lines}, actor=actor)
 
 
 def _codes(result):

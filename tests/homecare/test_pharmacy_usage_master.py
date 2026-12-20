@@ -52,3 +52,18 @@ def test_exact_guide_match_and_standard_priority():
     assert guide["code"] == "1033Z00000000000" and guide["clock"] and guide["guide"]
     rows = master.search("服用", 50)
     assert rows and not rows[0]["guide"]
+
+
+def test_fixed_daily_counts_are_explicit_in_the_official_name():
+    normalized = set()
+    for code in master._index():
+        row = master.get(code)
+        normalized.add(master.match_name(row["name"])["code"])
+        if row["per_day"]:
+            assert not row["variable"] and not row["specify_count"]
+            assert row["name"].startswith("１日")
+    assert normalized == set(master._index())
+    assert master.match_name("1日3回朝昼夕食後 服用")["per_day"] == 3
+    assert master.match_name("1日○回 うがい")["specify_count"]
+    assert master.match_name("必要時 服用")["per_day"] is None
+    assert master.match_name("必要時") is None

@@ -5,6 +5,7 @@ import csv
 from functools import cache
 import hashlib
 from pathlib import Path
+import re
 import unicodedata
 
 EDITION = "20251101"
@@ -29,6 +30,11 @@ def _index():
         for key in ("guide", "condition", "timing", "clock", "interval"):
             row[key] = row[key] == "1"
         row["site"] = int(row["site"])
+        # Only counts literally fixed by the current sheet. The fourth code character can denote a range.
+        count = re.match(r"１日([０-９]+)回(?!程度)", row["name"])
+        row["per_day"] = int(count[1]) if count else None
+        row["specify_count"] = row["name"].startswith("１日○回")
+        row["variable"] = "～" in row["name"] or "回程度" in row["name"]
         labels = tuple("".join(_normalize(row[key]).split()) for key in ("name", "kana"))
         index[row["code"]] = row, labels
     return index
@@ -38,6 +44,16 @@ def get(code: str) -> dict | None:
     """Exact official code only. Dummy free text and historical editions are separate."""
     item = _index().get(code) if isinstance(code, str) else None
     return item[0].copy() if item else None
+
+
+@cache
+def _by_name():
+    return {labels[0]: code for code, (_, labels) in _index().items()}
+
+
+def match_name(name: str) -> dict | None:
+    """For a prompt to choose a known spelling. Never change the submitted code or label implicitly."""
+    return get(_by_name().get("".join(_normalize(name).split()))) if isinstance(name, str) else None
 
 
 def search(query: str, limit: int = 12) -> list[dict]:

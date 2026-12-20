@@ -6,6 +6,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical, line as rx_line
 import pharmacy_usage as usage
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -67,15 +68,18 @@ def _patient(db, actor):
 def test_lines_carry_the_fields_and_validate(db):
     actor = _staff(db)
     patient = _patient(db, actor)
-    rx = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [
-        {"drug_name": "合成錠", "usage": "1日3回 朝昼夕食後", "line_kind": "regular",
-         "timings": ["evening", "morning", "morning", "noon"], "per_day": 3, "daily_quantity": 3.0,
-         "quantity_unit": "錠", "usage_read": "rule"}]}, actor=actor)
+    entered = rx_line("合成錠", usage="１日３回朝昼夕食後　服用", code="1013044400000000", amount="3",
+                      timings=["evening", "morning", "morning", "noon"], days=7)
+    rx = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [entered]}, actor=actor)
     line = prescriptions.prescription(db, rx["prescription_id"])["lines"][0]
     assert line["timings"] == ["evening", "morning", "noon"]  # sorted, deduplicated
-    assert line["line_kind"] == "regular" and line["usage_read"] == "rule"
-    # rows without any of it stay valid, with nothing guessed
-    plain = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-21", "lines": [{"drug_name": "合成錠B"}]}, actor=actor)
+    assert line["line_kind"] == "regular" and line["usage_read"] == "manual"
+    assert line["per_day"] == 3 and line["daily_quantity"] == 3 and line["quantity_unit"] == "錠"
+    # Rows without a code can only be read back from earlier ledgers.
+    old = {"patient_id": patient, "issued_on": "2026-11-21", "lines": [{"drug_name": "合成錠B"}]}
+    with pytest.raises(records.InvalidFields):
+        prescriptions.create(db, old, actor=actor)
+    plain = historical(db, old, actor=actor)
     line = prescriptions.prescription(db, plain["prescription_id"])["lines"][0]
     assert line["line_kind"] == "" and line["timings"] == [] and line["per_day"] is None and line["usage_read"] == ""
     # validation
@@ -84,11 +88,12 @@ def test_lines_carry_the_fields_and_validate(db):
                             ({"drug_name": "x", "per_day": 0}, "per_day"),
                             ({"drug_name": "x", "per_day": 25}, "per_day"),
                             ({"drug_name": "x", "daily_quantity": -1}, "daily_quantity"),
-                            ({"drug_name": "x", "daily_quantity": 1.0}, "quantity_unit"),
+                            ({"drug_name": "x", "daily_quantity": 3.0, "quantity_unit": ""}, "quantity_unit"),
                             ({"drug_name": "x", "interval_days": 0}, "interval_days"),
-                            ({"drug_name": "x", "usage_read": "auto"}, "usage_read")):
+                            ({"drug_name": "x", "usage_read": "auto"}, "usage_read"),
+                            ({"drug_name": "x", "usage_read": "rule"}, "usage_read")):
         with pytest.raises(records.InvalidFields) as error:
-            prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-22", "lines": [bad_line]}, actor=actor)
+            prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-22", "lines": [entered | bad_line]}, actor=actor)
         assert any(field in name for name in error.value.fields)
 
 

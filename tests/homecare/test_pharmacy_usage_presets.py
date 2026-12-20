@@ -12,6 +12,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical
 import pharmacy_usage
 from homecare_records import InvalidFields
 from homecare_store import Conflict
@@ -59,8 +60,8 @@ def _patient(db, actor, name="合成 花子"):
 
 
 def _prescribe(db, actor, patient, lines, days_ago=1):
-    return prescriptions.create(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
-                                     "lines": lines}, actor=actor)
+    return historical(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
+                           "lines": lines}, actor=actor)
 
 
 def _line(usage, code=None, name="合成薬"):

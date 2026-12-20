@@ -6,6 +6,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 
@@ -24,9 +25,10 @@ class PreviousPrescription(unittest.TestCase):
         patient = records.create(self.db, "patient", {"name": "合成患者", "phone": "0"}, actor=self.actor, registry=REGISTRY)
         self.patient_id = patient["patient_id"]
         self.values = {"patient_id": self.patient_id, "institution": "合成医院", "department": "内科",
-                       "issued_on": "2026-12-10", "lines": [{"drug_name": "合成薬A"}]}
+                       "issued_on": "2026-12-10", "lines": [rx_line("合成薬A", days=7)]}
         self.old = prescriptions.create(self.db, self.values, actor=self.actor)
-        self.body = {"values": dict(self.values, copied_from=self.old["prescription_id"], issued_on="2026-12-20"),
+        self.body = {"values": dict(self.values, copied_from=self.old["prescription_id"], issued_on="2026-12-20",
+                                    prep_groups=[], mixes=[]),
                      "expected_source_version": self.old["version"], "expected_patient_version": patient["version"]}
         self.key = f"source:{self.old['source_id']}"
 
@@ -35,7 +37,7 @@ class PreviousPrescription(unittest.TestCase):
                                   actor=self.actor, registry=REGISTRY)["record"]
 
     def test_new_same_day_record_blocks_do_but_not_copy_from_history(self):
-        new = prescriptions.create(self.db, dict(self.values, lines=[{"drug_name": "合成薬B"}]), actor=self.other)
+        new = prescriptions.create(self.db, dict(self.values, lines=[rx_line("合成薬B", days=7)]), actor=self.other)
         query = {"patient": self.patient_id, "id": self.old["prescription_id"]}
         self.assertNotIn("previous", pharmacy_api.read(self.db, "prescriptions", query))
         result = pharmacy_api.read(self.db, "prescriptions", {**query, "previous": "1"})

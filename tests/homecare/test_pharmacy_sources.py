@@ -5,6 +5,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -30,7 +31,7 @@ def _patient(db, actor):
 
 def _rx(db, patient, actor, institution, department="", issued_on="2026-11-20"):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
-                                     "department": department, "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+                                     "department": department, "lines": [rx_line("合成錠A", days=7)]}, actor=actor)
 
 
 def test_folded_spellings_share_one_record_and_empty_stays_apart(db):
@@ -62,9 +63,8 @@ def test_pipe_in_institution_and_department_stays_distinct_even_with_an_old_key(
         db.execute("UPDATE pharmacy_rx_sources SET fold_key=? WHERE source_id=?",
                    ("合成病院|東|内科", first["source_id"]))
     def preview_partner(institution, department):
-        import pharmacy_api
         values = {"patient_id": patient, "issued_on": "2026-10-04", "institution": institution,
-                  "department": department, "lines": [{"drug_name": "合成錠A"}]}
+                  "department": department, "lines": [rx_line("合成錠A", days=7)]}
         return pharmacy_api.write(db, "prescription.preview", {"values": values},
                                   actor=actor, registry=REGISTRY)["previous"]
 
@@ -136,7 +136,7 @@ def test_registration_and_correction_report_the_source_used_by_previous_do(db):
     target = _rx(db, patient, actor, "合成医院")["source_id"]
     sources.merge(db, original, target, "表記を確認", expected_version=1, actor=actor)
     payload = {"patient_id": patient, "issued_on": "2026-10-01", "institution": "合成Ａ医院",
-               "lines": [{"drug_name": "見本錠", "started_on": "2026-10-02"}]}
+               "lines": [rx_line("見本錠", days=7, started_on="2026-10-02")]}
     created = pharmacy_api.write(db, "prescription.create", {"values": payload, "confirm_periods": True},
                                  actor=actor, registry=REGISTRY)
     row = created["record"]

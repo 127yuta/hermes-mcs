@@ -813,7 +813,7 @@ def _write_prescription_preview(db, body, op, ctx):
     selection = copying.select_comparison(db, subject)
     previous = selection["previous"]
     return {"lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
-            "rp_numbers": draft["rp_numbers"],
+            "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],

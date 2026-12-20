@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import json
-import re
-import unicodedata
 
 from homecare_records import text_field
 import pharmacy_usage
 
 # The fields every line of one rp shares. usage_read, the daily quantity and the dose belong to each drug.
 RP_SHARED = ("usage", "line_kind", "kind_source", "timings", "per_day", "interval_days", "days", "times",
-             "started_on", "ended_on", "route", "administration")
+             "started_on", "ended_on", "route", "administration", "direction")
 MAX_RP = 60
 MAX_GROUPS = 20
 MAX_MIXES = 20
@@ -25,27 +23,6 @@ PREP_KINDS = {"one_pack": "一包化", "crush": "粉砕", "separate": "別包"}
 TOTAL_KINDS = ("prn", "topical", "injection", "other")
 GROUP_FIELDS = ("group_no", "kind", "label", "timings", "note", "positions")
 MIX_FIELDS = ("mix_no", "rp_no", "ratio_text", "note")
-# Only standalone units: suffixes such as 錠まで and mg/kg are not total units (pharmacy_lines.js).
-_DOSE = re.compile(r"([0-9]+)(?:\.([0-9]+))?\s*([^\s0-9.]{1,10})")
-_PLAIN_UNITS = frozenset("錠 包 枚 カプセル mg g mL ml 単位 本 瓶 袋 μg mcg 滴 管 個".split())
-
-
-def dose_amount(dose, count=1, *, check_unit=None):
-    """Suggest only a plain unit. For a manually entered total keep checking any identical unit."""
-    if not isinstance(dose, str) or len(dose) > 60:
-        return None
-    match = _DOSE.fullmatch(unicodedata.normalize("NFKC", dose).strip())
-    if not match or (match[3] not in _PLAIN_UNITS if check_unit is None else match[3] != check_unit):
-        return None
-    fraction = match[2] or ""
-    digits = int(match[1] + fraction) * count
-    return (float(f"{digits}e-{len(fraction)}"), match[3]) if digits > 0 or check_unit else None
-
-
-def total_identity(line):
-    """An unchanged total can survive an edit, including one rounded by an older screen."""
-    return tuple(line[field] for field in ("drug_name", "code_system", "drug_code", "line_kind", "dose",
-                                            "times", "total_quantity", "total_unit"))
 
 
 def prn_times(line):
@@ -83,7 +60,7 @@ def is_rp_form(lines):
     return bool(lines) and all(type(line.get("rp_no")) is int for line in lines)
 
 
-def kind_errors(line, previous_totals=None):
+def kind_errors(line):
     """Field names that a line of its kind may not carry, or that disagree with each other."""
     kind, errors = line["line_kind"], []
     if line["times"] is not None and kind != "prn":
@@ -105,14 +82,6 @@ def kind_errors(line, previous_totals=None):
     if (line["pack_exclusion"] == "other" and not line["pack_exclusion_note"]) or (
             line["pack_exclusion_note"] and not line["pack_exclusion"]):
         errors.append("pack_exclusion_note")
-    if line["times"] and line["total_quantity"] is not None:
-        total = dose_amount(line["dose"], line["times"], check_unit=unicodedata.normalize("NFKC", line["total_unit"]))
-        if total and total[0] != line["total_quantity"]:
-            key = total_identity(line)
-            if previous_totals and previous_totals[key]:
-                previous_totals[key] -= 1
-            else:
-                errors.append("total_quantity")
     return errors
 
 

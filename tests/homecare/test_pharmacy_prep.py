@@ -8,9 +8,11 @@ import pytest
 import homecare_records as records
 from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
+from rx_testkit import historical, line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as rx
 import pharmacy_previsit
+import pharmacy_rp
 
 
 @pytest.fixture
@@ -21,13 +23,13 @@ def ledger(tmp_path):
 
 
 def _line(name, rp, **fields):
-    return {"drug_name": name, "rp_no": rp, "dose": "1錠", "usage": "1日1回 朝食後", "line_kind": "regular",
-            "timings": ["morning"], "per_day": 1, "days": 14, "started_on": "2026-12-02", **fields}
+    return rx_line(name, rp, **{"usage": "1日1回 朝食後", "timings": ["morning"], "per_day": 1,
+                                "days": 14, "started_on": "2026-12-02", **fields})
 
 
 def _topical(name, rp, **fields):
-    return {"drug_name": name, "rp_no": rp, "usage": "1日2回 患部に塗布", "line_kind": "topical", "total_quantity": 50,
-            "total_unit": "g", "started_on": "2026-12-02", **fields}
+    return rx_line(name, rp, form="3", usage="1日2回 患部に塗布", started_on="2026-12-02",
+                   **{"amount": "50", "unit": "g", **fields})
 
 
 def _group(number, kind, positions, label="", timings=(), note=""):
@@ -44,11 +46,10 @@ def _sample(pid):
     """Rp1 three tablets (one kept out of the pack), Rp2 an as-needed tablet, Rp3 two mixed ointments, Rp4 an infusion."""
     return _values(pid, [
         _line("見本錠A", 1), _line("見本錠B", 1), _line("見本錠C", 1, pack_exclusion="moisture"),
-        {"drug_name": "見本頓用錠", "rp_no": 2, "dose": "1錠", "usage": "疼痛時", "line_kind": "prn", "times": 10,
-         "total_quantity": 10, "total_unit": "錠", "started_on": "2026-12-02"},
+        rx_line("見本頓用錠", 2, form="2", usage="疼痛時", times=10, started_on="2026-12-02"),
         _topical("見本軟膏L", 3, mix_no=1), _topical("見本クリームM", 3, mix_no=1),
-        {"drug_name": "見本注射液", "rp_no": 4, "dose": "1袋", "line_kind": "injection", "route": "central_venous",
-         "administration": "持続 40mL/時", "days": 14, "started_on": "2026-12-02"}],
+        rx_line("見本注射液", 4, form="5", unit="袋", usage="点滴", route="central_venous",
+                administration="持続 40mL/時", days=14, started_on="2026-12-02")],
         groups=[_group(1, "one_pack", (1, 2), "包A", ("morning",)), _group(2, "crush", (1,))],
         mixes=[{"mix_no": 1, "rp_no": 3, "ratio_text": "1:1", "note": ""}])
 
@@ -105,19 +106,25 @@ def test_groups_mixes_and_exclusions_are_checked(ledger, change, field):
 
 def test_groups_need_the_rp_form(ledger):
     db, actor, pid = ledger
-    values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成錠", "days": 7}],
+    values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [rx_line("合成錠", None, days=7)],
               "prep_groups": [_group(1, "one_pack", (1,))]}
     with pytest.raises(records.InvalidFields) as error:
         rx.create(db, values, actor=actor)
-    assert "prep_groups" in error.value.fields
+    assert "lines.1.rp_no" in error.value.fields
+    # The electronic API now rejects the missing number before group validation.
+    errors = []
+    pharmacy_rp.clean_prep(values["prep_groups"], [], values["lines"], errors)
+    assert "prep_groups" in errors
 
 
 def test_old_marks_stay_marks_and_never_become_groups(ledger):
     db, actor, pid = ledger
-    legacy = rx.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "lines": [
+    legacy = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "lines": [
         {"drug_name": "合成錠A", "days": 7, "one_pack": True}, {"drug_name": "合成軟膏", "mixing": True}]}, actor=actor)
     assert legacy["prep_groups"] == [] and legacy["mixes"] == []
-    lines = [dict(line, rp_no=number) for line, number in zip(legacy["lines"], legacy["rp_numbers"])]
+    assert legacy["rp_numbers"] == [1, 2]
+    lines = [rx_line("合成錠A", 1, days=7, one_pack=legacy["lines"][0]["one_pack"]),
+             rx_line("合成軟膏", 2, form="3", unit="g", mixing=legacy["lines"][1]["mixing"])]
     saved = rx.update(db, legacy["prescription_id"], {"lines": lines, "prep_groups": [], "mixes": []},
                       expected_version=1, actor=actor)
     assert [(line["one_pack"], line["mixing"]) for line in saved["lines"]] == [(True, None), (None, True)]
@@ -130,20 +137,20 @@ def test_the_copy_text_of_the_rp_form(ledger):
     assert copying.full_text(saved) == "\n".join([
         "処方日 2026-12-01",
         "合成クリニック",
-        "Rp1 見本錠A 1錠、見本錠B 1錠、見本錠C 1錠／1日1回 朝食後 14日分",
-        "Rp2 見本頓用錠 1錠／疼痛時 10回分（10錠）",
-        "Rp3 見本軟膏L、見本クリームM／1日2回 患部に塗布 見本軟膏L 50g、見本クリームM 50g",
-        "Rp4 見本注射液 1袋／中心静脈 持続 40mL/時 14日分",
+        "Rp1 見本錠A 1日量 1錠、見本錠B 1日量 1錠、見本錠C 1日量 1錠／内服 1日1回 朝食後 14日分",
+        "Rp2 見本頓用錠 1回量 1錠／頓服 疼痛時 10回分（10錠）",
+        "Rp3 見本軟膏L 総量 50g、見本クリームM 総量 50g／外用 1日2回 患部に塗布",
+        "Rp4 見本注射液 総量 1袋／注射 点滴 中心静脈 持続 40mL/時 14日分",
         "一包化: 包A(朝) 見本錠A・見本錠B",
         "粉砕: 粉砕2 見本錠A",
         "包外: 見本錠C（吸湿）",
         "混合: 混1 見本軟膏L＋見本クリームM 1:1"])
-    assert copying.line_text(saved, 4) == "見本頓用錠 1錠 疼痛時 10回分（10錠）"
+    assert copying.line_text(saved, 4) == "見本頓用錠 1回量 1錠 頓服 疼痛時 10回分（10錠）"
 
 
 def test_the_old_form_copies_as_before_except_an_old_prn_count(ledger):
     db, actor, pid = ledger
-    legacy = rx.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成病院", "lines": [
+    legacy = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成病院", "lines": [
         {"drug_name": "合成錠", "dose": "1錠", "usage": "朝食後", "days": 14},
         {"drug_name": "合成頓用錠", "dose": "1錠", "usage": "疼痛時"},
         {"drug_name": "合成外用薬", "usage": "塗布", "days": 30}]}, actor=actor)
@@ -173,28 +180,57 @@ def test_differences_name_counts_totals_route_and_exclusions():
     ((1, "25mL瓶"), (12, "5mL瓶"), "1 25mL瓶", "12 5mL瓶"),
     ((1, ".5g"), (1.5, "g"), "1 .5g", "1.5g"),
     ((1.2, "5g"), (1.25, "g"), "1.2 5g", "1.25g"),
-    ((2, "０．５g包"), (2, "．５g包"), "2 ０．５g包", "2 ．５g包"),
+    ((2, "０．５g包"), (2, "．５g包"), "2 0.5g包", "2 .5g包"),
 ])
 def test_numeric_units_stay_separate_from_the_quantity(ledger, before, after, old_text, new_text):
     db, _, pid = ledger
-    old, new = [rx.draft(db, _values(pid, [_topical("合成薬", 1, total_quantity=amount, total_unit=unit)]))["lines"][0]
+    old, new = [rx.draft(db, _values(pid, [_topical("合成薬", 1, amount=str(amount), unit=unit)]))["lines"][0]
                 for amount, unit in (before, after)]
-    assert copying.line_text({"voided_at": None, "lines": [old]}, 1).endswith(" " + old_text)
+    assert copying.line_text({"voided_at": None, "lines": [old]}, 1) == f"合成薬 総量 {old_text} 外用 1日2回 患部に塗布"
     assert copying.compare_lines([old], [new]) == [f"変更 合成薬（総量 {old_text} → {new_text}）"]
+
+
+def test_legacy_numeric_unit_spelling_is_preserved():
+    old = dict(drug_name="合成薬", dose="", usage="", total_quantity=2, total_unit="０．５g包")
+    new = dict(old, total_unit="．５g包")
+    assert copying.compare_lines([old], [new]) == ["変更 合成薬（総量 2 ０．５g包 → 2 ．５g包）"]
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ((None, "mg"), (None, "錠"), "数量未入力（mg） → 数量未入力（錠）"),
+    ((None, "錠"), (None, ""), "数量未入力（錠） → （空）"),
+    ((1.000001, "g"), (1.000002, "g"), "1.000001g → 1.000002g"),
+    ((0.0000001, "g"), (None, ""), "0.0000001g → （空）"),
+])
+def test_historical_quantities_outside_the_current_format(ledger, monkeypatch, before, after, expected):
+    db, actor, pid = ledger
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    old, new = [{"drug_name": "合成薬", "daily_quantity": amount, "quantity_unit": unit, "usage_read": "manual"}
+                for amount, unit in (before, after)]
+    first = historical(db, _values(pid, [old]), actor=actor)
+    second = historical(db, dict(_values(pid, [new]), issued_on="2026-12-02"), actor=actor)
+    result = copying.comparison(db, second)
+    assert result["previous"]["prescription_id"] == first["prescription_id"]
+    assert result["prescription_diff"].endswith(f"\n変更 合成薬（1日量 {expected}）")
+    assert copying.compare_lines([old, new], [new, old]) == []
+    # A historical value outside 201 must not silently become a rounded new prescription.
+    amount, unit = before
+    line = _line("合成薬", 1, amount="" if amount is None else f"{amount:.7f}", unit=unit)
+    with pytest.raises(records.InvalidFields) as error:
+        rx.draft(db, _values(pid, [line]))
+    assert "lines.1.dosage.amount" in error.value.fields
 
 
 @pytest.mark.parametrize("before, after, expected", [
     ((2, "mg"), (2, "g"), "2mg → 2g"),
-    ((None, "mg"), (None, "錠"), "数量未入力（mg） → 数量未入力（錠）"),
-    ((None, "錠"), (None, ""), "数量未入力（錠） → （空）"),
-    ((1.000001, "g"), (1.000002, "g"), "1.000001g → 1.000002g"),
     ((1, "25mL瓶"), (12, "5mL瓶"), "1 25mL瓶 → 12 5mL瓶"),
-    ((0.0000001, "g"), (None, ""), "0.0000001g → （空）"),
+    ((1.00001, "g"), (1.00002, "g"), "1.00001g → 1.00002g"),
+    (("0.00001", "g"), (1, "g"), "0.00001g → 1g"),
 ])
 def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, before, after, expected):
     db, actor, pid = ledger
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)
-    old, new = [_line("合成薬", 1, dose="", daily_quantity=amount, quantity_unit=unit, usage_read="manual")
+    old, new = [_line("合成薬", 1, amount=str(amount), unit=unit, usage_read="manual")
                 for amount, unit in (before, after)]
     first = rx.create(db, _values(pid, [old]), actor=actor)
     values = dict(_values(pid, [new]), issued_on="2026-12-02")
@@ -214,7 +250,14 @@ def test_daily_quantity_in_preview_and_saved_difference(ledger, monkeypatch, bef
 def test_numeric_boundaries_in_preview_copy_and_previsit(ledger, monkeypatch, field, label, before, after):
     db, actor, pid = ledger
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)
-    old, new = [_line("合成薬", 1, **{field: text}) for text in (before, after)]
+    if field == "dose":
+        # Free-text doses are read only. Preserve their old comparison and use 181 for new instructions.
+        legacy = [{"drug_name": "合成薬", "dose": text} for text in (before, after)]
+        assert copying.compare_lines(legacy[:1], legacy[1:]) == [f"変更 合成薬（用量 {before} → {after}）"]
+        old, new = [_line("合成薬", 1, supplements=[{"kind": "7", "text": text}]) for text in (before, after)]
+        label, before, after = "用法補足", "1回使用量 " + before, "1回使用量 " + after
+    else:
+        old, new = [_line("合成薬", 1, usage=text) for text in (before, after)]
     rx.create(db, _values(pid, [old]), actor=actor)
     values = dict(_values(pid, [new]), issued_on="2026-12-02")
     preview = pharmacy_api.write(db, "prescription.preview", {"values": values}, actor=actor, registry=REGISTRY)
@@ -227,8 +270,8 @@ def test_numeric_boundaries_in_preview_copy_and_previsit(ledger, monkeypatch, fi
 
 
 def test_instruction_spacing_and_width_alone_do_not_change_the_numbers():
-    old = _line("合成薬", 1, dose="１　１／２錠", usage="朝・昼 １ ・ １１錠")
-    new = _line("合成薬", 1, dose="1  1/2 錠", usage="朝・昼1・11錠")
+    old = dict(drug_name="合成薬", dose="１　１／２錠", usage="朝・昼 １ ・ １１錠")
+    new = dict(drug_name="合成薬", dose="1  1/2 錠", usage="朝・昼1・11錠")
     assert copying.compare_lines([old], [new]) == []
 
 
@@ -241,7 +284,8 @@ def test_structured_usage_changes_even_with_the_same_instructions(ledger, monkey
         ({"timings": ["evening"]}, "服用時点 朝 → 夕"),
         ({"per_day": 2}, "1日の回数 1回 → 2回"),
         ({"interval_days": 2}, "間隔 （空） → 2日"),
-        ({"line_kind": "other"}, "区分 内服 → その他"),
+        ({"line_kind": "other", "direction": {**original["direction"], "form": "4"}},
+         "区分 内服 → 内服滴剤、1日量 1錠 → （空）、総量 （空） → 1錠"),
     ]:
         draft = dict(_values(pid, [{**original, **changed}]), issued_on="2026-12-02")
         preview = pharmacy_api.write(db, "prescription.preview", {"values": draft}, actor=actor, registry=REGISTRY)

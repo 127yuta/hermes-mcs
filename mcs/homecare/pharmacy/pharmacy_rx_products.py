@@ -1,0 +1,117 @@
+"""電子処方箋の薬品コード・名称と単位を、処方編201・211と単位設定の別紙に照らす。"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from pharmacy_directions import valid_text
+
+_CODES = {
+    "mhlw_medicine": re.compile(r"[0-9]{9}"),
+    "mhlw_material": re.compile(r"[0-9]{9}"),
+    "yj": re.compile(r"[0-9]{7}[A-Z][0-9]{4}"),
+    "general_name": re.compile(r"[A-Z0-9]{12}"),
+}
+# 201: discontinued placeholders. The unit annex also excludes the inpatient variants.
+_UNAVAILABLE = {"666660000", "2000000X0000", "777770000", "630011001", "630011002", "632923201"}
+
+# The insurance master can use a different billing unit, or none at all. Keep these exceptions
+# keyed by the published YJ and receipt codes, not by a guessed ingredient or dosing schedule.
+_FIXED_UNITS = {
+    "2439400G1020": "キット", "622007102": "キット",
+    "2439402G1029": "キット", "629903201": "キット",
+    "2439403A1020": "筒", "622923201": "筒",
+    "2646729S2035": "枚", "620007608": "枚",
+}
+_SHEETS = {"2482011F1020", "621982201", "2482011F1039", "622915701", "2482013F1020", "622978101"}
+_STARTER = {"2399019X1024", "622980301"}
+_ENZYMES = {"7990002B2036", "610444134", "7990002B2044", "621201302"}
+
+
+def _product(line, prefix, bad):
+    system, code = line.get("code_system"), line.get("drug_code")
+    material = line["direction"]["form"] == "6"
+    name_valid = valid_text(line.get("drug_name"), 180)
+    if not name_valid:
+        bad.append(prefix + "drug_name")
+    if not isinstance(system, str) or system not in _CODES or material != (system == "mhlw_material"):
+        bad.append(prefix + "code_system")
+        if not code:
+            bad.append(prefix + "drug_code")
+        return False
+    if (not isinstance(code, str) or not _CODES[system].fullmatch(code)
+            or not code.strip("0") or code in _UNAVAILABLE):
+        bad.append(prefix + "drug_code")
+        return False
+    return name_valid
+
+
+def _unit_error(line, item):
+    """Return the conflicting dosage field. The enclosing dosage validator checks decimal syntax."""
+    dosage = line["dosage"]
+    unit, standard, conversion = dosage["unit"], dosage["standard_unit"], dosage["conversion"]
+    code = line["drug_code"]
+    if code in _SHEETS or code in _STARTER or line["drug_name"].startswith("ドロエチ配合錠"):
+        # Both publications prohibit 211. They disagree on the starter pack's individual unit.
+        if conversion:
+            return "conversion"
+        allowed = {"シート", "錠"}
+        if code in _STARTER:
+            allowed.add("カプセル")
+        if unit not in allowed:
+            return "unit"
+        return None
+    if code in _ENZYMES:
+        # The annex's 20,000 is written without a comma in a record field.
+        if unit == "g":
+            if standard != "20000単位":
+                return "standard_unit"
+            return None if conversion == "2" else "conversion"
+        if unit != "20000単位":
+            return "unit"
+        return "conversion" if conversion else None
+    expected = _FIXED_UNITS.get(code) or unicodedata.normalize("NFKC", item.get("unit") or "")
+    if not expected:
+        return None
+    if standard and standard != expected:
+        return "standard_unit"
+    if unit != expected and not conversion:
+        return "conversion"
+    if unit == expected and conversion:
+        return "conversion"
+    return None
+
+
+def validate(lines, bad):
+    """Check one prescription in one approved lookup. Return positions requiring a check against the original.
+
+    Only receipt medicine codes are indexed. The index does not identify special patient-choice
+    or OTC billing codes. Other systems and unknown products still require original transcription.
+    """
+    products = []
+    codes = set()
+    for position, line in enumerate(lines, 1):
+        prefix = f"lines.{position}."
+        if not _product(line, prefix, bad):
+            continue
+        products.append((position, prefix, line))
+        if line["code_system"] == "mhlw_medicine":
+            codes.add(line["drug_code"])
+
+    known = {}
+    if codes:
+        import drug_catalog
+        import pharmacy_drug_search
+        known = drug_catalog.lookup_many(pharmacy_drug_search.config(), codes)
+    unverified = []
+    for position, prefix, line in products:
+        item = known.get(line["drug_code"], {}) if line["code_system"] == "mhlw_medicine" else {}
+        if not item:
+            unverified.append(position)
+        if item and item["name"] != line["drug_name"]:
+            bad.append(prefix + "drug_name")
+        if line.get("dosage") and line["code_system"] != "mhlw_material":
+            conflict = _unit_error(line, item)
+            if conflict:
+                bad.append(prefix + "dosage." + conflict)
+    return unverified
