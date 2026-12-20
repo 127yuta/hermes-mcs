@@ -3153,10 +3153,18 @@ function closeChatSwitcher() {
 }
 // ---------- the saved-posts tray and the side-by-side comparison ----------
 let chatTraySheet = null;
+function chatSavedLines(row) {
+  if (!postHasSummary(row)) return [];
+  const zones = chatZoneItems(row).filter(item => item.text?.trim())
+    .map(item => [item.label, item.text].filter(Boolean).join(" "));
+  return zones.length ? zones : row.summary_lines.filter(line => line.trim());
+}
 function chatTraySnippet(row) {
-  const zone = (row.summary_zones || []).flatMap(z => z.items || []).map(item => item.text).find(Boolean);
-  const text = zone || (row.body_text || "").trim();
-  return Array.from(text).slice(0, 60).join("") + (Array.from(text).length > 60 ? "…" : "");
+  if (chatRowBasis(row) === "unfetched") return chip(row.body_text ? "本文は一部未取得です" : "本文未取得", "warn");
+  const [summary] = chatSavedLines(row);
+  if (!summary) return summaryStateChip(row) || el("p", row.body_text ? "要約なし" : "本文なし", "chat-tray-snippet");
+  const letters = Array.from(summary);
+  return el("p", letters.slice(0, 60).join("") + (letters.length > 60 ? "…" : ""), "chat-tray-snippet");
 }
 const CHAT_SAVED_NOTE = "一時保存はこのタブだけに残り、タブを閉じると消えます。範囲や操作者を切り替えたときと、その患者の列を閉じたときにも消えます。本文は保存せず、開くたびに読み直して確かめます。";
 function openChatSavedTray() {
@@ -3210,7 +3218,7 @@ function openChatSavedTray() {
       nodes.push(el("p", problem, "chat-tray-problem"));
     } else {
       if (row.sender_name) nodes.push(el("p", [row.sender_name, row.profession].filter(Boolean).join(" · "), "chat-tray-sender"));
-      nodes.push(el("p", chatTraySnippet(row), "chat-tray-snippet"));
+      nodes.push(chatTraySnippet(row));
     }
     const actions = el("div", null, "chat-tray-actions");
     if (row) {
@@ -3302,7 +3310,7 @@ function closeChatSavedTray({restore = true} = {}) {
   if (restore && opener?.isConnected) opener.focus({preventScroll: true});
 }
 const CHAT_COMPARE_LINES = 8;
-// One side of the comparison, read again just now: the original leads, the zone lines follow,
+// One side of the comparison, read again just now: the summary leads, the original follows,
 // and the card names its room and offers the original post and the room's column.
 function chatCompareCard(row) {
   const card = el("article", null, "chat-compare-card");
@@ -3320,17 +3328,9 @@ function chatCompareCard(row) {
   // The summary's state in the post card's own words and tone (summaryStateChip): a failure is never waiting.
   const summary = summaryStateChip(row);
   if (summary) states.append(summary);
-  if (chatRowBasis(row) === "unfetched") states.append(chip("本文未取得", "warn"));
+  if (chatRowBasis(row) === "unfetched") states.append(chip(row.body_text ? "本文は一部未取得です" : "本文未取得", "warn"));
   if (states.children.length) card.append(states);
-  const body = postBody(row);
-  body.className += " chat-compare-body";
-  card.append(body);
-  const zones = [];
-  for (const zone of row.summary_zones || []) {
-    for (const item of zone.items || []) {
-      if (item.text?.trim()) zones.push(`${zone.label || ""} ${item.text}`);
-    }
-  }
+  const zones = chatSavedLines(row);
   if (zones.length) {
     const list = el("ul", null, "chat-compare-zones");
     for (const text of zones.slice(0, CHAT_COMPARE_LINES)) list.append(el("li", text));
@@ -3339,6 +3339,9 @@ function chatCompareCard(row) {
     }
     card.append(list);
   }
+  const body = postBody(row);
+  body.className += " chat-compare-body";
+  card.append(postOriginal(row, body, zones.length > 0) || body);
   const actions = el("div", null, "chat-compare-actions");
   const original = el("button", "原文を開く", "text-button chat-compare-original", {type: "button"});
   original.onclick = () => {

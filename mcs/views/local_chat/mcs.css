@@ -230,15 +230,15 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 @media (max-width: 899px) { .chat-col-grip { display: none; } }
 .chat-tray-panel { min-width: min(520px, 92vw); }
 .chat-tray-list { display: grid; gap: 8px; max-block-size: 55vh; overflow-y: auto; }
-.chat-tray-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.chat-tray-row { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .chat-tray-row-head { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); }
 .chat-tray-patient { font-weight: 700; }
 .chat-tray-snippet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
-.chat-tray-actions { display: flex; gap: 10px; }
+.chat-tray-actions { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .chat-tray-pick.active, .chat-tray-pick[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
 .chat-tray-compare { margin-block-start: 10px; }
 .chat-compare-panel { min-width: min(860px, 94vw); }
-.chat-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.chat-compare-grid { min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
 .chat-compare-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
 .chat-compare-head { display: grid; gap: 2px; font-size: var(--fs-sm); margin-block-end: 6px; }
 .chat-compare-sender { color: var(--muted); }

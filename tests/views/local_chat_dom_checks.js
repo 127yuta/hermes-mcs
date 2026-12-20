@@ -6332,6 +6332,18 @@ async function checkChatA2bCompareMoreLines() {
     const cards = await a2bCompare([a2Post(2, 302, {unit_id: 301, summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(10)}),
       a2Post(1, 301, {summary_state: "done", summary_lines: ["合成の要約"], summary_zones: a2bZones(3)})]);
     assert.equal(cards.length, 2, "the two posts compare");
+    for (const side of cards) {
+      const original = side.querySelector(".post-original");
+      assert.equal(original.open, false, "each comparison side starts with its original folded");
+      assert.ok(original.querySelector(".chat-compare-body"));
+      assert.ok(!original.contains(side.querySelector(".chat-compare-zones")));
+    }
+    const raw = {body_state: "full", body_text: "合成の原文", summary_lines: ["合成の短い要約"]};
+    assert.equal(content(a1Run("chatTraySnippet")(raw)).trim(), "合成の短い要約");
+    assert.equal(content(a1Run("chatTraySnippet")({body_state: "unknown"})).trim(), "本文未取得");
+    const noSummary = {...raw, summary_state: "pending", summary_state_label: "要約 処理待ち"};
+    assert.equal(content(a1Run("chatTraySnippet")(noSummary)).trim(), "要約 処理待ち");
+    assert.doesNotMatch(content(a1Run("chatCompareCard")(noSummary)), /合成の短い要約/);
     const ten = cards.find(card => content(card).includes("合成の条件 10") || content(card).includes("合成の条件 9") || card.querySelectorAll("li").length >= 8);
     assert.ok(ten, "the side with ten lines is shown");
     assert.match(content(ten), /ほか2件/, "ten lines show eight and say two more");

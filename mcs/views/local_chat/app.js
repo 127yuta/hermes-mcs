@@ -1283,6 +1283,27 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
+function postHasSummary(row) {
+  return row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
+    (row.summary_lines?.some(line => line.trim()) || row.summary_zones?.some(zone => zone.items?.some(item => item.text?.trim())));
+}
+function postOriginal(row, body, summarized, expandOriginal = false) {
+  // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
+  const original = row.body_state !== "deleted" && row.body_text ?
+    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文（${Array.from(row.body_text).length}字）`), body) : null;
+  if (original) {
+    original.open = expandOriginal;
+    // Wait for the native disclosure to open. Only a direct activation should
+    // scroll here, since search and quoted items reveal a specific passage.
+    const reveal = () => {
+      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.firstElementChild.onclick = () => {
+      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
+    };
+  }
+  return original;
+}
 function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
@@ -1301,22 +1322,8 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   content.append(heading);
   if (reasons) content.append(reasons);
   const body = postBody(row);
-  const summarized = row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
-    row.summary_lines?.some(line => line.trim());
-  // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
-  const original = row.body_state !== "deleted" && row.body_text ?
-    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文（${Array.from(row.body_text).length}字）`), body) : null;
-  if (original) {
-    original.open = expandOriginal;
-    // Wait for the native disclosure to open. Only a direct activation should
-    // scroll here, since search and quoted items reveal a specific passage.
-    const reveal = () => {
-      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
-    };
-    original.firstElementChild.onclick = () => {
-      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
-    };
-  }
+  const summarized = postHasSummary(row);
+  const original = postOriginal(row, body, summarized, expandOriginal);
   if (summarized) content.append(postSummary(row, body, original));
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
