@@ -10,7 +10,14 @@ from mcs_util import positive, search_fold
 
 # The one "resident on day D" rule for scopes, counts and lists: ended_on is the last day of residence,
 # so a future start is not resident yet and a future end still is.  Bind the day twice.
-RESIDENT_ON = "r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)"
+# Imported stays can share a boundary day. Resolve the stay before filtering by facility or
+# unit, so neither a schedule nor a route can include the departing facility as well.
+_RESIDENCY = """r.residency_id=(SELECT stay.residency_id FROM patient_residencies stay
+    WHERE stay.patient_id=r.patient_id AND stay.started_on<={day}
+      AND (stay.ended_on IS NULL OR stay.ended_on>={day})
+    ORDER BY stay.started_on DESC, stay.residency_id DESC LIMIT 1)"""
+RESIDENT_ON = _RESIDENCY.format(day="?")
+RESIDENT_ON_VISIT = _RESIDENCY.format(day="v.visit_date")
 FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
 CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
 _POSTAL = re.compile(r"[0-9]{7}")
@@ -550,10 +557,9 @@ def residencies_on(db, patient_ids, on_date):
                    f.name AS facility_name,u.name AS unit_name
             FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
             LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
-            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}
-            ORDER BY r.patient_id,r.started_on,r.residency_id""",
+            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
         [*ids, on_date, on_date])
-    out = {}  # a stay that ends on the day another starts: the newer start wins
+    out = {}
     for row in rows:
         found = dict(row)
         found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
@@ -583,8 +589,8 @@ def list_facilities(db, *, today=None):
             "FROM patient_residencies r JOIN patients p USING(patient_id) "
             "LEFT JOIN patient_absences a ON a.patient_id=r.patient_id AND a.started_on<=? "
             "AND (a.ended_on IS NULL OR a.ended_on>=?) "
-            "WHERE r.ended_on IS NULL OR r.ended_on>=? "
-            "ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,r.residency_id", (today, today, today)):
+            f"WHERE r.started_on>? OR {RESIDENT_ON} "
+            "ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,r.residency_id", (today,) * 5):
         stays.setdefault(row["facility_id"], []).append(dict(row))
     for row in db.execute("SELECT * FROM facility_contacts WHERE active=1 ORDER BY role,time_band,name,contact_id"):
         contacts.setdefault(row["facility_id"], []).append(dict(row))

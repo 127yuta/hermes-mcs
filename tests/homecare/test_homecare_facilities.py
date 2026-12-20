@@ -7,7 +7,9 @@ import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
+import homecare_recipient_schedules as schedules
 import homecare_records as records
+import homecare_route as route
 import homecare_scope
 import homecare_store
 import homecare_visit_batches as visit_batches
@@ -551,6 +553,20 @@ def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
     db.commit()
     assert facilities.residencies_on(db, [patient], "2020-01-10")[patient]["facility_id"] == second
     assert facilities.residencies_on(db, [patient], "2020-01-09")[patient]["facility_id"] == first
+
+    day = "2020-01-10"
+    assert not homecare_scope.scope_patients(db, f"facility:{first}", today=day)
+    assert homecare_scope.scope_patients(db, f"facility:{second}", today=day) == {patient}
+    assert [row["facility_id"] for row in facilities.resident_rows(db, today=day)] == [second]
+    assert route._homes(db, day, [patient])[patient]["facility_id"] == second
+    listed = {f["facility_id"]: f for f in facilities.list_facilities(db, today=day)}
+    assert listed[first]["residents"] == 0 and not listed[first]["residencies"]
+    assert listed[second]["residents"] == 1 and len(listed[second]["residencies"]) == 1
+    for date in ("2020-01-09", day):
+        _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                                "visit_date": date}})
+    assert [row["date"] for row in schedules.rows(db, REGISTRY, "facility", first, "2020-01")] == ["2020-01-09"]
+    assert [row["date"] for row in schedules.rows(db, REGISTRY, "facility", second, "2020-01")] == [day]
 
 
 def test_facility_kind_choices_are_enforced(db):

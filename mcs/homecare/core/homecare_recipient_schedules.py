@@ -7,6 +7,7 @@
 import hashlib
 import time
 
+from homecare_facilities import RESIDENT_ON_VISIT
 import homecare_outputs as outputs
 import homecare_records as records
 import homecare_scope
@@ -60,7 +61,7 @@ def _rows_for_facility(db, registry, facility_id, year_month):
             "SELECT DISTINCT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS resident_name,p.patient_id "
             "FROM visits v JOIN patients p USING(patient_id) "
             "JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.facility_id=? "
-            "AND r.started_on<=v.visit_date AND coalesce(r.ended_on,'9999-12-31')>=v.visit_date "
+            f"AND {RESIDENT_ON_VISIT} "
             "WHERE v.visit_date>=? AND v.visit_date<=? "
             "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time", (facility_id, start, end)):
         rows.append({"visit_id": row["visit_id"], "resident": row["resident_name"], "date": row["visit_date"],

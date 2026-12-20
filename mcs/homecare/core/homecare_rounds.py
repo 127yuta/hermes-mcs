@@ -327,8 +327,7 @@ def for_day(db, round_date, *, facility_id=None):
     for visit in db.execute(
             "SELECT v.*,p.name AS patient_name,p.kana,s.name AS staff_name,r.room_label,r.round_order "
             "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
-            "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.started_on<=v.visit_date "
-            "AND (r.ended_on IS NULL OR r.ended_on>=v.visit_date) "
+            f"LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND {facilities.RESIDENT_ON_VISIT} "
             f"WHERE v.round_id IN ({marks}) "
             "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args):
         children[visit["round_id"]].append(dict(visit))
