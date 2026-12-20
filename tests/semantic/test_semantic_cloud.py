@@ -483,8 +483,10 @@ def test_local_fallback_rechecks_scope_on_each_call(cloud, monkeypatch, change):
             if change == 'between':
                 assert json.loads(chat('synthetic first')) == {'facts': []}
                 state['current'] = False
-            with pytest.raises(transport.runtime.LLMNotSent):
-                chat('synthetic next')
+            repair = transport.runtime.RepairDispatch(chat)
+            with pytest.raises(transport.runtime.LLMNotSent) as caught:
+                repair('synthetic next')
+            assert repair.refundable(caught.value) == (change == 'between')
     assert state['calls'] == 1
 
 
