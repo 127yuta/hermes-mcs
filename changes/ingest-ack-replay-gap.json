@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "既読化の応答が途切れたときは再送せず新着を確認する",
+  "summary": "既読化の応答が届かない場合、同じ操作を自動で繰り返しません。直後の最新投稿が未保存か確認できない場合は、通知対象を保ったまま補完に回します。",
+  "details": [
+    "既読化には引き続き収集時刻と保存の確認が必要です。結果不明を既読確定にしません。通常の読み取りの再試行は維持します。",
+    "未読件数の上限に達した部屋で、全件の保存を照合済みかつ通常経路が明示的に拒否された場合だけ、既存の別経路を使います。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/ingest/mcs_adapter.py",
+    "mcs/ingest/collection_stages.py",
+    "tests/ingest/test_adapter_wire.py",
+    "tests/ingest/test_audit_ingest_fixes.py",
+    "tests/ingest/test_no_auto_write_path.py",
+    "tests/ingest/test_run_check_stages.py"
+  ]
+}

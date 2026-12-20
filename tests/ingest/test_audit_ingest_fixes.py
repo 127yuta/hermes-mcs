@@ -1,7 +1,9 @@
 """Synthetic regressions for the ingest audit fixes (temp DB + stubs only)."""
 import collection_stages
 import command_drain
+import mcs_adapter
 import mcs_contract
+import mcs_worker
 import json
 import time
 import uuid
@@ -43,6 +45,42 @@ def test_strict_ack_checks_post_ack_gap(tmp_path, latest_id, gap):
     assert marks == [(1, 123)] and result["marked_read"] == [1]
     assert ("mark 1: post_ack_gap" in result["errors"]) is gap
     assert (db.job_pending("history_head", 1) is not None) is gap
+    db.close()
+
+
+@pytest.mark.parametrize("failure", ["short", "detail_denied", "denied"])
+def test_ack_failure_checks_gap_only_for_possible_effect(tmp_path, failure):
+    calls = []
+
+    def worker(payload, **kwargs):
+        calls.append(payload["url"])
+        if failure == "short":
+            response = SimpleNamespace(status=200, length=1, read=lambda n: b"{}")
+            mcs_worker._read_json_body(response)
+        status = 200 if failure == "detail_denied" and len(calls) == 1 else 401
+        return {"status": status, "headers": {}, "body": "e30="}
+
+    wire = mcs_adapter.MCSAdapter(worker=worker)
+    wire._token = "synthetic"
+    wire._sleep_bounded = lambda _: pytest.fail("unexpected mark retry")
+    adapter = _strict_adapter(9, [])
+    adapter.mark_patient_read = wire.mark_patient_read
+    probes = []
+    adapter.fetch_latest = lambda pid: probes.append(pid) or {"message_id": 9}
+    db = _ledger(tmp_path)
+    result = {"errors": [], "incomplete": [], "messages": 0,
+              "new_messages": 0, "marked_read": []}
+    collection_stages.stage_unread(adapter, db, result, time.monotonic() + 30,
+                                   db.begin_run(None), mark_read=True)
+    assert len(calls) == (2 if failure == "detail_denied" else 1)
+    assert "timestamp=123" in calls[0]
+    assert not result["marked_read"] and not db.was_marked(1, 123)
+    job = db.job_pending("history_head", 1)
+    if failure == "denied":
+        assert not probes and job is None
+    else:
+        assert probes == [1] and "mark 1: post_ack_gap" in result["errors"]
+        assert json.loads(job["payload"])["notify"] is True
     db.close()
 
 

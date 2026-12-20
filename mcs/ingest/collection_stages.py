@@ -355,14 +355,18 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
             try:
                 adapter.mark_patient_read(p.project_id, snap.timestamp,
                                           fallback_plain=p.ack_fallback)
-                ledger.mark_read(p.project_id, snap.timestamp, "confirmed")
-                result["marked_read"].append(p.project_id)
-                # strict acks too: a post landing between list_unread and
-                # this GET is cleared server-side without being stored
-                _post_ack_gap(adapter, ledger, p.project_id, result)
             except MCSError as e:
                 result["errors"].append(
                     f"mark {p.project_id}: {describe_error(e)}")
+                if not (e.kind in {"network_error", "deadline_exceeded", "timeout",
+                                   "response_too_large", "schema_error", "mark_result_unknown"}
+                        or (e.kind == "session_expired" and e.status is None)):
+                    continue
+            else:
+                ledger.mark_read(p.project_id, snap.timestamp, "confirmed")
+                result["marked_read"].append(p.project_id)
+            # A lost response can hide the same cleared arrivals as a confirmed mark.
+            _post_ack_gap(adapter, ledger, p.project_id, result)
     for p in snap.listed_patients:
         if p.project_id not in known:
             continue

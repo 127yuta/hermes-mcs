@@ -483,13 +483,14 @@ _CLEARED = {"project": {"is_archived": False, "oldest_unread_message": None}}
 def test_mark_read_is_gets_only_on_the_wire(fallback, monkeypatch):
     """The one state-changing operation (read clearing) sends only GETs,
     gated on the snapshot timestamp — no POST reaches the worker."""
-    replies = ([(500, {})] * 3 if fallback else []) + [
+    replies = ([(500, {})] if fallback else []) + [
         (200, {"messages": [], "paginate": {"has_next": False}}), (200, _CLEARED)]
     worker = _RecordingWorker(replies)
     adapter = mcs_adapter.MCSAdapter(worker=worker)
     adapter._token = "synthetic-token"
     adapter._sleep_bounded = lambda _s: None
     adapter.mark_patient_read(7, 1_700_000_000, fallback_plain=fallback)
+    assert len(worker.calls) == (3 if fallback else 2)
     assert worker.calls and all(c["operation"] == "api" for c in worker.calls)
     assert {c["method"] for c in worker.calls} == {"GET"}
     assert all(c["data"] is None for c in worker.calls)
