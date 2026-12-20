@@ -295,6 +295,84 @@ def test_a_child_whose_staff_or_time_no_longer_matches_leaves_the_round(db):
     assert db.execute("SELECT version FROM visit_rounds WHERE round_id=?", (again["round_id"],)).fetchone()[0] == 2
 
 
+def test_returning_an_overnight_visit_to_planned_checks_the_current_round(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="23:30")["record"]
+    first, second = made["visits"]
+
+    def change(child, **values):
+        return _write(db, "visit.update", {"id": child["visit_id"], "expected_version": child["version"],
+                                            "values": values}, actor)["record"]
+
+    def preview(child):
+        return _read(db, "visit-move-preview", {"id": child["visit_id"], "as_planned": "1"})
+
+    done = change(first, status="done", actual_start_time="23:40", actual_end_time="00:25", actual_end_next_day=True)
+    previous = preview(done)
+    assert not previous["leaves_round"]
+    _write(db, "round.update", {"id": made["round_id"], "expected_version": 1, "values": {"start_time": "14:00"}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
+                                    "expected_leaves_round": previous["leaves_round"], "values": {"status": "planned"}}, actor)
+    assert preview(done)["leaves_round"]
+    restored = _write(db, "visit.update", {"id": done["visit_id"], "expected_version": done["version"],
+                                          "expected_leaves_round": True, "values": {"status": "planned"}}, actor)["record"]
+    assert restored["round_id"] is None and restored["start_time"] == "23:30"
+    assert restored["actual_end_time"] is None and restored["actual_end_next_day"] is None
+    current, = _read(db, "rounds", {"date": DAY})["items"]
+    assert current["version"] == 3 and [row["visit_id"] for row in current["visits"]] == [second["visit_id"]]
+    _write(db, "round.complete", {"id": current["round_id"], "expected_version": current["version"],
+                                  "expected_digest": current["visits_digest"]}, actor)
+    completed, = _read(db, "rounds", {"date": DAY})["items"][0]["visits"]
+    assert completed["status"] == "done" and preview(completed)["leaves_round"]
+    assert change(completed, status="planned")["round_id"] is None
+
+
+def test_restoring_an_absence_reviews_the_new_round_assignment_before_detaching(db):
+    actor = _staff(db)
+    other = _staff(db, "合成 別担当", actor=actor)
+    facility, (unit,) = _facility(db, actor)
+    patient, = _residents(db, actor, facility, unit, 1)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="10:00")["record"]
+    absence = _write(db, "absence.start", {"values": {"patient_id": patient, "kind": "hospital", "started_on": DAY}},
+                     actor)["record"]["absence_id"]
+    digest = _read(db, "absence-visits", {"absence": absence})["digest"]
+    batch, = _write(db, "absence.cancel-visits", {"id": absence, "expected_digest": digest}, actor)["record"]["batch_ids"]
+    previous = _read(db, "visit-batch", {"id": batch, "plan": "1"})
+    assert not previous["items"][0].get("leaves_round")
+    _write(db, "round.update", {"id": made["round_id"], "expected_version": 1, "values": {"staff_id": other}}, actor)
+    reviewed = _read(db, "visit-batch", {"id": batch, "plan": "1"})
+    assert reviewed["items"][0]["leaves_round"]
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "visit-batch.revert", {"id": batch, "expected_digest": previous["digest"]}, actor)
+    result = _write(db, "visit-batch.revert", {"id": batch, "expected_digest": reviewed["digest"]}, actor)
+    restored, = result["record"]["reverted"]
+    assert restored["round_id"] is None and restored["staff_id"] == actor and restored["status"] == "planned"
+
+
+def test_completion_refuses_a_legacy_planned_member_with_a_different_appointment(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="14:00")["record"]
+    old = made["visits"][1]
+    db.execute("UPDATE visits SET start_time='23:30' WHERE visit_id=?", (old["visit_id"],))
+    db.commit()
+    card, = _read(db, "rounds", {"date": DAY})["items"]
+    with pytest.raises(records.InvalidFields) as error:
+        _write(db, "round.complete", {"id": card["round_id"], "expected_version": card["version"],
+                                      "expected_digest": card["visits_digest"]}, actor)
+    assert error.value.fields == [f"patient:{old['patient_id']}", "round_id"]
+    assert _read(db, "rounds", {"date": DAY})["items"] == [card]
+    # Explicitly aligning the planned members permits completion.
+    fixed = _write(db, "round.update", {"id": card["round_id"], "expected_version": card["version"],
+                                        "values": {"start_time": "14:00"}}, actor)["record"]
+    _write(db, "round.complete", {"id": fixed["round_id"], "expected_version": fixed["version"]}, actor)
+    assert all(row["status"] == "done" and row["start_time"] == "14:00" for row in _read(db, "visits", {"date": DAY})["items"])
+
+
 def test_a_late_resident_joins_a_planned_round(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)

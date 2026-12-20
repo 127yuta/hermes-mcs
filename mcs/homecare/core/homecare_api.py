@@ -358,7 +358,8 @@ def _read_visit_move_preview(db, params, ctx):
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
     if params.get("as_planned") == "1":
         hypothetical["status"] = "planned"
-    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
+    detached = visits.leaves_round(db, row, hypothetical)
+    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or detached
     if not separate and row["status"] != "planned" and hypothetical["status"] == "planned":
         # Restoring the last cancelled or completed member adds one stop, rejoining a live round adds none.
         separate = row["round_id"] is None or db.execute(
@@ -368,7 +369,7 @@ def _read_visit_move_preview(db, params, ctx):
     others = visits.for_dates(db, patient, [day])[day]
     absence = homecare_absences.active_on(db, day, [patient]).get(patient)
     return {"same_day": [v for v in others if v["visit_id"] != row["visit_id"]],
-            "absence_kind": absence["kind"] if absence else None,
+            "absence_kind": absence["kind"] if absence else None, "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
             "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
@@ -1790,7 +1791,8 @@ def _write_visit_create(db, body, op, ctx):
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
-                            expected_version=body.get("expected_version"), actor=actor)
+                            expected_version=body.get("expected_version"), actor=actor,
+                            expected_leaves_round=body.get("expected_leaves_round"))
     return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 

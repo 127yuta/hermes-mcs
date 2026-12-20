@@ -8590,6 +8590,25 @@ async function checkVisitActualTimesForm() {
     question = null;
     assert.equal(await review(person, {...withTimes, note: "申し送りだけ"}, withTimes, other), true);
     assert.equal(question, null, "a note-only edit of a done visit skips the review");
+    const oldApi = sandbox.api;
+    try {
+      for (const leaves of [false, true, undefined]) {
+        sandbox.api = async (path, params) => {
+          assert.equal(path, "hc/visit-move-preview");
+          assert.equal(params.as_planned, "1");
+          return {preview: withTimes, leaves_round: leaves, warnings: []};
+        };
+        const member = run("patientVisitForm")(person, {...withTimes, round_id: 4}, async () => {});
+        const plannedStatus = actualField(member, "status");
+        plannedStatus.value = "planned"; plannedStatus.listeners.change({target: plannedStatus});
+        const beforeSend = posts.length;
+        await member.onsubmit({preventDefault() {}});
+        assert.equal(posts.length, beforeSend + 1);
+        assert.equal(posts.at(-1).body.expected_leaves_round, leaves);
+        assert.equal(Object.hasOwn(posts.at(-1).body.values, "expected_leaves_round"), false);
+        assert.equal(question.controls.some(node => content(node).includes("巡回から外れます")), leaves === true);
+      }
+    } finally {sandbox.api = oldApi;}
   } finally {
     restore(); Object.assign(sandbox, previous);
   }
@@ -9061,6 +9080,24 @@ async function checkFacilityRounds() {
     facility_name: "見本ホーム", unit_name: "北棟", note: "", visits: [
       {visit_id: 1, patient_id: 11, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned", room_label: "201", absence_kind: "hospital"},
       {visit_id: 2, patient_id: 12, patient_name: "合成 太郎", kind: "pharmacy.home_visit", status: "planned", room_label: "202", absence_kind: null}]};
+  const previousAppointment = {...sandbox.round.visits[0], staff_id: 1, staff_name: "合成 旧担当", start_time: "23:30",
+    visit_date: sandbox.round.round_date};
+  const different = {...sandbox.round, staff_id: 2, visits: [previousAppointment, sandbox.round.visits[1]]};
+  const blocked = run("roundCard")(different);
+  assert.match(content(blocked), /予定 23:30・担当 合成 旧担当/);
+  assert.match(content(blocked), /巡回と予定が異なる/);
+  const completion = card => card.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする");
+  assert.equal(completion(blocked).disabled, true);
+  assert.match(run("roundDecision")(different, "round.update", {staff_id: 2, start_time: "10:00"}).controls.map(content).join(" "),
+    /予定 23:30・担当 合成 旧担当/, "show the appointment being realigned");
+  const overnight = {...previousAppointment, status: "done", actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+  const partlyDone = run("roundCard")({...different, visits: [overnight, sandbox.round.visits[1]]});
+  assert.match(content(partlyDone), /実際 23:40〜翌 00:25/);
+  assert.ok(!completion(partlyDone).disabled, "a completed member keeps its own earlier appointment");
+  const openEnd = run("roundCard")({...different, status: "done", visits: [{...overnight, actual_end_time: null, actual_end_next_day: null}]});
+  assert.match(content(openEnd), /実際 23:40〜（終了は未入力）/);
+  assert.match(run("visitChecks")({warnings: [], leaves_round: true}, false).map(content).join(" "), /巡回から外れます/);
+  assert.match(content(run("visitReviewList")([{...previousAppointment, leaves_round: true}], "復元")), /巡回から外して個別に復元/);
   const roundBox = run("roundCard(round)");
   assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
   const buttons = roundBox.querySelectorAll("button").map(node => node.textContent);

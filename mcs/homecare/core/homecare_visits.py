@@ -170,13 +170,27 @@ def create(db, registry, values, *, actor):
         return create_tx(db, registry, values, actor=actor)
 
 
-def leaves_round(before, after):
-    """An individually changed assignment or time removes this visit from the facility round."""
-    return before["round_id"] is not None and any(
-        after[field] != before[field] for field in ("visit_date", "staff_id", "start_time"))
+def matches_round(visit, parent):
+    """The appointment a round's confirmation describes. Actual times belong to each visit."""
+    return (visit["visit_date"], visit["staff_id"], visit["start_time"]) == (
+        parent["round_date"], parent["staff_id"], parent["start_time"])
 
 
-def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
+def leaves_round(db, before, after):
+    """A moved visit leaves its round. A restored plan can only rejoin a matching, open round."""
+    if before["round_id"] is None:
+        return False
+    if any(after[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+        return True
+    if after["status"] != "planned" or before["status"] == "planned":
+        return False
+    # Round edits deliberately skip completed and cancelled members.
+    parent = db.execute("SELECT status,round_date,staff_id,start_time FROM visit_rounds WHERE round_id=?",
+                        (before["round_id"],)).fetchone()
+    return parent is None or parent["status"] != "planned" or not matches_round(after, parent)
+
+
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None):
     """The checked visit edit inside a caller's transaction."""
     require_write_target(db, actor, "visit", visit_id)
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
@@ -187,7 +201,13 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
                  before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
-    if not in_round and leaves_round(before, row):
+    detached = not in_round and leaves_round(db, before, row)
+    if expected_leaves_round is not None:
+        if type(expected_leaves_round) is not bool:
+            raise InvalidFields(["expected_leaves_round"])
+        if expected_leaves_round != detached:
+            raise Conflict("version_conflict")
+    if detached:
         # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
         row["round_id"] = None
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
@@ -198,10 +218,11 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     return after
 
 
-def update(db, registry, visit_id, values, *, expected_version, actor):
+def update(db, registry, visit_id, values, *, expected_version, actor, expected_leaves_round=None):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
     with transaction(db):
-        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
+        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor,
+                         expected_leaves_round=expected_leaves_round)
 
 
 def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):

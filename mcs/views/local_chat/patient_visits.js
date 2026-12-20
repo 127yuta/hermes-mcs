@@ -34,7 +34,7 @@ function visitDescription(visit) {
   return [VISIT_STATUS[visit.status], moveWhen(visit), kindLabel(visit.kind), staffLabel(visit.staff_id)].join("　");
 }
 
-async function reviewPatientVisit(patient, values, record, form) {
+async function reviewPatientVisit(patient, values, record, form, reviewed = {}) {
   if (!hc.actor) throw new Error(HC_ERRORS.actor_required);
   const actor = hc.actor;
   values.start_time ||= null;
@@ -65,6 +65,7 @@ async function reviewPatientVisit(patient, values, record, form) {
   if (values.status === "planned") {
     const plan = await visitPreview(record, patient.patient_id, values);
     if (!form.isConnected || hc.actor !== actor) return false;
+    if (record?.round_id && typeof plan.leaves_round === "boolean") reviewed.expected_leaves_round = plan.leaves_round;
     controls.push(...visitChecks(plan, detached));
   } else if (detached) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
   // Leaving 実施 clears the actual times on the server; the change history keeps them.
@@ -83,9 +84,18 @@ function patientVisitForm(patient, record, saved, date = "") {
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", VISIT_STATUS], ...VISIT_ACTUAL_SPEC,
     ["note", "記録・申し送り", "textarea"]];
+  let reviewed;
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date}, createLabel: "登録内容を確認",
-    review: (values, current, form) => reviewPatientVisit(patient, values, current, form),
+    review: (values, current, form) => {
+      reviewed = {};
+      return reviewPatientVisit(patient, values, current, form, reviewed);
+    },
+    request: (current, values) => {
+      const write = recordWrite("visit", current, values);
+      Object.assign(write.body, reviewed);
+      return write;
+    },
   });
   form.classList.add("patient-visit-form");
   const name = record ? `${visitWhen(record)}の訪問の編集` : "訪問の登録";

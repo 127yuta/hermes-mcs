@@ -181,7 +181,7 @@ def _digest_with(children, absences):
 
 def _children(db, before, expected_digest):
     children = [dict(row) for row in db.execute(
-        "SELECT visit_id,patient_id,kind,staff_id,start_time,status,version FROM visits WHERE round_id=? "
+        "SELECT visit_id,patient_id,kind,staff_id,visit_date,start_time,status,version FROM visits WHERE round_id=? "
         "ORDER BY visit_id", (before["round_id"],))]
     # A single visit can change independently without a new version of the parent round.
     if expected_digest is not None and _review_digest(db, before["round_date"], children) != expected_digest:
@@ -356,6 +356,10 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
                 raise records.InvalidFields(["staff_id"])
             if all(child["status"] == "cancelled" for child in children):
                 raise ValueError("round_has_no_visits")
+            mismatched = [child["patient_id"] for child in children
+                          if child["status"] == "planned" and not visits.matches_round(child, before)]
+            if mismatched:
+                raise records.InvalidFields(["round_id", *_named(mismatched)])
             refused = []
             for child in children:
                 if child["status"] != "planned":

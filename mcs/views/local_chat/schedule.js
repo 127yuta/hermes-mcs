@@ -130,6 +130,7 @@ function visitReviewList(rows, label) {
     if (row.visit_id) line.append(el("span", [row.start_time || "時刻未定", kindLabel(row.kind), staffLabel(row.staff_id),
       `訪問番号 ${row.visit_id}`].join("　")));
     if (row.existing) line.append(chip(`同日ほか${row.existing}件`, "warn"));
+    if (row.leaves_round) line.append(chip("巡回から外して個別に復元", "warn"));
     if (row.absence_kind) line.append(chip(absentLabel(row.absence_kind), "warn"));
     list.append(line);
   }
@@ -233,6 +234,15 @@ function dayOutputForm(date) {
 
 // ---------- Facility rounds: the day card and its writes ----------
 const absentLabel = kind => `${ABSENCE_KINDS[kind] || "不在"}中`;
+const ROUND_MISMATCH = "巡回と予定が異なる訪問があります。患者ごとの訪問予定を確かめるか、「巡回を編集」で予定をそろえてください。";
+// Completed and cancelled visits keep their own appointment when the round is rescheduled.
+function roundVisitDifferences(round, visit) {
+  const parts = [];
+  if (visit.visit_date && visit.visit_date !== round.round_date) parts.push(dayLabel(visit.visit_date));
+  if (Object.hasOwn(visit, "start_time") && visit.start_time !== round.start_time) parts.push(`予定 ${visit.start_time || "時刻未定"}`);
+  if (Object.hasOwn(visit, "staff_id") && visit.staff_id !== round.staff_id) parts.push(`担当 ${visit.staff_name || assignedName(visit.staff_id)}`);
+  return parts.join("・");
+}
 // Same-name residents carry their birth date, so two people with one name are told apart.
 function residentNamer(rows) {
   const count = new Map();
@@ -243,7 +253,8 @@ function residentNamer(rows) {
 function roundFailure(error, names) {
   if (error.code === "invalid_fields" && error.fields.includes("staff_id")) return "担当を決めてから実施済みにしてください。「巡回を編集」で担当を選べます。";
   const who = (error.fields || []).filter(name => name.startsWith("patient:")).map(name => names.get(Number(name.slice(8))) || "台帳にない患者");
-  return who.length ? `${error.message}（${who.join("、")}）` : error.message;
+  const message = error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message;
+  return who.length ? `${message}（${who.join("、")}）` : message;
 }
 // What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
 function roundNotes(data) {
@@ -283,6 +294,8 @@ function roundDecision(round, op, values, candidate) {
     for (const visit of planned) {
       const entry = el("li", null, null, el("strong", visit.patient_name),
         el("span", [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
+      const difference = roundVisitDifferences(round, visit);
+      if (difference) entry.append(el("span", difference, "visit-caution"));
       if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
       list.append(entry);
     }
@@ -301,10 +314,16 @@ function roundCard(round) {
   head.append(title, el("span", `担当 ${round.staff_name || "未定"}`, "visit-line"));
   if (round.note) head.append(el("span", round.note, "visit-note"));
   const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
+  let mismatched = false;
   for (const visit of round.visits) {
     const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
-    const where = [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
-    link.append(el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・"))));
+    const difference = roundVisitDifferences(round, visit);
+    if (difference && visit.status === "planned") mismatched = true;
+    const where = [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind), difference].filter(Boolean);
+    const person = el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・")));
+    const actual = visitActualText(visit);
+    if (actual) person.append(el("small", actual, "visit-actual-time"));
+    link.append(person);
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.append(visitChip(visit));
     link.onclick = () => openPatient(visit.patient_id);
@@ -328,6 +347,10 @@ function roundCard(round) {
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
   complete.onclick = () => send("round.complete");
+  if (mismatched) {
+    complete.disabled = true;
+    actions.controls.append(el("p", ROUND_MISMATCH, "round-alert"));
+  }
   const cancel = el("button", "巡回を取り消す", "text-button", {type: "button", "aria-haspopup": "dialog"});
   cancel.onclick = () => send("round.cancel");
   if (!round.visits.some(v => v.status !== "cancelled")) {
@@ -551,9 +574,9 @@ async function visitPreview(visit, patientId, values) {
   return result;
 }
 
-function visitChecks({warnings, same_day: others, absence_kind: absence, preview}, leavesRound) {
+function visitChecks({warnings, same_day: others, absence_kind: absence, preview, leaves_round: detached}, leavesRound) {
   const controls = [];
-  if (leavesRound) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
+  if (leavesRound || detached) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
   if (absence) controls.push(el("p", `この日は台帳で${absentLabel(absence)}です。訪問日を確認してください。`, "state-note"));
   if (others?.length) controls.push(el("h3", `同じ日のほかの訪問 ${others.length}件`),
     visitReviewList(others.map(row => ({...row, visit_date: preview.visit_date})), "同じ患者の訪問予定・実績"));
