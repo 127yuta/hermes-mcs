@@ -728,31 +728,32 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .action-review:has(.rx-table) .kv { grid-template-columns: repeat(2, minmax(4em, max-content) minmax(0, 1fr)); }
   .action-review:has(.rx-table) .kv dt { max-width: 12em; }
 }
-@media screen and (min-width: 981px) {
-  .action-review .rx-table :is(th, td):nth-child(3) { width: 14%; }
-  .action-review .rx-table :is(th, td):nth-child(4) { width: 22%; }
-  .action-review .rx-table :is(th, td):nth-child(6) { width: 16%; }
-  .action-review .rx-table :is(th, td):nth-child(7) { width: 7%; }
-}
-.rx-table { font-size: var(--fs-sm); }
+.rx-summary { container-type: inline-size; }
+.rx-table { font-size: var(--fs-sm); table-layout: fixed; }
 .rx-table th, .rx-table td { padding: 4px 6px; }
 .rx-table td:nth-child(2) { font-weight: 550; }
-.rx-table { table-layout: fixed; }
 .rx-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
 .rx-table :is(th, td):first-child { width: 7%; }
 .rx-table :is(th, td):nth-child(2) { width: 24%; }
+.rx-table :is(th, td):nth-child(3) { width: 14%; }
+.rx-table :is(th, td):nth-child(4) { width: 22%; }
 .rx-table :is(th, td):nth-child(5) { width: 10%; }
+.rx-table :is(th, td):nth-child(6) { width: 16%; }
+.rx-table :is(th, td):nth-child(7) { width: 7%; }
 .rx-table small { display: block; color: var(--ink-2); font-size: var(--fs-sm); margin-top: 2px; font-weight: 400; }
-@media screen and (max-width: 980px) {
-  .rx-table, .rx-table tbody { display: block; }
-  .rx-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .rx-table tr { display: grid; grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
-  .rx-table tr td:nth-child(n) { width: 100%; min-width: 0; border: 0; }
-  .rx-table td:not(:first-child):not(.hc-none) { display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 4px; }
-  .rx-table td:first-child { padding-top: 10px; }
-  .rx-table td.hc-none { display: none; }
-  .rx-table td:not(:first-child)::before { content: attr(data-label); color: var(--muted); }
-  .rx-table td small { grid-column: 2; }
+/* A chart column can be narrow on a desktop, while a tablet dialog may fit the full table. */
+@media screen {
+  @container (width < 46rem) {
+    .rx-table, .rx-table tbody { display: block; }
+    .rx-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .rx-table tr { display: grid; grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
+    .rx-table tr td:nth-child(n) { width: 100%; min-width: 0; border: 0; }
+    .rx-table td:not(:first-child):not(.hc-none) { display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 4px; }
+    .rx-table td:first-child { padding-top: 10px; }
+    .rx-table td.hc-none { display: none; }
+    .rx-table td:not(:first-child)::before { content: attr(data-label); color: var(--muted); }
+    .rx-table td small { grid-column: 2; }
+  }
 }
 
 /* ---------- 台帳を編集 ---------- */
@@ -1340,6 +1341,7 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 }
 .rx-form .form-problems { scroll-margin-top: 72px; }
 .rx-period-status p { margin: 0; font-size: var(--fs-sm); }
+.rx-period-status p:empty { display: none; }
 .rx-form .state-note[data-tone="done"] { color: var(--done-ink); }
 .rx-form .state-note[data-tone="warn"] { color: var(--warn-ink); }
 /* #1084 the prescription workspace: the reception band, the rp table (one tbody per rp) and the rail. */

@@ -168,10 +168,12 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null) {
     return area;
   }
   const missing = record.lines.filter(line => !line.started_on).length;
-  const label = el("p", missing ? `服用期間は確定待ちです。開始日を入れて保存してください（残り${missing}件）。` :
-    "服用期間は確定待ちです。薬剤師が保存済みの期間を確かめて確定します。", "hc-caution");
-  area.append(label);
-  if (missing) return area;
+  if (missing) {
+    area.append(el("p", `開始日を入力して保存してください（残り${missing}件）。`, "hc-caution"));
+    return area;
+  }
+  const label = el("p", null, "hc-caution", {role: "status"});
+  area.append(restrictToActor(el("p", "薬剤師による服用期間の確定待ち", "hc-caution"), () => !rxProfession()), label);
   if (!form.reviewPatient) rxSafetyBand(form, patientId);
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
   const ready = () => !confirm.disabled && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";

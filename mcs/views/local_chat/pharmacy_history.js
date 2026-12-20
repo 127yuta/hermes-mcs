@@ -49,12 +49,17 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
   if (!copyFormat && line.comment) details.push("コメント　" + line.comment);
   return details;
 }
-function rxUsageDetails(line, compact = false) {
+function rxUsageDetails(line) {
   const usage = rxAdministration(line);
   const timings = rxTimings(line.timings);
-  const words = compact ? (line.usage || "").split(/[、\s]+/) : [];
-  if (timings && !words.some(word => word.replace(/食(直前|前|後|間)$/, "") === timings)) usage.push(timings);
-  if (line.per_day && !words.includes(`1日${line.per_day}回`)) usage.push(`1日${line.per_day}回`);
+  const words = (line.usage || "").split(/[、\s]+/);
+  const at = words.filter(word => /朝|昼|夕|眠前|起床時/.test(word));
+  const counts = words.filter(word => word.includes("回"));
+  const count = line.per_day ? `1日${line.per_day}回` : "";
+  // Only suppress a literal repeat. A different structured value remains visible beside the text.
+  const details = [timings && (at.length !== 1 || at[0].replace(/食(直前|前|後|間)$/, "") !== timings) && timings,
+    count && (counts.length !== 1 || counts[0] !== count) && count].filter(Boolean);
+  if (details.length) usage.push((line.usage ? "内訳　" : "") + details.join(" ・ "));
   if (line.daily_quantity) usage.push("1日量 " + rxQuantity(line.daily_quantity, line.quantity_unit));
   if (line.interval_days) usage.push(`間隔 ${line.interval_days}日`);
   return usage;
@@ -70,7 +75,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
     // Each cell names its field, which phones show in place of the hidden column headings.
     const period = rxPeriodText(line.started_on, line.ended_on);
     const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
-    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), [], rxUsageDetails(line, Boolean(copyFormat))];
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), [], rxUsageDetails(line)];
     [position === 0 || numbers[position - 1] !== numbers[position] ? `剤${numbers[position]}` : "", line.drug_name, rxDose(line), line.usage, rxLineCount(line), period, kind].forEach((value, column) => {
       const more = details[column] || [];
       const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
@@ -83,7 +88,8 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   return table;
 }
 function rxEntryInfo(rx) {
-  const details = ["定期・臨時　" + RX_KINDS[rx.prescription_kind || ""], "登録方法　" + RX_METHODS[rx.entry_method || ""]];
+  const details = [rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力",
+    rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力"];
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
@@ -173,7 +179,7 @@ function rxComparisonLabel(other, state) {
   return reasons[state] || "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i, rx = {}) {
-  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.usage, ...rxUsageDetails(line, true), rxLineCount(line),
+  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
     ...rxPrepDetails(line, i + 1, rx, "line")].filter(Boolean).join(" ・ ");
 }
 function rxCopyButtons(rx, reload) {
@@ -369,7 +375,7 @@ function rxEntry(rx, reload) {
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
-      if (!rx.voided_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
+      if (!rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
       return view;
     }]]]);
     if (!rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload)]);

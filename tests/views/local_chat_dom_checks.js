@@ -15352,6 +15352,13 @@ function checkSheetPrescriptions() {
   // #629: the visit sheet shows the instructions, the comment, the kind and the entry method of each prescription.
   assert.match(content(entries[0]), /指示　一包化・混合/);
   assert.match(content(entries[0]), /コメント　合成のコメント/);
+  const schedule = {...row.lines[0], usage: "1日1回 朝食後", per_day: 1, timings: ["morning"]};
+  const schedules = sheet([{...row, lines: [schedule, {...schedule, per_day: 3, timings: ["evening"]},
+    {...schedule, usage: "朝食後 1日1回、夕食後 1日2回"}]}]).querySelector("tbody").querySelectorAll("tr").map(content);
+  assert.equal(schedules[0].match(/1日1回/g).length, 1);
+  assert.doesNotMatch(schedules[0], /内訳/);
+  assert.match(schedules[1], /1日1回 朝食後.*内訳　夕 ・ 1日3回/s);
+  assert.match(schedules[2], /内訳　朝 ・ 1日1回/);
   const prepared = {...row, prescription_id: 6, lines: [
     {drug_name: "合成錠", rp_no: 1, one_pack: true, days: 7},
     {drug_name: "合成注", rp_no: 2, line_kind: "injection", route: "central_venous", administration: "持続 40mL/時",
@@ -15369,8 +15376,8 @@ function checkSheetPrescriptions() {
   assert.match(rows[2], /総量 0\.0000001g/);
   for (const item of rows.slice(2)) assert.match(item, /混合1　2:1　合成混合指示/);
   assert.match(run("rxLineLabel")(prepared.lines[1], 1), /総量 1 25mL瓶.*中心静脈.*持続 40mL\/時/);
-  assert.match(content(entries[0]), /定期・臨時　定期/);
-  assert.match(content(entries[0]), /登録方法　複製/);
+  assert.match(content(entries[0]), /定期 ／ 複製/);
+  assert.doesNotMatch(content(entries[0]), /定期・臨時　定期/);
   assert.match(content(entries[0]), /受付　2026-10-02 09:30（日本時間）/);
   const unclassified = sheet([{...row, prescription_id: 5, prescription_kind: "", entry_method: "", received_at: null, lines: [{drug_name: "合成薬"}]}]);
   assert.match(content(unclassified.querySelector(".rx-record")), /定期・臨時　未入力[\s\S]*登録方法　未入力/);
