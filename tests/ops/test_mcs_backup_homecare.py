@@ -422,21 +422,71 @@ def _without_added(inventory):
                        if table not in backup_evidence.HOMECARE_COUNT_TABLES_ADDED}}
 
 
-def test_homecare_inventory_counts_the_prescription_preparation_tables(world, monkeypatch):
+EPISODE_TABLES = ("pharmacy_visit_episodes", "pharmacy_episode_events", "pharmacy_work_items")
+
+
+def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
         "pharmacy_prescription_mixes": 0, "pharmacy_adopted_drugs": 0, "pharmacy_supply_adjustments": 0,
-        # 0025 inserts its general usage presets with the table (#1084).
-        "pharmacy_usage_presets": 22}
+        "pharmacy_visit_episodes": 0, "pharmacy_episode_events": 0, "pharmacy_work_items": 0, "pharmacy_usage_presets": 22}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
+    for table in EPISODE_TABLES:
+        altered = dict(inventory["counts"])
+        altered[table] = 1
+        assert not backup_evidence.homecare_inventory_matches(paired, {**inventory, "counts": altered})
+        del altered[table]
+        assert not backup_evidence.homecare_inventory_matches(paired, {**inventory, "counts": altered})
+
+
+@pytest.mark.parametrize("pharmacy", [False, True])
+def test_inventory_before_episodes_or_without_pharmacy_accepts_the_old_table_set(tmp_path, pharmacy):
+    path = tmp_path / "older.db"
+    modules = [homecare_modules.CORE]
+    if pharmacy:
+        previous = tmp_path / "before-0024"
+        previous.mkdir()
+        for number, name, sql in homecare_store.migrations(pharmacy_module.MODULE.migrations):
+            if number < 24:
+                (previous / name).write_text(sql, encoding="utf-8")
+        modules.append(replace(pharmacy_module.MODULE, migrations=previous))
+    homecare_store.connect(path, modules).close()
+    inventory = backup_evidence.homecare_inventory_snapshot(path)
+    assert all(inventory["counts"][table] is None for table in EPISODE_TABLES)
+    old = {key: value for key, value in inventory["counts"].items() if key not in EPISODE_TABLES}
+    assert backup_evidence.homecare_inventory_matches(path, {**inventory, "counts": old})
+
+
+def test_inventory_keeps_episode_counts_when_pharmacy_is_later_disabled(tmp_path):
+    import homecare_records
+    import homecare_visits
+    import pharmacy_episodes
+    registry = homecare_modules.Registry([pharmacy_module.MODULE])
+    path = tmp_path / "records.db"
+    db = homecare_store.connect(path, registry.modules)
+    try:
+        actor = homecare_records.create(db, "staff", {"name": "合成", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=registry)["staff_id"]
+        patient = homecare_records.create(db, "patient", {"name": "合成", "phone": "0"},
+                                          actor=actor, registry=registry)["patient_id"]
+        visit = homecare_visits.create(db, registry, {"patient_id": patient, "staff_id": actor,
+                                       "kind": "pharmacy.home_visit", "visit_date": "2026-11-24"}, actor=actor)
+        episode = pharmacy_episodes.create_episode(db, {"visit_id": visit["visit_id"]}, actor=actor)
+        pharmacy_episodes.create_work_item(db, {"episode_id": episode["episode_id"], "kind": "entry",
+                                                "title": "合成"}, actor=actor)
+    finally:
+        db.close()
+    homecare_store.connect(path, [homecare_modules.CORE]).close()
+    inventory = backup_evidence.homecare_inventory_snapshot(path)
+    assert [inventory["counts"][table] for table in EPISODE_TABLES] == [1, 1, 1]
 
 
 @pytest.mark.parametrize("table", ["pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
-                                   "pharmacy_supply_adjustments", "patient_absences"])
+                                   "pharmacy_supply_adjustments", "patient_absences", *EPISODE_TABLES])
 def test_inventory_rejects_missing_tables_after_their_migrations(world, monkeypatch, table):
     _live, paired = _paired_homecare(world, monkeypatch)
     db = sqlite3.connect(paired)

@@ -108,8 +108,11 @@ def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
         return None
     if not stat.S_ISREG(st.st_mode) or has_sqlite_sidecars(path):
         return None
-    # Older home-care markers predate the foreign key check.
-    prefix = "fk1 " if backup_class(os.path.basename(path)) == "homecare_daily" else ""
+    # Recheck plain home-care copies made before table presence was checked. Compressed
+    # markers attest only to the sidecar digest; restore checks the decoded database.
+    prefix = ""
+    if backup_class(os.path.basename(path)) == "homecare_daily":
+        prefix = "fk1 " if path.endswith(COMPRESS_SUFFIX) else "fk2 "
     if path.endswith(COMPRESS_SUFFIX):
         # the marker fast path is only valid while the proof the compressed
         # copy is verified against is present and well-formed
@@ -137,15 +140,48 @@ def _valid(path: str, deadline: float | None) -> bool:
     return valid_mcs_db(path, deadline=deadline)
 
 
+# A null count is valid only before the migration that introduced the table.
+# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
+HOMECARE_TABLE_MIGRATIONS = {
+    "schema_migrations": ("core", 1),
+    "staff": ("core", 1),
+    "staff_qualifications": ("core", 1),
+    "patients": ("core", 1),
+    "care_team": ("core", 1),
+    "patient_mcs_links": ("core", 1),
+    "audit_events": ("core", 1),
+    "visits": ("core", 2),
+    "patient_absences": ("core", 8),
+    "patient_locations": ("core", 3),
+    "facilities": ("core", 5),
+    "pharmacy_prescriptions": ("pharmacy", 1),
+    "pharmacy_prescription_lines": ("pharmacy", 1),
+    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
+    "pharmacy_prescription_prep_members": ("pharmacy", 20),
+    "pharmacy_prescription_mixes": ("pharmacy", 20),
+    "pharmacy_adopted_drugs": ("pharmacy", 21),
+    "pharmacy_supply_adjustments": ("pharmacy", 22),
+    "pharmacy_visit_episodes": ("pharmacy", 24),
+    "pharmacy_episode_events": ("pharmacy", 24),
+    "pharmacy_work_items": ("pharmacy", 24),
+    "pharmacy_usage_presets": ("pharmacy", 25),
+}
+
+
 def homecare_migrations(db: sqlite3.Connection) -> dict[str, int] | None:
-    """Highest applied migration per module, or None unless the core foundation is recorded."""
+    """Return applied versions only when the inventory tables agree with the migration record."""
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "schema_migrations" not in tables or db.execute(
             "SELECT 1 FROM schema_migrations WHERE module='core' AND number=1 AND name=?",
             (HOMECARE_FOUNDATION,)).fetchone() is None:
         return None
-    return {module: number for module, number in db.execute(
-        "SELECT module, MAX(number) FROM schema_migrations GROUP BY module ORDER BY module")}
+    versions = dict(db.execute("SELECT module, MAX(number) FROM schema_migrations GROUP BY module ORDER BY module"))
+    if any(type(number) is not int or number < 1 for number in versions.values()):
+        return None
+    for table, (module, introduced) in HOMECARE_TABLE_MIGRATIONS.items():
+        if (table in tables) != (versions.get(module, 0) >= introduced):
+            return None
+    return versions
 
 
 def homecare_integrity_ok(db: sqlite3.Connection, *, full: bool) -> bool:

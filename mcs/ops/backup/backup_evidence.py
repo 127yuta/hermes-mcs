@@ -55,34 +55,11 @@ class HomecareInventory(TypedDict):
     counts: dict[str, int | None]
 
 
-# A null count is valid only before the migration that introduced the table.
-# Keep the inventory's fixed allowlist independent of the tables found in a supplied file.
-_HOMECARE_TABLE_MIGRATIONS = {
-    "schema_migrations": ("core", 1),
-    "staff": ("core", 1),
-    "staff_qualifications": ("core", 1),
-    "patients": ("core", 1),
-    "care_team": ("core", 1),
-    "patient_mcs_links": ("core", 1),
-    "audit_events": ("core", 1),
-    "visits": ("core", 2),
-    "patient_absences": ("core", 8),
-    "patient_locations": ("core", 3),
-    "facilities": ("core", 5),
-    "pharmacy_prescriptions": ("pharmacy", 1),
-    "pharmacy_prescription_lines": ("pharmacy", 1),
-    "pharmacy_prescription_prep_groups": ("pharmacy", 20),
-    "pharmacy_prescription_prep_members": ("pharmacy", 20),
-    "pharmacy_prescription_mixes": ("pharmacy", 20),
-    "pharmacy_adopted_drugs": ("pharmacy", 21),
-    "pharmacy_supply_adjustments": ("pharmacy", 22),
-    "pharmacy_usage_presets": ("pharmacy", 25),
-}
-HOMECARE_COUNT_TABLES = tuple(_HOMECARE_TABLE_MIGRATIONS)
+HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
 # Older inventories (#1123) may omit these keys only when the tables are absent.
 HOMECARE_COUNT_TABLES_ADDED = frozenset(
-    table for table, (module, number) in _HOMECARE_TABLE_MIGRATIONS.items()
-    if module == "pharmacy" and 20 <= number <= 22)
+    table for table, (module, number) in local_backup.HOMECARE_TABLE_MIGRATIONS.items()
+    if module == "pharmacy" and number >= 20)
 
 
 def bundle_ceiling(policy) -> int:
@@ -1252,9 +1229,6 @@ def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
             raise BackupError("backup_homecare_schema_invalid")
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
-        for table, (module, introduced) in _HOMECARE_TABLE_MIGRATIONS.items():
-            if (table in tables) != (migrations.get(module, 0) >= introduced):
-                raise BackupError("backup_homecare_schema_invalid")
         counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                   if table in tables else None for table in HOMECARE_COUNT_TABLES}
         rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()

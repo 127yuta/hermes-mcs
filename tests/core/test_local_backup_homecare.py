@@ -264,6 +264,25 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
     assert not (parent / "restored").exists()
 
 
+def test_missing_work_items_invalidates_the_old_marker_and_blocks_restore(world, monkeypatch, capsys):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute("DROP TABLE pharmacy_work_items")
+    backups.mkdir(mode=0o700)
+    copy = backups / "homecare-20261101.db"
+    shutil.copyfile(homecare, copy)
+    st = copy.stat()
+    copy.with_suffix(".db.ok").write_text(f"fk1 {st.st_size} {st.st_mtime_ns}")
+    _stamp(monkeypatch, "20261101")
+    assert not local_backup.marker_matches(str(copy))
+    with pytest.raises(local_backup.MaintenanceError, match="backup_verify_failed"):
+        local_backup.daily_homecare_backup()
+    code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
+    assert code == 1 and out == {"error": "backup_homecare_schema_invalid"}
+    assert not (parent / "restored").exists()
+
+
 def _file_row(db_path, sha, size, *, withdrawn=False):
     import homecare_records
     db = homecare_store.connect(db_path, MODULES)
