@@ -105,7 +105,7 @@ def _failure_target(db, artifact_id):
             or doc.get('state') != 'failed' or not _acknowledgeable_reason(doc)
             or type(doc.get('attempts')) is not int or not 1 <= doc['attempts'] <= 3):
         raise ValueError('ocr_ack_target_invalid')
-    latest = attachment_ocr._latest(db, source)
+    latest = attachment_ocr._retry_basis(db, source)
     if latest is None or latest['artifact_id'] != artifact_id:
         raise ValueError('ocr_ack_target_changed')
     occurrence = inference_dependency_loss.source_binding(db, source['project_id'], source['message_id'])
@@ -209,7 +209,7 @@ def build_plan(db, artifact_ids):
 def observe_failure(db, attachment_id):
     """One downloaded attachment's latest OCR record and whether it is a current failure."""
     source = attachment_ocr._source(db, attachment_id)
-    prior = attachment_ocr._latest(db, source) if source is not None else None
+    prior = attachment_ocr._retry_basis(db, source) if source is not None else None
     pending = (source is not None and attachment_ocr._matching(prior, source)
                and prior['state'] in ('failed', 'unavailable'))
     return source, prior, pending
