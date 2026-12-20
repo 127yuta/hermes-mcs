@@ -65,6 +65,25 @@ def test_create_generates_future_visits_and_skips_exceptions(db, world):
     assert again["created"] == 0
 
 
+def test_a_visit_cannot_join_another_patients_series_on_create_or_update(db, world):
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 別患者", "phone": "0"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    start = (datetime.date.fromisoformat(homecare_visits.site_today()) + datetime.timedelta(days=7)).isoformat()
+    common = {"kind": "pharmacy.home_visit", "staff_id": actor}
+    made = series.create(db, REGISTRY, {**common, "patient_id": pid, **_weekly(start)}, actor=actor)
+    link = {"series_id": made["series_id"]}
+    values = {**common, "patient_id": other, "visit_date": start}
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_visits.create(db, REGISTRY, {**values, **link}, actor=actor)
+    visit = homecare_visits.create(db, REGISTRY, values, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_visits.update(db, REGISTRY, visit["visit_id"], link, expected_version=visit["version"], actor=actor)
+    series.stop(db, REGISTRY, made["series_id"], expected_version=1, actor=actor)
+    assert homecare_visits.visit(db, visit["visit_id"]) == visit
+    assert len(homecare_visits.for_patient(db, other)) == 1
+
+
 def test_update_moves_only_untouched_future_and_stop_protects_the_past(db, world):
     actor, pid = world
     next_monday = (datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)).isoformat()
