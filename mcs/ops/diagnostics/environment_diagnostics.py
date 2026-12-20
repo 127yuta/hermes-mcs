@@ -620,16 +620,36 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     return errors, warnings
 
 
+def _single_strata_slot(endpoint: str, model: str, models_raw: bytes) -> bool:
+    """Match the active Strata preset against the existing metadata probe."""
+    import llm_switch
+
+    if endpoint != llm_switch.ENDPOINT:
+        return False
+    try:
+        if llm_switch.selected_model(endpoint, None) != model:
+            return False
+        profile = llm_switch.read_profile()
+        if profile["inkling"] != model or profile["qwen"] == model:
+            return False
+        payload = json.loads(models_raw.decode("utf-8"))
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return (isinstance(data, list) and len(data) == 1
+                and isinstance(data[0], dict) and data[0].get("id") == model)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return False
+
+
 def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
     """Probe only configured model metadata and slot availability, not inference."""
     import local_llm
 
     errors, warnings = [], []
     try:
-        endpoint, _ = local_llm.resolve(cfg)
+        endpoint, model = local_llm.resolve(cfg)
         models_url, slots_url = local_llm.probe_urls(endpoint)
-        status, _, raw = local_llm.bounded_request(models_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
-        if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
+        status, _, models_raw = local_llm.bounded_request(models_url, "GET", None, 3, **({} if deadline is None else {"deadline": deadline}))
+        if status != 200 or len(models_raw) > bounded_http.MAX_RESPONSE_BYTES:
             return [], ["ローカルAIのモデル情報を取得できません。AIサーバーの稼働と接続先を確認してください"]
     except (OSError, ValueError, RuntimeError):
         return [], ["ローカルAIに接続できません。AIサーバーの稼働と接続先を確認してください"]
@@ -641,6 +661,8 @@ def check_llm(cfg: dict, *, deadline=None) -> tuple[list[str], list[str]]:
         if status != 200 or not isinstance(slots, list) \
                 or not all(isinstance(slot, dict) for slot in slots):
             return [], ["ローカルAIの同時処理枠を読み取れないため、設定との一致を確認できません"]
+        if len(slots) == 1 and _single_strata_slot(endpoint, model, models_raw):
+            return [], []
         if len(slots) < local_llm.SLOT_COUNT:
             errors.append(
                 f"AIサーバーの同時処理枠は{len(slots)}ですが、"
