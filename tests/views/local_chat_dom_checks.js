@@ -7502,6 +7502,267 @@ async function checkVisitMove() {
     run("hc.notice = null");
   }
 }
+// ---------- Visit actual times (V-3・V-4): the done-visit form, the pharmacy visit record and the shown times ----------
+// The pharmacy scripts load only in the full configuration. Its checks key on the script list, so they cannot
+// be skipped silently where the scripts are present.
+const pharmacyLoaded = process.argv.slice(2).some(path => /(^|\/)pharmacy_records\.js$/.test(path));
+const actualField = (root, name) => root.querySelector(`[name="${name}"]`);
+const actualSent = values => [values.actual_start_time, values.actual_end_time, values.actual_end_next_day];
+function visitTimesSetup(run) {
+  const hc = run("hc"), before = {actor: hc.actor, staff: hc.staff, meta: hc.meta, notice: hc.notice};
+  run('hc.enabled = true; hc.actor = 2; hc.csrf = "synthetic"; hc.notice = null; hc.staff = [{staff_id: 2, name: "合成 二", active: true}]');
+  hc.meta = {qualifications: {}, roles: {}, event_kinds: {}, visit_kinds: {"core.other": "合成の訪問", "pharmacy.home_visit": "合成の薬局訪問"}};
+  return () => Object.assign(hc, before);
+}
+async function checkVisitActualTimesForm() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const restore = visitTimesSetup(run);
+  const person = {patient_id: 4, name: "合成 太郎"};
+  const done = {patient_id: 4, visit_id: 17, visit_date: "2026-12-17", start_time: "23:30", staff_id: 2, status: "done",
+    kind: "core.other", note: "", version: 3, round_id: null, series_id: null,
+    actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
+  const posts = [];
+  let question = null;
+  sandbox.hcPost = async (op, body) => {
+    posts.push({op, body: JSON.parse(JSON.stringify(body))});
+    return {record: {...done, ...body.values, version: body.expected_version + 1}, warnings: []};
+  };
+  sandbox.reviewAction = async options => {question = options; return true;};
+  try {
+    const form = run("patientVisitForm")(person, done, async () => {});
+    const start = actualField(form, "actual_start_time"), end = actualField(form, "actual_end_time"), mark = actualField(form, "actual_end_next_day");
+    assert.ok(start && end && mark, "a done visit's form has 実際の開始・実際の終了・終了は翌日");
+    assert.deepEqual([start.type, end.type, mark.type], ["time", "time", "checkbox"]);
+    const group = start.closest(".visit-actual");
+    assert.ok(group && !group.hidden, "the actual times show for a done visit");
+    assert.match(content(group), /実際の開始[\s\S]*実際の終了[\s\S]*終了は翌日/);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "a done visit saves with its actual times left empty");
+    assert.equal(posts[0].op, "visit.update");
+    assert.deepEqual(actualSent(posts[0].body.values), [null, null, null], "empty times are sent as not recorded");
+    start.value = "23:40"; end.value = "00:25"; mark.checked = false;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "an end at or before the start without the next-day mark is not sent");
+    const problem = end.closest(".hc-field").querySelector(".field-problem");
+    assert.ok(problem, "the reason sits beside 実際の終了");
+    assert.match(content(problem), /終了は翌日/);
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    start.value = "";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "an end without its start is not sent");
+    assert.match(content(end.closest(".hc-field").querySelector(".field-problem")), /実際の開始/);
+    start.value = "23:40"; mark.checked = true;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 2);
+    assert.deepEqual(actualSent(posts[1].body.values), ["23:40", "00:25", 1], "the three fields are sent");
+    assert.equal(posts[1].body.expected_version, 4, "the edit carries the version of the first save");
+    // A planned visit takes no actual times until 実施 is chosen.
+    const planned = {...done, visit_id: 18, status: "planned", version: 1};
+    const other = run("patientVisitForm")(person, planned, async () => {});
+    const hidden = actualField(other, "actual_start_time").closest(".visit-actual");
+    assert.equal(hidden.hidden, true, "a planned visit's form hides the actual times");
+    const status = actualField(other, "status");
+    status.value = "done"; status.listeners.change({target: status});
+    assert.equal(hidden.hidden, false, "choosing 実施 shows them");
+    const review = run("reviewPatientVisit");
+    question = null;
+    await review(person, {...planned, status: "done", actual_start_time: "", actual_end_time: "", actual_end_next_day: false}, planned, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "未入力"), "the review says 未入力 for empty times");
+    question = null;
+    await review(person, {...planned, status: "done", actual_start_time: "09:05", actual_end_time: "", actual_end_next_day: false}, planned, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 09:05〜（終了は未入力）"));
+    const back = {...planned, status: "planned", actual_start_time: "09:05", actual_end_time: "09:40", actual_end_next_day: true};
+    assert.equal(await review(person, back, planned, other), true);
+    assert.deepEqual(actualSent(back), [null, null, null], "a visit that is not done sends no actual times");
+    question = null;
+    const withTimes = {...done, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await review(person, {...withTimes, status: "cancelled"}, withTimes, other);
+    assert.ok(question?.controls.some(node => /実際の時刻（実際 23:40〜翌 00:25）も消えます/.test(content(node))), "leaving 実施 says the times go");
+    // Changing only the actual times of a done visit still goes through the review; a note-only edit does not.
+    question = null;
+    await review(person, {...withTimes, actual_end_time: "00:40"}, withTimes, other);
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:40"), "a times-only correction is reviewed");
+    question = null;
+    assert.equal(await review(person, {...withTimes, note: "申し送りだけ"}, withTimes, other), true);
+    assert.equal(question, null, "a note-only edit of a done visit skips the review");
+  } finally {
+    restore(); Object.assign(sandbox, previous);
+  }
+}
+async function checkVisitActualTimesDisplay() {
+  const run = code => vm.runInContext(code, sandbox);
+  const restore = visitTimesSetup(run);
+  const base = {patient_id: 3, patient_name: "合成 三", visit_id: 11, visit_date: "2026-12-17", kind: "core.other",
+    status: "done", staff_id: 2, staff_name: "合成 二", start_time: "23:30", version: 2, note: ""};
+  const card = values => content(sandbox.visitCard({...base, ...values}));
+  try {
+    assert.match(card({actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1}), /実際 23:40〜翌 00:25/);
+    const sameDay = card({actual_start_time: "09:05", actual_end_time: "09:40", actual_end_next_day: 0});
+    assert.match(sameDay, /実際 09:05〜09:40/); assert.doesNotMatch(sameDay, /翌/);
+    assert.match(card({actual_start_time: "09:05", actual_end_time: null, actual_end_next_day: null}), /実際 09:05〜（終了は未入力）/);
+    assert.doesNotMatch(card({actual_start_time: null, actual_end_time: null, actual_end_next_day: null}), /実際/, "nothing is shown without input");
+    assert.doesNotMatch(card({}), /実際/, "an older server without the fields shows nothing");
+    const box = run('el("div")');
+    const items = [{...base, visit_id: 21, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1},
+      {...base, visit_id: 22, actual_start_time: null, actual_end_time: null, actual_end_next_day: null}];
+    await run("patientVisits")(box, {patient_id: 3, name: "合成 三"}, async () => {}, () => true, true, "", async () => {},
+      async () => ({items, more: false, next_visit: null}));
+    const toggles = box.querySelectorAll(".hc-toggle");
+    assert.equal(toggles.length, 2);
+    assert.match(content(toggles[0]), /実際 23:40〜翌 00:25/, "the patient's visit list shows the actual times");
+    assert.doesNotMatch(content(toggles[1]), /実際/);
+  } finally {restore();}
+}
+// Two rows that carry the same visit ID (never expected) land on the first, not the last.
+async function checkVisitTargetFirstRow() {
+  const run = code => vm.runInContext(code, sandbox);
+  const restore = visitTimesSetup(run);
+  const row = time => ({visit_id: 30, patient_id: 4, visit_date: "2026-12-17", start_time: time, kind: "core.other",
+    status: "planned", staff_id: 2, version: 1, note: ""});
+  try {
+    const box = run('el("div")');
+    await run("patientVisits")(box, {patient_id: 4, name: "合成 太郎"}, async () => {}, () => true, true, "2026-12-17",
+      async () => {}, async () => ({items: [row("09:00"), row("15:00")], more: false, next_visit: null}),
+      {visit: 30, date: "2026-12-17"});
+    const toggles = box.querySelectorAll(".hc-toggle");
+    assert.equal(toggles.length, 2);
+    assert.equal(toggles[0].getAttribute("aria-expanded"), "true", "the first row with the visit's ID opens");
+    assert.equal(toggles[1].getAttribute("aria-expanded"), "false", "a repeated row stays closed");
+    assert.equal(document.activeElement, toggles[0]);
+  } finally {restore();}
+}
+async function checkPharmacyVisitActualTimes() {
+  assert.equal(typeof sandbox.visitRecordForm === "function", pharmacyLoaded, "the pharmacy record form is loaded exactly when its script is");
+  if (!pharmacyLoaded) return;
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const restore = visitTimesSetup(run);
+  const keys = run("PHARMACY_RECORD_FIELDS").map(([key]) => key);
+  const limits = Object.fromEntries(keys.map(key => [key, 1000]));
+  const visit = {visit_id: 41, patient_id: 4, kind: "pharmacy.home_visit", status: "done", staff_id: 2, staff_name: "合成 二",
+    visit_date: "2026-12-17", start_time: "23:30", version: 5, actual_start_time: null, actual_end_time: null, actual_end_next_day: null};
+  const writes = [], reads = [];
+  let recordError = null, question = null;
+  sandbox.reviewAction = async options => {question = options; return true;};
+  sandbox.hcPost = async (op, body, options = {}) => {
+    writes.push({op, body: JSON.parse(JSON.stringify(body))});
+    if (op === "visit.update") {
+      if (body.expected_version !== visit.version) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
+      const answer = {record: {...visit, ...body.values, version: visit.version + 1}, warnings: []};
+      // The screen checks the answer is this visit at a newer version before using it.
+      assert.equal(typeof options.verify, "function", "the visit update checks its answer");
+      assert.equal(options.verify(answer), true);
+      assert.equal(options.verify({record: {...answer.record, visit_id: 99}}), false, "another visit's answer is refused");
+      assert.equal(options.verify({record: {...answer.record, version: visit.version}}), false, "an answer without a newer version is refused");
+      return answer;
+    }
+    // The record is checked against the visit as it stands after the times were saved.
+    if (body.expected_visit_version !== visit.version + 1) throw Object.assign(new Error("合成の版違い"), {code: "version_conflict"});
+    if (recordError) throw recordError;
+    return {record: {record_id: 8, version: 1}, warnings: []};
+  };
+  const fill = form => {
+    form.querySelector('[name="patient_specific"]').value = "合成の確認結果";
+    actualField(form, "actual_start_time").value = "23:40";
+    actualField(form, "actual_end_time").value = "00:25";
+    actualField(form, "actual_end_next_day").checked = true;
+  };
+  try {
+    const form = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    assert.ok(actualField(form, "actual_start_time")?.closest(".visit-actual"), "the pharmacy record uses the same actual-time fields");
+    fill(form);
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"], "the times are saved to the visit first");
+    assert.deepEqual(actualSent(writes[0].body.values), ["23:40", "00:25", 1]);
+    assert.equal(writes[0].body.id, 41); assert.equal(writes[0].body.expected_version, 5);
+    assert.equal(writes[1].body.expected_visit_version, 6, "the record carries the visit's new version");
+    assert.ok(question?.fields.some(([label, value]) => label === "実際の時刻" && value === "実際 23:40〜翌 00:25"));
+    assert.doesNotMatch(content(form), /版違い|更新されています/);
+    // The visit saved, the record did not: the screen says the times are kept.
+    writes.length = 0; recordError = Object.assign(new Error("合成の保存失敗"), {code: "storage_unavailable"});
+    const second = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    fill(second);
+    await second.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
+    assert.match(content(second), /実際の時刻は保存しました/);
+    // Saving again after that sends the record alone, against the visit's new version.
+    recordError = null; writes.length = 0;
+    await second.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "a second save sends the record alone");
+    assert.equal(writes[0].body.expected_visit_version, 6);
+    // A lost answer or a changed record may mean the record is stored or stale: no resend, only a re-read.
+    for (const [code, text] of [["outcome_unknown", /実際の時刻は保存しました。記録は保存できたか確認できません/],
+      ["version_conflict", /実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません/]]) {
+      writes.length = 0; recordError = Object.assign(new Error("合成の失敗"), {code});
+      const lost = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+      fill(lost);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
+      assert.match(content(lost), text);
+      assert.doesNotMatch(content(lost), /もう一度保存すると/, `${code}: no resend is offered`);
+      assert.ok(button(lost, "画面を読み直す"), `${code}: the re-read is offered`);
+      assert.equal(lost.querySelector(".record-actions").disabled, true, `${code}: the controls stay off`);
+      await lost.onsubmit({preventDefault() {}}); await settle();
+      assert.equal(writes.length, 2, `${code}: nothing more is sent`);
+    }
+    // A record lists its visit without the times: its form reads the visit and edits only what changed.
+    recordError = null; writes.length = 0;
+    sandbox.api = async (path, params) => {
+      reads.push([path, params]);
+      return {items: [{...visit, actual_start_time: "08:00", actual_end_time: "08:30", actual_end_next_day: 0}], more: false};
+    };
+    const record = {record_id: 8, visit_id: 41, patient_id: 4, version: 2, visit_version: 5, visit_status: "done",
+      visit_kind: "pharmacy.home_visit", status: "draft", visit_date: "2026-12-17", start_time: "23:30", staff_name: "合成 二",
+      leftover_none: 0, ...Object.fromEntries(keys.map(key => [key, ""])), patient_specific: "合成の確認結果"};
+    const edit = run("visitRecordForm")(4, record, record, limits, async () => {});
+    await settle();
+    assert.equal(reads[0]?.[0], "hc/visits"); assert.equal(reads[0][1].visit, 41);
+    assert.equal(actualField(edit, "actual_start_time").value, "08:00", "the stored times are shown");
+    actualField(edit, "actual_end_time").value = "08:45";
+    await edit.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["visit.update"], "only the times changed: the record is not rewritten");
+    assert.deepEqual(actualSent(writes[0].body.values), ["08:00", "08:45", 0]);
+    // A confirmed record whose times alone change: no reason is asked for, and the record is not rewritten.
+    for (const typed of ["", "合成の理由"]) {
+      writes.length = 0; question = null;
+      const confirmed = {...record, status: "confirmed", version: 3};
+      const fix = run("visitRecordForm")(4, confirmed, confirmed, limits, async () => {});
+      await settle();
+      fix.querySelector('[name="reason"]').value = typed;
+      actualField(fix, "actual_end_time").value = "08:50";
+      await fix.onsubmit({preventDefault() {}}); await settle();
+      assert.deepEqual(writes.map(write => write.op), ["visit.update"], "a confirmed record's times change without a correction");
+      // The form's standing hint names the reason; what must not appear is the problem on the reason field.
+      assert.notEqual(fix.querySelector('[name="reason"]').getAttribute("aria-invalid"), "true", "no reason is asked for");
+      if (typed) assert.match(question?.description || "", /時刻だけの変更では.*理由は使いません/, "a typed reason is said to be unused");
+    }
+    // Clearing a done visit's times: the review says they go.
+    question = null;
+    const doneVisit = {...visit, kind: "core.other", note: "", round_id: null, series_id: null,
+      actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};
+    await run("reviewPatientVisit")({patient_id: 4, name: "合成 太郎"}, {...doneVisit, status: "cancelled"}, doneVisit, run('el("form")'));
+    assert.ok(question?.controls.some(node => /実際の時刻.*も消えます/.test(content(node))), "leaving 実施 says the actual times are cleared");
+    // Staff without the kind's qualification cannot change a done visit: the times are not offered and not sent.
+    run("hc").meta.done_requires = {"pharmacy.home_visit": ["pharmacy.pharmacist"]};
+    run("hc").staff = [{staff_id: 2, name: "合成 二", active: true, qualifications: []}];
+    writes.length = 0;
+    const clerk = run("visitRecordForm")(4, {...visit}, null, limits, async () => {});
+    const clerkTimes = actualField(clerk, "actual_start_time").closest(".visit-actual");
+    assert.equal(clerkTimes.hidden, true, "the times are hidden from staff who cannot record the visit");
+    assert.match(content(clerk), /資格/);
+    fill(clerk);
+    await clerk.onsubmit({preventDefault() {}}); await settle();
+    assert.deepEqual(writes.map(write => write.op), ["pharmacy/visit-record.create"], "the draft still saves, without the times");
+    assert.equal(writes[0].body.expected_visit_version, 5, "with the visit's version unchanged");
+    // A visit that is not done offers no times.
+    const plannedForm = run("visitRecordForm")(4, {...visit, status: "planned"}, null, limits, async () => {});
+    assert.equal(actualField(plannedForm, "actual_start_time"), null);
+    assert.match(content(plannedForm), /実施済みにすると/);
+  } finally {
+    restore(); Object.assign(sandbox, previous);
+  }
+}
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -16810,7 +17071,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));
   await collectCheck("A2-6 checkChatA2bSincePeriod", checkChatA2bSincePeriod); await collectCheck("A2-8 checkChatA2bPeriodHeading", checkChatA2bPeriodHeading); await collectCheck("A2-9 checkChatA2bPeriodsWithoutLedger", checkChatA2bPeriodsWithoutLedger); await collectCheck("A2-13 checkChatA2bMemoOpensItsVisit", checkChatA2bMemoOpensItsVisit); await collectCheck("A2-14 checkChatA2bMineFlowEndsOnStaffChange", checkChatA2bMineFlowEndsOnStaffChange); await collectCheck("A2-15 checkChatA2bInlineReplySave", checkChatA2bInlineReplySave); await collectCheck("A2-17 checkChatA2bCompareMoreLines", checkChatA2bCompareMoreLines); await collectCheck("A2-20 checkChatA2bCompareStates", checkChatA2bCompareStates);
   await collectCheck("A2-16r checkChatA2bReplyCompareByUnit separated", () => checkChatA2bReplyCompareByUnit("separated")); await collectCheck("A2-16q checkChatA2bReplyCompareByUnit same", () => checkChatA2bReplyCompareByUnit("same")); await collectCheck("A2-14m checkChatA2bFlowOriginPerStep mine", () => checkChatA2bFlowOriginPerStep("mine")); await collectCheck("A2-14t checkChatA2bFlowOriginPerStep today", () => checkChatA2bFlowOriginPerStep("today")); await collectCheck("A2-20f checkChatA2bCompareFailedSummary", checkChatA2bCompareFailedSummary); await collectCheck("A2-6v checkChatA2bSinceFieldRules", checkChatA2bSinceFieldRules); await collectCheck("A2-13r checkChatA2bMemoLandsAfterRetry retry", () => checkChatA2bMemoLandsAfterRetry("retry")); await collectCheck("A2-13m checkChatA2bMemoLandsAfterRetry missing", () => checkChatA2bMemoLandsAfterRetry("missing"));
-  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
+  await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await collectCheck("V-3 checkVisitActualTimesForm", checkVisitActualTimesForm); await collectCheck("V-3p checkPharmacyVisitActualTimes", checkPharmacyVisitActualTimes); await collectCheck("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay); await collectCheck("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();

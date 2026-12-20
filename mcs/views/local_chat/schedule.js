@@ -150,6 +150,8 @@ function visitCard(visit) {
   top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
   body.append(top, el("span", null, "visit-top", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line")));
+  const actual = visitActualText(visit);
+  if (actual) body.append(el("span", actual, "visit-line visit-actual-time"));
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
   if (place) body.append(el("span", place, "visit-line visit-place"));
   if (visit.primary_condition) body.append(el("span", `主な病名 ${visit.primary_condition}`, "visit-line"));

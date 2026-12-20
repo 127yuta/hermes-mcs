@@ -931,6 +931,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
 .patient-visit-form :is(input, select, textarea) { font-size: var(--fs); }
 .patient-visit-form button[type="submit"] { min-height: 44px; }
+/* A done visit's actual times: one full-width group under the status, the next-day mark level with the times. */
+.visit-actual { grid-column: 1 / -1; }
+.visit-actual > p { margin: 6px 0 0; }
+.visit-actual .hc-check { align-self: end; }
+.visit-actual-time { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.record-visit-times { margin-bottom: 12px; }
 .hc-table td { vertical-align: middle; }
 .hc-table td.hc-none { color: var(--muted); }
 .hc-open { cursor: pointer; }
