@@ -268,11 +268,15 @@ def test_office_wide_patient_lists_are_filtered_to_the_launch_scope(db, linked):
     empty_settlement = _read(db, "pharmacy/cooperation/settlement", {"month": "2026-01"}, {13})
     assert empty_settlement["items"] == [] and empty_settlement["case_count"] == 0
 
-    # 確認文の生成も同じ範囲に絞られる — 一覧と件数が一致し、範囲外の案件は文面に出ない
-    text_scoped = _read(db, "pharmacy/cooperation/template", {"kind": "settlement", "month": "2026-01"}, scoped)["text"]
-    assert "合計 1件" in text_scoped
+    # 確認文・実績報告の写しは事業所全体の文書 — 制限した起動では一部だけの文書が全体に見えるため作らせない
+    for kind in ("settlement", "performance_report"):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            _read(db, "pharmacy/cooperation/template", {"kind": kind, "month": "2026-01"}, scoped)
     text_office = _read(db, "pharmacy/cooperation/template", {"kind": "settlement", "month": "2026-01"}, None)["text"]
     assert "合計 2件" in text_office
+    # 患者単位の文書は範囲内なら従来どおり作れる
+    plan = _read(db, "pharmacy/cooperation/template", {"kind": "plan_share", "patient": str(inside)}, scoped)
+    assert plan["text"]
 
 
 def test_holiday_prep_lists_drop_out_of_scope_rows(db, linked, monkeypatch):

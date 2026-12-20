@@ -483,6 +483,10 @@ def _read_cooperation_template(db, params, ctx):
     if kind not in templates.KINDS:
         raise ValueError("bad_request")
     patientless = {"settlement", "performance_report", "incident_report"}
+    # Office-level copy-out documents are never produced piecemeal: a scoped launch would list only its
+    # in-scope rows, and a partial confirmation or periodic report reads as the whole month (#1206).
+    if ctx.allowed is not None and kind in {"settlement", "performance_report"}:
+        raise ValueError("project_not_allowed")
     for table, key, param in (("pharmacy_cooperation_cases", "case_id", "case"),
                               ("pharmacy_cooperation_direct_contacts", "contact_id", "contact"),
                               ("pharmacy_cooperation_incidents", "incident_id", "incident")):
@@ -494,8 +498,7 @@ def _read_cooperation_template(db, params, ctx):
                                      contact_id=_optional_id(params.get("contact")),
                                      incident_id=_optional_id(params.get("incident")),
                                      month=params.get("month") or None,
-                                     months=_months(params.get("months")),
-                                     patient_ids=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
+                                     months=_months(params.get("months")))}
 
 
 def _read_episodes(db, params, ctx):
