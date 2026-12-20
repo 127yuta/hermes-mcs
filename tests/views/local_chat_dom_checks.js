@@ -11485,7 +11485,7 @@ async function checkConnectionBand() {
 async function checkStampOperatorSettings() {
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), old = {...hc};
-  const {api, opsPost, reviewAction, checkResidentSession, newRequestKey} = sandbox;
+  const {fetch, reviewAction, checkResidentSession, newRequestKey} = sandbox;
   const people = [
     {staff_id: 1, name: "合成 甲", active: true, allowed: false},
     {staff_id: 2, name: "合成 乙", active: false, allowed: true},
@@ -11499,14 +11499,21 @@ async function checkStampOperatorSettings() {
   try {
     residentSession();
     Object.assign(hc, {officeWide: true, readOnly: false, staffAdmin: true, stamps: "not_operator"});
-    sandbox.api = async route => {reads.push(route); return JSON.parse(JSON.stringify(view));};
-    sandbox.opsPost = async (route, data) => {
-      posts.push([route, JSON.parse(JSON.stringify(data))]);
-      if (fail) throw new Error("settings_changed");
+    // Keep the real request path, including the allowed write destinations and CSRF headers.
+    sandbox.fetch = async (route, options) => {
+      const reply = (status, result) => ({ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(result))});
+      assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
+      if (options.method !== "POST") {
+        reads.push(route);
+        return reply(200, view);
+      }
+      const data = JSON.parse(options.body);
+      posts.push([route, data]);
+      if (fail) return reply(409, {error: "settings_changed"});
       await new Promise(resolve => {hold = resolve;});
       people.find(person => person.staff_id === data.staff_id).allowed = data.allowed;
       view.version = "revision-2";
-      return {outcome: "applied", command_id: data.command_id};
+      return reply(200, {outcome: "applied", command_id: data.command_id});
     };
     sandbox.checkResidentSession = async opts => {checks.push(opts.fresh); return true;};
     sandbox.newRequestKey = () => "request-key";
@@ -11514,7 +11521,7 @@ async function checkStampOperatorSettings() {
     const box = panel();
     assert.equal(reads.length, 0, "opening settings does not load the roster");
     await open(box);
-    assert.deepEqual(reads, ["stamp-operators"]);
+    assert.deepEqual(reads, ["api/hc/stamp-operators?"]);
     assert.doesNotMatch(content(box), /合成 丙/);
     const inactive = box.querySelectorAll(".stamp-operator-row")[1];
     assert.match(content(inactive), /合成 乙\s*（職員ID 2）\s*無効\s*登録済み\s*解除/);
@@ -11529,7 +11536,7 @@ async function checkStampOperatorSettings() {
     const pending = enroll.onclick();
     await tick();
     await enroll.onclick();
-    assert.deepEqual(posts, [["api/stamp-operators", {staff_id: 1, allowed: true,
+    assert.deepEqual(posts, [["api/hc/stamp-operators", {staff_id: 1, allowed: true,
       version: "revision-1", command_id: "request-key", reason: "担当者変更", confirm_human: true}]]);
     const again = panel();
     await open(again);
@@ -11557,7 +11564,7 @@ async function checkStampOperatorSettings() {
     assert.match(content(unbound), /共有のMCSアカウント/);
   } finally {
     Object.assign(hc, old);
-    Object.assign(sandbox, {api, opsPost, reviewAction, checkResidentSession, newRequestKey});
+    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey});
   }
 }
 async function checkLocalStampControls() {

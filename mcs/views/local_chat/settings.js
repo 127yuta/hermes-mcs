@@ -379,7 +379,7 @@ function stampOperatorSettings(current) {
         await pendingStampSave.catch(() => {});
         if (!valid()) return;
       }
-      const data = await api("stamp-operators");
+      const data = await api("hc/stamp-operators");
       if (!valid()) return;
       if (typeof data.version !== "string" || !data.version || !Array.isArray(data.operators)) throw new Error();
       const staff = data.operators.filter(person => person.active === true || person.allowed === true);
@@ -417,7 +417,7 @@ function stampOperatorSettings(current) {
             list.replaceChildren();
             status.textContent = "変更を保存しています。";
             try {
-              pendingStampSave = opsPost("api/stamp-operators", {
+              pendingStampSave = opsPost("api/hc/stamp-operators", {
                 staff_id: person.staff_id, allowed: !person.allowed, version: data.version,
                 command_id, reason: reason.trim(), confirm_human: true,
               });

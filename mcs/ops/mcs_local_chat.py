@@ -1312,7 +1312,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if allowed is not None:
                     session["resume"] = allowed
             self._json(200, session, compress=False)
-        elif route == "api/stamp-operators":
+        elif route == "api/hc/stamp-operators":
             stamp_operators.read(self, query)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
@@ -1495,11 +1495,6 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, _query = found
-        if route == "api/stamp-operators":
-            body = self._read_json(MAX_BODY)
-            if body is not _NO_BODY:
-                stamp_operators.change(self, _query, body)
-            return
         if route not in REQUEST_OPS and not route.startswith("api/hc/"):
             self._send(404)
             return
@@ -1519,6 +1514,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             # Pre-authentication by design: the single-use token is the authority here, so
             # no CSRF token exists yet.  Success sets the session cookie and nothing else.
             hc.enroll(self, body)
+        elif route == "api/hc/stamp-operators":
+            stamp_operators.change(self, _query, body)
         elif route == "api/hc/stamp":
             local_chat_stamps.queue(self, body)
         elif not self._csrf_ok():
