@@ -25,6 +25,7 @@ class SwitchTests(unittest.TestCase):
         self.before = self.original.read_bytes()
         self.other = root / "inkling.plist"
         self.profile = dict(label=self.label, inkling="Inkling", qwen="Qwen", config="test")
+        (root / "profile.json").write_text(json.dumps(self.profile))
         self.job = (self.label, self.original, 42)
         self.events = []
         for ctx in (patch.object(sw, "ROOT", root), patch.object(Path, "home", return_value=root),
@@ -81,7 +82,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_request_and_switch_lock(self):
         self.change("inkling")
-        body = {"id_slot": 2, "model": "Qwen", "response_format": {"type": "json_object"}}
+        body = {"id_slot": 2, "model": "Inkling", "response_format": {"type": "json_object"}}
         with sw.wire(sw.ENDPOINT, body) as out:
             self.assertNotIn("id_slot", out)
             self.assertEqual(out["model"], "Inkling")
@@ -95,8 +96,10 @@ class SwitchTests(unittest.TestCase):
     def test_stale_login_marker(self):
         self.change("inkling")
         self.job = self.label, self.original, 46
-        with sw.wire(sw.ENDPOINT, {"model": "Qwen"}) as body:
-            self.assertEqual(body, {"model": "Qwen"})
+        with self.assertRaises(sw.Refused), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+        self.change("qwen")
+        self.assertEqual(sw.selected_model(sw.ENDPOINT, "Qwen"), "Qwen")
 
     def test_interrupted(self):
         (sw.ROOT / "lock").touch()
@@ -110,7 +113,8 @@ class SwitchTests(unittest.TestCase):
         config = sw.ROOT / "config.json"
         config.write_text(json.dumps({"args": ["Inkling-SQ-10"]}))
         self.profile.update(strata=sw.sys.executable, config=str(config), weights=str(config))
-        with patch.object(Path, "stat", return_value=Mock(st_size=11_000_000_000, st_mode=0o100644)), \
+        original_stat = Path.stat
+        with patch.object(Path, "stat", autospec=True, side_effect=lambda path, **kwargs: Mock(st_size=11_000_000_000, st_mode=0o100644) if path == config else original_stat(path)), \
                 patch.object(sw.shutil, "disk_usage", return_value=Mock(free=1)), \
                 patch.object(sw, "stop") as stop, self.assertRaisesRegex(sw.Refused, "reserve"):
             sw.switch("inkling", self.profile)
@@ -145,3 +149,52 @@ class SwitchTests(unittest.TestCase):
         with patch.object(sw, "ROOT", sw.ROOT / "absent"), sw.wire(sw.ENDPOINT, original) as outgoing:
             self.assertIs(outgoing, original)
         self.assertFalse((sw.ROOT / "lock").exists())
+
+    def test_stale_model_in_both_directions(self):
+        self.change("inkling")
+        self.assertEqual(sw.selected_model(sw.ENDPOINT, "Qwen"), "Inkling")
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Qwen"}):
+            self.fail()
+        self.change("qwen")
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+
+    def test_retry_after_interrupted_bootout(self):
+        self.job = None
+        (sw.ROOT / "retiring").write_text("43")
+        with patch.object(sw, "group_alive", return_value=True), self.assertRaises(sw.Refused):
+            self.change("qwen")
+        self.assertFalse(self.events)
+
+    def test_missing_profile_after_switch(self):
+        self.change("inkling")
+        (sw.ROOT / "profile.json").unlink()
+        with self.assertRaises(sw.SwitchBusy), sw.wire(sw.ENDPOINT, {"model": "Inkling"}):
+            self.fail()
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "compare_test", Path(__file__).resolve().parents[2] / "scripts/evaluation/compare_local_backends.py")
+        self.bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bench)
+        self.left = dict.fromkeys(self.bench.MATCH, 1)
+        self.left.update(actual_model="q", errors=[], elapsed_s=1, e2e_success_rate=1,
+                         performance={}, fields={}, false_assertion={"total": 0},
+                         cases=[{"id": "fiction", "fields": {}}])
+        self.right = dict(self.left, actual_model="i")
+
+    def test_pair(self):
+        self.assertFalse(self.bench.compare(self.left, self.right)["regressions"])
+
+    def test_mismatched_runs(self):
+        for delta in ({"actual_model": "q"}, {"prompt_sha256": "other"},
+                      {"cases": [{"id": "different"}]}, {"cases": []}):
+            with self.assertRaises(ValueError):
+                self.bench.compare(self.left, dict(self.right, **delta))
+
+    def test_case_regressions(self):
+        self.right["cases"] = [{"id": "fiction", "error": True, "forbid_counts": {"meds": 1},
+                                "fields": {"meds": {"fn": 1, "fp": 1}}}]
+        self.assertEqual(len(self.bench.compare(self.left, self.right)["regressions"]), 4)

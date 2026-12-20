@@ -52,7 +52,8 @@ def resolve(cfg: dict | None) -> tuple[str, str]:
         m = ll.get("model")
         if isinstance(m, str) and m.strip():
             model = m.strip()
-    return endpoint, model
+    from llm_switch import selected_model
+    return endpoint, selected_model(endpoint, model)
 
 
 def probe_urls(endpoint: str) -> tuple[str, str]:

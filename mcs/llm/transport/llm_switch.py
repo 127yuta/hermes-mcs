@@ -42,32 +42,60 @@ def guard(path, exclusive=True):
         yield
 
 
+def selected_model(endpoint, default):
+    """Resolve the model for fingerprints, extraction and transport together."""
+    marker = ROOT / "active"
+    if endpoint != ENDPOINT or not marker.exists():
+        return default
+    try:
+        model = marker.read_text().strip()
+    except FileNotFoundError:
+        return default
+    if not model:
+        raise Refused("empty model marker")
+    return model
+
+
+def verified_backend():
+    profile = json.loads((ROOT / "profile.json").read_text())
+    service = current()
+    label = profile["label"]
+    if not service or service[0] != label or not service[2] or not owns_port(service[2]):
+        raise Refused("unverified service")
+    inkling = (ROOT / "active").exists()
+    path = (ROOT / "inkling.plist" if inkling else
+            Path.home() / "Library/LaunchAgents" / (label + ".plist"))
+    model = profile["inkling" if inkling else "qwen"]
+    if (service[1] != path or selected_model(ENDPOINT, profile["qwen"]) != model
+            or not idle(model)):
+        raise Refused("stale or busy backend")
+    return model
+
+
 @contextmanager
 def wire(endpoint, body):
-    """Hold the lock through the entire HTTP call. No new files by default."""
+    """Never silently retarget a request admitted for a different model."""
     if endpoint != ENDPOINT or not ROOT.is_dir():
         yield body
         return
     with guard(ROOT / "lock", False):
         if (ROOT / "pending").exists():
             raise SwitchBusy("switch incomplete")
-        marker = ROOT / "active"
-        if not marker.exists():
+        if not (ROOT / "profile.json").exists():
+            if (ROOT / "active").exists():
+                raise SwitchBusy("missing profile")
+            yield body
+            return
+        profile = json.loads((ROOT / "profile.json").read_text())
+        if body.get("model") != selected_model(endpoint, profile["qwen"]):
+            raise SwitchBusy("stale model")
+        if not (ROOT / "active").exists():
             yield body
             return
         with guard(ROOT / "serial"):
-            model = marker.read_text().strip()
-            if not model:
-                raise SwitchBusy("unknown backend")
-            # launchd restores the original plist on a new login. Never
-            # transmit using stale Inkling metadata after a login or crash.
-            service = current()
-            if not service or service[1] != ROOT / "inkling.plist":
-                if service and service[1] == Path.home() / "Library/LaunchAgents" / (service[0] + ".plist"):
-                    yield body
-                    return
-                raise SwitchBusy("backend unavailable")
-            adapted = dict(body, model=model, reasoning_effort="low")
+            if verified_backend() != body["model"]:
+                raise SwitchBusy("stale Inkling name")
+            adapted = dict(body, reasoning_effort="low")
             adapted.pop("id_slot", None)
             adapted.pop("chat_template_kwargs", None)
             yield adapted
@@ -172,9 +200,12 @@ def stop(label, path):
         raise Refused("not an isolated launchd process group")
     if not vacant() and (not pid or not owns_port(pid)):
         raise Refused("unexpected listener; not stopping")
+    if group:
+        (ROOT / "retiring").write_text(str(group))
     if run("/bin/launchctl", "bootout", f"{DOMAIN}/{label}").returncode:
         raise Refused("bootout failed")
     wait(lambda: not current() and (not group or not group_alive(group)) and vacant(), 45)
+    (ROOT / "retiring").unlink(missing_ok=True)
 
 
 def start(label, path, model):
@@ -223,12 +254,18 @@ def switch(target, profile):
         raise Refused("unsupported launch agent")
     original = Path.home() / "Library/LaunchAgents" / (label + ".plist")
     other = ROOT / "inkling.plist"
-    pending, active = ROOT / "pending", ROOT / "active"
+    pending = ROOT / "pending"
     if plistlib.loads(original.read_bytes())["Label"] != label:
         raise Refused("original plist mismatch")
     service = current()
     if service and (service[0] != label or service[1] not in (original, other)):
         raise Refused("unmanaged service")
+    retiring = ROOT / "retiring"
+    if retiring.exists():
+        old_group = int(retiring.read_text())
+        if group_alive(old_group) and (not service or old_group != service[2]):
+            raise Refused("previous process group still active")
+        retiring.unlink()
     prior = "inkling" if service and service[1] == other else "qwen"
     models = {key: profile[key] for key in ("inkling", "qwen")}
     if not all(isinstance(v, str) and v.strip() for v in models.values()) or models["qwen"] == models["inkling"]:
@@ -250,7 +287,12 @@ def switch(target, profile):
             EnvironmentVariables={"STRATA_BIND": "127.0.0.1"})))
     paths = {"inkling": other, "qwen": original}
     pending.touch()
-    stop(label, paths[prior])
+    try:
+        stop(label, paths[prior])
+    except (Exception, KeyboardInterrupt):
+        if current() == service and service and service[2] and owns_port(service[2]) and idle(models[prior]):
+            publish(prior, models[prior])
+        raise
     try:
         start(label, paths[target], models[target])
     except (Exception, KeyboardInterrupt):
