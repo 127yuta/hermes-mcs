@@ -9177,6 +9177,43 @@ async function checkDayScheduleAndOutput() {
   const realNow = run("Date.now"), review = sandbox.reviewAction, scope = run("hc.scope");
   try {
     run('hc.scope = "all"; Date.now = () => Date.UTC(2026, 5, 16, 14, 59)');
+    // A second operator can complete, cancel or detach a visit between the two reads.
+    const day = "2026-06-16";
+    const one = {...visit(1, "23:30", 5), visit_date: day, version: 1};
+    const two = {...one, ...visit(2, "23:30", 5)};
+    const moved = {...one, round_id: null, start_time: "23:50", version: 2};
+    const done = {...one, status: "done", actual_start_time: "23:40", actual_end_time: "00:25",
+      actual_end_next_day: 1, version: 2};
+    const cancelled = {...two, status: "cancelled", version: 2};
+    const rounds = visits => ({items: [{round_id: 5, round_date: day, staff_id: 1, staff_name: "合成 一",
+      facility_name: "合成施設", start_time: "23:30", status: "planned", visits}]});
+    const board = (items, members) => run("dayBoard")(day, {items}, rounds(members), {items: []});
+    for (const [items, members] of [
+      [[one, two], [two]], [[moved, two], [one, two]], [[one, two], [one, cancelled]],
+      [[done, two], [{...done, actual_end_time: "00:30", version: 3}, two]],
+    ]) {
+      const stale = board(items, members);
+      assert.match(content(stale), /訪問と巡回の内容が一致しません/);
+      assert.equal(stale.querySelector(".visit-card"), null);
+      assert.equal(stale.querySelector(".output-form"), null);
+    }
+    assert.equal(board([moved, two], [two]).querySelectorAll(".visit-card").length, 2);
+    assert.ok(board([done, cancelled], [cancelled, done]).querySelector(".round-card"));
+    assert.ok(board([one], [one, {...cancelled, visit_date: "2026-06-15"}]).querySelector(".round-card"));
+    let refreshed = false;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/schedule") return {visits: [refreshed ? done : one, two], events: []};
+      if (kind === "hc/rounds") return rounds([done, two]);
+      return scheduleApi(kind, params);
+    };
+    await run("showDay")(day);
+    const retry = page().querySelector(".day-board").querySelector(".read-problem").querySelector("button");
+    refreshed = true;
+    await retry.onclick();
+    assert.equal(run("hc.day"), day);
+    assert.match(content(page().querySelector(".day-filters")), /実施 1/);
+    assert.match(content(page().querySelector(".round-card")), /実際 23:40〜翌 00:25/);
+    assert.ok(page().querySelector(".output-form"));
     sandbox.api = async (kind, params) => kind === "hc/rounds" ? {items: [{round_id: 5, round_date: params.date,
       staff_id: 1, staff_name: "合成 一", facility_name: "合成施設", start_time: "10:00", status: "planned",
       visits: [visit(1, "10:00", 5)]}]} : scheduleApi(kind);

@@ -797,6 +797,25 @@ function dayMeetingsSection(rows) {
   return card(`カンファレンス・会議 ${items.length}件`, [list]);
 }
 
+// The day and the rounds are separate reads. Only a displayed round replaces
+// individual cards. Check both directions before hiding any card or offering a batch action.
+function dayRoundsMatch(date, visits, rounds) {
+  const ids = new Set(rounds.map(round => round.round_id));
+  const remaining = new Map(visits.filter(visit => ids.has(visit.round_id)).map(visit => [visit.visit_id, visit]));
+  for (const round of rounds) {
+    if (!Array.isArray(round.visits) || (round.round_date && round.round_date !== date)) return false;
+    for (const member of round.visits) {
+      // Older rounds can retain a member from another day. Its own date is shown on the round.
+      if (member.visit_date && member.visit_date !== date) continue;
+      const visit = remaining.get(member.visit_id);
+      if (!visit || visit.round_id !== round.round_id || visit.version !== member.version ||
+          visit.patient_id !== member.patient_id || visit.status !== member.status) return false;
+      remaining.delete(member.visit_id);
+    }
+  }
+  return remaining.size === 0;
+}
+
 function dayBoard(date, data, roundsData, meetingsData = null) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
@@ -804,6 +823,11 @@ function dayBoard(date, data, roundsData, meetingsData = null) {
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
   if (!data) {
     list.append(readProblem("この日の訪問と職員の予定を読み込めませんでした。", null, () => changeScheduleDay(date)));
+    board.append(list);
+    return board;
+  }
+  if (roundsData && !dayRoundsMatch(date, data.items, roundsData.items)) {
+    list.append(readProblem("訪問と巡回の内容が一致しません。", null, () => changeScheduleDay(date)));
     board.append(list);
     return board;
   }
