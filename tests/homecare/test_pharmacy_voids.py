@@ -127,8 +127,10 @@ def test_the_void_input_checks(db):
     patient = _patient(db, actor)
     rx = _rx(db, patient, actor)
     other_patient_rx = _rx(db, _patient(db, actor), actor)
-    with pytest.raises(records.InvalidFields):
-        prescriptions.void(db, rx["prescription_id"], "unknown", "", expected_version=1, actor=actor)
+    for kind in ("unknown", [], {}):
+        with pytest.raises(records.InvalidFields) as exc:
+            prescriptions.void(db, rx["prescription_id"], kind, "", expected_version=1, actor=actor)
+        assert exc.value.fields == ["kind"]
     # `other` always carries its reason
     with pytest.raises(records.InvalidFields):
         prescriptions.void(db, rx["prescription_id"], "other", "", expected_version=1, actor=actor)

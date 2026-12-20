@@ -450,6 +450,8 @@ def test_the_audit_names_of_the_prescription_series():
 
 @pytest.mark.parametrize("section,field,value", [
     ("lines", "timings", [{}]), ("lines", "line_kind", ["regular"]), ("lines", "started_on", 123),
+    ("lines", "started_on", False), ("lines", "ended_on", 0), ("lines", "line_kind", []),
+    ("lines", "usage_read", False), ("lines", "drug_code", 0),
     ("prep_groups", "timings", [{}]), ("prep_groups", "kind", ["one_pack"]), ("prep_groups", "positions", [[1]]),
 ])
 def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
@@ -460,6 +462,25 @@ def test_invalid_nested_input_reports_the_field(ledger, section, field, value):
         rx.create(db, values, actor=actor)
     assert f"{section}.1.{field}" in exc.value.fields
     assert not rx.for_patient(db, pid)
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_only_text_blanks_or_null_can_clear_saved_line_details(ledger, blank):
+    db, actor, pid = ledger
+    line = _rp_line("合成錠", 1, code_system="demo", drug_code="X1", usage_read="manual")
+    made = rx.create(db, _new(pid, [line]), actor=actor)
+    rid = made["prescription_id"]
+    values = {"prep_groups": [], "mixes": [], "lines": [{**line, "code_system": False, "drug_code": 0,
+                                                          "started_on": False, "ended_on": 0, "line_kind": [], "usage_read": {}}]}
+    with pytest.raises(records.InvalidFields) as exc:
+        rx.update(db, rid, values, expected_version=1, actor=actor)
+    assert set(exc.value.fields) == {f"lines.1.{name}" for name in ("drug_code", "started_on", "ended_on", "line_kind", "usage_read")}
+    assert rx.prescription(db, rid) == made
+    clear = dict.fromkeys(("code_system", "drug_code", "started_on", "ended_on", "line_kind", "usage_read"), blank)
+    values["lines"] = [{**line, **clear}]
+    saved = rx.update(db, rid, values, expected_version=1, actor=actor)["lines"][0]
+    assert all(saved[key] is None for key in ("code_system", "drug_code", "started_on", "ended_on"))
+    assert saved["line_kind"] == saved["usage_read"] == ""
 
 
 @pytest.mark.parametrize("details, missing", [

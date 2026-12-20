@@ -71,6 +71,12 @@ def _clean(db, values):
     return row, cleaned, {"prep_groups": groups, "mixes": mixes}
 
 
+def _line_value(line, field, blank):
+    """Only null and empty text clear a field. Keep other types for the field's validation."""
+    value = line.get(field)
+    return blank if value in (None, "") else value
+
+
 def _clean_line(line, bad, where):
     if not isinstance(line, dict) or any(key not in LINE_FIELDS for key in line):
         bad.append(where)
@@ -85,7 +91,7 @@ def _clean_line(line, bad, where):
         if mark is not None and not isinstance(mark, bool):
             errors.append(field)
         row[field] = True if mark is True else None
-    system, code = line.get("code_system") or None, line.get("drug_code") or None
+    system, code = _line_value(line, "code_system", None), _line_value(line, "drug_code", None)
     # A master code is kept with the system it belongs to, or not at all.
     if (system is None) != (code is None) or system is not None and (
             not isinstance(system, str) or not _SYSTEM.fullmatch(system) or not isinstance(code, str)
@@ -98,14 +104,14 @@ def _clean_line(line, bad, where):
             errors.append(field)
             row[field] = None
     for field in ("started_on", "ended_on"):
-        row[field] = line.get(field) or None
+        row[field] = _line_value(line, field, None)
         if row[field] is not None and not calendar_date(row[field]):
             errors.append(field)
             row[field] = None
     if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
         errors.extend(("started_on", "ended_on"))
     import pharmacy_usage as _usage
-    kind = line.get("line_kind") or ""
+    kind = _line_value(line, "line_kind", "")
     if not isinstance(kind, str) or kind and kind not in _usage.LINE_KINDS:
         errors.append("line_kind")
         kind = ""
@@ -140,8 +146,8 @@ def _clean_line(line, bad, where):
     row["interval_days"] = line.get("interval_days")
     if row["interval_days"] is not None and (type(row["interval_days"]) is not int or not 1 <= row["interval_days"] <= 31):
         errors.append("interval_days")
-    usage_read = line.get("usage_read") or ""
-    if usage_read and usage_read not in ("manual", "rule"):
+    usage_read = _line_value(line, "usage_read", "")
+    if usage_read not in ("", "manual", "rule"):
         errors.append("usage_read")
     # Any structured value is a person's save: without the mark the read never happened on this row.
     row["usage_read"] = usage_read if usage_read in ("manual", "rule") else ""
@@ -425,7 +431,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     bad = []
-    if kind not in VOID_KINDS:
+    if not isinstance(kind, str) or kind not in VOID_KINDS:
         bad.append("kind")
     note = text_field({"note": note}, bad, "note", 200)
     if kind == "other" and not note:
