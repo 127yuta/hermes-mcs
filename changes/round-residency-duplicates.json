@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "巡回先の取り違えと同じ患者への訪問の二重記録を防止",
+  "summary": "巡回先と当日の入居先が異なる予定や同じ巡回で重複する訪問があるときは、該当する患者を示して一括実施を止めます。転居先の部屋番号は元の巡回に表示しません。訪問ルートからは該当する訪問だけを外し、件数を表示します。",
+  "upgrade": "追加操作は不要です。既存の予定や実績は自動で変更しません。巡回の確認後に入居先や部屋番号が変わったときは、画面を更新して改めて確認してください。",
+  "details": [
+    "訪問日の入居記録と照合するのは施設と巡回で指定したユニットです。退居日と次の入居日が同じ記録では、新しい入居先を使います。",
+    "中止した訪問を予定や実施済みに戻すとき、同じ巡回にその患者の別の予定や実績があれば、元の訪問は巡回から外して個別に戻します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_rounds.py", "mcs/homecare/core/homecare_visits.py", "mcs/homecare/core/homecare_route.py", "mcs/views/local_chat/schedule.js", "mcs/views/local_chat/patient_visits.js", "tests/homecare/test_homecare_rounds.py"]
+}

@@ -172,17 +172,54 @@ def _review_digest(db, day, children):
 
 
 def _digest_with(children, absences):
-    """Mark each visit with its patient's absence of the day and hash what the reviewer sees."""
+    """Bind both the room shown and the stay it belongs to, including facility-wide rounds."""
     for visit in children:
         visit["absence_kind"] = absences.get(visit["patient_id"], {}).get("kind")
-    rows = sorted((v["visit_id"], v["version"], v["absence_kind"]) for v in children)
+    rows = sorted((v["visit_id"], v["version"], v["absence_kind"], v["residency_id"], v["resident_unit_id"],
+                   v["room_label"], v["round_order"]) for v in children)
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
+# Resolve the winning stay for the day before checking the place. A move on the last day of a
+# previous stay must not reveal the new room on the old round, or fall back to the old room.
+_MEMBERS = f"""FROM visits v JOIN visit_rounds parent ON parent.round_id=v.round_id
+    LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND {facilities.RESIDENT_ON_VISIT}
+    AND r.facility_id=parent.facility_id AND (parent.unit_id IS NULL OR r.unit_id=parent.unit_id)"""
+_DUPLICATE = """EXISTS(SELECT 1 FROM visits other WHERE other.round_id=v.round_id
+    AND other.patient_id=v.patient_id AND other.visit_id!=v.visit_id AND other.status!='cancelled')"""
+
+
+def can_rejoin(db, visit_id, restored):
+    """Only a resident without another live visit may return to this planned round."""
+    parent = db.execute(f"SELECT parent.* {_MEMBERS} WHERE v.visit_id=? AND r.residency_id IS NOT NULL "
+                        f"AND NOT {_DUPLICATE}", (visit_id,)).fetchone()
+    return parent is not None and parent["status"] == "planned" and visits.matches_round(restored, parent)
+
+
+def routable_visits(db, visit_ids):
+    """Exclude moved and duplicate members even if the other visit is outside the requested staff scope."""
+    if not visit_ids:
+        return set()
+    marks, args = homecare_store.in_values(visit_ids)
+    return {row[0] for row in db.execute(
+        f"SELECT v.visit_id {_MEMBERS} WHERE v.visit_id IN ({marks}) AND v.status='planned' "
+        f"AND r.residency_id IS NOT NULL AND NOT {_DUPLICATE}", args)}
+
+
+def _members(db, round_ids):
+    marks, args = homecare_store.in_values(round_ids)
+    return [dict(row) for row in db.execute(
+        "SELECT v.*,p.name AS patient_name,p.kana,s.name AS staff_name,r.room_label,r.round_order,"
+        "r.residency_id,r.unit_id AS resident_unit_id,r.residency_id IS NULL AS residency_mismatch,"
+        f"v.status!='cancelled' AND {_DUPLICATE} AS duplicate_patient {_MEMBERS} "
+        "JOIN patients p ON p.patient_id=v.patient_id LEFT JOIN staff s ON s.staff_id=v.staff_id "
+        f"WHERE v.round_id IN ({marks}) "
+        "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args)]
+
+
 def _children(db, before, expected_digest):
-    children = [dict(row) for row in db.execute(
-        "SELECT visit_id,patient_id,kind,staff_id,visit_date,start_time,status,version FROM visits WHERE round_id=? "
-        "ORDER BY visit_id", (before["round_id"],))]
+    # Writes use creation order (including the default kind for a late addition), not today's room order.
+    children = sorted(_members(db, [before["round_id"]]), key=lambda child: child["visit_id"])
     # A single visit can change independently without a new version of the parent round.
     if expected_digest is not None and _review_digest(db, before["round_date"], children) != expected_digest:
         raise homecare_store.Conflict("version_conflict")
@@ -323,14 +360,8 @@ def for_day(db, round_date, *, facility_id=None):
         return rows
     # One read for the visits of every round of the day, and one for their patients' absences.
     children = {row["round_id"]: [] for row in rows}
-    marks, args = homecare_store.in_values(list(children))
-    for visit in db.execute(
-            "SELECT v.*,p.name AS patient_name,p.kana,s.name AS staff_name,r.room_label,r.round_order "
-            "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
-            f"LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND {facilities.RESIDENT_ON_VISIT} "
-            f"WHERE v.round_id IN ({marks}) "
-            "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args):
-        children[visit["round_id"]].append(dict(visit))
+    for visit in _members(db, list(children)):
+        children[visit["round_id"]].append(visit)
     absences = homecare_absences.active_on(
         db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
     for row in rows:
@@ -356,6 +387,13 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
                 raise records.InvalidFields(["staff_id"])
             if all(child["status"] == "cancelled" for child in children):
                 raise ValueError("round_has_no_visits")
+            outside = [child["patient_id"] for child in children
+                       if child["status"] == "planned" and child["residency_mismatch"]]
+            if outside:
+                raise records.InvalidFields(["residency_mismatch", *_named(outside)])
+            duplicates = {child["patient_id"] for child in children if child["duplicate_patient"]}
+            if duplicates:
+                raise records.InvalidFields(["duplicate_patient", *_named(duplicates)])
             mismatched = [child["patient_id"] for child in children
                           if child["status"] == "planned" and not visits.matches_round(child, before)]
             if mismatched:

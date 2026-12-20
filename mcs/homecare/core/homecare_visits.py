@@ -182,12 +182,12 @@ def leaves_round(db, before, after):
         return False
     if any(after[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
         return True
-    if after["status"] != "planned" or before["status"] == "planned":
+    restoring = after["status"] == "planned" and before["status"] != "planned"
+    if not restoring and not (before["status"] == "cancelled" and after["status"] == "done"):
         return False
-    # Round edits deliberately skip completed and cancelled members.
-    parent = db.execute("SELECT status,round_date,staff_id,start_time FROM visit_rounds WHERE round_id=?",
-                        (before["round_id"],)).fetchone()
-    return parent is None or parent["status"] != "planned" or not matches_round(after, parent)
+    # Round edits deliberately skip completed and cancelled members. Import locally: rounds write visits.
+    import homecare_rounds
+    return not homecare_rounds.can_rejoin(db, before["visit_id"], after)
 
 
 def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None):

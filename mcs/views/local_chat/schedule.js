@@ -235,6 +235,15 @@ function dayOutputForm(date) {
 // ---------- Facility rounds: the day card and its writes ----------
 const absentLabel = kind => `${ABSENCE_KINDS[kind] || "不在"}中`;
 const ROUND_MISMATCH = "巡回と予定が異なる訪問があります。患者ごとの訪問予定を確かめるか、「巡回を編集」で予定をそろえてください。";
+const ROUND_ISSUES = {
+  residency_mismatch: "巡回先と当日の入居先が一致しません。患者の入居記録と訪問予定を確認してください。",
+  duplicate_patient: "同じ患者の訪問が巡回内で重複しています。患者の訪問番号と記録を確認してください。",
+};
+function roundMemberLabel(visit) {
+  return [visit.residency_mismatch ? "入居先が不一致" : visit.room_label,
+    visit.duplicate_patient ? `重複・訪問番号 ${visit.visit_id}` : null, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)]
+    .filter(Boolean).join("・");
+}
 // Completed and cancelled visits keep their own appointment when the round is rescheduled.
 function roundVisitDifferences(round, visit) {
   const parts = [];
@@ -253,7 +262,8 @@ function residentNamer(rows) {
 function roundFailure(error, names) {
   if (error.code === "invalid_fields" && error.fields.includes("staff_id")) return "担当を決めてから実施済みにしてください。「巡回を編集」で担当を選べます。";
   const who = (error.fields || []).filter(name => name.startsWith("patient:")).map(name => names.get(Number(name.slice(8))) || "台帳にない患者");
-  const message = error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message;
+  const issue = Object.keys(ROUND_ISSUES).find(key => error.fields?.includes(key));
+  const message = ROUND_ISSUES[issue] || (error.code === "invalid_fields" && error.fields.includes("round_id") ? ROUND_MISMATCH : error.message);
   return who.length ? `${message}（${who.join("、")}）` : message;
 }
 // What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
@@ -293,7 +303,7 @@ function roundDecision(round, op, values, candidate) {
     const list = el("ol", null, "round-confirm");
     for (const visit of planned) {
       const entry = el("li", null, null, el("strong", visit.patient_name),
-        el("span", [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
+        el("span", roundMemberLabel(visit)));
       const difference = roundVisitDifferences(round, visit);
       if (difference) entry.append(el("span", difference, "visit-caution"));
       if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
@@ -319,7 +329,7 @@ function roundCard(round) {
     const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
     const difference = roundVisitDifferences(round, visit);
     if (difference && visit.status === "planned") mismatched = true;
-    const where = [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind), difference].filter(Boolean);
+    const where = [roundMemberLabel(visit), difference].filter(Boolean);
     const person = el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・")));
     const actual = visitActualText(visit);
     if (actual) person.append(el("small", actual, "visit-actual-time"));
@@ -347,6 +357,12 @@ function roundCard(round) {
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
   complete.onclick = () => send("round.complete");
+  for (const [issue, message] of Object.entries(ROUND_ISSUES)) {
+    if (round.visits.some(v => v[issue] && (issue === "duplicate_patient" || v.status === "planned"))) {
+      complete.disabled = true;
+      actions.controls.append(el("p", message, "round-alert"));
+    }
+  }
   if (mismatched) {
     complete.disabled = true;
     actions.controls.append(el("p", ROUND_MISMATCH, "round-alert"));
@@ -563,7 +579,7 @@ function moveEditor(visit) {
 
 async function visitPreview(visit, patientId, values) {
   const target = visit ? {id: visit.visit_id} : {patient: patientId};
-  if (visit && visit.status !== "planned" && values.status === "planned") target.as_planned = "1";
+  if (visit && visit.status !== "planned" && (values.status === "planned" || values.status === "done")) target.as_planned = "1";
   const result = await api("hc/visit-move-preview", {...target,
     visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time || "none"});
   const {preview, warnings} = result;
@@ -881,6 +897,7 @@ function routeCard(date) {
         result.append(el("p", "左の時刻は訪問開始の見込みです。", "hc-quiet"), stops);
       }
       if (!plan.stops.length) result.append(el("p", "ルートに入れられる予定の訪問がありません。"));
+      if (plan.invalid_round_visits?.length) result.append(el("p", `巡回先と入居先が異なるか、巡回内で重複している訪問が${plan.invalid_round_visits.length}件あり、ルートから外しました。巡回の一覧を確認してください。`, "state-note"));
       if (plan.unscheduled.length) result.append(el("p", `予定の時刻の前後15分に着けない訪問が${plan.unscheduled.length}件あり、ルートに入れていません。時刻か担当を見直してください。`, "state-note"));
       if (plan.unlocated.length) result.append(el("p", `住所から場所を1か所に決められなかった訪問が${plan.unlocated.length}件あり、ルートに入れていません。施設や患者の住所を台帳で番地まで確かめてください。`, "state-note"));
     } catch (error) {if (current === request) result.replaceChildren(el("p", error.message, "state-note"));}

@@ -8383,9 +8383,10 @@ async function checkRouteStaffRace() {
   let sent;
   sandbox.fetch = async (url, options) => {
     sent = JSON.parse(options.body);
-    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: [31, 32]})};
+    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: [31, 32], invalid_round_visits: [41]})};
   };
   await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /訪問が1件あり、ルートから外しました/);
   assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
   assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
@@ -8453,6 +8454,14 @@ async function checkPatientVisitReview() {
     await assert.rejects(review(person, {...current, staff_id: null, status: "done"}, current, form), {code: "invalid_fields"});
     assert.equal(await review(person, {...current, visit_date: "2026-12-18", note: "合成"}, current, form), null);
     assert.equal(checks, 1); assert.equal(shown, 1);
+    const reviewed = {};
+    sandbox.api = async (_, params) => {
+      assert.equal(params.as_planned, "1");
+      return {preview: current, absence_kind: "hospital", warnings: [], leaves_round: true,
+        same_day: [{visit_id: 20, staff_id: 2, kind: "home", status: "planned"}]};
+    };
+    assert.equal(await review(person, {...current, status: "done"}, {...current, status: "cancelled"}, form, reviewed), null);
+    assert.equal(reviewed.expected_leaves_round, true);
   } finally {
     hc.actor = before; Object.assign(sandbox, previous);
   }
@@ -9145,6 +9154,17 @@ async function checkFacilityRounds() {
   assert.match(content(blocked), /巡回と予定が異なる/);
   const completion = card => card.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする");
   assert.equal(completion(blocked).disabled, true);
+  const moved = {...sandbox.round, visits: [{...sandbox.round.visits[0], residency_mismatch: 1, room_label: "転居先501"}]};
+  const movedBox = run("roundCard")(moved);
+  assert.equal(completion(movedBox).disabled, true);
+  assert.match(content(movedBox), /巡回先と当日の入居先が一致しません/);
+  assert.doesNotMatch(content(movedBox), /転居先501/);
+  assert.doesNotMatch(run("roundDecision")(moved, "round.cancel").controls.map(content).join(" "), /転居先501/);
+  const duplicate = run("roundCard")({...sandbox.round, visits: [1, 3].map(id => ({...sandbox.round.visits[0], visit_id: id, duplicate_patient: 1}))});
+  assert.equal(completion(duplicate).disabled, true);
+  assert.match(content(duplicate), /重複・訪問番号 1[\s\S]*重複・訪問番号 3/);
+  assert.ok(!completion(run("roundCard")({...sandbox.round, visits: [{...moved.visits[0], status: "cancelled"}, sandbox.round.visits[1]]})).disabled);
+  assert.match(run("roundFailure")({code: "invalid_fields", fields: ["residency_mismatch", "patient:11"]}, new Map([[11, "合成 花子"]])), /入居先.*合成 花子/);
   assert.match(run("roundDecision")(different, "round.update", {staff_id: 2, start_time: "10:00"}).controls.map(content).join(" "),
     /予定 23:30・担当 合成 旧担当/, "show the appointment being realigned");
   const overnight = {...previousAppointment, status: "done", actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1};

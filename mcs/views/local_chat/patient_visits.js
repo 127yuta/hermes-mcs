@@ -62,7 +62,7 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}) 
   if (values.note) fields.push(["申し送り", values.note]);
   const detached = moved && record.round_id;
   const controls = [];
-  if (values.status === "planned") {
+  if (values.status === "planned" || (record?.round_id && record.status === "cancelled" && values.status === "done")) {
     const plan = await visitPreview(record, patient.patient_id, values);
     if (!form.isConnected || hc.actor !== actor) return false;
     if (record?.round_id && typeof plan.leaves_round === "boolean") reviewed.expected_leaves_round = plan.leaves_round;

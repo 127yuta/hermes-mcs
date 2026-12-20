@@ -473,6 +473,108 @@ def _plan(db, tmp_path, actor, places):
     return route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=services), services
 
 
+@pytest.mark.parametrize("change", ["moved", "boundary", "departed", "other_unit"])
+def test_round_checks_actual_stay_before_showing_rooms_completing_and_routing(db, tmp_path, change):
+    actor = _staff(db)
+    facility, (unit, other_unit) = _facility(db, actor, units=("北棟", "南棟"), address="合成市9-9")
+    patient, = _residents(db, actor, facility, unit, 1, address="合成市2-2")
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+    before, = _read(db, "rounds", {"date": DAY})["items"]
+    target = {"id": made["round_id"], "expected_version": made["version"]}
+    stay = before["visits"][0]["residency_id"]
+    if change == "other_unit":
+        _write(db, "residency.update", {"id": stay, "expected_version": 1,
+                                        "values": {"unit_id": other_unit, "room_label": "502"}}, actor)
+    else:
+        _write(db, "residency.end", {"id": stay, "expected_version": 1, "ended_on": "2026-11-23"}, actor)
+        if change != "departed":
+            destination, _ = _facility(db, actor, address="合成市8-8")
+            _write(db, "residency.start", {"values": {"facility_id": destination, "patient_id": patient,
+                                                      "started_on": DAY, "room_label": "502"}}, actor)
+            if change == "boundary":  # Imported stays may share the last day of the previous stay.
+                db.execute("UPDATE patient_residencies SET ended_on=? WHERE residency_id=?", (DAY, stay))
+                db.commit()
+    current, = _read(db, "rounds", {"date": DAY})["items"]
+    member, = current["visits"]
+    assert member["residency_mismatch"] and member["room_label"] is None and member["round_order"] is None
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.complete", {**target, "expected_digest": before["visits_digest"]}, actor)
+    for check in ({}, {"expected_digest": current["visits_digest"]}):
+        with pytest.raises(records.InvalidFields) as error:
+            _write(db, "round.complete", target | check, actor)
+        assert "residency_mismatch" in error.value.fields and f"patient:{patient}" in error.value.fields
+    plan, services = _plan(db, tmp_path, actor, {})
+    assert plan["invalid_round_visits"] == [member["visit_id"]] and plan["stops"] == []
+    assert services.searched == [] and services.jobs is None
+    assert _read(db, "rounds", {"date": DAY})["items"] == [current]
+    _write(db, "round.cancel", {**target, "expected_digest": current["visits_digest"]}, actor)
+
+
+def test_facility_wide_round_requires_review_after_room_or_unit_change(db):
+    actor = _staff(db)
+    facility, (one, two) = _facility(db, actor, units=("北棟", "南棟"))
+    _residents(db, actor, facility, one, 1)
+    made = _round(db, actor, facility, None, staff_id=actor)["record"]
+    target = {"id": made["round_id"], "expected_version": made["version"]}
+    current, = _read(db, "rounds", {"date": DAY})["items"]
+    for version, edit in enumerate(({"room_label": "303"}, {"unit_id": two}), 1):
+        _write(db, "residency.update", {"id": current["visits"][0]["residency_id"],
+                                        "expected_version": version, "values": edit}, actor)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _write(db, "round.complete", {**target, "expected_digest": current["visits_digest"]}, actor)
+        current, = _read(db, "rounds", {"date": DAY})["items"]
+        assert not current["visits"][0]["residency_mismatch"] and current["visits"][0]["room_label"] == "303"
+    _write(db, "round.complete", {**target, "expected_digest": current["visits_digest"]}, actor)
+
+
+@pytest.mark.parametrize("status", ["planned", "done"])
+def test_restored_visit_cannot_rejoin_a_round_with_a_replacement(db, status):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    patient, = _residents(db, actor, facility, unit, 1)
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+    old = made["visits"][0]["visit_id"]
+    _write(db, "visit.update", {"id": old, "expected_version": 1, "values": {"status": "cancelled"}}, actor)
+    preview = {"id": old, "as_planned": "1"}
+    assert not _read(db, "visit-move-preview", preview)["leaves_round"]
+    added = _write(db, "round.add", {"id": made["round_id"], "expected_version": 1,
+                                     "values": {"patient_id": patient}}, actor)["record"]["added"]
+    restore = {"id": old, "expected_version": 2, "values": {"status": status}}
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "visit.update", {**restore, "expected_leaves_round": False}, actor)
+    assert _read(db, "visit-move-preview", preview)["leaves_round"]
+    restored = _write(db, "visit.update", {**restore, "expected_leaves_round": True}, actor)["record"]
+    assert restored["round_id"] is None and restored["status"] == status
+    current, = _read(db, "rounds", {"date": DAY})["items"]
+    assert [v["visit_id"] for v in current["visits"]] == [added["visit_id"]]
+    _write(db, "round.complete", {"id": made["round_id"], "expected_version": current["version"]}, actor)
+    assert db.execute("SELECT status FROM visits WHERE visit_id=?", (old,)).fetchone()[0] == status
+
+
+def test_duplicate_in_legacy_round_prevents_completion_and_only_valid_members_are_routed(db, tmp_path):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor, address="合成市9-9")
+    patient, other = _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+    first, second = made["visits"]
+    _write(db, "visit.update", {"id": first["visit_id"], "expected_version": 1,
+                               "values": {"status": "cancelled"}}, actor)
+    extra = _write(db, "round.add", {"id": made["round_id"], "expected_version": 1,
+                                     "values": {"patient_id": patient}}, actor)["record"]["added"]
+    db.execute("UPDATE visits SET status='planned' WHERE visit_id=?", (first["visit_id"],))
+    db.commit()
+    card, = _read(db, "rounds", {"date": DAY})["items"]
+    dup = {first["visit_id"], extra["visit_id"]}
+    assert {v["visit_id"] for v in card["visits"] if v["duplicate_patient"]} == dup
+    with pytest.raises(records.InvalidFields) as error:
+        _write(db, "round.complete", {"id": made["round_id"], "expected_version": card["version"]}, actor)
+    assert error.value.fields == ["duplicate_patient", f"patient:{patient}"]
+    assert _read(db, "rounds", {"date": DAY})["items"] == [card]
+    plan, _ = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
+    assert set(plan["invalid_round_visits"]) == dup
+    assert plan["stops"][0]["visit_ids"] == [second["visit_id"]] and second["patient_id"] == other
+
+
 def test_a_round_of_41_residents_is_one_stop_under_the_cap(db, tmp_path, monkeypatch):
     monkeypatch.setattr(route, "SERVICE_SECONDS", 60)  # 41 residents still fit in the synthetic day
     actor = _staff(db)
