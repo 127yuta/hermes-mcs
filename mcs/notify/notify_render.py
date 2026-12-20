@@ -43,7 +43,7 @@ from mcs_config import positive_number_problem
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender, mentions_self
 from processing_route import PROCESSING_STATUS_LABELS as PROCESSING_STATUS_LABELS
-from stamp_format import stamp_counts, thread_stamp_line, actor_line
+from stamp_format import thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
@@ -84,9 +84,8 @@ def thread_stamp_row(db, mid, sender_id, *, observed_time=True) -> str:
     unfetched and failed still show."""
     meta = get_message_metadata(db, mid)
     meta["own_post"] = is_self_sender(db, sender_id)
-    if stamp_counts(meta) == {} and not meta["last_error"]:
-        return ""
-    return thread_stamp_line(meta, reaction_actor_summary(db, mid), observed_time=observed_time)
+    return thread_stamp_line(meta, reaction_actor_summary(db, mid), observed_time=observed_time,
+                             notification=True)
 
 
 def _sender_tag(m, db=None) -> str:
@@ -951,8 +950,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             if failed:
                 reactions.append((mid, "stamp_error", *failed))
         else:
-            stamp = (thread_stamp_line(meta, actors, observed_time=stamp_time)
-                     if stamp_counts(meta) != {} or meta["last_error"] else "")
+            stamp = thread_stamp_line(meta, actors, observed_time=stamp_time, notification=True)
             reactions.append((mid, actor_line(actors) if stamp_time else "", stamp))
     actor_fp = payload_hash(reactions)
     content = {"containers": containers, "footer": footer,
