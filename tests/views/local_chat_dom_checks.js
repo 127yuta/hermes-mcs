@@ -17716,6 +17716,66 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
 const rxLineValues = lines => JSON.stringify(lines.map(line => [line.rp_no, line.drug_name, line.dose, line.usage, line.days, line.times]));
 const rxRps = form => form.querySelectorAll(".rx-rp");
 
+async function checkPrescriptionPendingRegistration() {
+  const start = (h, form, drug) => {
+    h.type(form, drug, form.querySelector('[name="drug_name"]'));
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+  };
+  for (const pending of ["write", "read"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      let resolveWrite, resolveRead;
+      const read = async kind => {
+        if (kind === "hc/pharmacy/sources") return {items: [], candidates: []};
+        if (pending === "read" && h.created().length === 1) await new Promise(resolve => {resolveRead = resolve;});
+        return {items: [], previous: [], more: false};
+      };
+      const card = h.run("rxHistory")(1, () => true, null, read);
+      await settle();
+      const area = card.querySelector(".hc-adder");
+      const open = drug => {
+        card.querySelectorAll("button").find(node => node.textContent.includes("処方を受け付ける")).onclick();
+        const form = area.querySelector(".rx-form");
+        start(h, form, drug);
+        return form;
+      };
+      const first = open("合成薬一");
+      if (pending === "write") h.writes["pharmacy/prescription.create"] = async body => {
+        await new Promise(resolve => {resolveWrite = resolve;});
+        return {ok: true, data: {record: {...body.values, prescription_id: 10, version: 1}}};
+      };
+      const saving = first.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(typeof (resolveWrite || resolveRead), "function");
+      await area.lastChild.onclick();
+      const second = open("合成薬二");
+      (resolveWrite || resolveRead)();
+      await saving; await settle();
+      assert.ok(area.querySelector(".rx-form") === second, "finishing an earlier registration never closes another draft");
+      assert.equal(second.grid.rows()[0].inputs.drug_name.value, "合成薬二");
+      assert.ok(h.run("hasEditors")(second));
+      assert.equal(h.created().length, 1);
+    } finally {h.restore();}
+  }
+
+  for (const lines of [undefined, [], [null], [{drug_name: "合成薬二"}]]) {
+    const h = rxWorkspaceHarness();
+    try {
+      h.writes["pharmacy/prescription.create"] = () => ({ok: true, data: {record: {patient_id: 1, prescription_id: 10, version: 1, lines}}});
+      const form = h.run("rxForm")(1, null, () => assert.fail("an incomplete receipt cannot close the editor"));
+      start(h, form, "合成薬一");
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(form.getAttribute("aria-busy"), "false");
+      assert.ok(h.run("hasEditors")(form));
+      assert.match(form.querySelector(".rx-next").querySelector(".state-note").textContent, /登録できたか確認できません/);
+      h.type(form, "合成のメモ", form.querySelector('[name="note"]'));
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.created().length, 1, "editing does not re-enable a create with an unknown result");
+      assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成薬一");
+    } finally {h.restore();}
+  }
+}
+
 // Design 3.4/3.5: a new prescription goes in by keyboard alone; every move after a field is Enter, and the count of
 // operations is 2N+3R+5 (opening 1, issue date 1, source 1, drugs 2N, closing R, usage R, days R, review and accept 2).
 async function checkPrescriptionKeyboardEntry() {
@@ -19982,6 +20042,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   // The workspace checks need the pharmacy scripts; the first pass runs without them.
   // The pharmacy scripts are in the second run only; when they were given, a missing function fails its checks.
   const pharmacyLoaded = process.argv.slice(2).some(file => /(^|\/)pharmacy[^/]*\.js$/.test(file));
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionPendingRegistration", checkPrescriptionPendingRegistration);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEnterRules", checkPrescriptionEnterRules);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionReception", checkPrescriptionReception);

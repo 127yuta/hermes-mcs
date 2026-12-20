@@ -248,9 +248,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
     const count = held();
-    nextText.textContent = count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
+    nextText.textContent = blocked ? "入力はこの画面に残しています。ここからは再登録できません。" :
+      count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
       current ? "直したら確かめて保存します。" : "入れ終えたら確かめて登録します（Ctrl+Enter）。";
-    nextText.className = count ? "rx-next-text hc-caution" : "rx-next-text";
+    nextText.className = blocked || count ? "rx-next-text hc-caution" : "rx-next-text";
     save.disabled = busy || blocked || count > 0;
     for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked;
   };
@@ -587,9 +588,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const result = await saveRecord(op, body, "prescription_id", current, patientId);
       current = result.record;
     } catch (error) {
-      lock(false);
       saveFailed(error, save, message, !current);
       blocked = save.disabled;
+      lock(false);
       problems.show(rxProblems(form, error.fields));
       return;
     }

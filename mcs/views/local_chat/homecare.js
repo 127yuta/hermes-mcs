@@ -310,9 +310,16 @@ function registerSection(title, fill, add = null) {
   const body = el("div", null, "hc-section-body");
   let addForm = null;
   const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false);};
-  const added = async () => {await reload(); addForm.close();};
   if (add) {
-    addForm = adder(add.label, () => add.form(added));
+    // A person can discard the pending form and start another during either the write or the read-back.
+    let generation = 0;
+    addForm = adder(add.label, () => {
+      const opened = ++generation;
+      return add.form(async () => {
+        await reload();
+        if (opened === generation) addForm.close();
+      });
+    });
     // A section can mark its create entries (e.g. to keep new registration off narrow screens).
     if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
   }

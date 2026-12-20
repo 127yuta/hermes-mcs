@@ -490,6 +490,10 @@ function saveRecord(op, body, key, current, patientId = null) {
     if (["organization.create", "organization-contact.create"].includes(op) && !sameDirectoryValues(record, body.values)) return false;
     if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
     if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
+    // The next period confirmation uses the returned lines. A partial receipt cannot replace the draft.
+    if (key === "prescription_id" && (!Array.isArray(record.lines) || !record.lines.length ||
+      record.lines.length !== body.values.lines.length ||
+      record.lines.some((line, index) => line?.drug_name !== body.values.lines[index].drug_name))) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
