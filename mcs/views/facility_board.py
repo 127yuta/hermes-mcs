@@ -28,7 +28,22 @@ def _merge_days(boards):
     for cells in zip(*(row["days"] for row in boards)):
         states = {cell["state"] for cell in cells}
         state = next((name for name in ("incomplete", "unverified") if name in states), cells[0]["state"])
-        days.append({"date": cells[0]["date"], "state": state, "marks": [mark for cell in cells for mark in cell["marks"]]})
+        marks, visits = [], set()
+        for board, cell in zip(boards, cells):
+            for mark in cell["marks"]:
+                if mark["kind"] == "visit":
+                    # The same ledger visit can occur in every personal room.
+                    for ref in mark["refs"]:
+                        visit = ref.get("visit_id") if isinstance(ref, dict) else None
+                        if type(visit) is int and visit > 0 and visit not in visits:
+                            visits.add(visit)
+                            patient_board.add_mark(marks, "visit", 1, [ref])
+                    continue
+                refs = mark["refs"]
+                if "project_ids" not in board:
+                    refs = [{**ref, "project_id": board["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
+                patient_board.add_mark(marks, mark["kind"], mark["count"], refs, ref_count=mark["ref_count"])
+        days.append({"date": cells[0]["date"], "state": state, "marks": marks})
     return days
 
 
@@ -86,6 +101,7 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                 for item in boards:
                     for kind, count in (item["open"] or {}).items():
                         opened[kind] = opened.get(kind, 0) + count
+            next_visit = min((item["next_visit"] for item in boards if item["next_visit"]), default=None)
             row.update(project_id=boards[0]["project_id"], open=opened,
                        waiting=None if opened is None else sum(opened.values()),
                        # A held or missing room stays out of the count, but it was not read: no known zero. A room
@@ -93,9 +109,10 @@ def _resident_rows(view, hc_db, allowed, *, now, patient_ids, facility_id=None):
                        complete=(len(visible) == len(rooms) and len(usable) == len(visible)
                                  and all(room in by_room for room in usable)
                                  and all(item["fetch_state"] == "complete" for item in boards)),
-                       status="・".join(item["status"] for item in boards if item["status"]),
-                       next_visit=min((item["next_visit"] for item in boards if item["next_visit"]), default=None),
+                       status=patient_board.status_text(opened or {}, next_visit), next_visit=next_visit,
                        days=boards[0]["days"] if len(boards) == 1 else _merge_days(boards))
+            if len(boards) > 1:
+                row["multiple_channels"] = True
             if len(sources) > 1:
                 row["project_ids"] = sources
         rows.append(row)

@@ -20,6 +20,26 @@ def _mark(kind, count, refs):
             "refs": refs[:MAX_REFS], "ref_count": len(refs)}
 
 
+def add_mark(marks, kind, count, refs, *, ref_count=None):
+    """Combine same-kind marks without expanding the board's bounded list of jump targets."""
+    mark = next((item for item in marks if item["kind"] == kind), None)
+    if mark is None:
+        mark = _mark(kind, 0, [])
+        marks.append(mark)
+    mark["count"] += count
+    mark["ref_count"] += len(refs) if ref_count is None else ref_count
+    mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+
+
+def status_text(counts, visit):
+    """Summarize the open items and the next planned visit once per displayed row."""
+    parts = [f"{label}{counts[kind]}" for kind, label in ITEM_KINDS.items() if counts.get(kind)]
+    if visit:
+        month, day = int(visit[5:7]), int(visit[8:10])
+        parts.append(f"次回訪問 {month}/{day}")
+    return "・".join(parts)
+
+
 def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
@@ -80,15 +100,9 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             if not isinstance(refs, list):
                 refs = []
             day_marks = marks.setdefault(primary(row["project_id"]), {}).setdefault(row["day"], [])
-            mark = next((item for item in day_marks if item["kind"] == row["kind"]), None)
             if row["project_id"] in pairs:
                 refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
-            if mark is None:
-                day_marks.append(_mark(row["kind"], row["count"], refs))
-            else:
-                mark["count"] += row["count"]
-                mark["ref_count"] += len(refs)
-                mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
+            add_mark(day_marks, row["kind"], row["count"], refs)
     if homecare_db is not None and patients:
         links = {}
         for row in current:
@@ -112,19 +126,6 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                 next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
     else:
         next_visits = {}
-
-    def status_for(project_id):
-        parts = []
-        counts = open_counts.get(project_id, {})
-        for kind, label in ITEM_KINDS.items():
-            count = counts.get(kind, 0)
-            if count:
-                parts.append(f"{label}{count}")
-        visit = next_visits.get(project_id)
-        if visit:
-            month, day = int(visit[5:7]), int(visit[8:10])
-            parts.append(f"次回訪問 {month}/{day}")
-        return "・".join(parts)
 
     items = []
     by_id = {patient["project_id"]: patient for patient in patients}
@@ -151,7 +152,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
-                      "fetch_reason": state_row["fetch_reason"], "status": status_for(project_id),
+                      "fetch_reason": state_row["fetch_reason"], "status": status_text(open_counts.get(project_id, {}), next_visits.get(project_id)),
                       "open": dict(open_counts.get(project_id, {})) if open_computed else None,
                       "next_visit": next_visits.get(project_id),
                       **({"project_ids": list(sources)} if len(sources) > 1 else {}),

@@ -14313,6 +14313,15 @@ async function checkPatientBoard() {
     assert.equal(detail.querySelectorAll("button").length, 2);
     button(detail, "投稿ID 121 を開く").click(); run("closeDetail()");
     assert.deepEqual(calls.pop(), [1, 121]);
+    const separate = {...person, project_ids: [1, 75, 89], multiple_channels: true};
+    const mark = {...task, count: 3, refs: [{message_id: 131, project_id: 1}, {message_id: 175, project_id: 75},
+      {message_id: 189, project_id: 89}, {message_id: 191}, {message_id: 192, project_id: 92}]};
+    run("boardMark")(separate, day, mark).click();
+    assert.equal(detail.querySelectorAll("button").length, 3);
+    assert.doesNotMatch(content(detail), /医療者側|患者側|191|192/);
+    button(detail, "MCS ID 89　投稿ID 189 を開く").click(); run("closeDetail()");
+    assert.deepEqual(calls.pop(), [89, 189]);
+    assert.equal(run("channelIds")(separate).length, 0, "independent rooms never become a paired channel");
     assert.equal(run("boardMark")(person, day, {kind: "signal", refs: [{signal_key: "sample"}]}).tagName, "span");
   } finally {sandbox.openLinkedMessage = open;}
   const select = panel.querySelector("select"), rows = board.querySelector("tbody").children;

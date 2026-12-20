@@ -2395,10 +2395,18 @@ function showDirectory() {
 // signal or a visit and do not point to a message at all.
 const BOARD_LABELS = {rx_change: "薬の変更", admission: "入院", discharge: "退院", transfer: "転院・移動", fall: "転倒",
   visit: "訪問予定"};
+function boardRoomIds(person) {
+  // Facility residents may have several separate personal channels, not a medical/patient pair.
+  if (!person.multiple_channels) return channelIds(person);
+  const ids = person.project_ids;
+  return Array.isArray(ids) && ids.length > 1 && ids[0] === person.project_id &&
+    new Set(ids).size === ids.length && ids.every(id => Number.isSafeInteger(id) && id > 0) ? ids : [];
+}
+const boardSource = person => "MCS ID " + boardRoomIds(person).join(" / ");
 function boardMessages(person, marks) {
-  const sources = channelIds(person), messages = new Map();
+  const sources = boardRoomIds(person), messages = new Map();
   for (const mark of marks) for (const ref of mark.refs || []) {
-    const id = ref?.message_id, project = ref?.project_id ?? person.project_id;
+    const id = ref?.message_id, project = ref?.project_id ?? (person.multiple_channels ? null : person.project_id);
     if (Number.isSafeInteger(id) && id > 0 && sources.includes(project)) messages.set(id, project);
   }
   return [...messages];
@@ -2412,7 +2420,7 @@ function boardMark(person, date, mark) {
   node.dataset.kind = mark.kind;
   if (!ids.length && !visit) return node;
   node.type = "button";
-  const subject = `${person.patient_name || "患者"}（${mcsIds(person)}）`;
+  const subject = `${person.patient_name || "患者"}（${boardSource(person)}）`;
   const action = visit ? "訪問予定を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
   node.setAttribute("aria-label", `${text}　${subject}　${longDay(date)}　${action}`);
   node.title = `${dayLabel(date)}　${action}`;
@@ -2421,7 +2429,7 @@ function boardMark(person, date, mark) {
     if (ids.length === 1) return openLinkedMessage(ids[0][1], ids[0][0]);
     const list = el("div", null, "board-posts");
     for (const [id, project] of ids) {
-      const source = person.project_ids ? (project === person.project_id ? "医療者側　" : "患者側　") : "";
+      const source = person.multiple_channels ? `MCS ID ${project}　` : person.project_ids ? (project === person.project_id ? "医療者側　" : "患者側　") : "";
       const go = el("button", `${source}投稿ID ${id} を開く`, "button", icon("chevron"));
       go.type = "button";
       go.onclick = () => openLinkedMessage(project, id);
@@ -2454,7 +2462,7 @@ function boardDay(person, day) {
     cell.classList.add("board-cell-linked");
     const [message, project] = targets[0];
     const open = () => openLinkedMessage(project, message);
-    cell.setAttribute("aria-label", `${person.patient_name || "患者"}　${mcsIds(person)}　${longDay(day.date)}　投稿を開く`);
+    cell.setAttribute("aria-label", `${person.patient_name || "患者"}　${boardSource(person)}　${longDay(day.date)}　投稿を開く`);
     cell.onclick = event => {if (event.target === cell || event.target === marks) open();};
     cell.onkeydown = event => {
       if (event.target === cell && (event.key === "Enter" || event.key === " ")) {

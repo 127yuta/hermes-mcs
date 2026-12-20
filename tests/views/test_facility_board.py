@@ -12,7 +12,7 @@ NOW = JST_DAY + 7200
 TODAY = "2026-11-03"
 
 
-def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=()):
+def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=(), marks=()):
     """``items``: {project_id: number of open follow-up items}."""
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     with store.db:
@@ -33,6 +33,10 @@ def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=()
                     """INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at,opened_at)
                        VALUES(?,?,'urgent',?,?,3,?,?,?)""",
                     (f"{serial:032x}", f"urgent:{serial}", pid, serial, JST_DAY + 60, JST_DAY + 60, JST_DAY + 60))
+        for pid, mid in marks:
+            store.db.execute(
+                "INSERT INTO patient_day_marks(project_id,day,kind,count,source_refs,updated_at) "
+                "VALUES(?,?,'urgent',1,?,?)", (pid, TODAY, f'[{{"message_id":{mid}}}]', NOW))
         if drop_items:
             store.db.execute("DROP TABLE followup_items")
     store.db.commit()
@@ -342,6 +346,35 @@ def test_a_resident_with_a_room_outside_the_session_is_never_a_known_zero(tmp_pa
         # Without a session limit both rooms are read and the count is known.
         [whole] = facility_board.facility_board(view, db, facility, None, now=NOW)["items"]
         assert whole["waiting"] == 2 and whole["complete"] is True
+    finally:
+        view.close()
+        db.close()
+
+
+def test_separate_personal_rooms_keep_jump_sources_and_share_one_visit(tmp_path):
+    rooms = (31, 75, 89)
+    view = _mcs(tmp_path, rooms=rooms, items={31: 1, 75: 1}, marks=[(pid, pid + 100) for pid in rooms])
+    db, registry, admin = _ledger(tmp_path)
+    try:
+        with db:
+            facility, (north, _) = _facility(db)
+            patient = _patient(db, registry, admin, "合成 複数室")
+            _reside(db, patient, facility, north, "101")
+            for pid in rooms:
+                _link(db, admin, patient, pid)
+            db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                       "VALUES(?, 'core.visit', ?, 'planned', '', 1, 1)", (patient, TODAY))
+        for allowed in (set(rooms), {75, 89}, {75}):
+            [row] = facility_board.facility_board(view, db, facility, allowed, now=NOW)["items"]
+            assert row["status"].count("次回訪問") == 1
+            marks = row["days"][-1]["marks"]
+            [visit] = [mark for mark in marks if mark["kind"] == "visit"]
+            assert visit["count"] == 1
+            [urgent] = [mark for mark in marks if mark["kind"] == "urgent"]
+            assert urgent["count"] == urgent["ref_count"] == len(allowed)
+            assert row.get("multiple_channels", False) == (len(allowed) > 1)
+            assert {(ref.get("project_id", row["project_id"]), ref["message_id"])
+                    for ref in urgent["refs"]} == {(pid, pid + 100) for pid in allowed}
     finally:
         view.close()
         db.close()
