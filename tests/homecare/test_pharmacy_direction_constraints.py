@@ -83,3 +83,33 @@ def test_only_an_explicit_official_count_is_filled(code, form, fields, count):
     assert cleaned["per_day"] == count
     for field in ("timings", "route"):
         assert cleaned.get(field) == fields.get(field)
+
+
+@pytest.mark.parametrize("text", ["午前19時", "服用は午後13時", "朝九十九時", "指定時刻：24時01分", "夜24時半"])
+def test_a_prefix_does_not_hide_an_invalid_clock(text):
+    _, errors = _check("1031Z00000000000", "1", extra=[text])
+    assert errors == ["direction.extra"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["朝8時"],
+    ["8時・24時01ごろ"], ["8時・20時99頃"], ["8時と二百二時"], ["8時、8時。"],
+    ["8時、二十七時"], ["8時・午後19時"], ["8時・夕二時六十分"], ["8時・20時99"],
+    ["8時・20時30分半"], ["8時・20:65に服用"], ["8時、8時"], ["８時", "午前八時"],
+    ["8時半・08:30"], ["正午と12時"], ["午後8時、20時"], ["朝8時・朝8:00"],
+])
+def test_invalid_or_repeated_clock_cannot_supply_an_administration(extra):
+    _, errors = _check("1032Z00000000000", "1", extra=extra)
+    assert errors == ["direction.extra"]
+
+
+@pytest.mark.parametrize("text", [
+    "8時と20時分を別袋にする", "8時・20時、配合比1:2",
+    "朝8時・夕8時", "午前八時と午後八時", "八時三十分・二十三時五十九分", "正午、24時",
+    "午前0時半・午後0時半", "8時から12時間ごと", "八時から十二時間ごと", "朝8時に服用し以後は指示どおり",
+])
+def test_clock_annotations_preserve_explicit_times_and_prose(text):
+    row, errors = _check("1032Z00000000000", "1", extra=[text])
+    assert not errors
+    assert row["direction"]["supplements"] == [{"kind": "5", "text": text}]
+    assert row["per_day"] == 2 and not row.get("timings")

@@ -42,30 +42,77 @@ _UNRESOLVED = re.compile(r"^(?:部位|左右|左|右|両|条件|時刻|時間|�
                          r"(?:未確認|未定|未記入|未入力|未指定|未選択|不明|不詳|要確認|確認中|指定なし|なし)[)]?$"
                          r"|[○〇?□]|^[-ー・.]+$")
 _UNDECIDED_SIDE = re.compile(r"[左右](?:か|または|又は|あるいは|もしくは)[左右]|どちらか|いずれか|未確認|不明|未定")
-_CLOCK = re.compile(r"(?<![0-9])(?:[01]?[0-9]|2[0-3])(?::[0-5][0-9](?![0-9])|時(?!間|[6-9][0-9]分)(?:[0-5]?[0-9]分|半)?)"
-                    r"|(?<![0-9])24(?::00(?![0-9])|時(?!間|[1-9]))|[零一二三四五六七八九十]+時(?!間)|正午")
-_CLOCK_LIKE = re.compile(r"(?:午[前後])?[0-9]+(?::[0-9:]*|時[0-9分半]*)")
+# Read the whole clock token before checking bounds. A valid prefix (24時 in
+# 24時01分) or an explanatory word must not turn a malformed time into prose.
+_NUM = r"[0-9零一二三四五六七八九十百千万億兆]"
+_CLOCK = re.compile(
+    rf"正午|(?P<period>午前|午後|朝|昼|夕|夜)?(?P<hour>{_NUM}+)"
+    rf"(?::(?P<colon>[0-9:]*)|時(?!間)(?P<minute>(?:半|{_NUM}+分)+|{_NUM}+(?=$|に|から|まで|ごろ|頃|[。.]))?)")
+_DIGITS = str.maketrans("零一二三四五六七八九", "0123456789")
 
 
 def _compact(text):
     return "".join(unicodedata.normalize("NFKC", text).split())
 
 
+def _clock_number(text):
+    digits = text.translate(_DIGITS)
+    if re.fullmatch("[0-9]{1,2}", digits):
+        return int(digits)
+    if re.fullmatch("[1-9]?十[1-9]?", digits):
+        tens, ones = digits.split("十")
+        return int(tens or 1) * 10 + int(ones or 0)
+    return -1
+
+
+def _clock_key(match):
+    if match[0] == "正午":
+        return "", 12, 0
+    hour = _clock_number(match["hour"])
+    period = match["period"] or ""
+    if match["colon"] is not None:
+        if not re.fullmatch("[0-9]{2}", match["colon"]):
+            return None
+        minute = int(match["colon"])
+    else:
+        part = match["minute"] or "0分"
+        if part != "半" and not part.endswith("分"):
+            return None
+        minute = 30 if part == "半" else _clock_number(part[:-1])
+    if not 0 <= hour <= 24 or not 0 <= minute < 60 or (hour == 24 and minute):
+        return None
+    if period in ("午前", "午後"):
+        if hour > 12:
+            return None
+        hour = hour % 12 + (12 if period == "午後" else 0)
+        period = ""
+    # Keep informal labels distinct without inferring the hour from a meal or time of day.
+    return period, hour, minute
+
+
 def _has_clock_details(extra, count):
-    # A malformed item must not turn a plain list into unrestricted prose. Do not
-    # expand a written interval or guess when a meal takes place.
-    clocks = 0
+    clocks = set()
     prose = False
     for text in extra:
         has_time = bool(_CLOCK.search(text))
         for slot in re.split(r"[、・/]|(?<!ご)と", text):
-            if _CLOCK.fullmatch(re.sub(r"^午[前後]", "", slot)):
-                clocks += 1
-            elif _CLOCK_LIKE.fullmatch(slot) or _UNRESOLVED.search(slot) or (has_time and not slot):
+            slot = slot.rstrip("。.")
+            if _UNRESOLVED.search(slot) or (has_time and not slot):
                 return False
-            elif _CLOCK.search(slot):
-                prose = True
-    return prose or clocks == count
+            for match in _CLOCK.finditer(slot):
+                if match["colon"] is not None and slot[:match.start()].endswith("比"):
+                    continue
+                key = _clock_key(match)
+                if key is None:
+                    return False
+                if match[0] != slot:
+                    # Do not expand written intervals or infer times from free text.
+                    prose = True
+                elif key in clocks:
+                    return False
+                else:
+                    clocks.add(key)
+    return prose or len(clocks) == count
 
 
 def _check_details(entry, supplements, errors):
