@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "患者の取り違えで取り消した処方の再利用を防止",
+  "summary": "患者の取り違えで取り消した処方は、誤って登録した患者の新しい処方にも複製できません。正しい患者を選び、新規に登録してください。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "複製元を指定した入力内容の確認と登録で同じ判定を行います。ほかの理由で取り消した処方や、取消しを戻した処方は、従来どおり同じ患者の下書きに使えます。",
+    "申し送りの「写す」では、引き続き取消し済みであることと理由を表示します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_api.py", "tests/homecare/test_pharmacy_copy.py", "mcs/views/local_chat/pharmacy.js", "tests/views/local_chat_dom_checks.js"]
+}

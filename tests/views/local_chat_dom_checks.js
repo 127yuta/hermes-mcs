@@ -23269,7 +23269,7 @@ async function checkPrescriptionNoCrossPatientCopy() {
   const h = rxWorkspaceHarness();
   try {
     assert.equal(h.run("typeof rxRecipient"), "undefined", "the recipient picker is gone");
-    assert.equal(h.run("HC_ERRORS.copy_not_allowed"), "別の患者の処方からは作れません。");
+    assert.equal(h.run("HC_ERRORS.copy_not_allowed"), "別の患者の処方や、患者の取り違えで取り消した処方からは作れません。");
     const voided = {...rxPreviousRecord(), voided_at: 1797000000, void_kind: "wrong_patient", void_note: "", voided_by: null};
     const entry = h.run("rxEntry")(voided, async () => {});
     entry.open = true;

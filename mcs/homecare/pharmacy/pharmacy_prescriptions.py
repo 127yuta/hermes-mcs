@@ -262,6 +262,34 @@ def _write_lines(db, prescription_id, lines, prep):
                    [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
+def _check_copy_source(db, patient_id, values, *, expected_source_version, expected_previous_key):
+    """Check the source of a new draft both in the preview and inside the registration transaction."""
+    copied_from = values.get("copied_from")
+    if copied_from is None:
+        if expected_source_version is not None or expected_previous_key is not None:
+            raise InvalidFields(["copied_from"])
+        return None
+    if not positive(copied_from):
+        raise InvalidFields(["copied_from"])
+    origin = prescription(db, copied_from)
+    require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
+    # The patient on a wrong-patient void is precisely the person this prescription did not belong to.
+    if origin["patient_id"] != patient_id or origin["void_kind"] == "wrong_patient":
+        raise ValueError("copy_not_allowed")
+    # 前回Do alone promises the latest effective record. An insertion or a source merge
+    # does not increment the copied prescription's version.
+    if expected_previous_key is not None:
+        if not isinstance(expected_previous_key, str) or not expected_previous_key:
+            raise InvalidFields(["expected_previous_key"])
+        previous = next((item for item in sources.previous_for_patient(db, patient_id)
+                         if item["prescription_id"] == copied_from), None)
+        if previous is None or sources.group_key(previous["effective_source_id"], previous["institution"],
+                                                 previous["department"]) != expected_previous_key:
+            raise Conflict("version_conflict")
+    _check_carry_over(origin, values, copying=True)
+    return copied_from
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED):
     """The checked prescription creation inside a caller's transaction."""
@@ -270,31 +298,10 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    copied_from = values.get("copied_from")
     row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
     _review_patient(db, row["patient_id"], expected_patient_version, expected_allergies_digest)
-    if copied_from is None and (expected_source_version is not None or expected_previous_key is not None):
-        raise InvalidFields(["copied_from"])
-    if copied_from is not None:
-        if not positive(copied_from):
-            raise InvalidFields(["copied_from"])
-        origin = prescription(db, copied_from)
-        require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
-        if origin["patient_id"] != row["patient_id"]:
-            # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
-            raise ValueError("copy_not_allowed")
-        # 前回Do alone promises the latest effective record. An insertion or a source merge
-        # does not increment the copied prescription's version. Check inside this write transaction.
-        if expected_previous_key is not None:
-            if not isinstance(expected_previous_key, str) or not expected_previous_key:
-                raise InvalidFields(["expected_previous_key"])
-            previous = next((item for item in sources.previous_for_patient(db, row["patient_id"])
-                             if item["prescription_id"] == copied_from), None)
-            if previous is None or sources.group_key(previous["effective_source_id"], previous["institution"],
-                                                     previous["department"]) != expected_previous_key:
-                raise Conflict("version_conflict")
-        # A copy must not silently flatten a structured prescription on an older screen.
-        _check_carry_over(origin, values, copying=True)
+    copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+                                     expected_previous_key=expected_previous_key)
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
@@ -389,7 +396,7 @@ def _check_carry_over(before, values, *, copying=False):
     _check_line_fields(before["lines"], lines)
 
 
-def draft(db, values, *, prescription_id=None):
+def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -404,6 +411,8 @@ def draft(db, values, *, prescription_id=None):
         _check_carry_over(before, values)
         values = {field: before[field] for field in FIELDS} | values
     row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+                       expected_previous_key=expected_previous_key)
     source_id = sources.find(db, row["institution"], row["department"])
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1

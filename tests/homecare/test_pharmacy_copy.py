@@ -1,4 +1,4 @@
-"""Copying prescriptions: fixed-format text with its output record, drafts from any row of the same patient only."""
+"""Copying prescriptions: fixed-format text with its output record, drafts from eligible rows of the same patient only."""
 import pytest
 
 import homecare_catalog
@@ -100,6 +100,45 @@ def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
     with pytest.raises(ValueError, match="copy_not_allowed"):
         pharmacy_api.write(db, "prescription.create", args, actor=actor, registry=REGISTRY)
     assert not prescriptions.for_patient(db, target)
+
+
+def test_wrong_patient_void_cannot_be_reused_for_the_patient_it_was_misfiled_under(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    rx = _rx(db, patient, actor)
+    key = rx["prescription_id"]
+    voided = prescriptions.void(db, key, "wrong_patient", "", expected_version=rx["version"], actor=actor)
+    values = {"patient_id": patient, "issued_on": "2026-11-25", "prescription_kind": "temporary",
+              "copied_from": key, "lines": [{"drug_name": "合成錠A"}]}
+
+    def write(op, **review):
+        return pharmacy_api.write(db, op, {"values": values, **review}, actor=actor, registry=REGISTRY)
+
+    for op in ("prescription.preview", "prescription.create"):
+        with pytest.raises(homecare_store.Conflict):
+            write(op, expected_source_version=rx["version"])
+        for review in ({}, {"expected_source_version": voided["version"]}):
+            with pytest.raises(ValueError, match="copy_not_allowed"):
+                write(op, **review)
+    assert prescriptions.for_patient(db, patient) == [voided]
+    # A corrected cancellation restores eligibility, but the stale version still cannot be used.
+    restored = prescriptions.restore(db, key, "取消しの訂正", expected_version=voided["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        write("prescription.create", expected_source_version=voided["version"])
+    assert write("prescription.preview", expected_source_version=restored["version"])["lines"]
+    assert write("prescription.create", expected_source_version=restored["version"])["record"]["copied_from"] == key
+
+
+@pytest.mark.parametrize("reason", ["duplicate", "entry_error", "reissued", "other"])
+def test_other_void_reasons_still_allow_same_patient_drafts(db, reason):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    rx = _rx(db, patient, actor)
+    key = rx["prescription_id"]
+    voided = prescriptions.void(db, key, reason, "合成の理由", expected_version=rx["version"], actor=actor)
+    values = {"patient_id": patient, "issued_on": "2026-11-25", "copied_from": key, "lines": [{"drug_name": "合成錠A"}]}
+    assert prescriptions.draft(db, values)["lines"]
+    assert prescriptions.create(db, values, actor=actor, expected_source_version=voided["version"])["copied_from"] == key
 
 
 def test_preceding_comparison_follows_one_source_merge_and_checks_a_split(db):
@@ -304,7 +343,7 @@ def test_voided_prescriptions_say_so_and_copies_dont_change_records(db):
         copying.copy_text(db, rx["prescription_id"], "unknown", actor=actor)
 
 
-def test_drafts_from_any_row_and_never_across_patients(db):
+def test_drafts_never_cross_patients(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     other = _patient(db, actor, "合成 次郎")

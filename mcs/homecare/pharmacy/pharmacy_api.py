@@ -800,7 +800,9 @@ def _write_prescription_preview(db, body, op, ctx):
     """The outlook of a draft being entered (design 3.15): its lines as a save would write them, the expected next
     date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
     edited = body.get("id")
-    draft = prescriptions.draft(db, body.get("values"), prescription_id=None if edited in (None, "") else _id(edited))
+    draft = prescriptions.draft(db, body.get("values"), prescription_id=None if edited in (None, "") else _id(edited),
+                                expected_source_version=body.get("expected_source_version"),
+                                expected_previous_key=body.get("expected_previous_key"))
     subject = {**draft, "prescription_id": draft["prescription_id"] or _DRAFT_ID}
     selection = copying.select_comparison(db, subject)
     previous = selection["previous"]
