@@ -1029,6 +1029,29 @@ def test_split_runtime_switch_to_standalone_defers_connection_setup(tmp_path):
     assert saved['notify_target'] == 'slack:U0123456789'
 
 
+@pytest.mark.parametrize('target,deliverable', [('slack:U0123456789', False), ('slack:C0123456789', True)])
+def test_split_runtime_switch_with_complete_scopes_refuses_an_undeliverable_target(tmp_path, target, deliverable):
+    """Once every actor scope validates, the connectors go live the moment the
+    switch commits: a Hermes-style user target they cannot deliver to is a real
+    regression rather than a transitional one, so the decision refuses it before
+    anything changes. The same machine with a deliverable channel target switches."""
+    scope = {'interactive': 'slack', 'slack': {
+        'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+        'channel_id': 'C0123456789', 'allowed_user_ids': ['U0123456789'], 'project_ids_auto': True}}
+    common = _runtime_production_common(runtime_mode='hermes', notify_target=target, notify=scope)
+    _, data, config, base = _runtime_split_fixture(tmp_path, common)
+    before = config.read_bytes()
+    if deliverable:
+        token = install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                      '1', 'standalone', '')
+        assert token.startswith('split-edit:')
+    else:
+        with pytest.raises(ValueError, match='runtime_edit_needs_setup'):
+            install_options.runtime_edit_decision(config, data / 'install_options.json', base,
+                                                  '1', 'standalone', '')
+        assert config.read_bytes() == before
+
+
 @pytest.mark.parametrize('damage', ['config', 'provider', 'authority', 'pending'])
 def test_split_runtime_edit_apply_refuses_changed_snapshot(tmp_path, damage):
     _, data, config, base = _runtime_split_fixture(tmp_path, _runtime_production_common())

@@ -1016,8 +1016,8 @@ def main(argv):
                 print(result)
         except ValueError as exc:
             if str(exc) == 'runtime_edit_needs_setup' and mode == 'runtime-edit-decision':
-                print('実行方法を切り替えるには、先に対話の初期設定で切替先の方式に必要な項目をそろえてください。\n'
-                      'mcs setup（または mcs_setup.py init）で実行方法を変更し、不足している項目を設定したあと、'
+                print('実行方法の切替は、切替後の設定に残る問題を先に解消してから行います。\n'
+                      '現在の接続方法のまま mcs setup（対話の初期設定）で上記の項目を設定・修正したあと、'
                       '同じコマンドで install.sh を再実行してください。設定は変更していません。', file=sys.stderr)
                 return 2
             elif mode == 'runtime-edit-apply':

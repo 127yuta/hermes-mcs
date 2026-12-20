@@ -832,24 +832,27 @@ elif [ "$OS" != Darwin ]; then
 else
     SERVING=0
     if llm_serving; then SERVING=1; fi
-    # hermes manages its own llama.cpp agent — never start a second one. A
-    # switch away from hermes leaves that agent behind, though: when it is
-    # not serving anything, the standalone install puts its own server in
-    # instead of waiting for the old one to come back.
-    _hermes_llm_kept=0
+    # hermes manages its own llama.cpp agent — never start a second one. Even
+    # an unloaded plist returns at every login, so installing a MCS-managed
+    # server (or moving the pinned models away) while the file exists would
+    # set up a fight over the port on the next reboot — in either mode the
+    # migration waits until the operator removes the registration.
     if [ -f "$HERMES_LLAMA_PLIST" ]; then
-        if loaded ai.hermes.llamacpp || [ "$SERVING" -eq 1 ] \
-                || [ "$_runtime_switched" -eq 0 ] || [ "$RUNTIME_MODE" != standalone ]; then
-            _hermes_llm_kept=1
-        fi
-    fi
-    if [ "$_hermes_llm_kept" -eq 1 ]; then
         if loaded ai.hermes.llamacpp; then
             skip "Hermes 管理の AI（ai.hermes.llamacpp）が起動済みです。ポート8080を使用します"
             sum "4/6 ローカルAI:      Hermes 管理の AI が起動済み（ai.hermes.llamacpp）"
         elif [ "$SERVING" -eq 1 ]; then
             skip "ai.hermes.llamacpp は未起動ですがポート8080に応答があるため、既存サーバーを保持します"
             sum "4/6 ローカルAI:      ポート8080の既存サーバーを保持"
+        elif [ "$RUNTIME_MODE" = standalone ]; then
+            warn "Hermes 管理の AI の登録（${HERMES_LLAMA_PLIST}）が残っていますが、起動しておらずポート8080の応答もありません。"
+            warn "この登録はログインのたびに読み込まれるため、MCS 管理のサーバーの導入とモデルの移動は行いませんでした。"
+            warn "Hermes 側のサーバーを使い続ける場合は、次のコマンドで起動してください:"
+            warn "  launchctl bootstrap gui/$(id -u) $(shell_quote "$HERMES_LLAMA_PLIST")"
+            warn "MCS 管理のサーバーへ移す場合は、登録を削除してから install.sh を再実行してください"
+            warn "（固定版と一致するモデルは自動で移動し、再取得は不要です）:"
+            warn "  rm $(shell_quote "$HERMES_LLAMA_PLIST")"
+            sum "4/6 ローカルAI:      注意: Hermes 管理の登録が残っています。上の対処を確認してください"
         else
             warn "Hermes 管理の $HERMES_LLAMA_PLIST は未起動で、ポート8080の応答もありません。次のコマンドで起動してください:"
             warn "  launchctl bootstrap gui/$(id -u) $(shell_quote "$HERMES_LLAMA_PLIST")"
@@ -859,9 +862,6 @@ else
         skip "ポート8080の OpenAI 互換サーバーは応答しているため保持します"
         sum "4/6 ローカルAI:      ポート8080の既存サーバーを保持"
     else
-        if [ -f "$HERMES_LLAMA_PLIST" ]; then
-            warn "Hermes 管理の AI は起動していません。MCS 単独接続への切替に合わせて、MCS 管理の AI サーバーを導入します"
-        fi
         LLAMA_BIN="$(command -v llama-server || true)"
         if [ -z "$LLAMA_BIN" ] && command -v brew >/dev/null 2>&1; then
             LLAMA_BIN="$(brew --prefix)/bin/llama-server"
@@ -961,19 +961,16 @@ else
         }
         # The model directory follows the runtime mode, so a switch — or the
         # later removal of the other runtime — orphans pinned files already
-        # fetched for it. Reaching this branch means no serving consumer
-        # remains for them (a live or loadable hermes-managed server keeps
-        # both the files and this branch out of reach), so they move over
-        # instead of downloading again — but only after the same integrity
-        # pin passes: a partial or foreign file stays behind for the normal
-        # fetch. Whatever is missing or unreadable falls through to the
-        # download path as before.
+        # fetched for it. Reaching this branch means the hermes-managed
+        # server's registration is gone rather than merely unloaded (a plist
+        # file left behind loads again at every login and keeps this branch
+        # out of reach), so no consumer can come back for the files: they
+        # move over instead of downloading again — but only after the same
+        # integrity pin passes: a partial or foreign file stays behind for
+        # the normal fetch. Whatever is missing or unreadable falls through
+        # to the download path as before.
         if [ "$SKIP_LLM" -eq 0 ]; then
-            if [ "$RUNTIME_MODE" = standalone ]; then
-                _prev_model_dir="$HERMES_HOME/models"
-            else
-                _prev_model_dir="$MCS_ROOT/models"
-            fi
+            _prev_model_dir="$(model_prev_dir)"
             if [ "$_prev_model_dir" != "$MODEL_DIR" ] && [ -d "$_prev_model_dir" ] && [ ! -L "$_prev_model_dir" ]; then
                 _moved_any=0
                 while IFS='|' read -r _mig_file _mig_url _mig_sha _mig_size; do
@@ -990,7 +987,7 @@ else
                                 _moved_any=1
                                 ok "前の保存先から AI モデルを移動しました: $_mig_file"
                             else
-                                warn "AI モデルを移動できませんでした: $_mig_file。改めて取得します"
+                                warn "AI モデルを移動できませんでした: ${_mig_file}。改めて取得します"
                             fi
                         fi
                     fi
@@ -1329,18 +1326,42 @@ INREPO="cd $(shell_quote "$REPO") &&"
 # Display-only hint from the verified top-level config read in install.sh;
 # `mcs_setup.py check` still performs the full configuration validation.
 _configured="$CONFIG_CONFIGURED"
+# The standalone connection setup the machine still owes, read back from the
+# live configuration rather than the per-run switch flag: a switch interrupted
+# after its commit — or a setup the operator deferred — owes exactly the same
+# pieces on every later run, and the connectors fail closed while they are
+# missing. Probe failure only loses the reminder, so it reads as no debt.
+_standalone_scope_debt() {
+    [ "$RUNTIME_MODE" = standalone ] || return 1
+    "$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" >/dev/null 2>&1 <<'PYDEBT'
+import sys
+sys.path.insert(0, sys.argv[1])
+import _mcs_path
+from mcs_util import load_config_checked
+from mcs_config import validate_standalone, validate_standalone_scope
+cfg = load_config_checked(sys.argv[2], wait=False)
+if not isinstance(cfg, dict):
+    raise SystemExit(1)
+raise SystemExit(0 if (validate_standalone(cfg) or validate_standalone_scope(cfg)) else 1)
+PYDEBT
+}
 # A switch to standalone keeps the carried-over settings but still owes the
 # standalone-only connection setup: credentials and connectors live outside
 # the shared configuration, so the wizard offer follows the switch.
 _setup_pending=0
+_scope_debt=0
+if _standalone_scope_debt; then _scope_debt=1; fi
 if [ "$_configured" -eq 0 ]; then _setup_pending=1; fi
-if [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = standalone ]; then _setup_pending=1; fi
+if [ "$_scope_debt" -eq 1 ]; then _setup_pending=1; fi
 printf '\n============================================================\n'
 if [ "$_runtime_switched" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。実行方法を %s に切り替えました。\n' "$RUNTIME_MODE"
     if [ "$_setup_pending" -eq 1 ]; then
         printf '単独接続で通知を使うには、接続情報の登録が必要です。保存済みの設定は引き継がれます。\n'
     fi
+elif [ "$_configured" -eq 1 ] && [ "$_scope_debt" -eq 1 ]; then
+    printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
+    printf '単独接続で通知を使うには、接続情報の登録が必要です。\n'
 elif [ "$_configured" -eq 1 ] && [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
     printf '固定URLとテナント管理者の設定を確認・再開するには %s setup accounts を実行してください。\n' "$(shell_quote "$MCS_SHIM")"
@@ -1355,7 +1376,7 @@ if [ "$_setup_pending" -eq 0 ]; then
     printf '\n設定と接続の状態は次のコマンドで確認できます:\n    %s %s check\n' "$PYQ" "$SETUPQ"
     printf '設定を見直す場合:\n    %s setup\n' "$(shell_quote "$MCS_SHIM")"
 else
-if [ "$_runtime_switched" -eq 1 ] && [ "$_configured" -eq 1 ]; then
+if { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; } && [ "$_configured" -eq 1 ]; then
 printf '\n切替後の設定では、保存済みの項目は引き継がれます。不足している接続情報だけを確認します。\n'
 else
 printf '\n初期設定で用意するもの\n'
@@ -1388,13 +1409,15 @@ elif [ -t 0 ] && [ -t 1 ]; then
 fi
 fi
 # Explicit installer lifecycle only; ordinary runtime startup never creates an intent.
+# The channel preparation needs the connection credentials, so it waits out the
+# scope debt; a completed init settles that debt and is re-probed here.
+if [ "$_init_completed" -eq 1 ]; then
+    _scope_debt=0
+    if _standalone_scope_debt; then _scope_debt=1; fi
+fi
 _slack_channels_fit=0
-if [ "$SETUP_STATUS" -eq 0 ]; then
-    if [ "$_runtime_switched" -eq 0 ] && [ "$_configured" -eq 1 ]; then
-        _slack_channels_fit=1
-    elif [ "$_runtime_switched" -eq 1 ] && [ "$_init_completed" -eq 1 ]; then
-        _slack_channels_fit=1
-    fi
+if [ "$SETUP_STATUS" -eq 0 ] && [ "$_configured" -eq 1 ] && [ "$_scope_debt" -eq 0 ]; then
+    _slack_channels_fit=1
 fi
 if [ "$_slack_channels_fit" -eq 1 ]; then
     if [ "$SKIP_SERVICES" -eq 1 ]; then
@@ -1406,22 +1429,38 @@ fi
 # Show follow-up steps for this install.
 printf '\n次にすること（上から順に）:\n'
 printf '    初期設定で済ませた手順は省いてください。\n'
-if [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = standalone ]; then
+# The migration checklist belongs to machines that operated in Hermes mode
+# before: a fresh standalone installation (never configured) has no Hermes-side
+# bot connections to stop, however much connection setup it still owes.
+if [ "$RUNTIME_MODE" = standalone ] && [ "$_configured" -eq 1 ] \
+        && { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; }; then
     printf '\n    切替に関する確認:\n'
     printf '    - 同じBot認証情報で二重に接続しないよう、Hermes側のSlack/Discord接続を停止・無効化してください。\n'
     printf '      Hermes連携のinboxを独立モードのhostは処理しません。\n'
-    if [ -f "$HERMES_LLAMA_PLIST" ] && loaded ai.hermes.llamacpp 2>/dev/null; then
+elif [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = hermes ]; then
+    printf '\n    切替に関する確認:\n'
+    printf '    - Hermesのgatewayとプラグイン接続が有効であることを確認してください。\n'
+    printf '    - 独立モードのhostは停止済みです。同じBot認証情報の接続がHermes側で有効になるまで通知は届きません。\n'
+fi
+# The leftover hermes llama registration is a machine-state debt of its own,
+# independent of any connection setup or migration history: it loads at every
+# login and fights the MCS-managed server for the port, so it is called out
+# whenever a standalone machine still carries the file.
+if [ "$RUNTIME_MODE" = standalone ] && [ -f "$HERMES_LLAMA_PLIST" ]; then
+    if loaded ai.hermes.llamacpp 2>/dev/null; then
         printf '    - ポート8080のAIは現在もHermes管理のサーバー（ai.hermes.llamacpp）が応答しています。このまま利用できます。\n'
         printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、install.sh を再実行してください。\n'
         printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
         printf '        launchctl bootout gui/%s/ai.hermes.llamacpp\n' "$(id -u)"
         printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
         printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
+    else
+        printf '    - Hermes管理のAIサーバーの登録が残っています。ログインのたびに読み込まれ、MCS管理のサーバーと競合します。\n'
+        printf '      Hermes側を使い続ける場合はそのまま起動してください。使わない場合は登録を削除し、install.sh を再実行してください。\n'
+        printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
+        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+        printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
     fi
-elif [ "$_runtime_switched" -eq 1 ] && [ "$RUNTIME_MODE" = hermes ]; then
-    printf '\n    切替に関する確認:\n'
-    printf '    - Hermesのgatewayとプラグイン接続が有効であることを確認してください。\n'
-    printf '    - 独立モードのhostは停止済みです。同じBot認証情報の接続がHermes側で有効になるまで通知は届きません。\n'
 fi
 if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
     printf '    基本設定がまだの場合は、先にこちらを実行してください。\n'

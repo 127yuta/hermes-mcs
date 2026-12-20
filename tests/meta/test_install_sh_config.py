@@ -4,7 +4,7 @@ import os
 import json
 import subprocess
 import pytest
-from install_sh_testkit import INSTALL as INSTALL, SAVED_FLAGS as SAVED_FLAGS, _calls as _calls, _inject_before_config_persistence as _inject_before_config_persistence, _race_config_writer as _race_config_writer, _real_config_writer as _real_config_writer, _run as _run, _world as _world
+from install_sh_testkit import INSTALL as INSTALL, SAVED_FLAGS as SAVED_FLAGS, _bootstraps as _bootstraps, _calls as _calls, _inject_before_config_persistence as _inject_before_config_persistence, _race_config_writer as _race_config_writer, _real_config_writer as _real_config_writer, _run as _run, _world as _world
 
 
 def _fresh_config(runtime, *, saved=True):
@@ -374,11 +374,80 @@ def test_split_runtime_switch_defers_missing_scopes_to_setup(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'fresh-runner runtime-edit-decision' in _calls(stub)
     assert 'fresh-runner runtime-edit-apply' in _calls(stub)
+    assert '切り替えました' in result.stdout
     saved = json.loads(config.read_text())
     assert saved['runtime_mode'] == 'standalone'
     assert 'allowed_user_ids' not in saved['notify']['slack']
     assert all(saved[key] == value for key, value in initial.items()
                if key not in ('install_args', 'runtime_mode'))
+
+
+def test_split_runtime_switch_rerun_keeps_migration_guidance(tmp_path):
+    """The switch flag describes one run, but the connection debt lives in the
+    configuration: a later run no longer switches anything, yet it must keep the
+    migration checklist and the setup guidance until init settles the debt."""
+    home, _, stub, env = _world(tmp_path)
+    overrides = {
+        'notify_target': 'slack:C0123456789', 'notify_system_target': 'slack:C0987654321',
+        'notify': {'interactive': 'slack', 'slack': {
+            'profile': 'default', 'application_id': 'A0123456789', 'team_id': 'T0123456789',
+            'channel_id': 'C0123456789'}},
+    }
+    _split_production_settings(home, **overrides)
+    flags = ('--mode', 'standalone', '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
+    first = _run(env, None, *flags)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert '切り替えました' in first.stdout
+    assert '切替に関する確認' in first.stdout
+    second = _run(env, None, *flags)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert '切り替えました' not in second.stdout
+    assert '切替に関する確認' in second.stdout
+    assert '基本設定がまだの場合は' in second.stdout
+    # The channel preparation needs the missing credentials, so it must not run
+    # — not even its --no-services skip note — while the debt is open.
+    assert 'Slack専用チャンネル' not in second.stdout
+
+
+def test_standalone_never_installs_beside_a_lingering_hermes_plist(tmp_path):
+    """A hermes llama plist that is merely unloaded returns at every login: while
+    the file exists the install neither puts in a competing server nor moves the
+    pinned models out from under it — removal guidance is shown instead."""
+    home, hermes_home, stub, env = _world(tmp_path)
+    _split_production_settings(home, runtime_mode='standalone')
+    agents = home / 'Library' / 'LaunchAgents'
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / 'ai.hermes.llamacpp.plist').write_text('<plist/>')
+    models = hermes_home / 'models'
+    models.mkdir(parents=True)
+    pinned = models / 'Qwen3.5-9B-Q4_K_M.gguf'
+    pinned.write_text('stub-model-bytes\n')
+    result = _run(env, None, '--no-plugin', '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not _bootstraps(stub, 'ai.mcs.llamaserver')
+    assert not (home / '.mcs' / 'models' / 'Qwen3.5-9B-Q4_K_M.gguf').exists()
+    assert pinned.read_text() == 'stub-model-bytes\n'
+    assert '登録を削除してから install.sh を再実行' in result.stderr
+    # The epilogue repeats the leftover registration as machine-state debt even
+    # for machines without any connection setup outstanding.
+    assert 'ログインのたびに読み込まれ、MCS管理のサーバーと競合します' in result.stdout
+
+
+def test_standalone_moves_pinned_models_once_the_hermes_registration_is_gone(tmp_path):
+    """With the plist file removed nothing can come back for the old files, so the
+    pinned model moves to the mode's own directory instead of downloading again."""
+    home, hermes_home, stub, env = _world(tmp_path)
+    _split_production_settings(home, runtime_mode='standalone')
+    models = hermes_home / 'models'
+    models.mkdir(parents=True)
+    source = models / 'Qwen3.5-9B-Q4_K_M.gguf'
+    source.write_text('stub-model-bytes\n')
+    result = _run(env, None, '--no-plugin', '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / '.mcs' / 'models' / 'Qwen3.5-9B-Q4_K_M.gguf').read_text() == 'stub-model-bytes\n'
+    assert not source.exists()
+    assert len(_bootstraps(stub, 'ai.mcs.llamaserver')) == 1
+    assert not any(c.startswith('curl') and 'huggingface.co' in c for c in _calls(stub))
 
 
 def test_split_runtime_switch_refuses_unconfigured_target_before_software(tmp_path):
@@ -395,11 +464,14 @@ def test_split_runtime_switch_refuses_unconfigured_target_before_software(tmp_pa
     protected = [config, authority, *(settings / (name + '.json') for name in provider_settings.PROVIDERS)]
     before = {path: path.read_bytes() for path in protected}
     result = _run(env, None, '--mode', 'standalone', '--no-llm', '--no-plugin', '--no-services', '--no-recovery')
-    assert result.returncode != 0
+    # The decision's exit status must survive the capture under `set -e`: the
+    # guided refusal leaves through the installer's own `exit 1`, never the
+    # command substitution's raw status.
+    assert result.returncode == 1
     assert {path: path.read_bytes() for path in protected} == before
     assert 'fresh-runner runtime-edit-decision' in _calls(stub)
     assert 'fresh-runner runtime-edit-apply' not in _calls(stub)
-    assert '実行方法を切り替えるには、先に対話の初期設定で' in result.stderr
+    assert '切替後の設定に残る問題を先に解消してから' in result.stderr
     assert not any(line.startswith(('brew ', 'git clone', 'uv ', 'launchctl bootstrap')) for line in _calls(stub))
     assert '【1/6】' not in result.stdout
 
@@ -893,6 +965,9 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
         os.close(master)
     if outcome == 'save':
         assert json.loads(config.read_text()) == {**common, 'runtime_mode': 'standalone'}
+        # A bootstrap machine never operated in any mode: completing the first
+        # installation with a runtime choice is not a migration away from one.
+        assert '切り替えました' not in output.decode(errors='replace')
     elif outcome == 'cancel':
         assert config.read_bytes() == before
     else:

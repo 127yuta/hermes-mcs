@@ -91,11 +91,18 @@ def _validate_standalone_switch(config):
     The documented migration is install-first, configure-after: the wizard
     collects the actor scopes (operator grants live outside the shared
     configuration) once the connectors exist. Requiring them before the
-    switch would dead-end every Hermes machine, so the standalone connection
-    requirements are the transitional ones here; connectors without scopes
-    fail closed and cannot exchange messages until the setup completes."""
+    switch would dead-end every Hermes machine, so while any scope is
+    incomplete the standalone connection requirements are transitional —
+    connectors without complete scopes fail closed and cannot exchange
+    messages until the setup completes, and the carried-over notification
+    target stays inert with them. Once every scope does validate, though,
+    the connectors go live the moment the switch commits, so a target they
+    cannot deliver to (a Hermes-style user target, for instance) is a real
+    regression rather than a transitional one and still blocks."""
     from mcs_config import validate_config, validate_standalone, validate_standalone_scope
-    transitional = set(validate_standalone(config)) | set(validate_standalone_scope(config))
+    transitional = set(validate_standalone_scope(config))
+    if transitional:
+        transitional |= set(validate_standalone(config))
     return [error for error in validate_config(config)[0] if error not in transitional]
 
 def _bootstrap_common_valid(common):
