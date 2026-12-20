@@ -9883,12 +9883,13 @@ function checkPostSummaryFrame() {
   assert.match(content(contentBox.children[0]), /合成 看護師/);
   assert.equal(contentBox.children[1], summary);
   assert.equal(summary.tagName, "div");
-  assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["div", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
+  assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["p", "合成要約A"], ["p", "合成要約B"]]);
   assert.equal(contentBox.children[2], footer);
   const original = footer.children[0];
   assert.equal(original.tagName, "details");
   assert.equal(original.open, false);
-  assert.equal(original.children[0].textContent, "原文（4字）");
+  assert.equal(original.children[0].textContent, "原文");
+  assert.equal(original.children[0].title, "原文（4字）");
   assert.equal(content(original.children[1]), "合成本文");
   assert.equal(footer.children[1].className, "reply-link");
   // A direct activation can happen right above the mobile toolbar. Wait for
@@ -9911,11 +9912,11 @@ function checkPostSummaryFrame() {
   const detail = render(row, true).querySelector(".post-content");
   assert.equal(detail.children[2].className, "post-original");
   assert.equal(detail.children[2].open, false);
-  assert.match(content(render({...row, body_text: "🙂合成"})), /原文（3字）/);
+  assert.match(render({...row, body_text: "🙂合成"}).querySelector(".post-original").children[0].title, /原文（3字）/);
   for (const status of ["pending", "failed", "attention", "unknown"]) {
     const pending = render({...row, summary_state: status, summary_state_label: null, summary_lines: []});
     assert.equal(pending.querySelector(".post-original").open, false);
-    assert.match(content(pending), /要約なし・原文（4字）/);
+    assert.equal(pending.querySelector(".post-original").children[0].textContent, "要約なし・原文");
     assert.match(content(pending), /合成本文/);
   }
   const absent = render({...row, body_text: null, body_state: "unknown", body_complete: false});
@@ -9946,8 +9947,9 @@ function checkPostSummaryZones() {
   const summary = node.querySelector(".post-summary"), original = node.querySelector(".post-original");
   const body = original.querySelector(".post-body");
   assert.equal(original.open, false);
-  assert.deepEqual(summary.querySelectorAll(".zone-count").map(child => [child.textContent, child.className]),
-    [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"], ["🔎 3", "zone-count zone-aside"]]);
+  assert.equal(summary.getAttribute("aria-label"), "要約");
+  assert.equal(summary.querySelectorAll(".zone-count").length, 0, "omit duplicate counts above the same lines");
+  assert.match(content(summary), /ほか: 介護・受診.*3件/);
   assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className),
     ["zone zone-head", "zone zone-change", "zone zone-aside", "zone zone-aside"]);
   assert.equal(summary.querySelectorAll(".summary-rule").length, 1);
@@ -10666,12 +10668,13 @@ async function checkLocalStampControls() {
   const menu = run("localStampControls")(observed);
   assert.equal(menu.querySelector("details"), null, "all five actions are one tap from the post");
   assert.equal(menu.querySelectorAll(".stamp-image").length, 5);
-  assert.match(content(menu), /押すと送信/);
+  assert.doesNotMatch(content(menu), /押すと送信/);
+  assert.match(menu.getAttribute("aria-label"), /MCSスタンプ/);
   const kinds = ["viewed", "accepted", "thanked", "good", "completed"];
   const icons = ["👀", "🙆", "🙏", "👍", "✅"];
   for (const [i, self] of icons.entries()) {
     const selected = run("localStampControls")({...observed, stamps: {...observed.stamps, self}});
-    assert.match(content(selected.querySelector(".stamp-hint")), /選択中/);
+    assert.ok(selected.querySelector(".stamp-heading").hidden);
     const options = selected.querySelectorAll(".stamp-button");
     assert.deepEqual(options.map(option => option.dataset.stampKind), kinds);
     assert.equal(options[i].textContent, "取り消し");
@@ -10726,7 +10729,8 @@ async function checkLocalStampSend() {
   sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);
   await press.onclick(); await press.onclick();
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
-  assert.equal(box.querySelector(".stamp-hint").textContent, "押すと送信");
+  assert.ok(box.querySelector(".stamp-heading").hidden);
+  assert.equal(box.querySelector(".stamp-heading").children.length, 0);
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
   sandbox.fetch = async route => reply({error: "stamp_snapshot_changed"}, false, 400);
@@ -10770,7 +10774,7 @@ async function checkLocalStampSend() {
   assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
   assert.equal(posted.reason, "ケアボードのスタンプ操作：「見ました」を取り消し");
   await runTimers();
-  assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  assert.equal(statusOf(box)[0].textContent, "見ましたを取り消しました");
   run("stampAttempts.clear()");
   const closed = run("localStampControls")(row), thread = document.createElement("div");
   thread.append(closed);
@@ -10802,10 +10806,10 @@ async function checkLocalStampSend() {
   await button(box, "送信結果を再確認").onclick();
   assert.equal(checks.length, 3);
   assert.ok(checks.every(([route, method]) => route.includes("stamp-status?id=11111111-1111-4111-8111-111111111111") && method === "GET"));
-  assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  assert.equal(statusOf(box)[0].textContent, "いいねを送信しました");
   assert.ok(press.disabled);
   reopen();
-  assert.equal(statusOf(closed)[0].textContent, "送信確認済み");
+  assert.equal(statusOf(closed)[0].textContent, "いいねを送信しました");
   assert.equal(closed.querySelector(".stamp-recheck"), null);
   assert.equal(timers.length, 0, "a manual receipt read does not restart polling");
   run("stampAttempts.clear()");

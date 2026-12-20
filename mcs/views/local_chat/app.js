@@ -1306,7 +1306,7 @@ function postHasSummary(row) {
 function postOriginal(row, body, summarized, expandOriginal = false) {
   // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
   const original = row.body_state !== "deleted" && row.body_text ?
-    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文（${Array.from(row.body_text).length}字）`), body) : null;
+    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文`, null, {title: `原文（${Array.from(row.body_text).length}字）`}), body) : null;
   if (original) {
     original.open = expandOriginal;
     // Wait for the native disclosure to open. Only a direct activation should
@@ -1495,7 +1495,8 @@ function postStampNotes(row, detailed, footer) {
     return [];
   }
   const heading = mismatch ? "別に取得した記録" : "押した人";
-  const summary = el("summary", heading, null, ...counts);
+  const summary = el("summary", null, null, el("span", heading, "sr-only"), ...counts);
+  summary.title = heading;
   if (!counts.length) summary.append(el("span", "（スタンプなし）"));
   const at = el("p", `件数の取得　${when}`, "post-note");
   return [el("details", null, "post-note stamp-actors", summary, at,
@@ -1530,14 +1531,12 @@ const ZONE_TONE = {urgent: "urgent", headline: "head", action: "act", conditiona
 const ZONE_NAME = {action: "依頼", conditional: "条件つき"};
 // The same summary leads the room, the linked patient timeline, and the post detail.
 function postSummary(row, body, original) {
-  const box = el("div", null, "post-summary"), head = el("div", "記録の要約", "post-summary-head");
-  box.append(head);
+  const box = el("div", null, "post-summary", {role: "group", "aria-label": "要約"});
   const zones = row.summary_zones || [];
   if (!zones.some(zone => zone.items?.some(item => item.text?.trim()))) {
     for (const line of row.summary_lines) box.append(el("p", line));
     return box;
   }
-  const legend = el("span", null, "zone-legend");
   let picked = null;
   if (original) original.ontoggle = () => {
     if (original.open || !picked) return;
@@ -1546,10 +1545,9 @@ function postSummary(row, body, original) {
     markBody(body, row.body_text, []);
   };
   for (const zone of zones) {
-    if (zone.key === "unverified" && box.children.length > 1) box.append(el("hr", null, "summary-rule"));
+    if (zone.key === "unverified" && box.children.length) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
     if (zone.label) {
-      legend.append(el("span", `${Array.from(zone.label)[0]} ${zone.total ?? zone.items.length + zone.more}`, `zone-count zone-${tone}`));
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {
@@ -1574,7 +1572,6 @@ function postSummary(row, body, original) {
     line.append(items);
     box.append(line);
   }
-  if (legend.children.length) head.append(legend);
   return box;
 }
 // Redraws the post's text with the given [start, end) ranges marked; the text itself never changes.

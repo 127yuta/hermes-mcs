@@ -303,7 +303,6 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .post-body-missing { color: var(--muted); }
 .post-summary { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
-.post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
 .post-original[open] { margin: 2px 0; }
 .post-original > summary, .context-source > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
 .post-original > summary:hover, .context-source > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -315,10 +314,6 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
   .zone .zone-source { min-height: 44px; min-width: min(44px, 100%); }
 }
 /* A quoted item reveals and highlights only the original text of its own post. */
-.zone-legend { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
-.zone-count { padding: 0 7px; border-radius: 999px; line-height: 1.6; color: var(--ink-2); background: var(--muted-bg); }
-.zone-count.zone-act { color: var(--accent-ink); background: var(--accent-soft); }
-.zone-count.zone-aside { background: none; box-shadow: inset 0 0 0 1px var(--muted-line); color: var(--muted-ink); }
 .zone { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; font-size: var(--fs-sm); }
 .zone-label { flex: 0 0 11.5em; color: var(--ink-2); font-weight: 550; }
 .zone-items { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
@@ -655,9 +650,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .request-create { min-height: var(--control); }
 .post-commands { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
 .stamp-picker { min-width: 0; flex: 1 0 min(100%, 242px); max-width: 290px; color: var(--ink); font-size: var(--fs-sm); }
-.stamp-heading { display: flex; align-items: baseline; gap: 2px 6px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
-.stamp-heading strong { color: var(--accent-ink); font-weight: 600; }
-.stamp-hint { overflow-wrap: anywhere; }
+.stamp-heading:not([hidden]) { display: flex; overflow-wrap: anywhere; align-items: baseline; gap: 2px 6px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
 /* MCS ご利用ガイド 基本操作 p.8「リアクションアイコンを押す」の操作欄の5画像。
    https://about.medical-care.net/html/usersguide/download/pdf/mcs_guide.pdf#page=8
    One authenticated, local 266×32 strip. Only these symbols are included. */
@@ -694,6 +687,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .stamp-controls .stamp-cancel { color: var(--danger); background: var(--accent-soft); border-color: var(--accent); }
 
 .stamp-status { padding: 6px 10px; background: var(--info-bg); color: var(--info-ink); border-radius: var(--radius-sm); }
+.stamp-status[data-state="confirmed"] { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-block: 0; }
+.stamp-refresh { min-width: 44px; min-height: 44px; }
 .stamp-recheck { display: block; margin-top: 4px; }
 .stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }
 .stamp-unavailable { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
@@ -867,7 +862,7 @@ summary.chat-reply-quote-head time { margin-inline-start: 8px; }
 }
 .chat-tiers .post-footer { padding-block-start: 4px; }
 .chat-quick-tools { display: inline-flex; gap: 4px; }
-.chat-footer-keep { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-footer-keep { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .chat-post-cont { margin-block-start: -6px; border-block-start-style: dotted; }
 .chat-post-cont .avatar { visibility: hidden; block-size: 0; }
 .chat-post-cont .post-heading { font-size: 0.92em; }

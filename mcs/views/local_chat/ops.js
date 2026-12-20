@@ -5,7 +5,7 @@
 // snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
 // Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
-const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
+const stampOutcomes = {rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
   stamp_snapshot_changed: "表示後にデータが更新されました。「更新」で投稿と自分のスタンプを確認し直してください。",
   stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
@@ -36,16 +36,17 @@ function renderStampAttempt(box, attempt) {
     };
     status.append(check);
   }
-  box.querySelector(".stamp-refresh")?.remove();
+  const heading = box.querySelector(".stamp-heading");
+  heading.hidden = !attempt.locked || attempt.state === "confirmed";
+  heading.replaceChildren();
+  if (!heading.hidden) heading.append(el("span", attempt.label));
   if (attempt.state === "confirmed") {
     const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
     refresh.onclick = () => $("refresh").click();
-    box.querySelector(".stamp-heading").append(refresh);
+    status.append(refresh);
   }
   status.dataset.state = attempt.state;
   status.hidden = false;
-  const hint = box.querySelector(".stamp-hint");
-  hint.textContent = attempt.locked ? attempt.label : stampHint(stampSources.get(box)?.row.stamps?.self);
 }
 
 function stampRestriction() {
@@ -106,10 +107,6 @@ function stampValue(emoji, count) {
   return el("span", null, "stamp-value", {title: known.label}, stampIcon(known.kind),
     count == null ? null : el("span", known.label, "stamp-count-name sr-only"), el("span", text));
 }
-function stampHint(self) {
-  const previous = stampByEmoji.get(self);
-  return previous ? `${previous.label}を選択中・変更／取消` : "押すと送信";
-}
 function buildStampControls(row, room) {
   // A session restriction repeats on every card. Leave the cause in view and fold the instructions.
   const restriction = stampRestriction();
@@ -135,8 +132,7 @@ function buildStampControls(row, room) {
   const self = row.stamps.self || "";
   box.classList.toggle("stamp-selected", stampByEmoji.has(self));
   box.setAttribute("aria-label", `MCSスタンプ（MCS ID ${row.project_id}、${box.dataset.subject}）`);
-  box.append(el("div", null, "stamp-heading", el("strong", "MCSスタンプ"), el("span", stampHint(self), "stamp-hint")),
-    choices, status);
+  box.append(el("div", null, "stamp-heading", {hidden: true}), choices, status);
   function add(kind, name, cancel) {
     const label = cancel ? "取り消し" : name;
     const button = el("button", label, cancel ? "button stamp-button stamp-cancel" : "button stamp-button");
@@ -178,10 +174,10 @@ function syncStampAttempt(box) {
   status.replaceChildren();
   status.hidden = true;
   delete status.dataset.state;
-  box.querySelector(".stamp-refresh")?.remove();
+  box.querySelector(".stamp-heading").hidden = true;
   box.querySelector(".stamp-controls").hidden = false;
   for (const button of box.querySelectorAll(".stamp-button")) button.disabled = false;
-  box.querySelector(".stamp-hint").textContent = stampHint(stampSources.get(box)?.row.stamps?.self);
+  box.querySelector(".stamp-heading").replaceChildren();
 }
 
 async function sendLocalStamp(row, kind, label, box, room) {
@@ -199,6 +195,8 @@ async function sendLocalStamp(row, kind, label, box, room) {
     previous ? `「${prior}」から「${label}」に変更` : `「${label}」を送信`;
   const reason = `ケアボードのスタンプ操作：${action}`;
   const update = (status, message, pending = false, recheck = null) => {
+    if (status === "confirmed") message = !kind ? `${prior}を取り消しました` :
+      previous ? `${label}に変更しました` : `${label}を送信しました`;
     const attempt = {message, state: status, label: action, pending, locked: status !== "refused", generation: state.generation};
     if (recheck) stampRechecks.set(attempt, recheck);
     if (attempt.locked) stampAttempts.set(key, attempt);
@@ -243,7 +241,7 @@ function pollStampStatus(commandId, update, user) {
   const read = async () => {
     try {
       const data = await api("hc/stamp-status", {id: commandId});
-      if (data.state === "confirmed") {update(data.state, stampOutcomes.confirmed); return "done";}
+      if (data.state === "confirmed") {update(data.state); return "done";}
       if (data.state === "rejected") {
         let reason = stampErrors[data.error];
         if (data.error === "stamp_account_mismatch") {
