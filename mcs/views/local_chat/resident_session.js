@@ -30,6 +30,7 @@ function closeResidentScreen(reason = "expired") {
   // Even with an unsaved editor, a revoked screen must not stay visible behind
   // a leave-page prompt or be printable while the registration page loads.
   document.documentElement.hidden = true;
+  if (typeof collabState !== "undefined") collabState.pendingReplies.clear();
   hideConnectionWait();
   document.title = "職員認証 | ケアボード";
   // Read before the address is cleared below. A sign-out or a change of staff starts from the first screen,
@@ -106,6 +107,10 @@ async function checkResidentSession({fresh = false} = {}) {
           updateSharedWarn();
           if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
         }
+      }
+      if (hc.stamps !== session.stamps) {
+        hc.stamps = session.stamps;
+        syncStampControls(document);
       }
       return true;
     } catch (error) {

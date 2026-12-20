@@ -22,6 +22,8 @@ function planDocumentAction(patientId, plan, reload) {
   const draft = plan.status === "draft";
   const print = el("button", draft ? "下書きの書面を確認" : "書面を確認", "text-button", {type: "button"});
   const stale = "計画か台帳の内容が変わりました。書面は発行していません。読み直して内容を確認してください。";
+  // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
+  const closed = () => print.closest("details")?.open === false;
   const matches = doc => doc?.patient_id === patientId && doc.plan_id === plan.plan_id &&
     doc.version === plan.version && doc.confirmed === !draft && Boolean(doc.watermark) === draft &&
     doc.digest && doc.fields?.length;
@@ -35,6 +37,7 @@ function planDocumentAction(patientId, plan, reload) {
       if (["version_conflict", "not_found"].includes(error.code)) return {notice: stale, stale: true};
       throw error;
     }
+    if (closed()) return {notice: "計画を閉じたため、発行していません。"};
     if (!matches(doc)) return {notice: stale, stale: true};
     return {
       op: "pharmacy/care-plan-document.issue",
@@ -48,6 +51,11 @@ function planDocumentAction(patientId, plan, reload) {
         if (!matches(issued) || issued.digest !== doc.digest) {
           action.message.textContent = "発行結果を確認できません。再発行せず、画面を読み直してください。";
           action.controls.disabled = true;
+          return;
+        }
+        if (closed()) {
+          action.message.textContent = "発行済みです。再発行すると別の記録が残ります。";
+          showNotice("計画書の発行を記録しました。計画を閉じたため、印刷画面は開いていません。");
           return;
         }
         action.message.textContent = "発行を記録しました。";

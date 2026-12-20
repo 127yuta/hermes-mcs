@@ -12,6 +12,7 @@ import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import historical
 import pharmacy_usage
 from homecare_records import InvalidFields
 from homecare_store import Conflict
@@ -59,8 +60,8 @@ def _patient(db, actor, name="合成 花子"):
 
 
 def _prescribe(db, actor, patient, lines, days_ago=1):
-    return prescriptions.create(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
-                                     "lines": lines}, actor=actor)
+    return historical(db, {"patient_id": patient, "issued_on": (TODAY - timedelta(days=days_ago)).isoformat(),
+                           "lines": lines}, actor=actor)
 
 
 def _line(usage, code=None, name="合成薬"):
@@ -79,8 +80,16 @@ def _row(db, number):
     return dict(db.execute("SELECT * FROM pharmacy_usage_presets WHERE number=?", (number,)).fetchone())
 
 
-VALUES = {"number": 101, "text": "合成 1日2回 朝夕", "reading": "ごうせいあさゆう", "line_kind": "regular",
-          "timings": ["morning", "evening"], "per_day": 2, "interval_days": None}
+VALUES = {"number": 101, "text": "合成 1日2回 朝夕", "reading": "ごうせいあさゆう"}
+LEGACY = {"line_kind": "regular", "timings": ["morning", "evening"], "per_day": 2, "interval_days": 1}
+
+
+def _stored_details(db, number):
+    row = _row(db, number)
+    return {key: row[key] for key in LEGACY}
+
+
+EMPTY_DETAILS = {"line_kind": "", "timings": "[]", "per_day": None, "interval_days": None}
 
 
 # ---- 0025: the table and its first rows ----
@@ -93,12 +102,11 @@ def test_the_first_rows_are_general_usages_valid_as_written_and_made_by_no_one(d
     assert {row["active"] for row in rows} == {1} and {row["version"] for row in rows} == {1}
     assert {row["created_by"] for row in rows} == {None} and {row["updated_by"] for row in rows} == {None}
     assert all(row["created_at"] > 0 and row["updated_at"] > 0 for row in rows)
-    # every first row passes the same check a staff member's create goes through, unchanged
     for row in rows:
-        values = {field: row[field] for field in ("number", "text", "reading", "line_kind", "per_day", "interval_days")}
-        values["timings"] = json.loads(row["timings"])
-        cleaned = presets.clean(values)
-        assert cleaned == {**values, "timings": row["timings"]}, row["number"]
+        values = {field: row[field] for field in VALUES}
+        assert presets.clean(values) == values, row["number"]
+        assert not LEGACY.keys() & presets.get(db, row["preset_id"]).keys()
+        assert isinstance(json.loads(row["timings"]), list)
     assert _audits(db, "pharmacy.usage-preset.create") == []
 
 
@@ -139,13 +147,14 @@ def test_admin_pharmacist_and_clerk_may_edit_but_other_and_unqualified_are_refus
 def test_create_update_remove_restore_check_versions_and_audit_each_step(db, presets):
     actor = _people(db)["clerk"]
     record = presets.create(db, VALUES, actor=actor)
-    assert record["number"] == 101 and record["timings"] == ["evening", "morning"] and record["version"] == 1
+    assert record["number"] == 101 and not LEGACY.keys() & record.keys() and record["version"] == 1
+    assert _stored_details(db, 101) == EMPTY_DETAILS
     assert record["active"] == 1 and record["sort_order"] == SEEDED + 1, "a new preset goes last"
     assert _audits(db, "pharmacy.usage-preset.create") == [
         {"kind": "pharmacy.usage-preset.create", "entity_id": record["preset_id"], "actor_staff_id": actor}]
-    changed = presets.update(db, record["preset_id"], {**VALUES, "text": "合成 1日2回 朝夕食後", "per_day": None},
+    changed = presets.update(db, record["preset_id"], {**VALUES, "text": "合成 1日2回 朝夕食後"},
                              expected_version=1, actor=actor)
-    assert changed["text"] == "合成 1日2回 朝夕食後" and changed["per_day"] is None and changed["version"] == 2
+    assert changed["text"] == "合成 1日2回 朝夕食後" and not LEGACY.keys() & changed.keys() and changed["version"] == 2
     with pytest.raises(Conflict, match="version_conflict"):
         presets.update(db, record["preset_id"], VALUES, expected_version=1, actor=actor)
     removed = presets.remove(db, record["preset_id"], expected_version=2, actor=actor)
@@ -215,10 +224,8 @@ def test_listing_puts_active_first_in_order_and_counts_ninety_days_of_use(db, pr
     assert by_number[9]["use_count"] == 2, "spacing and full-width forms are one usage; one count per prescription"
     assert by_number[1]["use_count"] == 0
     assert by_number[3]["updated_by_name"] == "合成 事務" and by_number[1]["updated_by_name"] is None
-    assert set(items[0]) == {"preset_id", "number", "text", "reading", "line_kind", "timings", "per_day",
-                             "interval_days", "sort_order", "active", "version", "use_count", "updated_at",
-                             "updated_by_name"}
-    assert isinstance(items[0]["timings"], list)
+    assert all(set(item) == {"preset_id", "number", "text", "reading", "sort_order", "active", "version",
+                             "use_count", "updated_at", "updated_by_name"} for item in items)
     assert len(listed["digest"]) == 64 and listed["digest"] == presets.listing(db, today=TODAY)["digest"]
 
 
@@ -252,94 +259,115 @@ def test_reorder_checks_the_digest_takes_exactly_the_active_rows_and_audits_once
 
 # ---- candidates for a usage field ----
 
-def _texts(result):
-    return [item["text"] for item in result["items"]]
-
-
-def test_candidates_put_the_patients_previous_then_frequent_then_number_order_without_repeats(db, presets):
+def test_shortcuts_keep_office_order_without_patient_or_frequency_overrides(db, presets):
     actor = _people(db)["pharmacist"]
     patient, other = _patient(db, actor), _patient(db, actor, "合成 次郎")
-    # the office often uses 7 (three prescriptions), then 4 (two); another patient's lines count too
     for _ in range(3):
         _prescribe(db, actor, other, [_line("1日2回 朝夕食後")], days_ago=10)
-    for _ in range(2):
-        _prescribe(db, actor, other, [_line("1日1回 就寝前")], days_ago=10)
-    # this patient's last prescription: the drug D1 was taken 夕食後, the second rp is a free text
-    _prescribe(db, actor, patient, [_line("合成の古い用法", code="D1")], days_ago=60)
-    _prescribe(db, actor, patient, [_line("1日1回 夕食後", code="D1"), _line("合成 1日1回 昼 食直後", code="D2")],
-               days_ago=30)
-    result = presets.candidates(db, "", patient_id=patient, code_system="demo", drug_code="D1", rp_index=2,
-                                today=TODAY)
-    items = result["items"]
-    assert [(item["text"], item["source"]) for item in items[:4]] == [
-        ("1日1回 夕食後", "previous"), ("合成 1日1回 昼 食直後", "previous"),
-        ("1日2回 朝夕食後", "frequent"), ("1日1回 就寝前", "frequent")]
-    assert items[0]["preset_id"] == _row(db, 3)["preset_id"] and items[0]["number"] == 3, "a preset's text keeps its row"
-    assert items[1]["preset_id"] is None and items[1]["number"] is None, "a usage only the previous one had"
-    # the rest follow the number order, and nothing already shown comes again
-    rest = [item["number"] for item in items[4:]]
-    assert rest == sorted(rest) and not {3, 4, 7} & set(rest)
-    assert {item["source"] for item in items[4:]} == {"preset"}
-    assert len(items) == 20 and result["more"] == SEEDED + 1 - 20
-    assert set(items[0]) == {"preset_id", "number", "text", "line_kind", "timings", "per_day", "interval_days", "source"}
-    # without the patient's context only the office order is left
-    plain = presets.candidates(db, "", today=TODAY)
-    assert [(item["number"], item["source"]) for item in plain["items"][:4]] == [
-        (7, "frequent"), (4, "frequent"), (3, "frequent"), (1, "preset")]
-    assert plain["more"] == SEEDED - 20
+    _prescribe(db, actor, patient, [_line("1日1回 夕食後", code="D1"), _line("合成 1日1回 昼 食直後", code="D2")])
+    listed = presets.listing(db, today=TODAY)
+    assert listed["items"][6]["use_count"] == 3
+    ids = [row["preset_id"] for row in listed["items"]]
+    reordered = presets.reorder(db, ids[::-1], listed["digest"], actor=actor, today=TODAY)
+    expected = [{key: row[key] for key in VALUES} for row in reordered["items"]]
+    result = presets.candidates(db, "")
+    assert result == {"items": expected[:20], "more": SEEDED - 20}
+    params = {"q": "", "patient_id": str(patient), "code_system": "demo", "drug_code": "D1", "rp_index": "2"}
+    assert pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY)["items"] == expected[:20]
 
 
-def test_candidates_fill_a_missing_breakdown_from_the_reading_rules(db, presets):
-    actor = _people(db)["pharmacist"]
-    patient = _patient(db, actor)
-    _prescribe(db, actor, patient, [_line("合成 1日2回 朝夕食後に", code="D1")], days_ago=3)
-    item = presets.candidates(db, "", patient_id=patient, code_system="demo", drug_code="D1", today=TODAY)["items"][0]
-    read = pharmacy_usage.read("", "合成 1日2回 朝夕食後に")
-    assert item["source"] == "previous" and item["preset_id"] is None
-    assert (item["line_kind"], item["timings"], item["per_day"], item["interval_days"]) == (
-        read["line_kind"], sorted(read["timings"]), read["per_day"], read["interval_days"])
-    assert item["line_kind"] == "regular" and item["per_day"] == 2
+@pytest.mark.parametrize("field", LEGACY)
+def test_even_valid_legacy_details_are_refused_including_csv_import(db, presets, field):
+    actor = _people(db)["clerk"]
+    existing = _row(db, 1)
+    review = presets.preview(db, ["101,合成 1日2回 朝夕,ごうせいあさゆう"])
+    for value in (LEGACY[field], None):
+        old = {**VALUES, field: value}
+        with pytest.raises(InvalidFields) as error:
+            pharmacy_api.write(db, "usage-preset.create", old, actor=actor, registry=REGISTRY)
+        assert error.value.fields == [field]
+        with pytest.raises(InvalidFields) as error:
+            pharmacy_api.write(db, "usage-preset.update", {**old, "number": 1, "id": existing["preset_id"],
+                               "expected_version": 1}, actor=actor, registry=REGISTRY)
+        assert error.value.fields == [field]
+        with pytest.raises(InvalidFields) as error:
+            presets.import_rows(db, [old], review["digest"], actor=actor)
+        assert error.value.fields == ["rows"]
+    assert _row(db, 1) == existing
+    assert db.execute("SELECT count(*) FROM pharmacy_usage_presets").fetchone()[0] == SEEDED
+    assert not _audits(db, "pharmacy.usage-preset.create") and not _audits(db, "pharmacy.usage-preset.update")
 
 
 def test_candidates_match_a_number_kana_reading_or_part_of_the_text(db, presets):
     actor = _people(db)["clerk"]
     presets.remove(db, _row(db, 17)["preset_id"], expected_version=1, actor=actor)
-    assert [item["number"] for item in presets.candidates(db, "12", today=TODAY)["items"]] == [12]
-    assert [item["number"] for item in presets.candidates(db, "１２", today=TODAY)["items"]] == [12]
-    assert presets.candidates(db, "17", today=TODAY)["items"] == [], "a removed preset is not offered"
+    assert [item["number"] for item in presets.candidates(db, "12")["items"]] == [12]
+    assert [item["number"] for item in presets.candidates(db, "１２")["items"]] == [12]
+    assert presets.candidates(db, "17")["items"] == [], "a removed preset is not offered"
     # kana is the head of the reading, in hiragana or katakana
-    assert [item["number"] for item in presets.candidates(db, "ちょう", today=TODAY)["items"]] == [1, 6, 7, 8, 20]
-    assert [item["number"] for item in presets.candidates(db, "チョウユウ", today=TODAY)["items"]] == [7, 8]
-    assert presets.candidates(db, "しょくご", today=TODAY)["items"] == [], "only the head of the reading"
+    assert [item["number"] for item in presets.candidates(db, "ちょう")["items"]] == [1, 6, 7, 8, 20]
+    assert [item["number"] for item in presets.candidates(db, "チョウユウ")["items"]] == [7, 8]
+    assert presets.candidates(db, "しょくご")["items"] == [], "only the head of the reading"
     # anything else is a part of the text, spacing and width folded
-    assert [item["number"] for item in presets.candidates(db, "毎食", today=TODAY)["items"]] == [9, 10, 11, 13]
-    assert [item["number"] for item in presets.candidates(db, "朝夕食後", today=TODAY)["items"]] == [7]
-    assert [item["number"] for item in presets.candidates(db, "1日2回朝夕", today=TODAY)["items"]] == [7, 8]
+    assert [item["number"] for item in presets.candidates(db, "毎食")["items"]] == [9, 10, 11, 13]
+    assert [item["number"] for item in presets.candidates(db, "朝夕食後")["items"]] == [7]
+    assert [item["number"] for item in presets.candidates(db, "1日2回朝夕")["items"]] == [7, 8]
     with pytest.raises(ValueError, match="bad_request"):
-        presets.candidates(db, "合" * 101, today=TODAY)
+        presets.candidates(db, "合" * 151)
 
 
 def test_a_number_finds_its_preset_even_when_another_number_has_the_same_text(db, presets):
-    """Matching comes before folding repeated texts, so the asked number is never hidden behind an earlier one."""
+    """Two numbers can refer to the same text and remain independently selectable."""
     actor = _people(db)["clerk"]
     for number in (501, 502):
         presets.create(db, {"number": number, "text": "合成 同じ書き方の用法"}, actor=actor)
-    assert [item["number"] for item in presets.candidates(db, "502", today=TODAY)["items"]] == [502]
-    assert [item["number"] for item in presets.candidates(db, "同じ書き方", today=TODAY)["items"]] == [501], "one text is offered once"
+    assert [item["number"] for item in presets.candidates(db, "502")["items"]] == [502]
+    assert [item["number"] for item in presets.candidates(db, "同じ書き方")["items"]] == [501, 502], "both numbered shortcuts remain available"
 
 
-def test_the_frequent_order_is_kept_for_five_minutes(db, presets, monkeypatch):
+def test_explicit_number_and_matching_text_never_include_saved_or_patient_details(db, presets):
+    actor = _people(db)["pharmacist"]
+    patient = _patient(db, actor)
+    original = _row(db, 1)
+    before = _stored_details(db, 1)
+    assert before != EMPTY_DETAILS
+    edited = dict(VALUES, number=1, text="合成 共通用法")
+    _prescribe(db, actor, patient, [dict(_line(edited["text"], code="D1"), line_kind="regular",
+                                        timings=["evening"], per_day=2)])
+    current = presets.update(db, original["preset_id"], edited, expected_version=1, actor=actor)
+    assert _stored_details(db, 1) == before and not LEGACY.keys() & current.keys()
+
+    def choices(query):
+        params = {"q": query, "patient_id": str(patient), "code_system": "demo", "drug_code": "D1", "rp_index": "1"}
+        return pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY)["items"]
+
+    for query in ("1", "１", "共通", "ごうせい"):
+        assert choices(query) == [edited]
+    removed = presets.remove(db, current["preset_id"], expected_version=current["version"], actor=actor)
+    assert choices("1") == [] and choices("共通") == []
+    restored = presets.restore(db, current["preset_id"], expected_version=removed["version"], actor=actor)
+    assert not LEGACY.keys() & (removed.keys() | restored.keys())
+    assert _stored_details(db, 1) == before and choices("共通") == [edited]
+
+
+def test_the_list_counts_are_kept_for_five_minutes_without_reordering_search(db, presets, monkeypatch):
     actor = _people(db)["pharmacist"]
     patient = _patient(db, actor)
     clock = [1000.0]
     monkeypatch.setattr(presets, "_clock", lambda: clock[0])
+
+    def counts():
+        return {row["text"]: row["use_count"] for row in presets.listing(db, today=TODAY)["items"]}
+
     _prescribe(db, actor, patient, [_line("1日1回 起床時")])
-    assert _texts(presets.candidates(db, "", today=TODAY))[0] == "1日1回 起床時"
+    initial = presets.candidates(db, "")
+    assert counts()["1日1回 起床時"] == 1
     for _ in range(2):
         _prescribe(db, actor, patient, [_line("疼痛時")])
-    assert _texts(presets.candidates(db, "", today=TODAY))[:2] == ["1日1回 起床時", "1日1回 朝食後"]
+    assert counts()["疼痛時"] == 0
     clock[0] += 301
-    assert _texts(presets.candidates(db, "", today=TODAY))[:2] == ["疼痛時", "1日1回 起床時"]
+    assert counts()["疼痛時"] == 2 and counts()["1日1回 起床時"] == 1
+    assert presets.candidates(db, "") == initial
 
 
 # ---- CSV import ----
@@ -366,8 +394,30 @@ def test_preview_refuses_more_than_500_lines_and_bad_shapes(db, presets, lines):
         presets.preview(db, lines)
 
 
+@pytest.mark.parametrize("field, value", [
+    ("text", "\x00合成"), ("text", "合成\ud800"), ("reading", "ご\x00う"), ("reading", "\udfff"),
+])
+def test_unwritable_text_is_refused_before_preview_or_save(db, presets, field, value):
+    actor = _people(db)["clerk"]
+    row = presets.create(db, VALUES, actor=actor)
+    bad = {**VALUES, field: value}
+    with pytest.raises(InvalidFields) as error:
+        presets.update(db, row["preset_id"], bad, expected_version=row["version"], actor=actor)
+    assert error.value.fields == [field] and presets.get(db, row["preset_id"]) == row
+    preview = presets.preview(db, [f"101,{bad['text']},{bad['reading']}", "102,合成𠮷"])
+    assert preview["rows"][0]["error"] == field
+    json.dumps(preview, ensure_ascii=False).encode("utf-8")
+    with pytest.raises(InvalidFields) as invalid:
+        presets.import_rows(db, [bad], preview["digest"], actor=actor)
+    assert invalid.value.fields == ["rows"]
+    result = presets.import_rows(db, preview["rows"][1:], preview["digest"], actor=actor)
+    assert result == {"created": 1, "updated": 0, "unchanged": 0}
+    assert _row(db, 102)["text"] == "合成𠮷"
+
+
 def test_import_writes_once_audits_each_row_and_overwrites_a_used_number(db, presets):
     actor = _people(db)["pharmacist"]
+    before = _stored_details(db, 1)
     lines = ["101,合成 1日1回 朝食後,ごうせい", "1,1日1回 朝食後（合成）,ちょうしょくご", "2,1日1回 昼食後,ちゅうしょくご"]
     preview = presets.preview(db, lines)
     rows = [{key: row[key] for key in ("number", "text", "reading")} for row in preview["rows"]]
@@ -382,8 +432,8 @@ def test_import_writes_once_audits_each_row_and_overwrites_a_used_number(db, pre
     result = presets.import_rows(db, rows, preview["digest"], actor=actor)
     assert result == {"created": 1, "updated": 1, "unchanged": 1}
     created = _row(db, 101)
-    assert created["created_by"] == actor and created["line_kind"] == "regular" and created["per_day"] == 1
-    assert created["timings"] == '["morning"]', "the breakdown is read from the text"
+    assert created["created_by"] == actor and _stored_details(db, 101) == EMPTY_DETAILS
+    assert before != EMPTY_DETAILS and _stored_details(db, 1) == before
     first = _row(db, 1)
     assert first["text"] == "1日1回 朝食後（合成）" and first["version"] == 2 and first["updated_by"] == actor
     assert _row(db, 2)["version"] == 1, "an identical row is left as it was"
@@ -440,9 +490,38 @@ def test_routes_read_and_write_through_the_same_checks(db, presets):
     _prescribe(db, people["pharmacist"], patient, [_line("合成 前回の用法", code="D1")])
     found = pharmacy_api.read(db, "usage-candidates", {"q": "", "patient_id": str(patient), "code_system": "demo",
                                                        "drug_code": "D1", "rp_index": "1"}, registry=REGISTRY)
-    assert found["items"][0] == {**found["items"][0], "text": "合成 前回の用法", "source": "previous"}
+    assert found["items"][0] == {"number": 101, "text": "合成 変更", "reading": "ごうせいあさゆう"}
+    assert len(found["items"]) == 20 and found["more"] == 4
+    assert all(item["number"] != 102 for item in found["items"])  # 検索語なしでは並び順の末尾
+    assert all(item["text"] != "合成 前回の用法" for item in found["items"])
     with pytest.raises(ValueError, match="bad_request"):
         pharmacy_api.read(db, "usage-candidates", {"q": "", "rp_index": "x"}, registry=REGISTRY)
+
+
+def test_master_candidates_do_not_replace_a_local_number(db, presets):
+    import local_chat_homecare
+
+    route = "usage-candidates"
+    plain = pharmacy_api.read(db, route, {"q": "1"}, registry=REGISTRY)
+    params = local_chat_homecare._read_params("pharmacy/usage-candidates", "q=1&master=1")
+    both = pharmacy_api.read(db, route, params, registry=REGISTRY)
+    assert plain == both
+    official = both.pop("master")
+    assert both == {"items": [{"number": 1, "text": "1日1回 朝食後", "reading": "ちょうしょくご"}], "more": 0}
+    assert official["edition"] == "20251101" and len(official["items"]) == 12
+    params["q"] = "1050W10000000000"
+    result = pharmacy_api.read(db, route, params, registry=REGISTRY)
+    assert not result["items"]
+    assert result["master"]["items"][0]["name"] == "必要時　服用"
+    assert result["master"]["items"][0]["condition"]
+    params = local_chat_homecare._read_params("pharmacy/usage-candidates", "q=101&master=1&form=2")
+    assert pharmacy_api.read(db, route, params, registry=REGISTRY)["master"]["items"] == []
+    assert pharmacy_api.read(db, route, {"q": "101", "form": "2"}, registry=REGISTRY)["master"]["items"] == []
+    for invalid in ({"form": "7"}, {"form": "7", "master": "1"}, {"form": [], "master": "1"}):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, route, invalid, registry=REGISTRY)
+    with pytest.raises(ValueError, match="bad_request"):
+        pharmacy_api.read(db, route, {"q": "1", "master": "2"}, registry=REGISTRY)
 
 
 def test_candidates_leave_out_the_prescription_being_corrected(db, presets):
@@ -452,18 +531,19 @@ def test_candidates_leave_out_the_prescription_being_corrected(db, presets):
     _prescribe(db, actor, patient, [_line("合成 前の処方の用法", code="D1")], days_ago=30)
     current = _prescribe(db, actor, patient, [_line("合成 直している処方の用法", code="D1")])["prescription_id"]
     params = {"q": "", "patient_id": str(patient), "code_system": "demo", "drug_code": "D1", "rp_index": "1"}
-    texts = [item["text"] for item in pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY)["items"]
-             if item["source"] == "previous"]
-    assert texts == ["合成 直している処方の用法"]
+    plain = pharmacy_api.read(db, "usage-candidates", {}, registry=REGISTRY)
+    assert pharmacy_api.read(db, "usage-candidates", params, registry=REGISTRY) == plain
     found = pharmacy_api.read(db, "usage-candidates", {**params, "exclude_id": str(current)}, registry=REGISTRY)
-    assert [item["text"] for item in found["items"] if item["source"] == "previous"] == ["合成 前の処方の用法"]
+    assert found == plain
+    assert all("合成" not in item["text"] for item in found["items"])
 
 
-def test_usage_candidates_take_the_six_fields_of_a_usage_field_and_nothing_else():
-    """The page sends q, the patient, the drug, the rp position and the prescription being corrected."""
+def test_usage_candidates_take_only_the_fields_of_a_usage_lookup():
+    """Existing query parameters are accepted without restoring history suggestions."""
     import local_chat_homecare
     query = "q=4&patient_id=1&code_system=demo&drug_code=D1&rp_index=1&exclude_id=7"
     assert local_chat_homecare._read_params("pharmacy/usage-candidates", query)["exclude_id"] == "7"
+    assert local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&master=1")["master"] == "1"
     with pytest.raises(ValueError):
         local_chat_homecare._read_params("pharmacy/usage-candidates", query + "&mystery=a")
 
@@ -476,8 +556,7 @@ def test_a_prescription_dated_after_today_is_neither_used_nor_previous(db, prese
     _prescribe(db, actor, patient, [_line("1日3回 毎食後", code="D1")], days_ago=-3)
     by_number = {item["number"]: item for item in presets.listing(db, today=TODAY)["items"]}
     assert by_number[9]["use_count"] == 0, "a prescription dated after today is not counted"
-    found = presets.candidates(db, "", patient_id=patient, code_system="demo", drug_code="D1", rp_index=1, today=TODAY)
-    assert [item["text"] for item in found["items"] if item["source"] == "previous"] == ["合成 前の処方の用法"]
+    assert not presets.candidates(db, "前の処方")["items"]
 
 
 def test_preview_refuses_a_line_whose_quote_is_never_closed(db, presets):

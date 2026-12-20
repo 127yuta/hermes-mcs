@@ -85,7 +85,7 @@ def _card_sources(db, cards, as_of, out):
                 JOIN notification_view_manifests m ON m.manifest_id=a.manifest_id
                 JOIN notification_cards c ON c.card_id=a.card_id
                 WHERE m.invalidated=0 AND m.source_generation=c.source_generation
-                  AND a.card_id IN ({card_marks}) AND a.created_at<=?
+                  AND m.card_id=a.card_id AND m.created_at<=a.created_at AND a.card_id IN ({card_marks}) AND a.created_at<=?
                   AND (a.withdrawn_at IS NULL OR a.withdrawn_at>?)""",
             [*chunk, as_of, as_of]).fetchall())
     for ack in acks:
@@ -103,23 +103,29 @@ def _card_sources(db, cards, as_of, out):
 def _card_assignments(db, cards, as_of, out):
     if not cards or not table_exists(db, "notification_triage"):
         return
-    triage = _by_card(db, "notification_triage", "card_id,owner,state,last_actor,updated_at,defer_until", cards)
-    for card_id, row in cards.items():
-        tri = triage.get(card_id)
-        if tri is None or type(tri["updated_at"]) not in (int, float) or tri["updated_at"] > as_of:
-            continue
-        active = tri["state"] == "assigned" or (
-            tri["state"] == "deferred" and (tri["defer_until"] is None or tri["defer_until"] > as_of))
-        if not active:
-            continue
-        try:
-            shown = json.loads(row["shown"] or "[]")
-        except (TypeError, ValueError, RecursionError):
-            continue
-        for mid in shown:
-            if mid in out:
-                _add(out, mid, "card_assign", tri["owner"] or tri["last_actor"], tri["updated_at"],
-                     state=tri["state"])
+    # A claim has no manifest id. Resolve its display before filtering by requested posts.
+    for chunk, marks in _chunks(sorted(cards)):
+        rows = db.execute(
+            f"""SELECT t.owner,t.last_actor,t.updated_at,t.state,t.defer_until,m.shown
+                FROM notification_triage t
+                JOIN notification_view_manifests m ON m.manifest_id=(
+                    SELECT v.manifest_id FROM notification_view_manifests v
+                    WHERE v.card_id=t.card_id AND v.invalidated=0 AND v.created_at<=t.updated_at
+                    ORDER BY v.created_at DESC,v.manifest_id DESC LIMIT 1)
+                WHERE t.card_id IN ({marks}) AND t.updated_at<=?""", [*chunk, as_of])
+        for tri in rows:
+            active = tri["state"] == "assigned" or (
+                tri["state"] == "deferred" and (tri["defer_until"] is None or tri["defer_until"] > as_of))
+            if not active:
+                continue
+            try:
+                shown = json.loads(tri["shown"] or "[]")
+            except (TypeError, ValueError, RecursionError):
+                continue
+            for mid in shown if isinstance(shown, list) else ():
+                if type(mid) is int and mid in out:
+                    _add(out, mid, "card_assign", tri["owner"] or tri["last_actor"], tri["updated_at"],
+                         state=tri["state"])
 
 
 def _mcs_stamps(db, ids, as_of, out):
@@ -164,11 +170,26 @@ def _mcs_replies(db, ids, as_of, out):
                  reply_message_id=row["message_id"])
 
 
-def _outside(db, ids, as_of, out):
+def _outside(db, ids, as_of, out, *, per_message):
     if not table_exists(db, "artifacts"):
         return
     rows = {}
     for chunk, marks in _chunks(ids):
+        # Signal, loop and task records can reference the same post without closing it.
+        handled = db.execute(
+            f"""SELECT a.message_id,a.content,a.created_at FROM artifacts a
+                JOIN messages m ON m.message_id=a.message_id AND m.project_id=a.project_id
+                WHERE a.kind='external_handling_v1' AND a.message_id IN ({marks}) AND a.created_at<=?""",
+            [*chunk, as_of])
+        for row in handled:
+            try:
+                record = json.loads(row["content"])
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if (isinstance(record, dict) and record.get("target_kind") == "message"
+                    and type(record.get("message_id")) is int and record["message_id"] == row["message_id"]):
+                _add(out, row["message_id"], "outside", record.get("actor"), row["created_at"],
+                     kind="external_handling_v1", state="external_done")
         found = db.execute(
             f"""SELECT artifact_id,message_id,content,meta,created_at FROM artifacts
                 WHERE kind='signal_v1' AND message_id IN ({marks}) AND created_at<=?
@@ -182,7 +203,9 @@ def _outside(db, ids, as_of, out):
                 continue
             key = meta.get("key")
             if isinstance(key, str):
-                rows[key] = (row, content)
+                # The footer previously looked up each shown post independently.
+                # The closing view still considers the latest state of each signal.
+                rows[(row["message_id"], key) if per_message else key] = (row, content)
     for row, content in rows.values():
         if content.get("state") == "dismissed" and row["message_id"] in out:
             _add(out, row["message_id"], "outside", content.get("dismissed_by"),
@@ -209,25 +232,36 @@ def _sort(records):
     return sorted(records, key=lambda row: (row["at"], order.get(row["source"], 99), str(row["actor_ref"])))
 
 
+def shared_records(db, message_ids, *, as_of):
+    """Read the footer's local rounds and outside handling without expanding card history."""
+    return _records(db, message_ids, as_of, shared_only=True)
+
+
 def confirmations(db, message_ids, *, as_of):
     """``{message_id: [{source, actor_ref, at, ...}]}`` at ``as_of``.
 
     Card-level records are expanded to the message ids their shown set contained. Withdrawals and
     removals count only by their timestamps; an absent row is no confirmation, never proof of none.
     """
+    return _records(db, message_ids, as_of, shared_only=False)
+
+
+def _records(db, message_ids, as_of, *, shared_only):
     if type(as_of) not in (int, float):
         raise ValueError("bad_as_of")
     ids = _ids(message_ids)
     out = {mid: [] for mid in ids}
     if not ids:
         return out
-    # one manifest scan serves both card-level sources
-    cards = _current_cards(_shown_rows(db, ids, as_of))
-    _card_sources(db, cards, as_of, out)
-    _card_assignments(db, cards, as_of, out)
-    _mcs_stamps(db, ids, as_of, out)
-    _mcs_replies(db, ids, as_of, out)
-    _outside(db, ids, as_of, out)
+    if not shared_only:
+        # one manifest scan serves both card-level sources
+        cards = _current_cards(_shown_rows(db, ids, as_of))
+        _card_sources(db, cards, as_of, out)
+        active = {cid for cid, card in cards.items() if card["delivery_state"] != "revoked"}
+        _card_assignments(db, active, as_of, out)
+        _mcs_stamps(db, ids, as_of, out)
+        _mcs_replies(db, ids, as_of, out)
+    _outside(db, ids, as_of, out, per_message=shared_only)
     _local_round(db, ids, as_of, out)
     return {mid: _sort(rows) for mid, rows in out.items()}
 

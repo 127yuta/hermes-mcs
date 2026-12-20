@@ -188,16 +188,28 @@ def register_homecare_module_validator(validator):
     _homecare_module_validator = validator
 
 
-def _homecare_config(v):
-    """The enabled home-care module list; available names are checked by the catalog when it is loaded."""
+def homecare_module_list(v):
+    """Read the list and report malformed outer blocks. Only an omitted list gets the historical default."""
     if not isinstance(v, dict) or set(v) - {"modules"}:
-        return "modulesだけを持つJSONオブジェクトを指定してください"
-    names = v.get("modules", ["pharmacy"])
+        return None, "modulesだけを持つJSONオブジェクトを指定してください"
+    return v.get("modules", ["pharmacy"]), None
+
+
+def homecare_module_list_problem(names):
+    """Validate the list shape even without a catalog of installed modules."""
     if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
         return "modules: 有効にするモジュール名の文字列の並びを指定してください"
     if len(set(names)) != len(names):
         return "modules: 同じモジュールを重ねて指定しないでください"
-    return _homecare_module_validator(names) if _homecare_module_validator else None
+    return None
+
+
+def _homecare_config(v):
+    """The enabled home-care module list; available names are checked by the catalog when it is loaded."""
+    names, problem = homecare_module_list(v)
+    if problem:
+        return problem
+    return (_homecare_module_validator or homecare_module_list_problem)(names)
 
 
 def _urgency_escalation(v):

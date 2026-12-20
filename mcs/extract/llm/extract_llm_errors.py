@@ -32,6 +32,7 @@ from extract_llm_progress import (
 from extract_llm_proofs import (
     _artifact_witness,
     _checkpoint_identity,
+    _checkpoint_keys,
     _delete_checkpoint_keys_tx,
     _verify_atomic_witness,
 )
@@ -86,7 +87,9 @@ def _failure_observation(value):
         if type(item) is str and len(item) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in item):
             out[key] = item
     chunk = value.get("failed_chunk")
-    if type(chunk) is str and len(chunk) <= 16 and chunk.isdigit():
+    # Root indices are decimal strings here. Split paths use the checkpoint grammar.
+    if type(chunk) is str and len(chunk) <= 16 and (
+            (chunk.isascii() and chunk.isdecimal()) or _checkpoint_keys(chunk)):
         out["failed_chunk"] = chunk
     issues = value.get("repair_issues")
     if isinstance(issues, dict) and len(issues) <= 32:

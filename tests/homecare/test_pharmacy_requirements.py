@@ -146,3 +146,17 @@ def test_filing_states(world):
                            reason="合成", admin=True, resident=True)
     result = requirements.check(db, REGISTRY, pid, "2026-01")
     assert result["filing"]["filed"] is True and result["filing"]["needs_review"] is True
+
+
+def test_invalid_office_cannot_report_within_range(world):
+    import pharmacy_api
+    db, _, pid = world
+    address = homecare_records.get(db, "patient", pid)["address"]
+    db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
+               (pid, hashlib.sha256(address.encode()).hexdigest(), 135.0, 34.0, 0.0))
+    assert requirements.distance_km(db, pid, (float("nan"), 135.0)) is None
+    params = {"patient": pid, "month": "2026-01", "office_lat": "NaN", "office_lon": "135"}
+    with pytest.raises(ValueError, match="bad_request"):
+        pharmacy_api.read(db, "requirements", params, registry=REGISTRY)
+    result = pharmacy_api.read(db, "requirements", {**params, "office_lat": 0, "office_lon": 0}, registry=REGISTRY)
+    assert result["requirements"]["distance_status"] == "over"

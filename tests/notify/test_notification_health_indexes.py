@@ -269,3 +269,40 @@ def test_cancelled_render_parts_are_rejected_by_the_render_state_index(tmp_path)
         assert notify_delivery_health.incomplete_parts_health(store.db, 100_000) == original
     finally:
         store.close()
+
+
+def test_delivery_time_and_card_sweep_stay_on_their_own_indexes(tmp_path):
+    """The state/delivery-id index must not turn a card lookup into a full history walk."""
+    import notify_card_state
+
+    store = make_ledger(tmp_path)
+    try:
+        db = store.db
+        assert notify_delivery_health.last_delivered_at(db) is None
+        _seed(db)
+        with db:
+            db.execute("UPDATE notification_renders SET state='cancelled' WHERE updated_at=1280")
+            db.execute("UPDATE notification_renders SET transport='slack' WHERE updated_at=1279")
+        missing, steps = _operations(
+            db, lambda db: notify_delivery_health.last_delivered_at(db, transport='lineworks', since=1278))
+        assert missing is None and steps < 5
+        assert notify_delivery_health.last_delivered_at(db, transport='discord', since=1278) == 1278
+        assert notify_delivery_health.last_delivered_at(db, transport='discord', since=1279) is None
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            assert notify_delivery_health.last_delivered_at(db) == 1279
+            assert notify_delivery_health.last_delivered_at(db, transport='discord') == 1278
+            assert notify_delivery_health.last_delivered_at(db, transport='lineworks') is None
+            assert not notify_card_state._card_parts_in_flight(db, 1)
+            assert notify_card_state._card_parts_in_flight(db, 6)  # rev 1 has unknown part 41
+        finally:
+            db.set_trace_callback(None)
+        plans = [[step[3] for step in db.execute("EXPLAIN QUERY PLAN " + sql)] for sql in statements]
+        assert len(plans) == 5
+        for plan in plans[:3]:
+            assert any("idx_nrenders_state_updated" in step for step in plan), plan
+        for plan in plans[3:]:
+            assert any("idx_nrenders_card" in step and "card_id=?" in step for step in plan), plan
+    finally:
+        store.close()

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の行数超過を該当行で案内",
+  "summary": "調剤指示のある処方を編集して60行を超えたとき、61行目が上限を超えていることを表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "60行以内の変更では、一包化や用量などの指示が抜けていないかをこれまでどおり照合します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "tests/homecare/test_pharmacy_entry.py"
+  ]
+}

@@ -121,6 +121,32 @@ def test_every_word_must_hit_and_a_number_is_a_strength_or_a_code_head(tmp_path)
     assert drug_catalog.search(cfg, "見本 別物") == []
 
 
+def test_strength_with_unit_is_matched_before_ranking_and_limit(tmp_path):
+    other = [(f"9000002{n:02d}", f"見本錠{n}5mg") for n in range(1, 25)]
+    cfg = _cfg(tmp_path, _products_document(STRENGTHS + other + [("900000105", "見本錠5.00mg")]))
+    preferred = {"adopted": {code for code, _ in other} | {"900000105"}, "recent": {"900000101": 10}}
+    for query in ("見本 5mg", "見本　５．０ｍｇ", "見本錠5.00mg", "見本 5"):
+        page = drug_catalog.search_page(cfg, query, preferred=preferred)
+        assert _codes(page["items"]) == ["900000105", "900000102"]
+        assert page["more"] == 0
+    assert _codes(drug_catalog.search(cfg, "見本 2.50mg")) == ["900000101"]
+    assert drug_catalog.search(cfg, "見本 5g") == []
+
+
+def test_search_units_of_identically_named_products_and_compound_strengths(tmp_path):
+    document = _products_document([("900000111", "見本液"), ("900000112", "見本液"),
+                                   ("900000113", "見本液"), ("900000114", "見本液")])
+    for entry, unit in zip(document["entries"], ("5mg/10mL1瓶", "5mg/20mL1瓶", "15mg/10mL1瓶", "0.5％1瓶")):
+        entry["products"][0]["unit"] = unit
+    cfg = _cfg(tmp_path, document)
+    assert _codes(drug_catalog.search(cfg, "見本液 10")) == ["900000111", "900000113"]
+    assert _codes(drug_catalog.search(cfg, "見本液 5mg/10mL")) == ["900000111"]
+    assert _codes(drug_catalog.search(cfg, "見本液 ５ｍｇ ２０ｍＬ")) == ["900000112"]
+    assert _codes(drug_catalog.search(cfg, "見本液 0.50%")) == ["900000114"]
+    assert drug_catalog.search(cfg, "見本液 5%") == []
+    assert len(drug_catalog.lookup_names(cfg, ["見本液"])["見本液"]) == 4
+
+
 def test_a_number_shorter_than_four_digits_is_a_strength_never_a_code_head(tmp_path):
     cfg = _cfg(tmp_path, _products_document([("100000401", "試験錠1mg"), ("100000402", "試験錠2mg"),
                                              ("600000403", "試験錠3mg")]))
@@ -146,6 +172,9 @@ def test_the_default_order_stays_by_name_and_the_api_fields_are_unchanged(tmp_pa
     assert set(items[0]) == {"code", "code_system", "name", "generic_name", "unit",
                              "form_code", "source_edition"}
     page = drug_catalog.search_page(cfg, "見本")
+    assert set(page) == {"items", "more"}
+    assert drug_catalog.search_page(cfg, "該当なし", include_status=True) == {
+        "items": [], "more": 0, "status": "active"}
     assert _codes(page["items"]) == _codes(items) and page["more"] == 0
     assert not any(item["adopted"] or item["recent"] for item in page["items"])
     # ranked (even with nothing adopted): a word at the head of the name first
@@ -185,3 +214,49 @@ def test_ranked_search_without_an_approved_dictionary_is_empty(tmp_path):
     cfg = _cfg(tmp_path, _products_document(STRENGTHS), approved=False)
     assert drug_catalog.search_page(cfg, "見本", preferred={"adopted": {"900000101"}}) == {
         "items": [], "more": 0}
+
+
+def test_general_name_does_not_spread_brand_aliases_across_products(tmp_path):
+    document = _source_document()
+    entry = document["entries"][1]
+    document["entries"] = [entry]
+    products = [{"medicine": f"9000000{n}", "name": f"合成錠5mg「社{n}」", "unit": "錠", "form_code": "1"}
+                for n in range(10, 31)]
+    entry["products"] = products
+    entry["source_codes"] = [{"medicine": p["medicine"], "drug_price": None, "general_name": "GEN000000001"}
+                             for p in products]
+    entry["aliases"] = [p["name"] for p in products] + ["合成固有別名"]
+    cfg = _cfg(tmp_path, document)
+    preferred = {"adopted": frozenset(p["medicine"] for p in products[:-1]), "recent": {}}
+    page = drug_catalog.search_page(cfg, products[-1]["name"], preferred=preferred)
+    assert _codes(page["items"]) == ["900000030"]
+    assert drug_catalog.search(cfg, "合成固有別名") == []
+    assert drug_catalog.search_page(cfg, entry["display"])["more"] == 1
+
+
+def test_exact_product_precedes_adopted_prefix_matches(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([("900000001", "合成錠「甲」"), ("900000002", "合成錠")]))
+    preferred = {"adopted": frozenset({"900000001"}), "recent": {}}
+    page = drug_catalog.search_page(cfg, "合成錠", preferred=preferred, limit=1)
+    assert _codes(page["items"]) == ["900000002"] and page["more"] == 1
+
+
+@pytest.mark.parametrize("name", ["合成錠1（5mg）", "合成錠１　５ｍｇ", "合成錠1 ( 5mg )"])
+def test_separate_numbers_do_not_form_an_adopted_exact_match(tmp_path, name):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000001", name), ("900000002", "合成錠15mg"), ("900000003", "合成錠15mg")]))
+    page = drug_catalog.search_page(cfg, "合成錠１５ｍｇ", preferred={"adopted": ["900000001"]},
+                                    display_key=lambda row: row.product.name, limit=1)
+    assert _codes(page["items"]) == ["900000002"]
+    assert page["items"][0]["ambiguous"] and page["more"] == 1
+    for query in ("5mg", "５", "合成錠1（5mg）", "合成錠1 5mg"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
+
+
+def test_grouped_strength_requires_complete_thousands(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000001", "合成錠１，５００．０mg"), ("900000002", "合成錠1,50mg")]))
+    for query in ("1500mg", "1,500", "１５００"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
+    assert drug_catalog.search(cfg, "150mg") == []
+    assert drug_catalog.search(cfg, "500") == []

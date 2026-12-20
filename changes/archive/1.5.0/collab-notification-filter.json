@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "「連絡・タスク」の通知一覧で検索中の一括既読を防止",
+  "summary": "検索語や絞り込みを変えると、前の一覧をすぐに消します。日本語の変換中も、前の一覧の通知を一括で既読にすることはできません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["操作者を切り替えると、通知一覧の検索語を消します。"],
+  "refs": ["mcs/views/local_chat/collab.js", "mcs/views/local_chat/notifications.js"]
+}

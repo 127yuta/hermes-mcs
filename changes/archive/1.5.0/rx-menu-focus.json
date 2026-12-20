@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "ほかの薬の用量を編集するときに別の薬が消えないようにする",
+  "summary": "行メニューを開いたあとに余白をクリックし、別の薬の用量欄でDeleteを押しても薬は消えません。",
+  "details": [
+    "メニューの操作キーは項目にフォーカスがある間だけ受け付けます。日本語の変換中にも実行しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

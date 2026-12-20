@@ -197,6 +197,7 @@ def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypa
     assert res["done"] == 1 and len(calls) == 1 and "前回出力" not in calls[0]
     assert not res["llm_calls"]["repair_calls"]
     assert res["llm_calls"]["first_pass_accepted_chunks"] == 1
+    assert res["llm_calls"]["repair_issues"]["attr"] == 2
     content = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_llm'").fetchone()[0])
     (symptom,) = content["symptoms"]
     assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
@@ -211,6 +212,8 @@ def test_batch_keeps_attribute_only_items_and_leaves_quote_failures_to_the_singl
             for index, body in enumerate((SUSPECTED, "夕方に発熱あり。"))]
     status, results, _meta = extract_llm_runner._run_batch_call(rows, ("local", "model"), 10**12, None)
     assert status == "ok" and set(results) == {0}
+    assert _meta["repair_issues"]["attr"] == 2
+    assert _meta["repair_issues"]["ev"] == 1
     (symptom,) = results[0]["symptoms"]
     assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
     assert results[0]["_evidence_dropped"] == 2

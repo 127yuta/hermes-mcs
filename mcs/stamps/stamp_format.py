@@ -88,7 +88,7 @@ def actor_line(summary) -> str:
             + f" · 観測 {when:%m-%d %H:%M}")
 
 
-def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
+def thread_stamp_line(metadata, summary=None, *, observed_time=True, notification=False) -> str:
     """スレッド投稿の1行: 絵文字ごとの件数と（取得済みなら）押した人、観測日時。"""
     counts = stamp_counts(metadata)
     failed = "・再" + ACQUISITION_STATES["fetch_failed"] if metadata["last_error"] else ""
@@ -96,15 +96,26 @@ def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
         return "スタンプ " + ACQUISITION_STATES["not_fetched"] + failed
     summary = summary or {}
     names: dict = {}
-    if observation_timestamp(summary.get("complete_at")) is not None:
+    observed = observation_timestamp(summary.get("complete_at")) is not None
+    if observed:
         for a in summary.get("actors") or []:
             if a.get("self") and metadata.get("own_post"):
                 continue          # one's own post counts others only
             names.setdefault(STAMP_EMOJI.get(a["reaction_type"], "❔"), []).append(
                 _actor_text(a["name"], 40) or "氏名不明")
+    # Compare before truncation, with the same self exclusion as the totals.
+    mismatch = (notification and observed and summary.get("state") != "not_fetched"
+                and {e: len(group) for e, group in names.items()} != counts)
+    if notification and not counts and not failed and not mismatch:
+        return ""
     parts, shown = [], 0
     for e, n in counts.items():
-        text, shown = _capped_names(names.get(e, []), shown)
+        group = names.get(e, [])
+        # A partial list can be marked incomplete. More names than stamps
+        # cannot be reconciled without guessing who still reacted.
+        if mismatch and len(group) > n:
+            group = []
+        text, shown = _capped_names(group, shown)
         part = f"{e}{n}"
         if text is not None:
             part += " " + text
@@ -116,6 +127,8 @@ def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
         text += " · 押した人 " + (ACQUISITION_STATES["fetch_failed"] if state == "failed" else "古い情報")
     elif counts and state == "not_fetched":
         text += " · 押した人 " + ACQUISITION_STATES["not_fetched"]
+    if mismatch:
+        text += " · スタンプの内訳と記録が一致しません"
     if observed_time:
         when = datetime.fromtimestamp(metadata["reactions_observed_at"], JST)
         text += f" · {when:%m-%d %H:%M}時点"

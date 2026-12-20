@@ -43,6 +43,8 @@ def nursing_module(folder=None):
         raise ValueError("bad_request")
 
     def write(db, op, body, **context):
+        if op == "ping":
+            return context["actor"], context["staff_id"], context["allowed"]
         raise ValueError("bad_request")
 
     def sheet(db, patient_id):
@@ -278,6 +280,8 @@ def test_module_routes_reach_their_own_modules_api(tmp_path):
     db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
     try:
         assert homecare_api.read(db, "nursing/ping", {}, registry=registry) == {"synthetic": "pong"}
+        assert homecare_api.write(db, "nursing/ping", {"actor": 2}, registry=registry, allowed={11},
+                                  actor_context={"staff_id": 3}) == (2, 3, {11})
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "nursing/unknown", {}, registry=registry)
         with pytest.raises(ValueError, match="bad_request"):

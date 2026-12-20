@@ -33,6 +33,7 @@ import local_chat_homecare as hc
 import mcs_local_chat as chat
 
 import homecare_testkit
+from rx_testkit import line as rx_line
 
 REGISTRY = homecare_testkit.REGISTRY
 first_staff = homecare_testkit.first_staff
@@ -108,8 +109,12 @@ def test_enabled_modules_have_one_configured_source():
     argv = chat.resident_argv(cfg, "/合成/root")
     assert argv.count("--homecare-module") == 1 and "pharmacy" in argv
     # A config that names no modules (every install before this setting existed) is pharmacy only, not an error.
-    for unset in ({}, {"homecare": {}}, {"homecare": None}, None):
+    for unset in ({}, {"homecare": {}}, None):
         assert homecare_catalog.configured(unset) == ("pharmacy",)
+    malformed = {**cfg, "homecare": None}
+    assert any(error.startswith("homecare") for error in mcs_config.validate_config(malformed)[0])
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        homecare_catalog.configured(malformed)
     plain = {key: value for key, value in cfg.items() if key != "homecare"}
     assert chat.resident_argv(plain, "/合成/root").count("--homecare-module") == 1
     for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
@@ -141,7 +146,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        (module, number) for module, last in (("core", 49), ("pharmacy", 25)) for number in range(1, last + 1)
+        (module, number) for module, last in (("core", 50), ("pharmacy", 27)) for number in range(1, last + 1)
     ]
     again.close()
 
@@ -693,18 +698,33 @@ def test_writes_need_same_origin_csrf_json_and_length(server, headers, status):
         "SELECT count(*) FROM staff").fetchone()[0] == 0
 
 
-def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
+@pytest.fixture
+def rx_catalog(monkeypatch):
+    import drug_catalog
+    import pharmacy_drug_search
+    monkeypatch.setattr(pharmacy_drug_search, "config", lambda: {})
+    monkeypatch.setattr(drug_catalog, "lookup_many", lambda cfg, codes: {})
+
+
+def test_only_prescription_entry_accepts_a_full_sixty_line_body(server, rx_catalog):
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     try:
         actor = first_staff(db)["staff_id"]
         pid = patient(db, actor)["patient_id"]
+        links.link(db, pid, 1, actor=actor)
     finally:
         db.close()
-    line = {"drug_name": "合成" * 50, "dose": "仮" * 60, "usage": "仮" * 100, "comment": "仮" * 200}
+    line = rx_line("合成" * 30, usage="仮" * 50, days=14, per_day=1, comment="仮" * 200)
     values = {"patient_id": pid, "issued_on": "2026-12-01", "lines": [line] * 60}
     payload = json.dumps({"actor": actor, "values": values}, ensure_ascii=False).encode()
     assert chat.MAX_BODY < len(payload) < chat.MAX_PRESCRIPTION_BODY
-    assert post(server, payload, op="pharmacy/usage.preview")[0] == 413
+    retired = "pharmacy/usage.preview"
+    free_text = json.dumps({"dose": "1回1錠", "usage": "1日3回"}).encode()
+    assert post(server, free_text, without("X-MCS-CSRF", length=len(free_text)), op=retired)[0] == 403
+    assert post(server, free_text, op=retired)[0] == 400
+    assert post(server, payload, op=retired)[0] == 413
+    assert post(server, payload, op="pharmacy/usage-preset.preview")[0] == 413
+    assert post(server, payload, op="staff.create")[0] == 413
     create = "pharmacy/prescription.create"
     assert post(server, payload, without("X-MCS-CSRF", length=len(payload)), op=create)[0] == 403
     status, data, _ = post(server, payload, op=create)
@@ -713,10 +733,12 @@ def test_only_prescription_entry_accepts_a_full_sixty_line_body(server):
     assert len(saved["lines"]) == 60 and saved["lines"][-1]["comment"] == line["comment"]
     update = "pharmacy/prescription.update"
     change = {"actor": actor, "id": saved["prescription_id"], "expected_version": saved["version"],
-              "values": {"lines": values["lines"]}}
-    assert post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)[0] == 200
+              "values": {"lines": values["lines"], "prep_groups": [], "mixes": []}}
+    status, data, _ = post(server, json.dumps(change, ensure_ascii=False).encode(), op=update)
+    assert status == 200 and json.loads(data)["record"]["lines"] == saved["lines"]
     preview = "pharmacy/prescription.preview"
-    assert post(server, payload, op=preview)[0] == 200
+    status, data, _ = post(server, payload.ljust(chat.MAX_PRESCRIPTION_BODY), op=preview)
+    assert status == 200 and json.loads(data)["lines"] == saved["lines"]
     for op in (create, update, preview):
         assert post(server, b"x" * (chat.MAX_PRESCRIPTION_BODY + 1), op=op)[0] == 413
 
@@ -731,6 +753,7 @@ def test_write_route_saves_and_maps_errors(server):
 
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     row = patient(db, 1)
+    links.link(db, row["patient_id"], 1, actor=1)
     db.close()
     for bad_time in (False, "10:00\n", "１０:００"):
         status, data, _mime = post(server, {"actor": 1, "values": visit_values(row["patient_id"], start_time=bad_time)},
@@ -934,7 +957,7 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/api/patients")[0] == 403
-    for asset in ("/app.js", "/workspace.js", "/workspace.css"):
+    for asset in ("/app.js", "/workspace.js", "/workspace.css", "/mcs-reactions.png"):
         assert resident_request(server, "GET", asset)[0] == 403
     cookie, _staff = enroll_session(server)
     status, page = resident_request(server, "GET", "/", cookie=cookie)
@@ -1008,7 +1031,7 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
     for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js",
-                 "/workspace.js", "/workspace.css"):
+                 "/workspace.js", "/workspace.css", "/mcs-reactions.png"):
         assert resident_request(server, "GET", path)[0] == 403
     # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")
@@ -1320,7 +1343,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
     assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()
@@ -1519,7 +1542,7 @@ def test_visit_create_tx_rejects_non_integer_round_ids_before_the_round_lookup(d
         assert error.value.fields == ["round_id"]
 
 
-def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_and_enter_prescriptions(db):
+def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_and_enter_prescriptions(db, rx_catalog):
     me = first_staff(db)
     clerk = staff(db, me["staff_id"])
     row = patient(db, me["staff_id"])
@@ -1538,7 +1561,7 @@ def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_
                                                          staff_id=clerk["staff_id"]), actor=clerk["staff_id"])
     assert delivered["status"] == "done"
     rx = prescriptions.create(db, {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
-                                   "lines": [{"drug_name": "合成錠A"}]}, actor=clerk["staff_id"])
+                                   "lines": [rx_line("合成錠A", days=14)]}, actor=clerk["staff_id"])
     assert rx["lines"][0]["drug_name"] == "合成錠A"
     assert REGISTRY.describe()["done_requires"]["pharmacy.home_visit"] == ["pharmacy.pharmacist"]
     assert "pharmacy.delivery" not in REGISTRY.describe()["done_requires"]
@@ -1568,43 +1591,53 @@ def test_staff_without_qualifications_can_be_registered_but_never_complete_or_ho
     assert done["status"] == "done"
 
 
-def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
+def test_prescriptions_keep_electronic_lines_in_order_and_require_the_master_code(db, rx_catalog):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
+    tablet = rx_line("合成錠A", days=14, single="1", usage="１日１回朝食後　服用", code="1011000400000000")
+    powder = rx_line("合成散B", days=7, unit="g", drug_code="9999999F1020", code_system="yj")
     values = {"patient_id": row["patient_id"], "issued_on": "2026-11-20", "institution": "合成クリニック",
-              "lines": [{"drug_name": "合成錠A", "code_system": "mhlw_medicine", "drug_code": "1234567F1020",
-                         "dose": "1錠", "usage": "朝食後", "days": 14}, {"drug_name": "合成散B"}]}
-    for line, field in (({"drug_name": ""}, "lines.1.drug_name"), ({"drug_name": "x", "drug_code": "1"},
-                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days"),
-                        ({"drug_name": "x", "code_system": "yj\n", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": "yj", "drug_code": "1149019F1020\n"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": " yj", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "code_system": "yj", "drug_code": "A" * 20 + "\n"}, "lines.1.drug_code"),
-                        ({"drug_name": "x", "started_on": "2026-02-31"}, "lines.1.started_on")):
+              "lines": [tablet, powder | {"rp_no": 2}]}
+    for change, field in (({"drug_name": ""}, "drug_name"), ({"drug_code": "1"}, "drug_code"),
+                          ({"drug_code": None}, "drug_code"), ({"days": 0}, "days"),
+                          ({"code_system": "yj\n", "drug_code": "9999999F1020"}, "code_system"),
+                          ({"code_system": "yj", "drug_code": "9999999F1020\n"}, "drug_code"),
+                          ({"code_system": " yj", "drug_code": "9999999F1020"}, "code_system"),
+                          ({"code_system": "yj", "drug_code": "A" * 20 + "\n"}, "drug_code"),
+                          ({"started_on": "2026-02-31"}, "started_on")):
         with pytest.raises(records.InvalidFields) as error:
-            prescriptions.create(db, values | {"lines": [line]}, actor=me["staff_id"])
-        assert error.value.fields == [field]
+            prescriptions.create(db, values | {"lines": [tablet | change]}, actor=me["staff_id"])
+        assert error.value.fields == ["lines.1." + field]
     with pytest.raises(records.InvalidFields) as error:
         prescriptions.create(db, values | {"lines": []}, actor=me["staff_id"])
     assert error.value.fields == ["lines"]
+    legacy = {"lines": [{"drug_name": "合成散B", "dose": "1g", "usage": "朝食後", "days": 7}]}
+    with pytest.raises(records.InvalidFields) as error:
+        prescriptions.create(db, values | legacy, actor=me["staff_id"])
+    assert {"lines.1.direction", "lines.1.dosage"} <= set(error.value.fields)
     created = prescriptions.create(db, values, actor=me["staff_id"])
     assert [line["drug_name"] for line in created["lines"]] == ["合成錠A", "合成散B"]
     assert created["lines"][0]["started_on"] is None and created["lines"][0]["ended_on"] is None
+    assert created["lines"][0]["direction"] == tablet["direction"] and created["lines"][0]["dose"] == "1錠"
+    assert created["lines"][1]["dosage"] == powder["dosage"]
     period = prescriptions.create(db, values | {"issued_on": "2026-11-21", "lines": [
-        {"drug_name": "合成錠A", "started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
+        tablet | {"started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
     assert period["lines"][0]["started_on"] == "2026-11-21" and period["lines"][0]["ended_on"] == "2026-12-04"
     with pytest.raises(records.InvalidFields) as error:
-        prescriptions.create(db, values | {"lines": [{"drug_name": "x", "started_on": "2026-12-04",
-                                                      "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
+        prescriptions.create(db, values | {"lines": [tablet | {"started_on": "2026-12-04",
+                                                               "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
     assert error.value.fields == ["lines.1.ended_on", "lines.1.started_on"]
-    updated = prescriptions.update(db, created["prescription_id"], {"lines": [{"drug_name": "合成散B"}]},
+    with pytest.raises(ValueError, match="^stale_client$"):
+        prescriptions.update(db, created["prescription_id"], legacy, expected_version=1, actor=me["staff_id"])
+    updated = prescriptions.update(db, created["prescription_id"],
+                                   {"lines": [powder], "prep_groups": [], "mixes": []},
                                    expected_version=1, actor=me["staff_id"])
     assert updated["version"] == 2 and [line["drug_name"] for line in updated["lines"]] == ["合成散B"]
     assert [item["prescription_id"] for item in prescriptions.for_patient(db, row["patient_id"])] == [
         period["prescription_id"], created["prescription_id"]]
 
 
-def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
+def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, rx_catalog):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
     links.link(db, row["patient_id"], 11, actor=me["staff_id"])
@@ -1619,7 +1652,7 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
     done = write("visit.create", {"values": visit_values(row["patient_id"], visit_date="2026-11-01",
                                                          staff_id=me["staff_id"], status="done")})
     write("pharmacy/prescription.create", {"values": {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
-                                                      "lines": [{"drug_name": "合成錠A"}]}})
+                                                      "lines": [rx_line("合成錠A", days=14)]}})
     assert homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                              mcs_patients=scope)["patient"]["patient_id"] == row["patient_id"]
     sheet = homecare_api.sheet(db, row["patient_id"], registry=REGISTRY, mcs_patients=scope, today="2026-11-20")
@@ -1649,8 +1682,9 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch):
     # The next page carries on where the first stopped: no gap, no repeat, however long the history.
     assert len(rest["items"]) == 13 and rest["more"] is False
     assert {v["visit_id"] for v in first["items"]}.isdisjoint(v["visit_id"] for v in rest["items"])
+    assert first["history_revision"] == rest["history_revision"] == "63"
     assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "5000"}, registry=REGISTRY,
-                             mcs_patients=scope) == {"items": [], "more": False}
+                             mcs_patients=scope) == {"items": [], "more": False, "history_revision": "63"}
     for offset in ("-1", "x", "1.5"):
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": offset}, registry=REGISTRY,
@@ -1930,6 +1964,8 @@ def test_an_existing_ledger_moves_to_resident_mode_after_its_administrator_adds_
 def _stamp_snapshot(path):
     """A minimal published snapshot: one full post of patient 1, observed without any own stamp."""
     db = sqlite3.connect(path)
+    db.execute("CREATE TABLE snapshot_meta (singleton INTEGER PRIMARY KEY, generation_id TEXT, generated_at REAL)")
+    db.execute("INSERT INTO snapshot_meta VALUES (1, 'published-1', 1700000000.0)")
     db.execute("CREATE TABLE messages (message_id INTEGER PRIMARY KEY, project_id INTEGER, "
                "content_hash TEXT, body_state TEXT)")
     db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER)")
@@ -1960,7 +1996,14 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg))
     monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
-    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+
+    def load_config(path):
+        assert path == conf
+        return json.loads(conf.read_text())
+
+    monkeypatch.setattr(mcs_util, "load_config", load_config)
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
+            "generation_id": "published-1"}
     # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
     assert resident_request(server, "POST", "/api/hc/stamp", body)[0] == 403
     bad_csrf = [("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
@@ -1977,8 +2020,19 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
                             cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "project_id": 2}, cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
+    for invalid in ({"reaction_type": []}, {"reaction_type": {}}, {"reaction_type": None},
+                    {"op": "cancel", "reaction_type": "accepted"}, {"op": "cancel", "reaction_type": None}):
+        status, data = resident_request(server, "POST", "/api/hc/stamp", {**body, **invalid}, cookie=cookie)
+        assert status == 400 and json.loads(data)["error"] == "bad_request"
     for oversized in ({**body, "project_id": 2**63}, {**body, "message_id": 2**63}):
         assert resident_request(server, "POST", "/api/hc/stamp", oversized, cookie=cookie)[0] == 400
+    # A page from before generation checks, or a different generation, cannot approve the current post.
+    legacy = {k: v for k, v in body.items() if k != "generation_id"}
+    for stale in (legacy, {**body, "generation_id": "published-0"}, {**body, "generation_id": None},
+                  {**body, "generation_id": 1}):
+        status, data = resident_request(server, "POST", "/api/hc/stamp", stale, cookie=cookie)
+        assert status == 400 and json.loads(data)["error"] == "stamp_snapshot_changed"
+    assert list(intake.iterdir()) == []
     # A valid operation queues exactly one validated local command in the explicit intake.
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 200, data
@@ -1989,6 +2043,7 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     req = json.loads(published[0].read_text())
     assert req["cmd"] == "ops.mcs_reaction_local" and req["actor"] == f"homecare:{staff['staff_id']}"
     assert req["mcs_user_id"] == 77 and req["source_hash"] == "ab" * 32
+    assert "generation_id" not in req
     assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
     assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
     assert published[0].name == req["command_id"] + ".json"
@@ -1996,17 +2051,22 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
     assert len(entries) == 1 and entries[0]["outcome"] == "submit"
     # A cancel against no observed own stamp never reaches the intake.
-    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
-    assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消", "generation_id": "published-1"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)
+    assert status == 400 and json.loads(data)["error"] == "stamp_own_changed"
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
-    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data) == {"error": "stamp_unavailable"}
     server.cmd_int = intake
     import notify_spool
     publish_file = notify_spool.publish_file
     monkeypatch.setattr(notify_spool, "publish_file",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
-    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    uncertain = json.loads(data)
+    assert status == 503 and uncertain["outcome"] == "unknown" and "error" not in uncertain
+    assert uncertain["command_id"] != answer["command_id"]
     monkeypatch.setattr(notify_spool, "publish_file", publish_file)
     entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
     assert [entry["outcome"] for entry in entries[-2:]] == ["submit", "enqueue_failed"]
@@ -2016,6 +2076,71 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
     assert set(intake.iterdir()) == before
+
+
+def test_resident_stamp_after_rename_error_keeps_one_checkable_command(server, tmp_path, monkeypatch):
+    import mcs_util
+    import safe_io
+
+    server.snapshot = tmp_path / "snapshot.db"
+    _stamp_snapshot(server.snapshot)
+    server.cmd_int = tmp_path / "cmd_int"
+    server.cmd_int.mkdir()
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, staff = enroll_session(server)
+    actor = f"homecare:{staff['staff_id']}"
+    cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [actor]}}
+    monkeypatch.setattr(mcs_util, "load_config", lambda *a, **k: cfg)
+    results = tmp_path / "cmd_results"
+    results.mkdir()
+    sync = safe_io.fsync_dir
+
+    def take_then_fail(path, **kwargs):
+        if Path(path) != server.cmd_int:
+            return sync(path, **kwargs)
+        # The consumer can take the command before the producer learns that syncing failed.
+        command, = server.cmd_int.glob("*.json")
+        command.rename(tmp_path / "consumed.json")
+        raise OSError("synthetic directory sync failure")
+
+    monkeypatch.setattr(safe_io, "fsync_dir", take_then_fail)
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted",
+            "reason": "合成の確認", "generation_id": "published-1"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    command = json.loads((tmp_path / "consumed.json").read_text())
+    cid = command["command_id"]
+    assert status == 503 and json.loads(data) == {"outcome": "unknown", "command_id": cid}
+    assert command["actor"] == actor and not list(server.cmd_int.iterdir())
+    (results / f"{cid}.json").write_text(json.dumps({"actor": actor, "project_id": 1, "stamp_state": "confirmed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=cookie)
+    assert status == 200 and json.loads(data) == {"state": "confirmed"}
+
+
+def test_resident_stamp_cancel_binds_to_displayed_post_and_own_stamp(tmp_path):
+    import local_chat_stamps
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    handler = SimpleNamespace(server=SimpleNamespace(allowed={1}), user={"staff_id": 1})
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消", "generation_id": "published-1"}
+    db = sqlite3.connect(snapshot)
+    db.row_factory = sqlite3.Row
+    try:
+        for version, kind in enumerate(("viewed", "accepted"), 1):
+            value = [{"type": kind, "count": 1, "self_reacted": True}]
+            metadata = {"reactions": {"value": value, "observed_at": 1700000000.0 + version}}
+            db.execute("UPDATE message_metadata SET content=?", (json.dumps(metadata),))
+            db.execute("UPDATE snapshot_meta SET generation_id=?", (f"published-{version}",))
+            if version == 2:
+                db.execute("UPDATE messages SET content_hash=?", ("cd" * 32,))
+                assert local_chat_stamps._command(handler, db, cancel, 77) == (None, "stamp_snapshot_changed")
+            current = {**cancel, "generation_id": f"published-{version}"}
+            req, error = local_chat_stamps._command(handler, db, current, 77)
+            assert error is None and req["expected_own"]["type"] == kind
+        db.execute("DELETE FROM snapshot_meta")
+        assert local_chat_stamps._command(handler, db, cancel, 77) == (None, "snapshot_unavailable")
+    finally:
+        db.close()
 
 
 def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
@@ -2032,7 +2157,8 @@ def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, m
     cookie, staff = enroll_session(server)
     monkeypatch.setattr(mcs_util, "load_config",
                         lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
-    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました",
+            "generation_id": "published-1"}
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "config_unreadable"
     assert list(intake.iterdir()) == []
@@ -2052,6 +2178,16 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # nothing published yet: the operation still waits for its drain
     status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
     assert status == 200 and json.loads(data)["state"] == "queued"
+    # A published path that cannot be read is not evidence the operation is still waiting.
+    result = results / (command_id + ".json")
+    result.mkdir()
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert status == 200 and json.loads(data) == {"state": "unknown"}
+    result.rmdir()
+    for malformed in (b"[]", b"\xff", b"[" * 2000 + b"]" * 2000):
+        result.write_bytes(malformed)
+        status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+        assert status == 200 and json.loads(data) == {"state": "unknown"}
     for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown"),
                               ("queued", "queued")):
         (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))

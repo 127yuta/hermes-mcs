@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "同じ日の訪問予定を一つの印にまとめて表示",
+  "summary": "患者ボードで同じ日に複数の訪問予定がある場合、訪問の印に合計件数を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["施設ボードとチャットで部屋の情報を再利用し、閲覧範囲や所属の判定を保ったまま重複する読み取りを減らしました。"],
+  "refs": ["mcs/views/patient_board.py", "mcs/views/facility_board.py", "mcs/views/local_chat_view.py"]
+}

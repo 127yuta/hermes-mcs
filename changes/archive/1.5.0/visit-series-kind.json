@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "繰り返し予定で変更した訪問の種類を次の予定にも反映",
+  "summary": "繰り返し予定の種類を変更すると、変更後に追加する訪問にも新しい種類を使います。変更履歴には訪問の種類、担当職員、除外日も変更前後の両方で記録します。",
+  "upgrade": "追加操作は不要です。過去の訪問や個別に編集した訪問は書き換えません。",
+  "details": ["繰り返し予定の更新には停止と同じ版の確認を使い、整数以外の版は受け付けません。"],
+  "refs": ["mcs/homecare/core/homecare_series.py", "tests/homecare/test_homecare_series.py"]
+}

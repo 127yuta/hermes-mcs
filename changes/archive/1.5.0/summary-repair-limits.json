@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "要約の修復中や中断時の表示を修正",
+  "summary": "修復中の処理状況には、同じ入力と判定条件で過去に監査を通った記録があることを反映します。修復待ちの要約の通知は引き続き保留します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["ローカルでの修復にも入力の長さに応じた出力上限を適用します。", "入力や判定条件が変わった要約には、従来どおり新しい監査結果が必要です。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_job_audit.py", "mcs/semantic/semantic_store.py", "mcs/semantic/semantic_send_gate.py"]
+}

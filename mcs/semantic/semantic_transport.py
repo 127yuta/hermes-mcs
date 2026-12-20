@@ -178,6 +178,16 @@ def inference_contract():
     return dict(provider.contract) if provider is not None else None
 
 
+def inference_generation():
+    return _inference_generation.get()
+
+
+def paid_answer_current(contract):
+    import cloud_profile_contract
+    return cloud_profile_contract.answer_current(load_config(), contract, route="semantic_backlog",
+                                                 purpose=_inference_purpose.get(), root=HOME)
+
+
 def inference_receipt():
     """Return the last completed cloud reservation for the active producer."""
     provider = _job_model.get()
@@ -538,7 +548,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             kwargs['max_tokens'] = max_tokens
         result = local_fallback(prompt, **kwargs)
         if not scoped_current():
-            raise runtime.LLMNotSent('cloud_fallback_source_changed')
+            error = runtime.LLMNotSent('cloud_fallback_source_changed')
+            error.prior_send = True
+            raise error
         return result
 
     def local_open(mid, *, sent=None):
@@ -1093,6 +1105,13 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     probe_err: dict = {}
     first_send = True
     first_call = True
+    prior_send = False
+
+    def _not_sent(stage):
+        # Only the last attempt was held. Preserve earlier work for repair accounting.
+        error = runtime.LLMNotSent(stage)
+        error.prior_send = prior_send
+        return error
 
     def _probe(probe_error):
         return _probe_format(endpoint, model, timeout,
@@ -1135,6 +1154,8 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 else min(_TURN_MIN_CALL_S, remaining / 2)}
 
     def _format_downgraded(next_fmt, _response, _err, _count):
+        nonlocal prior_send
+        prior_send = True
         format_memory[(endpoint, model)] = (next_fmt, time.monotonic())
         if not summary_target:
             _mirror_format(next_fmt, time.monotonic())
@@ -1165,32 +1186,32 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
 
         if result.outcome == "turn_unfit":
             _failed("probe_unsent")
-            raise runtime.LLMNotSent("probe_unsent")
+            raise _not_sent("probe_unsent")
         if result.outcome == "probe_unobserved":
             kind = probe_err.get("kind")
             if probe_err.get("status") == 503:
                 _failed("unavailable")
-                raise runtime.LLMNotSent("llm_unavailable")
+                raise _not_sent("llm_unavailable")
             if kind == "unreachable":
                 _failed("unreachable")
-                raise runtime.LLMNotSent("llm_unreachable")
+                raise _not_sent("llm_unreachable")
             if kind == "transport":
                 # the probe left and died in transport — work was consumed;
                 # a model failure, never a not-sent defer
                 detail = {"congested": True} if probe_err.get("congested") else None
                 return _failed("transport", detail)
             _failed("probe_unsent")
-            raise runtime.LLMNotSent("probe_unsent")
+            raise _not_sent("probe_unsent")
         if result.outcome == "send_blocked":
             if result.detail == "long_output_needs_budget":
                 _failed("long_output_needs_budget")
-                raise runtime.LLMNotSent("long_output_needs_budget")
+                raise _not_sent("long_output_needs_budget")
             return _failed("deadline")
         if result.outcome == "format_retry_blocked":
             return _failed("format_rejected")
         if result.outcome == "admission":
             # a denial/deferral never left — the verdict, never model text
-            raise runtime.LLMNotSent(f"llm_admission:{response['admission']}")
+            raise _not_sent(f"llm_admission:{response['admission']}")
 
         if response is not None and response.get("finish_reason") == "length":
             if summary_target:
@@ -1209,6 +1230,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                     level = 2
                 _long_mark(key, level)
                 if level == 1 and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
+                    prior_send = True
                     continue  # one long-ceiling retry in what is left
         break
 
@@ -1216,15 +1238,15 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         # the other backlog lane held the GPU turn past the deadline:
         # nothing sent, endpoint healthy — a short defer, no backoff
         _failed("busy")
-        raise runtime.LLMNotSent("llm_turn_busy")
+        raise _not_sent("llm_turn_busy")
     if response is None and err_out.get("kind") in ("unreachable", "not_sent"):
         _failed("unreachable")
-        raise runtime.LLMNotSent("llm_unreachable")
+        raise _not_sent("llm_unreachable")
     if response is not None and response.get("status") == 503:
         # llama-server answers 503 while it is still loading the model
         # (daily restart): no work was done, so defer like a refused connection
         _failed("unavailable")
-        raise runtime.LLMNotSent("llm_unavailable")
+        raise _not_sent("llm_unavailable")
     if response is not None and response.get("status") == 400:
         # the server definitively rejected the request (context oversize under
         # a fixed slot, or a malformed body) — retrying the same input can

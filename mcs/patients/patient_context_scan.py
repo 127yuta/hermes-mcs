@@ -13,6 +13,32 @@ def facts_signature(facts):
         if k not in ("found_at", "found_night_id", "found_workday_id", "discovery")} for fact in facts])
 
 
+def _summary_groups(body, summaries, *, repair=False):
+    """Pack supplemental text, preserving source offsets when a repair needs smaller pages."""
+    if not summaries:
+        return [[]]
+    if repair and len(json.dumps({**body, "derived_summaries": summaries},
+                                 ensure_ascii=False)) <= context_plan.MAX_PROMPT_CHARS:
+        return [summaries]
+    room = context_plan.MAX_PROMPT_CHARS - len(json.dumps(body, ensure_ascii=False)) - 512
+    if room < 6:
+        raise ValueError("patient_context_prompt_capacity")
+    width = min(context_plan.SCAN_CHUNK, room // 6)
+    groups, group = [], []
+    for summary in summaries:
+        start = summary["span"][0] if repair else 0
+        for text in context_plan.plan_chunks(summary["text"], width):
+            page = {"kind": summary["kind"], "text": text, "span": [start, start + len(text)],
+                    "length": summary["length"] if repair else len(summary["text"])}
+            start += len(text)
+            if group and len(json.dumps({**body, "derived_summaries": group + [page]},
+                                        ensure_ascii=False)) > context_plan.MAX_PROMPT_CHARS:
+                groups.append(group)
+                group = []
+            group.append(page)
+    return groups + [group] if group else [[]]
+
+
 def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, source_repair=None,
                 skip_model=False, skip_guard=None):
     """Validate one answer through the shared scan and protected-fact rules."""
@@ -89,7 +115,7 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
     if source_repair is not None:
         payload["source_quality_findings"] = source_repair["codes"]
     stops = []  # whether the answer used here stopped at a limit, set by ``asked``
-    origins = []  # answer index of each restored item, for naming refused items
+    initial = []  # Each supplemental group has its own answer indices.
 
     def restored(answer):
         """The quoted-item form of one sentence-reference answer; counts its echoes."""
@@ -98,8 +124,7 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         echo_total += echo
         cut_total += cut
         stops.append(capped or cut > 0)
-        origins[:] = origin
-        return quoted
+        return quoted, origin
 
     def finer_or_gap():
         """The finer re-plan of a stopped chunk; None when it is one sentence (a gap)."""
@@ -109,48 +134,27 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         # nothing was accepted from this chunk: resume on the finer plan, keeping facts
         return with_scan_marks({**finer, "complete": False, "facts": saved.get("facts", []), "audited": False})
 
-    def asked(body):
+    def asked(*, repair=False):
         """The answer, or the finer re-plan when it stopped at the answer budget or a limit."""
         stops.clear()
         try:
-            pages = []
-            if summaries:
-                # Leave envelope room and allow six-character JSON escapes.
-                room = context_plan.MAX_PROMPT_CHARS - len(json.dumps(body, ensure_ascii=False)) - 512
-                if room < 6:
-                    raise ValueError("patient_context_prompt_capacity")
-                width = min(context_plan.SCAN_CHUNK, room // 6)
-                for summary in summaries:
-                    start = 0
-                    for text in context_plan.plan_chunks(summary["text"], width):
-                        # Pages carry what the source signature binds, not the artifact id.
-                        pages.append({"kind": summary["kind"], "text": text,
-                                      "span": [start, start + len(text)], "length": len(summary["text"])})
-                        start += len(text)
-            groups, group = [], []
-            for page in pages:
-                if group and len(json.dumps({**body, "derived_summaries": group + [page]},
-                                            ensure_ascii=False)) > context_plan.MAX_PROMPT_CHARS:
-                    groups.append(group)
-                    group = []
-                group.append(page)
-            if group:
-                groups.append(group)
-            answers = [restored(answer_for({**body, **({"derived_summaries": group} if group else {})}))
-                       for group in groups or [None]]
-            if len(answers) == 1:
-                answer = answers[0]
+            answers = []
+            if not repair:
+                for group in _summary_groups(payload, summaries):
+                    answer, origin = restored(answer_for({**payload, **({"derived_summaries": group} if group else {})}))
+                    initial.append((group, answer, origin))
+                    answers.append(answer)
             else:
-                merged = []
-                for answer in answers:
-                    if set(answer) != {"patient_context"}:
-                        break
-                    for item in answer["patient_context"]:
-                        if item not in merged:
-                            merged.append(item)
-                else:
-                    answer = {"patient_context": merged}
-                    origins[:] = range(len(merged))
+                for group, original_answer, origin in initial:
+                    refused = [{**row, "index": origin[row["index"]]}
+                               for row in context_plan.rejected_items(original_answer, chunk)]
+                    if not refused:
+                        answers.append(original_answer)
+                        continue
+                    body = {**payload, "rejected": refused}
+                    for pages in _summary_groups(body, group, repair=True):
+                        answer, _ = restored(answer_for({**body, **({"derived_summaries": pages} if pages else {})}))
+                        answers.append(answer)
         except ValueError as exc:
             stopped = str(exc) == "patient_context_length_stop"
             if not stopped and str(exc) not in ("patient_context_invalid_response", "patient_context_prompt_capacity"):
@@ -160,15 +164,25 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                 return None, replan
             if not stopped or source_repair is not None:
                 raise
-            # one sentence still stopped: no answer to keep, the sentence is a recorded gap
-            stops[:] = [True]
-            return {"patient_context": []}, None
+            # Only the interrupted page lacks an answer. Validate earlier replies as usual,
+            # without certifying that the complete sentence was covered.
+            stops.append(True)
         if any(stops):
             replan = finer_or_gap()
             if replan is not None:
                 return None, replan
-        return answer, None
-    answer, replan = asked(payload)
+        if len(answers) == 1:
+            return answers[0], None
+        merged = []
+        for answer in answers:
+            if set(answer) != {"patient_context"}:
+                return answer, None
+            for item in answer["patient_context"]:
+                if item not in merged:
+                    merged.append(item)
+        return {"patient_context": merged}, None
+
+    answer, replan = asked()
     if replan:
         return replan
     dropped = None
@@ -196,15 +210,12 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         else:
             # one bounded repair: name the refused items by index and fixed reason only
             kept = context_plan.grounded_items(answer, chunk)
-            # refused items are named by their index in the model's own answer
-            first_rejected = [{**row, "index": origins[row["index"]]}
-                              for row in context_plan.rejected_items(answer, chunk)]
             first_answer = answer
             first_stopped = any(stops)
             add_rejected(answer)
             if metrics is not None:
-                metrics["rejected"] = len(first_rejected)
-            answer, replan = asked({**payload, "rejected": first_rejected})
+                metrics["rejected"] = len(context_plan.rejected_items(answer, chunk))
+            answer, replan = asked(repair=True)
             stops.append(first_stopped)
             if replan:
                 return replan
@@ -226,7 +237,6 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
     if any(stops):
         # a single sentence whose answer stopped: its grounded items stay, the rest is a gap
         add_dropped({"truncated": 1})
-    items += checked
     if metrics is not None:
         metrics.setdefault("rejected", 0)
         metrics["repairs"] = repairs - prior_repairs
@@ -234,7 +244,8 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         metrics["detail_cut"] = cut_total
     facts = {f["id"]: f for f in original if offset <= f["evidence_span"][0] < offset + len(chunk)}
     known = {f["id"] for f in original}
-    for fact in context_plan.source_facts(source, items, workday_id=workday_id, discovery="backfill_found", offset=offset, chunk=chunk, found_at=clock()):
+    # The originals already have source positions. Only new answers use chunk-relative positions.
+    for fact in context_plan.source_facts(source, checked, workday_id=workday_id, discovery="backfill_found", offset=offset, chunk=chunk, found_at=clock()):
         if source_repair is not None and fact["id"] in source_repair.get("historical_by_id", {}):
             # A Karte moving into history changes display placement, not the
             # meaning of an existing support question or its original answer.

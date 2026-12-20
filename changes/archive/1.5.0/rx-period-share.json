@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "複数の剤の服用開始日をまとめて入力するときの処理を軽減",
+  "summary": "同じ処方で開始日と日数が同じ剤の終了日を一度に計算し、結果をまとめて画面に反映するようにしました。",
+  "details": [
+    "計算中に一部の剤の日付や日数を変更したり、薬剤を削除したりしても、ほかの剤の計算は続きます。手入力の終了日は上書きしません。"
+  ],
+  "upgrade": "追加の設定は不要です。服用期間の計算方法と確定条件は変わりません。",
+  "refs": ["mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom_checks.js"]
+}

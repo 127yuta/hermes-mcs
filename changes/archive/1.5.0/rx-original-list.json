@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "処方の入力中に6件目以降の原本も確認",
+  "summary": "「原本を開く」で患者の書類を新しい順に5件ずつ表示し、古い書類も開けるようにしました。同じ題名でも登録日と番号で区別できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "一覧は「原本を開く」を押したときだけ読み込みます。読み込みに失敗したときはその場でやり直せます。",
+    "患者のファイルと同じく、書類を開くには職員としてのログインが必要です。共用端末でPDFがあるときは交代前に閉じる案内を出します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/patient_files.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom_checks.js"]
+}

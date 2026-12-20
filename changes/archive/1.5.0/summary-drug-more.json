@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "まとめ配信の薬剤辞書検索で表示上限を超える候補の件数を案内",
+  "summary": "医薬品マスターから検索した場合も、先頭20件のほかに何件あるかを表示します。辞書が未承認のときや設定を読み取れないときは、検索できないことを明示します。",
+  "upgrade": "追加の操作は不要です。承認済みの辞書だけを使う条件は変わりません。",
+  "details": ["処方入力用の候補と同じ検索処理を使い、患者の情報や採用状況はまとめ配信の候補に含めません。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/views/local_chat/summary.js", "tests/homecare/test_pharmacy_drug_search.py"]
+}

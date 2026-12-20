@@ -24,8 +24,13 @@ def latest(changelog):
 
 
 def render_block(changelog):
-    return (f"対象版 **v{latest(changelog)}**。"
-            "[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · "
+    version = latest(changelog)
+    links = "[変更履歴と版ごとの更新時の注意](CHANGELOG.md)"
+    if release_notes._supplement_file_link(version) in release_notes.section(changelog, version):
+        # The full changelog exceeds GitHub's Markdown preview limit. Link the checked copy.
+        links = (f"[今回の変更と更新時の注意](docs/releases/v{version}/changelog-{version}.md)"
+                 " · [全変更履歴](CHANGELOG.md)")
+    return (f"対象版 **v{version}**。{links} · "
             "[GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)")
 
 

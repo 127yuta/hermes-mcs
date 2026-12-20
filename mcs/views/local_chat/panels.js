@@ -14,20 +14,29 @@ function stopPostSearch() {
   state.search?.controller?.abort();
   state.search = null;
 }
+function setPostQuery(query) {
+  state.query = query;
+  $("clear-search").hidden = !query;
+}
 function clearPostSearch() {
   stopPostSearch();
   clearSearchError();
-  state.query = "";
+  setPostQuery("");
   $("message-search").value = "";
-  $("clear-search").hidden = true;
   setSearchOpen(false);
 }
 function showView(key) {
-  clearSearchError();
-  if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
-  else setSearchOpen(key === searchTab);
-  state.panel = key === searchTab ? "" : key;
-  state.panelPage = 0; closeDetail(); loadMain();
+  return leaveRequestPage(() => {
+    clearSearchError();
+    if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
+    else {
+      // Switching tabs cancels the debounce. Keep the latest committed filter for the results tab.
+      if (!livePostSearch.composing()) setPostQuery($("message-search").value.trim());
+      setSearchOpen(key === searchTab);
+    }
+    state.panel = key === searchTab ? "" : key;
+    state.panelPage = 0; closeDetail(); loadMain();
+  });
 }
 function viewTabs() {
   const sections = state.sections.slice();
@@ -45,7 +54,11 @@ function viewTabs() {
   const picker = $("all-views");
   picker.replaceChildren(...sections.map(([key, name]) => new Option(name, key)));
   picker.value = current;
-  picker.onchange = () => showView(picker.value);
+  picker.onchange = () => {
+    const key = picker.value;
+    picker.value = current;  // viewTabs commits the selection only after any draft check.
+    return showView(key);
+  };
   $("view-tabs").replaceChildren(strip, shiftTabs(strip, -1), shiftTabs(strip, 1));
   // The row scrolls sideways; a vertical wheel scrolls it too, and fades mark the sides with hidden tabs.
   strip.onscroll = tabFades;
@@ -126,17 +139,18 @@ function panelNotes(notes) {
   return box;
 }
 function renderMeasurementsTable(title, rows) {
-  const headers = ["日時", "項目", "値", "単位", "条件", "出典"];
+  const hasCondition = rows.some(row => row.condition);
+  const headers = ["測定日", "項目", "測定値", ...(hasCondition ? ["条件"] : []), "出典"];
   const cells = rows.map(row => {
-    const when = row.measured_on || (typeof row.posted_at_ts === "number" ? postTime(row.posted_at_ts) : row.posted_at || row.issued_at || "");
-    const name = row.name || row.label || row.kind || row.key || "測定値";
-    const value = row.value ?? row.raw_value ?? "";
-    const unit = row.unit || "";
-    const condition = row.condition || "";
-    const source = row.message_id ? openPostButton(row.message_id, row) : (row.source || "");
-    return [when, name, value, unit, condition, source];
+    const when = row.measured_on || "未確認";
+    const name = row.name || row.label || row.key || "測定値";
+    const value = row.value ?? row.raw_value;
+    const reading = value == null || value === "" ? "" : el("span", null, "measurement-reading",
+      el("strong", value), " ", el("span", row.unit || "単位未確認", row.unit ? "" : "hc-quiet"));
+    const source = row.message_id ? openPostButton(row.message_id, row, roomSource(row)) : (row.source || "");
+    return [when, name, reading, ...(hasCondition ? [row.condition] : []), source];
   });
-  return registeredTable(title || "測定値", headers, cells, "measurements");
+  return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
 function renderPanel(view, onPage) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
@@ -222,12 +236,12 @@ async function openPost(project, message, hit = null, opener = null) {
   } catch (error) {if (current()) fail(error);}
   finally {if (state.postLookup === lookup) stopPostLookup();}
 }
-function openPostButton(message, hit = null) {
+function openPostButton(message, hit = null, room = "") {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
-  const open = el("button", label, "text-button"), project = state.project;
+  const open = el("button", room || label, "text-button"), project = state.project;
   const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
-  open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
+  open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
   open.setAttribute("aria-expanded", "false");
   open.onclick = () => {
@@ -462,7 +476,9 @@ async function loadSearch(live = false) {
       }
       // One lost connection fails both reads. Say it once and let a single button repeat both.
       const shared = otherBox.firstElementChild;
-      if (error.code === "connection_failed" && shared?.searchKinds && shared.searchError === error.message) {
+      // A retry can fail before the other read replaces the previous shared notice.
+      if (error.code === "connection_failed" && shared?.searchKinds && !shared.searchKinds.has(kind) &&
+          shared.searchError === error.message) {
         shared.searchKinds.add(kind);
         shared.problemLabel.textContent = "検索できませんでした。";
         return null;
@@ -512,7 +528,7 @@ async function senderMatches(load, current) {
   const read = () => load(cursor);
   const append = data => {
     const offset = list.children.length;
-    list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
+    list.append(...data.items.map(row => post(row, false, null, {searchResult: true})));
     cursor = data.next_cursor;
     more.hidden = !cursor;
     return list.children[offset] || (more.hidden ? box : more);
@@ -568,8 +584,12 @@ function renderRegistered(data) {
   }
   const cards = el("div", null, "cards");
   // Observation items whose values were never fetched are one table of 未取得 rows, not a card each.
-  const unfetched = data.datasets.filter(dataset => dataset.dataset === "observation_values" && dataset.state === "unknown" && !dataset.rows?.length && dataset.item);
-  for (const dataset of data.datasets) if (!unfetched.includes(dataset)) cards.append(registeredCard(dataset));
+  const unfetched = [];
+  for (const dataset of data.datasets) {
+    if (dataset.dataset === "observation_values" && dataset.state === "unknown" &&
+        dataset.reason === "not_fetched" && !dataset.rows?.length && dataset.item) unfetched.push(dataset);
+    else cards.append(registeredCard(dataset));
+  }
   if (unfetched.length) cards.append(unfetchedValues(unfetched));
   if (cards.children.length >= 3) {
     const nav = el("form", null, "dataset-picker"), label = el("label", "登録項目"), picker = el("select");
@@ -608,6 +628,7 @@ function referenceText(reference = {}) {
   return parts.join(" ");
 }
 const registeredReasons = {
+  not_fetched: "まだ取得していません", artifact_invalid: "保存された記録を読み取れませんでした",
   schema_error: "応答の形式を読み取れませんでした", http_error: "MCS がエラーを返しました", forbidden: "閲覧権限がありません",
   session_expired: "ログインの有効期限が切れていました", network_error: "通信エラー", deadline_exceeded: "時間内に終わりませんでした",
   capacity_limit: "取得件数の上限に達しました", scope_changed: "取得範囲が変わりました", fetch_error: "取得に失敗しました",
@@ -712,7 +733,8 @@ function registeredDates(rows) {
   return {zone, dates};
 }
 function registeredCard(dataset) {
-  const actions = [chip(dataset.state_label || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
+  const stateLabel = dataset.reason === "artifact_invalid" ? "記録の読み取り失敗" : dataset.state_label;
+  const actions = [chip(stateLabel || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
   const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
   const box = card(title, [], {wide: true, actions});
   const meta = [dataset.last_complete_at != null && `最終取得 ${postTime(dataset.last_complete_at)}`,
@@ -727,7 +749,7 @@ function registeredCard(dataset) {
   const rows = dataset.rows || [];
   if (!rows.length) {
     if (dataset.state === "empty") box.append(el("p", "取得した範囲に登録はありません。", "panel-head"));
-    else box.append(el("p", `行を表示できません（${dataset.state_label || "状態不明"}）。`, "state-note"));
+    else box.append(el("p", `行を表示できません（${stateLabel || "状態不明"}）。`, "state-note"));
   } else if (dataset.dataset === "medication_periods") {
     box.append(registeredTable(title, ["期間", "薬剤"], rows.map(registeredPeriod), "medications"));
   } else if (dataset.dataset === "observation_items") {

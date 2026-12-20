@@ -11,6 +11,7 @@ from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 import patient_context
 import patient_context_projection as context_state
+from measurement_timeline import measurement_date_conflict, measurement_sentence
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 from patient_context import context_items, extract_context, merged_context
@@ -43,9 +44,10 @@ STALE_DAYS = 21          # message unseen this long while siblings refresh
 # 15: re-evaluate clinical assertions under the updated scope rules;
 # 16: attachment coverage and missing message bodies are checked;
 # 17: adjacent source retractions cannot confirm a vital value;
-# 18: recheck stored medication dose uncertainty and self/other owners).
+# 18: recheck stored medication dose uncertainty and self/other owners;
+# 19: recheck explicitly corrected measurements and event-relative dates).
 # Rebuilds rewrite artifacts; automatic card rendering does not read patient_rollup.
-PERIOD_CHECK_VERSION = 18
+PERIOD_CHECK_VERSION = 19
 
 
 # Pre-9 rollup keys and their current names. Nothing reads this map any more;
@@ -507,10 +509,9 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             elif noncurrent in ("other", "planned"):
                 pass  # Explicitly another person's measurement or an unperformed plan.
             elif vit:
-                grounded, day = _dated_vitals(m, vit, patient_name)
-                vital_panels.append((day if grounded else None, _note_post_day(m),
-                                     {"at": m["posted_at"], **vit}))
-                if grounded and bound_source:
+                vit, day = _dated_vitals(m, vit, patient_name)
+                vital_panels.append((day, _note_post_day(m), {"at": m["posted_at"], **vit}))
+                if vit and bound_source:
                     report_count += 1
                     if len(measurement_reports) < MEASUREMENT_REPORT_LIMIT:
                         measurement_reports.append({"kind": "vitals", "message_id": m["message_id"],
@@ -552,12 +553,10 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                     checked, invalid = measurement_sources._labs(dict(m), {"labs": [lb]}, 1,
                                                                   patient_name, bound_source)
                     span = locate_quote_span(m["body_text"], lb["evidence"])
-                    left = max((m["body_text"].rfind(mark, 0, span[0]) for mark in "。！？!?;；\n"), default=-1) + 1
-                    right = re.search(r"[。！？!?;；\n]", m["body_text"][span[1]:])
-                    sentence = m["body_text"][left:span[1] + right.start() if right else len(m["body_text"])]
+                    sentence = measurement_sentence(m["body_text"], span)
                     verified = (not invalid and len(checked) == 1
                                 and checked[0].get("verification") == "quote_supported"
-                                and not context_state.paired_date_conflict(sentence, m["posted_at_ts"]))
+                                and not measurement_date_conflict(sentence, m["posted_at_ts"]))
                     candidate = lab_candidate(lb["name"], lb.get("value", ""), lb.get("unit"), lb["evidence"],
                                               measured_on=lb.get("measured_on"), subject=lb.get("subject"),
                                               status=lb.get("status"), patient_name=patient_name)

@@ -222,3 +222,33 @@ def test_reordering_and_ending_check_the_reviewed_contacts(db):
     assert [pair[0] for pair in shown()["order"]] == [one, three]
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         post("reorder", {**shown(), "preferred": "patient"}, keypersons=[three, one])
+
+
+def test_patient_save_checks_displayed_contact_order_and_versions(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    first, second = [keypersons.create(db, patient, {"name": name, "phone": "111"}, actor=actor)["keyperson_id"]
+                     for name in ("合成 一", "合成 二")]
+
+    def save(**values):
+        return records.update(db, "patient", patient, values, expected_version=1, actor=actor, registry=REGISTRY)
+
+    def snapshot():
+        return {"preferred": "patient", "order": [[row["keyperson_id"], row["version"]]
+                                                  for row in keypersons.active_ordered(db, patient)]}
+
+    shown = snapshot()
+    keypersons.reorder(db, patient, [second, first], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        save(preferred_contact="keyperson", expected_contacts=shown, contact_note="合成")
+    with pytest.raises(homecare_store.Conflict):
+        save(preferred_contact="keyperson")
+    shown = snapshot()
+    keypersons.update(db, second, {"phone": "222"}, expected_version=shown["order"][0][1], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        save(preferred_contact="keyperson", expected_contacts=shown)
+    saved = save(preferred_contact="keyperson", expected_contacts=snapshot())
+    assert saved["preferred_contact"] == "keyperson" and not saved["contact_note"]
+    updated = records.update(db, "patient", patient, {"contact_note": "合成"}, expected_version=saved["version"],
+                             actor=actor, registry=REGISTRY)
+    assert updated["contact_note"] == "合成"

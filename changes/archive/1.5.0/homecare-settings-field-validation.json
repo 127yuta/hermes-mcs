@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "在宅ケアの設定更新で版番号と設定名の検証を修正",
+  "summary": "版番号に真偽値や小数を指定しても設定を上書きできる問題を直しました。設定名が文字列でない場合も、エラーを返して一括更新全体を取り消します。",
+  "upgrade": "追加操作は不要です。保存済みの設定と変更履歴はそのまま使えます。",
+  "details": [
+    "設定の初期値は版番号0として扱い、保存済みの設定と同様に整数の版番号が一致する場合だけ更新します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_settings.py",
+    "tests/homecare/test_homecare_settings.py"
+  ]
+}

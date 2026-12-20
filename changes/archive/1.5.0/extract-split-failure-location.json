@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "長文の再分割後に抽出が失敗した位置を診断記録に残す",
+  "summary": "長文を小さく分け直した後で抽出が失敗したとき、失敗した箇所の番号が診断記録から抜けないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["既存の failed_chunk 欄に半角数字の番号か、抽出処理が使うコロン区切りの番号を16文字以内で記録します。本文やモデルの応答はこの欄に保存しません。"],
+  "refs": ["mcs/extract/llm/extract_llm_errors.py", "tests/extract/llm/test_extract_llm_storage.py"],
+  "meaning_contract": "unchanged"
+}

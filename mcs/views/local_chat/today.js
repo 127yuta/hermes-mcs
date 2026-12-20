@@ -157,13 +157,20 @@ function reviewPost(row) {
     el("p", row.sender_name || "投稿者未取得"), postBody(row));
 }
 
+// A preview is built from the latest snapshot. Match it to the text the operator actually saw.
+function checkRoundSource(row, payload) {
+  if (row?.source_hash && row.source_hash !== payload.source_hash) throw new Error("source_changed");
+}
+
 async function submitRoundAction(item, action, button, status, frame = null) {
   const body = {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]};
-  const approve = !frame && action === "confirmed" ? async () => {
-    const record = await readablePost(item);
+  const approve = async ({payload}) => {
+    const row = frame?.message || (!frame && action === "confirmed" ? await readEvidence(item.project_id, item.message_id) : null);
     if (!button.isConnected) return false;
-    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [record], accept: "確認した"});
-  } : null;
+    checkRoundSource(row, payload);
+    if (action !== "confirmed" || (frame && (!frame.original || frame.original.open))) return true;
+    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [reviewPost(row)], accept: "確認した"});
+  };
   return recordToday({kind: "round", body, button, status, approve, applied: recordedLabels[action],
     failure: "記録できませんでした", leave: frame?.close});
 }
@@ -225,6 +232,7 @@ async function submitRoundBatch(batchItems, button, frame) {
     if (data?.project_id !== first.project_id || !Array.isArray(data.items) || data.items.length !== count ||
         data.items.some((row, i) => row?.project_id !== first.project_id || row.message_id !== batchItems[i].message_id ||
           row.body_complete !== true)) throw new Error("item_not_found");
+    data.items.forEach((row, i) => checkRoundSource(row, payload.entries[i]));
     const posts = data.items.map(reviewPost);
     batchTimes.roundLoad = batchNow() - started;
     frame.status.textContent = `${count}件の本文を取得しました。`;
@@ -412,7 +420,10 @@ async function roundEvidence(item, frame, evidence) {
   if (!current()) return;
   batchTimes.post = batchNow() - started;
   const reply = Boolean(message.parent_id);
-  evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
+  const target = post(message, true, item);
+  frame.message = message;
+  frame.original = target.querySelector(".post-original");
+  evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), target);
   const complete = message.body_state === "full" && message.body_complete !== false;
   if (!complete) evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
   const ready = loaded => {
@@ -743,23 +754,35 @@ function noticesCard(highCount = null) {
 }
 
 // A current Loop candidate becomes a request only through the room's request form, after a person confirms the match.
-async function adoptLoopCandidate(item, button, status) {
+async function adoptLoopCandidate(item, button, status, selected) {
+  const page = hc.page, user = hc.user, actor = hc.actor, scope = hc.scope, generation = state.generation;
+  let request = state.patientRequest, openingRoom = false;
+  const current = () => selected() && !closingSession && opsAvailable() && user === hc.user && actor === hc.actor
+    && scope === hc.scope && request === state.patientRequest && generation === state.generation
+    && (openingRoom || page === hc.page && button.isConnected);
   button.disabled = true;
   status.textContent = "";
   try {
     const data = await api("item", {id: item.item_id});
+    if (!current()) return;
     const detail = data.item || {}, candidate = detail.loop_candidate;
-    if (!candidate?.adoption_eligible) throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
-    const project = detail.project_id || item.project_id;
+    if (!candidate?.adoption_eligible || detail.project_id !== item.project_id || detail.message_id !== item.message_id) {
+      throw new Error("採用できる現行の未完了のやり取り候補は見つかっていません。");
+    }
+    const project = item.project_id;
     // The request form belongs to the patient's room: open it first, as opening a linked post does.
-    const opening = openLinkedPatient(project), request = state.patientRequest;
+    const opening = openLinkedPatient(project);
+    openingRoom = true;
+    request = state.patientRequest;
     await opening;
-    if (request !== state.patientRequest) return;
-    if (!inCurrentChannel(project)) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
-    requestFormPanel({mode: "create", project, sourceMessageId: detail.message_id || item.message_id, loop: candidate,
-                      evidence: detail.evidence});
+    if (!current()) return;
+    if (hc.mode !== "patients" || !channelIds(currentChannel()).includes(project)) {
+      throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
+    }
+    return leaveRequestPage(() => requestFormPanel({mode: "create", project, sourceMessageId: item.message_id, loop: candidate,
+      evidence: detail.evidence}));
   } catch (error) {
-    button.disabled = false;
+    if (!current()) return;
     if (button.isConnected) status.textContent = error.message || "未完了のやり取り候補を読み込めませんでした。";
     else fail(error);
   }
@@ -769,6 +792,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   shell.heading("今日の対応");
   todayNames.clear(); todayLabels.clear();
   const place = todayPlace();
+  // A later choice on this screen supersedes the lookup, even before navigation starts.
+  let adoption = null;
+  function cancelAdoption() {
+    if (adoption) adoption.button.disabled = false;
+    adoption = null;
+  }
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
@@ -781,6 +810,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   host.prepend(staleBand());
   hcMain(host);
+  const initialFocus = document.activeElement;
   snapshotNote();
   const labels = Object.fromEntries(["mention", "signal", "urgent", "task", "rx_period", "own_unreacted", "loop", "notify_review"]
     .map(kind => [kind, itemKindLabel(kind)]));
@@ -833,6 +863,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const history = closingHistory();
   closeButton.onclick = async () => {
     if (closeButton.disabled) return;
+    cancelAdoption();
     const result = await submitClosing(closeButton, closeStatus);
     if (result?.applied && history.panel.isConnected && history.panel.open) history.read();
   };
@@ -861,7 +892,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     host.append(notices);
   }
   const list = el("div", null, "hc-card-list today-items");
-  const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet", {role: "status"});
+  const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet is-loading", {role: "status"});
   const paging = el("div", null, "hc-more");
   queue.append(loading, list, paging);
   const missingRecords = new Set();
@@ -884,6 +915,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     // unless the scope changed or a write re-read the count meanwhile.
     if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
     if (!host.isConnected) return;
+    let preview;
+    if (!cursor) {
+      showOverview(data);
+      preview = drawRows(data);
+      if (preview.length) loading.textContent = "確認と巡回の記録を照合しています…";
+    }
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
@@ -894,8 +931,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}).catch(() => null) : {items: []},
     ]);
     if (!host.isConnected) return;
-    if (!marks) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
-    if (!rounds) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!Array.isArray(marks?.items)) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!Array.isArray(rounds?.items)) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
     const marksByItem = {};
     for (const mark of marks?.items || []) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     const roundsByMessage = {};
@@ -910,17 +947,43 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
       }
     }
-    return {data, marksByItem, roundsByMessage, warnings};
+    return {data, marksByItem, roundsByMessage, warnings, preview};
   }
 
-  function appendPage({data, marksByItem, roundsByMessage, warnings}) {
-    const incomplete = warnings.length > 0;
-    for (const [key, text] of warnings) missing(key, text);
-    let first = null;
+  function drawRows(data) {
+    const rows = [];
     noteTodayNames(data.items);
     for (const item of data.items) {
       const card = el("article", null, "card");
       card.dataset.todayItem = todayItemKey(item);
+      const title = workItemLine({
+        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
+        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
+        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
+        reason: item.reason,
+        age_s: item.age_s,
+      }, "記録を照合中…", () => {
+        place.opened = todayItemKey(item);
+        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+      });
+      const patientName = title.querySelector("strong");
+      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
+      card.append(title);
+      list.append(card);
+      rows.push({item, card, title});
+    }
+    return rows;
+  }
+
+  function appendPage({data, marksByItem, roundsByMessage, warnings, preview}) {
+    const incomplete = warnings.length > 0;
+    for (const [key, text] of warnings) missing(key, text);
+    const rows = preview || drawRows(data);
+    for (const {item, card, title} of rows) {
+      if (incomplete) {
+        title.lastElementChild.textContent = "状態: 一部の記録を取得できません";
+        continue;
+      }
       const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
       const mergedMarks = {};
       // Reopening keeps the item ID. Only the newest mark per action for the current occurrence applies.
@@ -930,29 +993,21 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
               (!mergedMarks[mark.action] || mark.marked_at > mergedMarks[mark.action].marked_at)) mergedMarks[mark.action] = mark;
         }
       }
-      const title = workItemLine({
-        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
-        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
-        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
-        reason: item.reason,
-        age_s: item.age_s,
-      }, incomplete ? "一部の記録を取得できません" : workItemState(mergedMarks), () => {
-        place.opened = todayItemKey(item);
-        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
-      });
-      const patientName = title.querySelector("strong");
-      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
-      card.append(title);
+      title.lastElementChild.textContent = `状態: ${workItemState(mergedMarks)}`;
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
         if (item.kind === "loop" && item.message_id) {
           const adopt = el("button", "このやり取りを依頼にする", "text-button", {type: "button"});
-          adopt.onclick = event => {
+          adopt.onclick = async event => {
             event.stopPropagation();
             if (adopt.disabled || actions.inert) return;
+            cancelAdoption();
+            const choice = {button: adopt};
+            adoption = choice;
             place.opened = todayItemKey(item);
-            adoptLoopCandidate(item, adopt, status);
+            try {await adoptLoopCandidate(item, adopt, status, () => adoption === choice);}
+            finally {if (adoption === choice) cancelAdoption();}
           };
           actions.append(adopt);
         }
@@ -967,6 +1022,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           button.onclick = async event => {
             event.stopPropagation();
             if (button.disabled || actions.inert) return;
+            cancelAdoption();
             const controls = [...actions.querySelectorAll("button")].filter(control => !control.disabled);
             for (const control of controls) control.disabled = true;
             let result;
@@ -987,13 +1043,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
         card.append(actions, status);
       }
-      list.append(card);
-      first ||= title.firstElementChild;
     }
-    roundItems.push(...data.items);
+    if (!incomplete) roundItems.push(...data.items);
     cursor = data.next_cursor;
     updateRound();
-    return first;
+    return rows[0]?.title.firstElementChild;
   }
 
   // The round walks the open items; those whose 確認 is already on record are not offered again.
@@ -1002,14 +1056,18 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   function updateRound() {
     const count = pendingRound().length;
     roundStart.disabled = !count;
+    if (missingRecords.size) {
+      remaining.textContent = count ? `照合できた項目のうち巡回対象 ${count}件` : "巡回対象の件数を確定できません";
+      return;
+    }
     remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
-  roundStart.onclick = () => showRoundScreen(pendingRound(), labels, actionLabels);
+  roundStart.onclick = () => {
+    cancelAdoption();
+    return showRoundScreen(pendingRound(), labels, actionLabels);
+  };
 
-  async function load() {
-    const page = await readItems();
-    if (!host.isConnected) return;
-    const {data} = page;
+  function showOverview(data) {
     if (data.counts) {
       const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
       filter.options[0].textContent = `すべて（${total}件）`;
@@ -1017,7 +1075,15 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         if (option.value) option.textContent = `${labels[option.value]}（${data.counts[option.value] || 0}件）`;
       }
     }
+    showUncounted(data.not_counted || []);
+  }
+
+  async function load() {
+    const page = await readItems();
+    if (!host.isConnected) return;
+    const {data} = page;
     appendPage(page);
+    if (cursor && place.pages > 1) loading.textContent = "続きの確認項目を読み込んでいます…";
     // Coming back reads again the pages that were shown (fresh records, not a stored copy), up to ten.
     let pages = 1, reread = null;
     while (cursor && pages < Math.min(place.pages, 10)) {
@@ -1033,7 +1099,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
-    showUncounted(data.not_counted || []);
+
     if (!cursor) return;
     const more = el("button", "さらに表示", "load-more"), feedback = el("div");
     more.setAttribute("aria-label", "確認項目をさらに表示");
@@ -1085,7 +1151,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // Opened from the statistics' unread notices: once they have drawn, the same move as 「お知らせへ」.
   if (focusNotices && jump) {
     await notices.loaded;
-    if (host.isConnected && notices.isConnected) jump.onclick();
+    if (host.isConnected && notices.isConnected && (document.activeElement === initialFocus ||
+        !document.activeElement || document.activeElement === document.body)) jump.onclick();
     return;
   }
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {

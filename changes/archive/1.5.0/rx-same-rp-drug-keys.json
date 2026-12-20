@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "処方の同じ剤に薬品を追加し、マスターの単位と内訳を用量の横に表示",
+  "summary": "「薬品を追加」か Shift+Enter で、用法と日数を共有する同じ剤に薬品を追加できます。候補を選ぶと、医薬品マスターと処方単位の別紙から単位を表示します。",
+  "details": [
+    "既存の量があるときは別の単位に自動で付け替えません。単位を変更するときは内訳の「単位換算」から進み、用量を確認します。",
+    "候補は上下キーと Enter、種別・剤形・力価区分は数字キーでも選べます。Ctrl+Enter または ⌘+Enter で確認に進めます。",
+    "医薬品の処方単位でも検索できます。処方の一覧ではコードと名称が一致する薬だけに現在の単位を補います。保存した値は変えません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_search.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "mcs/medications/drug_catalog.py",
+    "tests/homecare/test_pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_drug_search.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

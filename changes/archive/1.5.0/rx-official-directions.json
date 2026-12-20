@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "処方登録を電子処方箋の用法・用量に統一",
+  "summary": "新規登録・訂正・複製・前回Doでは、薬品のコード、電子処方箋の用法、剤形に応じた分量と単位を入力します。自由記載の1回量だけでは登録できません。",
+  "details": [
+    "内服は1日量と日数、頓服は1回量と回数、それ以外は総量を記録します。力価の区別、部位などの補足、単位換算、不均等の内訳、分数の1回服用量を扱います。",
+    "用法マスタの正式名称とコードを照合します。該当する用法がない場合だけ、処方編で指定されたコードと原文を使えます。",
+    "承認済み薬剤辞書で照合できる品目は名称と単位を確認します。外部の電子処方箋の発行・署名・送信は行いません。"
+  ],
+  "upgrade": "旧版の画面を開いている場合は、登録前に画面を読み直してください。過去分は引き続き閲覧できます。訂正や再利用には新しい項目をすべて確認して入力してください。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/homecare/pharmacy/pharmacy_dosage.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_rp.py",
+    "mcs/homecare/pharmacy/pharmacy_usage_master.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_dosage.py",
+    "tests/homecare/test_pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_usage_master.py",
+    "tests/homecare/test_pharmacy_directions.py",
+    "tests/homecare/rx_testkit.py"
+  ]
+}

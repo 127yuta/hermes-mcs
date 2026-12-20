@@ -120,6 +120,14 @@ function guardForm(form, label, onChange = null) {
     for (const input of inputs()) if (!initial.has(input)) initial.set(input, value(input));
     compare();
   };
+  // A form may save in stages. Only acknowledge the submitted values in the part that succeeded.
+  reset.captureSubmitted = () => {
+    const submitted = inputs().map(input => [input, value(input)]);
+    return (part = form) => {
+      for (const [input, sent] of submitted) if (part.contains(input)) initial.set(input, sent);
+      compare();
+    };
+  };
   reset();
   form.addEventListener("input", compare);
   form.addEventListener("change", compare);
@@ -128,10 +136,10 @@ function guardForm(form, label, onChange = null) {
 
 // A successful write can change a list while another row is being edited.
 // Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name) {
+function preserveEditors(box, reload, name, failed = false) {
   if (!hasEditors(box)) return false;
   const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の再表示を保留しています。編集中の入力を保存するか、読み直してください。`));
+    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
   const read = el("button", `${name}を読み直す`, "button", {type: "button"});
   read.onclick = () => leaveEditors(box, reload).catch(fail);
   keep.append(read);
@@ -173,7 +181,7 @@ const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", 
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
-function patientRecordSection(patient, current, {key, title, label, render, makeForm, notify = null, rows = state => state, limit = null, sync = null}) {
+function patientRecordSection(patient, current, {key, title, label, render, makeForm, refreshGroups = null, notify = null, rows = state => state, limit = null, sync = null}) {
   let request = 0, state = patient[key];
   const body = el("div", null, "hc-section-body");
   const reload = async () => {
@@ -183,19 +191,24 @@ function patientRecordSection(patient, current, {key, title, label, render, make
     if (turn !== request || !current()) return;
     state = fresh?.patient?.[key];
     if (fresh?.patient) sync?.(patient, fresh.patient);
-    notify?.(body, state ?? undefined);
-    if (preserveEditors(body, reload, title)) return;
-    draw();
+    notify?.(body, state ?? undefined, fresh?.patient);
+    if (!draw() || hasEditors(add.area)) return;
     const target = body.closest(".card")?.querySelector("h3");
     if (target) {target.tabIndex = -1; target.focus();}
   };
-  const add = adder(label, () => makeForm(async () => {add.close(); await reload();}, () => state, reload));
+  const add = sectionAdder(label, saved => makeForm(saved, () => state, reload), reload);
   const draw = () => {
     const available = Array.isArray(rows(state));
     add.button.disabled = !available || Boolean(limit?.(state));
     add.area.inert = !available;
-    body.replaceChildren(...(available ? render(patient, state, reload) :
-      [readProblem(`${title}の記録を読み込めませんでした。`, null, reload)]));
+    const problem = () => readProblem(`${title}の記録を読み込めませんでした。`, null, reload);
+    if (hasEditors(body)) {
+      if (refreshGroups) refreshGroups(body, patient, available ? state : null, reload, problem);
+      else preserveEditors(body, reload, title);
+      return false;
+    }
+    body.replaceChildren(...(available ? render(patient, state, reload) : [problem()]));
+    return true;
   };
   draw();
   return card(title, [add.area, body], {wide: true, actions: [add.button]});
@@ -249,6 +262,12 @@ function visitActualGroup(fields) {
   const set = el("fieldset", null, "hc-group visit-actual", el("legend", "実際の時刻"));
   set.append(el("div", null, "hc-group-fields visit-actual-fields", ...fields),
     el("p", "予定の時刻は変わりません。日付をまたいで終わったときは「終了は翌日」に印を付けます。", "hc-quiet"));
+  // Clearing an overnight end leaves a start-only visit. Never infer the next day
+  // from a newly entered end: the operator still has to confirm that explicitly.
+  const end = set.querySelector('[name="actual_end_time"]');
+  end.addEventListener("change", () => {
+    if (!end.value && !end.validity?.badInput) set.querySelector('[name="actual_end_next_day"]').checked = false;
+  });
   return set;
 }
 // As sent: an empty time is not recorded, and the mark exists only with an end (or is kept, to be refused, without one).
@@ -262,13 +281,17 @@ function visitActualRead(root) {
     actual_end_next_day: input("actual_end_next_day")?.checked});
 }
 // The server's rule, checked before sending: an end needs its start and comes after it, or before it on the next day.
-function visitActualProblems(values) {
+function visitActualProblems(values, root = null) {
+  // A partially entered time and a deliberate clear both read as "". Check the controls before testing the pair.
+  const partial = VISIT_ACTUAL_SPEC.filter(([key]) => root?.querySelector(`[name="${key}"]`)?.validity?.badInput);
+  if (partial.length) return partial.map(([key]) => key);
   const {actual_start_time: start, actual_end_time: end, actual_end_next_day: mark} = values;
   if (!end) return mark ? ["actual_end_next_day"] : [];
   if (!start) return ["actual_end_time"];
   return (mark ? end >= start : end <= start) ? ["actual_end_time"] : [];
 }
-function visitActualIssue(key, values) {
+function visitActualIssue(key, values, input) {
+  if (input?.validity?.badInput) return `${key === "actual_start_time" ? "実際の開始" : "実際の終了"}の時と分を両方入力するか、時刻をすべて消してください。`;
   if (key === "actual_end_next_day") return "「終了は翌日」は、実際の終了を入れたときに付けてください。";
   if (key === "actual_start_time") return "実際の開始の時刻を確かめてください。";
   if (!values.actual_start_time) return "実際の終了を入れるときは、実際の開始も入れてください。";
@@ -298,7 +321,7 @@ function sameVisitActual(visit, values) {
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
   if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
-  if (key.startsWith("actual_")) return visitActualIssue(key, visitActualRead(input.closest("form")));
+  if (key.startsWith("actual_")) return visitActualIssue(key, visitActualRead(input.closest("form")), input);
   if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
   if (key === "phone" || key === "contact_phone") {
     if (!input.value?.trim()) return `${label}を入力してください。`;
@@ -340,6 +363,15 @@ function formProblems(form) {
   }
   form.addEventListener("input", event => {
     unmark(event.target);
+    // A corrected start or next-day mark may resolve an error shown on the end field.
+    const group = event.target.closest?.(".visit-actual");
+    if (group || (event.target.name === "status" && event.target.value !== "done")) {
+      const invalid = group && visitActualProblems(visitActualRead(group), group);
+      for (const input of marked.keys()) {
+        const actual = input.closest(".visit-actual");
+        if (actual && (!group || (actual === group && !invalid.includes(input.name)))) unmark(input);
+      }
+    }
     // Changing the preferred contact or choosing an all-day event can remove other requirements.
     if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
       for (const input of marked.keys()) {
@@ -467,7 +499,7 @@ function formValues(form, spec, prefix = "") {
 }
 // Only a matching, versioned record can become the basis of the next edit. The series
 // creation response instead describes the generated batch; it is never an editable version.
-function saveRecord(op, body, key, current, patientId = null) {
+function saveRecord(op, body, key, current, patientId = null, matchesReview = null) {
   return hcPost(op, body, {verify: ({record, warnings}) => {
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
@@ -475,7 +507,12 @@ function saveRecord(op, body, key, current, patientId = null) {
     if (["organization.create", "organization-contact.create"].includes(op) && !sameDirectoryValues(record, body.values)) return false;
     if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
     if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
+    // The next period confirmation uses the returned lines. A partial receipt cannot replace the draft.
+    if (key === "prescription_id" && (!Array.isArray(record.lines) || !record.lines.length ||
+      record.lines.length !== body.values.lines.length ||
+      record.lines.some((line, index) => line?.drug_name !== body.values.lines[index].drug_name))) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
+    if (matchesReview && !matchesReview(record)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
 }
@@ -608,6 +645,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     pendingCreate = null;
     current = data.record;
     if (kind === "patient") syncRequirements?.();
+    // A successful status change clears the stored times. A failed refresh can
+    // leave this editor mounted: never bring those old times back on the next edit.
+    if (kind === "visit" && current.status !== "done") {
+      for (const [key, , type] of VISIT_ACTUAL_SPEC) {
+        const input = form.querySelector(`[name="${key}"]`);
+        if (type === "checkbox") input.checked = false;
+        else input.value = "";
+      }
+    }
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");

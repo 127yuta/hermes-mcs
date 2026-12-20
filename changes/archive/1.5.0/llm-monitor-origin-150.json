@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "ローカルモデルの切替警告に別の接続先の結果が混ざる問題を修正",
+  "summary": "別のポートで同名のモデルを使っても、その応答速度や失敗が切替警告の集計に入らなくなります。",
+  "upgrade": "追加設定は不要です。更新前の集計はそのまま残ります。",
+  "details": [
+    "切替機能が管理する接続先への呼び出しだけを監視に集計します。通常の呼び出しログはすべての接続先で従来どおり記録し、接続先のURLは保存しません。"
+  ],
+  "refs": [
+    "mcs/llm/transport/local_llm.py",
+    "mcs/llm/transport/llm_monitor.py",
+    "tests/llm/test_llm_monitor.py"
+  ]
+}

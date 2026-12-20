@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "薬品検索で括弧や空白を挟む数字を別の規格として扱う",
+  "summary": "薬品名の数字と括弧内の規格がつながり、別の規格として検索される問題を修正しました。",
+  "details": [
+    "全角表記、小数、3桁ごとの区切りも考慮します。品名の完全一致を優先し、その後の採用薬と使用履歴の順位は維持します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/medications/drug_catalog.py",
+    "tests/medications/test_drug_catalog.py"
+  ]
+}

@@ -326,7 +326,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker details[open], .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
@@ -384,7 +384,12 @@ async function checkSnapshotGeneration() {
   try {await generationCheckRunning;}
   finally {generationCheckBusy = false; generationCheckRunning = null;}
 }
-const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
+const pollSnapshotGeneration = async () => {
+  await checkSnapshotGeneration();
+  if (hc.mode === "chats" && pendingSnapshotGeneration && typeof refreshConfirmedStamp === "function") {
+    await refreshConfirmedStamp();
+  }
+};
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
@@ -428,6 +433,17 @@ function checkPatientRead(project, data) {
 }
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
 const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
+// A thread read can omit the name that its card supplied. Carry only the label, never the access route.
+function namedPost(row, source) {
+  return !row.patient_name && source?.patient_name && source.project_id === row.project_id ?
+    {...row, patient_name: source.patient_name} : row;
+}
+function postPatient(row, room) {
+  const belongs = patient => patient && channelIds(patient).includes(row.project_id) && (patient.heading || patient.patient_name);
+  if (belongs(room)) return room;
+  if (belongs(state.openPatient)) return state.openPatient;
+  return row.patient_name ? {project_id: row.project_id, patient_name: row.patient_name} : null;
+}
 function patientIdentity(project, patient = state.openPatient) {
   const name = channelIds(patient).includes(project) ? (patient.heading || patient.patient_name) : "";
   return [name, `MCS ID ${project}`].filter(Boolean).join("　");
@@ -624,6 +640,7 @@ function clearTimeline() {
   timeline.removeAttribute("aria-busy");
   timeline.classList.remove("timeline-embed");
   timeline.replaceChildren();
+  $("timeline-status").classList.remove("is-loading");
   $("timeline-status").replaceChildren();
 }
 function patientUnavailable(title, message, project = null) {
@@ -647,10 +664,10 @@ let patientListRead = null, listedQuery = null;
 function samePatientQuery(value) {
   return value === $("patient-search").value.trim() && !!state.patientPage.partial_id === partialPatientId(value);
 }
-function stopPatientListRead() {
+function stopPatientListRead({keepQuery = false} = {}) {
   patientListRead?.controller?.abort();
   patientListRead = null;
-  listedQuery = null;
+  if (!keepQuery) listedQuery = null;
 }
 function submitPatientSearch() {
   if (patientListRead?.live && samePatientQuery(state.patientPage.q)) {
@@ -677,7 +694,8 @@ async function loadPatients(more = false, {project = null, selection = "single",
     if (partialPatientId(state.patientPage.q)) state.patientPage.partial_id = 1;
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
-  stopPatientListRead();
+  // Existing rows still belong to the same query if loading the next page fails.
+  stopPatientListRead({keepQuery: more});
   const controller = globalThis.AbortController ? new AbortController() : null;
   const read = patientListRead = {controller, live, submitted: false};
   const request = ++state.patientRequest;
@@ -693,7 +711,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const previous = !more && list.querySelector(".patient");
   notice.textContent = previous ? "検索中…　前の一覧を表示しています。" : "";
   if (!more && !previous) {
-    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = "";
   }
   next.textContent = more ? "読み込み中…" : "患者をさらに表示";
@@ -730,7 +748,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, selection, live});
+      // Enter may have confirmed a live read before it failed. Retry that choice
+      // only while the query (including partial ID mode) is unchanged.
+      const retrySelection = !samePatientQuery(params.q) ? "none" : read.submitted ? "single" : selection;
+      return loadPatients(false, {project, selection: retrySelection, live});
     }};
   } finally {
     if (current()) {
@@ -780,6 +801,7 @@ function resetDetail() {
   // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
   state.detailReturn = null;
   state.detailProject = null;
+  state.detailPatient = null;
   ++state.detailRequest;
   stopPostLookup();
   detailReads?.abort();
@@ -1279,7 +1301,28 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false, room = null, {expandOriginal = detailed, sheet = null} = {}) {
+function postHasSummary(row) {
+  return row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
+    (row.summary_lines?.some(line => line.trim()) || row.summary_zones?.some(zone => zone.items?.some(item => item.text?.trim())));
+}
+function postOriginal(row, body, summarized, expandOriginal = false) {
+  // Missing and deleted bodies have no text to disclose. Keep their explanation visible.
+  const original = row.body_state !== "deleted" && row.body_text ?
+    el("details", null, "post-original", el("summary", `${summarized || row.summary_state_label ? "" : "要約なし・"}原文`, null, {title: `原文（${Array.from(row.body_text).length}字）`}), body) : null;
+  if (original) {
+    original.open = expandOriginal;
+    // Wait for the native disclosure to open. Only a direct activation should
+    // scroll here, since search and quoted items reveal a specific passage.
+    const reveal = () => {
+      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.firstElementChild.onclick = () => {
+      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
+    };
+  }
+  return original;
+}
+function post(row, detailed = false, room = null, {expandOriginal = false, sheet = null, searchResult = false, inlineThread = false} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -1297,22 +1340,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
   content.append(heading);
   if (reasons) content.append(reasons);
   const body = postBody(row);
-  const summarized = row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
-    row.summary_lines?.some(line => line.trim());
-  // Never hide an unsummarized post or the reasons its text is missing.
-  const original = summarized && row.body_text ?
-    el("details", null, "post-original", el("summary", `原文（${Array.from(row.body_text).length}字）`), body) : null;
-  if (original) {
-    original.open = expandOriginal;
-    // Wait for the native disclosure to open. Only a direct activation should
-    // scroll here, since search and quoted items reveal a specific passage.
-    const reveal = () => {
-      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
-    };
-    original.firstElementChild.onclick = () => {
-      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
-    };
-  }
+  const summarized = postHasSummary(row);
+  const original = postOriginal(row, body, summarized, expandOriginal);
   if (summarized) content.append(postSummary(row, body, original));
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
@@ -1321,34 +1350,41 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
-    const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
+    const detailLabel = `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`;
+    const button = el("button", inlineThread ? "詳細" : detailLabel, "reply-link");
     button.type = "button";
-    button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
+    button.setAttribute("aria-label", `${detailLabel}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
     button.setAttribute("aria-expanded", "false");
     button.onclick = () => openDetail(row, {sheet, opener: button});
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
-    if (files) footer.append(files);
-    if (row.parent_id) footer.append(chip("返信の検索結果", "info"));
-    const latest = lastReplyChip(row.last_reply);
+    if (files) {files.classList.add("post-primary"); footer.append(files);}
+    if (row.parent_id && !inlineThread) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
+    const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
     if (latest) footer.append(latest);
   }
   const summary = summaryStateChip(row);
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
-  if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
-  if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
+  const stamp = localStampControls(row, room);
+  const stampNotes = postStampNotes(row, detailed, footer, stamp?.dataset.stampReadProblem);
+  if (row.stamps?.self) {
+    const mine = chip("自分のスタンプ ", "info");
+    mine.classList.add("stamp-mine");
+    mine.append(stampValue(row.stamps.self));
+    footer.append(mine);
+  }
   if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
-  if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
+  if ((detailed || !row.last_reply) && row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
-  const stamp = localStampControls(row, room), request = requestCreateButton(row);
+  const request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
-  if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
+  content.append(...stampNotes);
   article.append(content); return article;
 }
 function confirmationActor(actor) {
@@ -1401,11 +1437,15 @@ function urgencyDetail(urgency) {
   else if (urgency.level || urgency.label) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
   return lines;
 }
-function lastReplyChip(reply) {
+function lastReplyChip(reply, total, stored) {
   if (!reply) return null;
   const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得", reply.profession].filter(Boolean).join("・");
-  const text = `最新返信 ${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
-  return chip(reply.complete ? text : `${text}（未取得の返信あり）`, reply.complete ? "muted" : "warn");
+  const text = `${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
+  if (reply.complete) return chip(`最新返信 ${text}`, "muted");
+  // The server also marks the result incomplete when the count or a timestamp is unknown.
+  const reason = !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
+    total > stored ? "未取得の返信あり" : "時刻不明の返信あり";
+  return chip(`取得済みの返信 ${text}（${reason}）`, "warn");
 }
 function flagChips(flags) {
   // Only what was observed as set is a chip; 未取得 states are listed in the detail (記録の状態).
@@ -1418,8 +1458,9 @@ function flagLines(flags) {
   // 記録の状態: each of @自分宛て / ピン留め / ブックマーク, including the ones not fetched.
   return [["mention_self", "@自分宛て"], ["pinned", "ピン留め"], ["bookmarked", "ブックマーク"]].map(([key, label]) => {
     const flag = flags[key] || {};
-    const text = flag.state === "observed" && typeof flag.value === "boolean" ? (flag.value ? "あり" : "なし") : flagStates()[flag.state] || "状態不明";
-    return el("p", `${label}: ${text}`, flag.state === "observed" ? null : "state-note");
+    const known = flag.state === "observed" && typeof flag.value === "boolean";
+    const text = known ? (flag.value ? "あり" : "なし") : flagStates()[flag.state] || "状態不明";
+    return el("p", `${label}: ${text}`, known ? null : "state-note");
   });
 }
 function observedChanges(row) {
@@ -1435,18 +1476,56 @@ function observedChanges(row) {
   return chips;
 }
 const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});
-function stampDetail(stamps) {
-  // Who pressed which stamp, and whether that list is complete, current, failed or not fetched.
-  const lines = [];
-  const actors = stamps.actors || {};
-  if (stamps.state === "observed" && stamps.counts?.length) {
-    if (actors.state === "complete" || actors.state === "stale") {
-      const names = actors.items.map(actor => `${actor.emoji} ${actor.name || "氏名不明"}${actor.profession ? `（${actor.profession}）` : ""}${actor.self ? "（自分）" : ""}`);
-      lines.push(el("p", `押した人${actors.state === "stale" ? "（古い情報）" : ""}: ${names.join(" / ") || "氏名の記録なし"}${actors.observed_at != null ? ` · ${postTime(actors.observed_at)} 時点` : ""}`, "post-note"));
-    } else lines.push(el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note"));
+function postStampNotes(row, detailed, footer, readProblemShown) {
+  const stamps = row.stamps, actors = stamps?.actors;
+  const mismatch = actors?.count_mismatch;
+  if (stamps?.state !== "observed" || !(stamps.counts?.length || mismatch)) {
+    if (readProblemShown) return [];
+    if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
+    return detailed && stamps ? stampDetail(stamps) : [];
   }
-  if (stamps.state === "invalid") lines.push(el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note"));
-  return lines;
+  // Counts and people are collected separately. Never imply that one observation dates both.
+  const warning = actorStates()[actors?.state];
+  if (warning) footer.append(chip(`押した人 ${warning}`, "warn"));
+  if (stamps.refresh_failed && !readProblemShown) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
+  if (mismatch) footer.append(chip("スタンプの内訳と記録が一致しません", "warn"));
+  const counts = stamps.counts.map(({emoji, count}) => stampValue(emoji, count));
+  const when = stamps.observed_at != null ? `${postTime(stamps.observed_at)} 時点` : "取得時刻不明";
+  const list = actors && (actors.state === "complete" || actors.state === "stale" || actors.observed_at != null);
+  const heading = !list ? "スタンプの取得時刻" : mismatch ? "別に取得した記録" : "押した人";
+  const summary = el("summary", null, null, el("span", heading, "sr-only"), ...counts);
+  summary.title = heading;
+  if (!counts.length) summary.append(el("span", "（スタンプなし）"));
+  const at = el("p", `件数の取得　${when}`, "post-note");
+  const notes = el("details", null, "post-note stamp-actors", summary, at);
+  if (!list) {
+    notes.classList.add("post-primary");
+    footer.append(notes);
+    return [];
+  }
+  notes.append(...stampDetail(stamps, {detailed, own: row.sender_self}));
+  return [notes];
+}
+function stampDetail(stamps, {detailed = true, own = false} = {}) {
+  if (stamps.state === "invalid") return [el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note")];
+  const actors = stamps.actors || {};
+  if (stamps.state !== "observed" || !(stamps.counts?.length || actors.count_mismatch)) return [];
+  if (actors.state !== "complete" && actors.state !== "stale" && actors.observed_at == null) {
+    return [el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note")];
+  }
+  const warning = actorStates()[actors.state];
+  const when = actors.observed_at != null ? `　${postTime(actors.observed_at)} 時点` : "";
+  const head = el("p", `押した人${warning ? `（${warning}）` : ""}${when}`, "post-note");
+  const items = (actors.items || []).filter(actor => !own || !actor.self);
+  const shown = detailed ? items : items.slice(0, 12);
+  const names = el("div", null, "stamp-names");
+  for (const actor of shown) {
+    const label = (actor.name || "氏名不明") + (actor.profession ? `（${actor.profession}）` : "") + (actor.self ? "（自分）" : "");
+    names.append(el("span", null, "stamp-person", stampValue(actor.emoji), el("span", label)));
+  }
+  if (!shown.length) names.append(el("span", "氏名の記録なし"));
+  if (shown.length < items.length) names.append(el("span", `ほか${items.length - shown.length}人は「詳細・返信」で確認できます。`));
+  return [head, names];
 }
 // Every non-complete wording of stamp_format.thread_stamp_line / actor_line (not actor names such as 氏名不明).
 const stampIncomplete = {test: line => new RegExp(`^スタンプ ${acquisitionLabel("not_fetched")}|再${acquisitionLabel("fetch_failed")}|押した人 (?:${acquisitionLabel("not_fetched")}|${acquisitionLabel("fetch_failed")}|古い情報)|取得状態不明`).test(line)};
@@ -1456,14 +1535,12 @@ const ZONE_TONE = {urgent: "urgent", headline: "head", action: "act", conditiona
 const ZONE_NAME = {action: "依頼", conditional: "条件つき"};
 // The same summary leads the room, the linked patient timeline, and the post detail.
 function postSummary(row, body, original) {
-  const box = el("div", null, "post-summary"), head = el("div", "記録の要約", "post-summary-head");
-  box.append(head);
+  const box = el("div", null, "post-summary", {role: "group", "aria-label": "要約"});
   const zones = row.summary_zones || [];
   if (!zones.some(zone => zone.items?.some(item => item.text?.trim()))) {
     for (const line of row.summary_lines) box.append(el("p", line));
     return box;
   }
-  const legend = el("span", null, "zone-legend");
   let picked = null;
   if (original) original.ontoggle = () => {
     if (original.open || !picked) return;
@@ -1472,10 +1549,9 @@ function postSummary(row, body, original) {
     markBody(body, row.body_text, []);
   };
   for (const zone of zones) {
-    if (zone.key === "unverified" && box.children.length > 1) box.append(el("hr", null, "summary-rule"));
+    if (zone.key === "unverified" && box.children.length) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
     if (zone.label) {
-      legend.append(el("span", `${Array.from(zone.label)[0]} ${zone.total ?? zone.items.length + zone.more}`, `zone-count zone-${tone}`));
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {
@@ -1500,7 +1576,6 @@ function postSummary(row, body, original) {
     line.append(items);
     box.append(line);
   }
-  if (legend.children.length) head.append(legend);
   return box;
 }
 // Redraws the post's text with the given [start, end) ranges marked; the text itself never changes.
@@ -1521,7 +1596,7 @@ function searchMark(node, hit) {
   if (end > letters.length) return null;
   const quote = letters.slice(start, end).join("");
   const shown = quote.replace(/[\s\u001c-\u001f]+/gu, " ").replaceAll("<", "＜").replaceAll(">", "＞");
-  if (shown !== hit.excerpt?.[1]) return null;
+  if (shown !== (hit.match_text ?? hit.excerpt?.[1])) return null;
   const offset = letters.slice(0, start).join("").length;
   return markBody(node, text, [[offset, offset + quote.length]]);
 }
@@ -1540,7 +1615,8 @@ function postBody(row) {
 // warning, never called waiting. An older server's row without the label names none.
 function summaryStateChip(row) {
   if (!row.summary_state_label) return null;
-  const node = chip(row.summary_state_label, ["failed", "attention", "unknown"].includes(row.summary_state) ? "warn" : "muted");
+  const node = chip(row.summary_state_label, ["failed", "attention", "unknown", "completeness"].includes(row.summary_state) ? "warn" : "muted");
+  if (row.summary_state === "pending") node.classList.add("post-primary");
   // unknown: the settings file exists but cannot be read, so whether the summary is due cannot be decided.
   if (row.summary_state === "unknown") node.title = "設定ファイルを読み取れないため、要約の状況を判定できません。";
   return node;
@@ -1655,12 +1731,12 @@ function timelineMatches(channel, data) {
 }
 // Both patient views read the same page of parent posts. Keep the cursor on this
 // view, never on a different patient or on a newly selected tab.
-function loadTimeline({room = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
+function loadTimeline({room = null, patient = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status"), signal = replaceRead("main");
   const active = () => request === state.mainRequest && current();
-  const sheet = room ? {room, current: active, read: readPost} : null;
+  const sheet = room ? {room, patient, scope: hc.scope, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
   let cursor = null;
   timeline.classList.toggle("timeline-embed", Boolean(room));
@@ -1677,6 +1753,7 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
     status.hidden = more;
+    status.classList.toggle("is-loading", !more);
     status.textContent = more ? "" : "投稿を読込中…";
     // WebKit can defer scrolling a focused control until after the request starts.
     // Settle the button first so this movement isn't mistaken for the reader leaving.
@@ -1731,18 +1808,24 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     } finally {
       if (active()) {
         older.removeAttribute("aria-disabled");
+        status.classList.remove("is-loading");
         timeline.removeAttribute("aria-busy");
       }
     }
   }
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
-function contextSection(row) {
+function contextSection(row, {foldEvidence = false} = {}) {
+  const evidence = text => {
+    const quote = el("blockquote", text);
+    return foldEvidence ? el("details", null, "context-quote", el("summary", "根拠の原文"), quote) : quote;
+  };
   const context = section("投稿に記録された情報");
   for (const item of row.patient_context || []) {
     context.append(el("p", `対象: ${subjectLabels[item.subject] || "対象未確認"}`, "context-subject"));
-    context.append(el("p", item.text || item.evidence || item.category));
-    if (item.evidence) context.append(el("blockquote", item.evidence));
+    const label = item.text || (foldEvidence ? item.category : item.evidence || item.category);
+    if (label) context.append(el("p", label));
+    if (item.evidence) context.append(evidence(item.evidence));
     if (item.scope_note) context.append(el("p", item.scope_note, "context-scope"));
     if (item.source_evidence) {
       const source = el("details", null, "context-source");
@@ -1752,7 +1835,7 @@ function contextSection(row) {
     }
     for (const detail of item.details || []) {
       context.append(el("p", `${detail.key}: ${detail.value || detail.text || ""}`));
-      if (detail.evidence) context.append(el("blockquote", detail.evidence));
+      if (detail.evidence) context.append(evidence(detail.evidence));
     }
   }
   if (!row.patient_context?.length) context.append(el("p", "表示できる構造化記録はまだありません。"));
@@ -1779,7 +1862,8 @@ function detailTools(row, access, info, selected) {
   if (access.room) {
     const jump = el("button", "MCSの詳細で開く", "text-button");
     jump.type = "button";
-    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id, {patient: hc.patient, room: access.room});
+    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id,
+      {patient: access.sheet.patient, room: access.room});
     actions.append(jump);
   }
   tools.append(actions, medsBody);
@@ -1804,13 +1888,13 @@ function detailTools(row, access, info, selected) {
 function detailReply(row, access, info, selected) {
   const box = el("div", null, "thread-reply");
   box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`),
-    post(row, true, access.room), detailTools(row, access, info, selected));
+    post(namedPost(row, access.root), true, access.room), detailTools(row, access, info, selected));
   if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
   return box;
 }
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
-function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null,
+function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null, inline = false,
                        scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
@@ -1818,7 +1902,8 @@ function replySection({source, project, current, render, read = api, selected = 
   if (selected) thread.append(selected);
   older.type = "button"; older.hidden = true;
   thread.append(older, feedback, list);
-  if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // Inline replies already have this warning on the parent, even with its secondary actions closed.
+  if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
@@ -1879,17 +1964,18 @@ async function readEvidence(project, message, read = api) {
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
+async function openDetail(row, {expandOriginal = false, fromEvidence = false, hit = null, sheet = null, opener = null, onReaderClose = null} = {}) {
   const project = row.project_id ?? state.project;
   // The chat deck has no selected patient: its cards carry their own verified project, so
   // scope membership is the guard there. The patient timeline keeps its channel check.
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project)
     : hc.mode === "chats" ? project != null && scopeAllowsProject(project) : inCurrentChannel(project);
   if (!linked()) return;
-  $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
+  $("detail-title").textContent = sheet?.chatPatient?.name || $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
   state.detailReturn = onReaderClose;
+  state.detailPatient = sheet?.chatPatient || null;
   // The room of the post shown: what the detail belongs to, whoever opened it (a card, the comparison).
   state.detailProject = project;
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
@@ -1905,12 +1991,12 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
     const opening = !sheet && !fromEvidence && !row.parent_id && row.project_id === project &&
       row.stored_replies > 0 && visibleChannel(currentChannel())
       ? pendingPage(read("thread", {project, message: root, cursor: null})) : null;
-    const source = evidence ? await evidence : row;
+    const source = evidence ? namedPost(await evidence, row) : row;
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    const access = {request, current, project, read, room: sheet?.room, root: source};
+    const access = {request, current, project, read, sheet, room: sheet?.room, root: source};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
@@ -1925,6 +2011,10 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
     } else content.replaceChildren(original);
     const match = hit?.message_id === row.message_id ? hit : null;
     const target = selected || original;
+    if (expandOriginal || match?.source === "chat") {
+      const disclosure = target.querySelector(".post-original");
+      if (disclosure) disclosure.open = true;
+    }
     if (match?.source === "chat") {
       const mark = searchMark(target.querySelector(".post-body:not(.post-body-missing)"), match);
       const position = mark || el("p", "検索した箇所を照合できませんでした。原文を確認してください。", "state-note");
@@ -1935,7 +2025,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, 
       showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet, opener, onReaderClose})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {expandOriginal, hit, sheet, opener, onReaderClose})));
   }
 }
 function detailPosition(row, source = "") {
@@ -1965,15 +2055,20 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   const current = () => request === state.detailRequest && linked() && token === info.infoToken && !info.hidden;
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   detailPosition(row);
-  const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
+  const files = section(`添付 · ${label}`);
   const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
   more.type = "button"; more.hidden = true;
   files.append(list, feedback, more);
   if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
-  if (row.flags) flags.append(...flagLines(row.flags));
-  else for (const text of row.metadata_flags || []) flags.append(el("p", text));
   info.replaceChildren(files);
-  if (flags.children.length > 1) info.append(flags);
+  const flags = row.flags ? flagLines(row.flags) : (row.metadata_flags || []).map(text => el("p", text));
+  if (flags.length) {
+    const title = row.parent_id ? "この返信の状態" : "記録の状態";
+    const complete = row.flags && flags.every(line => !line.className);
+    const box = complete ? el("details", null, "detail-section post-flag-details", el("summary", title)) : section(title);
+    box.append(...flags);
+    info.append(box);
+  }
   const readFiles = async (cursor = null) => {
     if (!current()) return;
     // Keep focus on a stable node before disabling the load-more button
@@ -1996,7 +2091,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       feedback.replaceChildren();
       let mark;
       for (const file of page.items) {
-        const entry = attachmentEntry(file, source);
+        const entry = attachmentEntry(file, source, row.message_id, access?.sheet);
         list.append(entry);
         mark ||= attachmentSearchMark(entry, file, row.message_id, hit);
       }
@@ -2035,7 +2130,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   const readContext = async () => {
     if (!withContext) return;
     if (Array.isArray(row.patient_context)) {
-      if (row.patient_context.length) info.append(contextSection(row));
+      if (row.patient_context.length) info.append(contextSection(row, {foldEvidence: true}));
       return;
     }
     const target = el("div"); info.append(target);
@@ -2043,7 +2138,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       const original = await readEvidence(source, row.message_id, read);
       if (!current()) return;
       if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
-      else target.append(contextSection(original));
+      else target.append(contextSection(original, {foldEvidence: true}));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
@@ -2055,7 +2150,24 @@ const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れ
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
 const fileErrorText = code => fileErrors[code] || (/^http_\d{3}$/.test(code) ? `MCS サーバーのエラー（HTTP ${code.slice(5)}）` : "理由を判別できません");
-function attachmentEntry(file, project = file?.project_id ?? null) {
+function attachmentOriginalUrl(file, project, message, sheet) {
+  if (!hc.resident || hc.readOnly || !hc.user || file.state !== "downloaded" || file.ocr?.original_available === false) return null;
+  const id = Number(file.attachment_id), valid = value => Number.isSafeInteger(value) && value > 0;
+  if (!valid(id) || !valid(project)) return null;
+  const params = new URLSearchParams({id, project});
+  if (sheet) {
+    const projects = channelIds(sheet.room);
+    if (!valid(sheet.patient) || !valid(message) || !projects.includes(project) || !sheet.scope ||
+        sheet.scope !== hc.scope || (file.message_id != null && file.message_id !== message)) return null;
+    params.set("patient", sheet.patient);
+    params.set("message", message);
+    params.set("projects", projects.join(","));
+    params.set("scope", sheet.scope);
+    params.set("chat", sheet.chatPatient ? "1" : "0");
+  }
+  return "/api/mcs-attachment?" + params;
+}
+function attachmentEntry(file, project = file?.project_id ?? null, message = null, sheet = null) {
   // Every recorded attachment fact: file state and reason, size, OCR state, OCR pages and what was found in them.
   const entry = el("details"), ocr = file.ocr || {}, stored = ["downloaded", "pruned"].includes(file.state);
   entry.append(el("summary", file.name || `添付 ${file.attachment_id}`));
@@ -2066,12 +2178,10 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
   entry.append(states);
-  const projectId = Number(project), attachmentId = Number(file.attachment_id);
-  if (file.state === "downloaded" && ocr.original_available !== false &&
-      Number.isSafeInteger(projectId) && projectId > 0 &&
-      Number.isSafeInteger(attachmentId) && attachmentId > 0) {
+  const original = attachmentOriginalUrl(file, Number(project), message, sheet);
+  if (original) {
     const openOriginal = el("a", "原本を開く（新しいタブ）", "text-button", {
-      href: `/api/mcs-attachment?id=${encodeURIComponent(String(attachmentId))}&project=${encodeURIComponent(String(projectId))}`,
+      href: original,
       target: "_blank",
       rel: "noreferrer noopener",
     });
@@ -2079,8 +2189,7 @@ function attachmentEntry(file, project = file?.project_id ?? null) {
   }
   if (file.state !== "downloaded" && file.error && file.error !== "not_recorded") entry.append(el("p", `理由: ${fileErrorText(file.error)}`, "state-note"));
   // An original that cannot be opened here (excluded reading, not fetched, failed, past retention) is checked in its MCS room.
-  const local = file.state === "downloaded" && ocr.original_available !== false;
-  const room = ocr.state === "rejected_by_policy" ? ocr.original_project_url : local ? null : file.mcs_url;
+  const room = ocr.state === "rejected_by_policy" ? ocr.original_project_url : original ? null : file.mcs_url;
   const inMcs = externalLink(room, "MCS で原本を確認する（新しいタブ）", "text-button");
   if (inMcs) entry.append(inMcs);
   if (ocr.state === "complete" && ocr.original_available === false) entry.append(el("p", "原本ファイルは保持期間を過ぎています。文字記録だけが残っています。", "state-note"));

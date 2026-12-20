@@ -8,7 +8,7 @@ import time
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict, audit, transaction
-from mcs_util import positive, search_fold
+from mcs_util import positive
 from pharmacy_staff import require_master_editor
 
 KIND_ADD = "pharmacy.adopted-drug.add"
@@ -18,7 +18,7 @@ MAX_LINES = 500
 MAX_LINE = 100
 # A line naming several strengths shows at most this many of them.
 CANDIDATES_SHOWN = 5
-# A name line is checked against this many search hits (the catalog's most).
+# Partial matches are suggestions only, bounded by the catalog search limit.
 SEARCHED = 200
 # A line of letters and digits only may be an official code: looked up with the others at once.
 _CODE_LINE = re.compile(r"[0-9A-Za-z]{1,64}")
@@ -42,10 +42,17 @@ def _find(db, code_system, code):
     return dict(row) if row else None
 
 
-def _adopt_tx(db, item, actor):
+def _adopt_tx(db, item, actor, *, readoption=None):
     """Adopt one catalog product inside the caller's transaction: "added", "readopted" or "unchanged"."""
     now = time.time()
     before = _find(db, item["code_system"], item["code"])
+    if readoption is not None:
+        adopted_id, version = readoption
+        if not positive(adopted_id) or not positive(version):
+            raise InvalidFields(["id" if not positive(adopted_id) else "expected_version"])
+        if (not before or before["adopted_id"] != adopted_id or before["version"] != version
+                or before["removed_at"] is None):
+            raise Conflict("version_conflict")
     if before is None:
         adopted_id = db.execute(
             "INSERT INTO pharmacy_adopted_drugs(code_system,drug_code,name,adopted_at,adopted_by,created_at,updated_at) "
@@ -61,16 +68,20 @@ def _adopt_tx(db, item, actor):
     return "readopted", before["adopted_id"]
 
 
-def add(db, cfg, code, *, actor):
-    """Adopt one product of the approved dictionary by its official code; adding an adopted one changes nothing."""
+def add(db, cfg, code, *, actor, expected_product=None, readoption=None):
+    """Adopt by official code. A readoption from the removed list also pins its (id, version)."""
     with transaction(db):
         require_master_editor(db, actor)
         if not isinstance(code, str) or not code.strip() or len(code) > 64:
             raise InvalidFields(["drug_code"])
         item = _catalog().lookup_many(cfg, [code.strip()]).get(code.strip())
+        # Code-only callers predate product review. Check the same lookup that the transaction will adopt.
+        if expected_product is not None and (item is None or expected_product != {
+                "sha256": item["source_edition"]["sha256"], "name": item["name"], "unit": item["unit"]}):
+            raise Conflict("version_conflict")
         if item is None:
             raise InvalidFields(["drug_code"])
-        _, adopted_id = _adopt_tx(db, item, actor)
+        _, adopted_id = _adopt_tx(db, item, actor, readoption=readoption)
         return get(db, adopted_id)
 
 
@@ -98,16 +109,21 @@ def listing(db, cfg):
     catalog = _catalog()
     rows = [dict(row) for row in db.execute(
         "SELECT a.*, s.name AS adopted_by_name FROM pharmacy_adopted_drugs a "
-        "LEFT JOIN staff s ON s.staff_id=a.adopted_by ORDER BY a.removed_at IS NOT NULL, a.name, a.adopted_id")]
+        "LEFT JOIN staff s ON s.staff_id=a.adopted_by")]
     state = catalog.edition(cfg)
     known = catalog.lookup_many(cfg, {row["drug_code"] for row in rows if row["code_system"] == catalog.CODE_SYSTEM})
     for row in rows:
         item = known.get(row["drug_code"]) if row["code_system"] == catalog.CODE_SYSTEM else None
         row["in_master"] = None if state["status"] != "active" else item is not None
+        # Keep the historical spelling in the ledger, but never pair it with a newer product's unit.
+        if item:
+            row["name"] = item["name"]
         row["generic_name"] = item["generic_name"] if item else None
+        row["unit"] = item["unit"] if item else None
         row["form_code"] = item["form_code"] if item else None
         row["generic"] = item["generic"] if item else None
-    return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file")}}
+    rows.sort(key=lambda row: (row["removed_at"] is not None, row["name"], row["adopted_id"]))
+    return {"items": rows, "catalog": {key: state[key] for key in ("status", "as_of", "search_file", "sha256")}}
 
 
 def _strings(values, field, limit):
@@ -123,14 +139,12 @@ def _digest(sha256, codes):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _named(catalog, cfg, text):
-    """(exact, hits): the products whose folded name is this line, and every product its words hit."""
+def _suggestions(catalog, cfg, text):
+    """Partial matches for a line with no exact product name."""
     try:
-        hits = catalog.search(cfg, text, limit=SEARCHED)
+        return catalog.search(cfg, text, limit=SEARCHED)
     except ValueError:
-        return [], []
-    key = search_fold(text)
-    return [item for item in hits if search_fold(item["name"]) == key], hits
+        return []
 
 
 def preview(cfg, lines):
@@ -146,20 +160,26 @@ def preview(cfg, lines):
     active = state["status"] == "active"
     coded = [text for _, text in texts if _CODE_LINE.fullmatch(text)]
     by_code = catalog.lookup_many(cfg, coded) if active and coded else {}
+    names = {text for _, text in texts if text not in by_code}
+    by_name = catalog.lookup_names(cfg, names) if active and names else {}
     resolved, ambiguous, missing, codes = [], [], [], []
     for number, text in texts:
-        if text in by_code:
-            exact, hits = [by_code[text]], []
-        else:
-            exact, hits = _named(catalog, cfg, text) if active else ([], [])
+        exact = [by_code[text]] if text in by_code else by_name.get(catalog.exact_name_key(text), [])
         if len(exact) == 1:
-            resolved.append({"line": number, "text": text, "code": exact[0]["code"], "name": exact[0]["name"]})
-            if exact[0]["code"] not in codes:
-                codes.append(exact[0]["code"])
-        elif exact or hits:
-            shown = exact or hits
-            ambiguous.append({"line": number, "text": text,
-                              "candidates": [item["name"] for item in shown[:CANDIDATES_SHOWN]], "count": len(shown)})
+            product = exact[0]
+            resolved.append({"line": number, "text": text, "code": product["code"], "name": product["name"],
+                             "unit": product["unit"]})
+            if product["code"] not in codes:
+                codes.append(product["code"])
+            continue
+        shown = exact or (_suggestions(catalog, cfg, text) if active else [])
+        if shown:
+            candidates = shown[:CANDIDATES_SHOWN]
+            row = {"line": number, "text": text, "candidates": [item["name"] for item in candidates],
+                   "count": len(shown)}
+            if exact:
+                row["matching_codes"] = [item["code"] for item in candidates]
+            ambiguous.append(row)
         else:
             missing.append({"line": number, "text": text})
     return {"status": state["status"], "resolved": resolved, "ambiguous": ambiguous, "missing": missing,

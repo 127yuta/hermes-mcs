@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "処方台帳で用法と用量を区別して保存",
+  "summary": "電子処方箋の用法補足や薬品ごとの分量を記録できるよう、処方台帳を更新します。",
+  "details": [
+    "既存の薬剤名・用法・用量・日付・混合・調剤グループは変えません。",
+    "変更前の形式に用法コードや分量を推定して書き込むことはありません。"
+  ],
+  "upgrade": "薬局の台帳は初回利用時に更新されます。更新前にバックアップを残してください。旧版へ戻す場合は更新前の台帳が必要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0027_rx_directions.sql",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_pharmacy_entry.py",
+    "tests/homecare/test_pharmacy_rx_directions_migration.py"
+  ]
+}

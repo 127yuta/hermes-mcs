@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "副作用歴の編集中もアレルギーの登録結果を反映",
+  "summary": "アレルギーと副作用歴の片方を編集中でも、もう片方の一覧を更新します。読み直せなかった場合は古い「確認してなし」を隠します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["病名、アレルギー・副作用歴、キーパーソン、写真・書類の登録中にフォームを取り消して次の入力を始めても、前の保存が完了したときに新しい下書きが消えません。"],
+  "refs": ["mcs/views/local_chat/clinical.js", "mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/patient_files.js", "mcs/views/local_chat/homecare.js"]
+}

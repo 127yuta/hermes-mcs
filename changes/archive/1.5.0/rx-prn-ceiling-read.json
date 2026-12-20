@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"頓用の回数の上限を固定の服用回数にしない",
+  "summary":"用法の「1日3回まで」などを毎日3回として読み取り、1日量を自動で入れる問題を直しました。頓用を選んだ後に1回量を直しても、回数の上限から1日量を計算しません。",
+  "upgrade":"登録済みの処方は変更しません。該当する処方は用法、回数、1日量を確認してください。",
+  "details":["通常の用法に書き換えたときは、新しい用法から回数を読み直します。"],
+  "refs":["mcs/homecare/pharmacy/pharmacy_usage.py","mcs/views/local_chat/pharmacy_rp_table.js"]
+}

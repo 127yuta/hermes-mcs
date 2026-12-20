@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"返信からのタスク作成や事業所内の連絡で患者名を確認",
+  "summary":"投稿から開いた返信でも、事業所内の連絡とタスク作成に患者名とMCS IDを表示します。返信に氏名がないときは、同じ部屋の投稿に表示された名前を使います。",
+  "upgrade":"追加操作は不要です。",
+  "details":["患者名を確かめられない場合は、別の部屋の名前を使わずMCS IDを表示します。送信先や承認条件は変わりません。"],
+  "refs":["mcs/views/local_chat/app.js","mcs/views/local_chat/collab_composer.js"]
+}

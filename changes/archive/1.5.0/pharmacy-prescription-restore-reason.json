@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の取消しを戻した理由を監査履歴に記録",
+  "summary": "「取消しを戻す」で入力した理由を監査履歴に残します。処方のメモと、取り消したときの理由はそのまま保ちます。",
+  "upgrade": "追加の操作は不要です。更新前に記録されなかった理由は復元できません。",
+  "details": [],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_prescriptions.py", "tests/homecare/test_pharmacy_voids.py"]
+}

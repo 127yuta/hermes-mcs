@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "抽出の修復が不要な場合も未確定の属性を監視集計に反映",
+  "summary": "抽出した項目のうち、引用だけでは確かめられなかった属性の件数を、再問い合わせがない場合も集計します。一括抽出でも検証で見つかった問題の件数を集計します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["既存の repair_issues 集計だけを修正します。抽出内容、保存形式、抽出世代、再問い合わせの条件は変わりません。"],
+  "refs": ["mcs/extract/llm/extract_llm_engine.py", "mcs/extract/llm/extract_llm_runner.py", "mcs/extract/llm/extract_quality.py"],
+  "meaning_contract": "unchanged"
+}

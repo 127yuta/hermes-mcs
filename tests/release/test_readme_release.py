@@ -40,6 +40,24 @@ class ReadmeReleaseTest(unittest.TestCase):
         (root / "docs/development/readme-review.json").write_text(json.dumps(review), encoding="utf-8")
         return review
 
+    def test_latest_supplement_links_the_version_copy_and_keeps_full_history(self):
+        changelog = self.changelog().replace("合成データだけを使用します。",
+                                            f"[変更記録]({notes._supplement_file_link('1.0.8')})")
+        readme_text = readme.render(self.template(), changelog)
+        link = "docs/releases/v1.0.8/changelog-1.0.8.md"
+        self.assertIn(f"({link})", readme_text)
+        self.assertIn("(CHANGELOG.md)", readme_text)
+        newer = self.changelog("1.0.9") + "\n" + changelog.split("## [Unreleased]\n", 1)[1]
+        self.assertNotIn(link, readme.render(readme_text, newer))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changelog-1.0.8"):
+                readme.check_links(root, readme_text)
+            (root / link).parent.mkdir(parents=True)
+            (root / link).write_text(changelog, encoding="utf-8")
+            readme.check_links(root, readme_text)
+
     def test_readme_points_to_full_release_notes_without_copying_history(self):
         changelog = self.changelog()
         new = readme.render(self.template(), changelog)

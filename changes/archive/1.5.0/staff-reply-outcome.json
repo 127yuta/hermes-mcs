@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "職員切替後の返信と経過メモの下書き復元、二重送信を修正",
+  "summary": "送信中に職員を切り替えても、送信済みの返信や経過メモを下書きに戻しません。送信中に書き換えた本文は残ります。結果がわからないときは、入力欄の下に再送か記録の再読み込みを表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["保存結果が不明で再送用のキーがない場合や再送期限を過ぎた場合は、「記録を再読み込み」で最新の記録を確認してから送信できます。"],
+  "refs": ["mcs/views/local_chat/collab.js", "mcs/views/local_chat/collab_feed.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom_checks.js"]
+}

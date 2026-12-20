@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方の表示欄に合わせて薬剤を一覧で確認",
+  "summary": "処方履歴や確認画面では、表示欄が広ければ薬剤を横並びの表にし、狭ければ薬剤ごとに項目名を添えて表示します。",
+  "details": [
+    "用法と重なる服用時点・回数は繰り返さず、別の値や複数の候補があれば内訳を表示します。定期・臨時の区分や登録方法は、値が入っていれば項目名を省きます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "tests/views/local_chat_dom_checks.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

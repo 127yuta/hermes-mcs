@@ -284,3 +284,23 @@ def test_health_block_excludes_legacy_import_snapshots_but_counts_rotated_archiv
     run_log.append(str(tmp_path), _shaped("extract", ts=now - 30) + b"\n")
     block = llm_call_report.health_block(str(tmp_path), now)
     assert block["routes"]["extract"]["calls"] == 2
+
+
+def test_recent_call_lines_keeps_an_aligned_first_record_and_skips_a_cut_one(tmp_path):
+    row = _shaped(ts=10)
+    _write_log(tmp_path / "mcs.log", [b"older", row, row])
+    for delta, expected in ((-1, [row]), (0, [row, row]), (1, [row, row])):
+        size = (len(row) + 1) * 2 + delta
+        lines, info = llm_call_report.recent_call_lines(str(tmp_path), 0, max_bytes=size)
+        assert lines == expected
+        assert info["bytes_read"] == size and not info["complete"]
+
+
+def test_recent_call_lines_stops_within_one_file(tmp_path, monkeypatch):
+    row = _shaped(ts=10)
+    _write_log(tmp_path / "mcs.log", [row, row])
+    ticks = iter([1, 1, 2])
+    monkeypatch.setattr(llm_call_report.time, "monotonic", lambda: next(ticks, 2))
+    lines, info = llm_call_report.recent_call_lines(str(tmp_path), 0, deadline=2)
+    assert lines == [row]
+    assert info["bytes_read"] == len(row) + 1 and not info["complete"]

@@ -1,0 +1,8 @@
+{
+ "category":"fixed",
+ "title":"施設ボードで複数の個人用の部屋と訪問予定を区別",
+ "summary":"一人の入居者に複数の個人用MCSルームがあるときに、印を押して投稿元の部屋を開けるようにしました。同じ訪問を重複して表示しません。",
+ "upgrade":"ケアボードを再読み込みしてください。",
+ "details":["別々の部屋の投稿を選ぶときはMCS IDを表示します。閲覧範囲外や保留中の部屋、施設全体の共有ルームは個人の集計に加えません。"],
+ "refs":["mcs/views/facility_board.py","mcs/views/patient_board.py","mcs/views/local_chat/homecare.js"]
+}

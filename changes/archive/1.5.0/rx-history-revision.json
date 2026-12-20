@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方履歴を続けて表示するときの抜けや重複を防止",
+  "summary": "処方履歴を開いた後に別の職員が登録や訂正をした場合、更新前後の履歴を混ぜず、先頭から読み直せるようにしました。",
+  "upgrade": "画面を再読み込みしてください。",
+  "details": ["同じ患者の処方の版を照合します。別の患者の処方が変わっても表示を続けられます。読み直すときは編集中の内容を保護します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/homecare.js"]
+}

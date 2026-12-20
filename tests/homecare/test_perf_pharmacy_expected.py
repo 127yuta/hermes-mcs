@@ -12,6 +12,7 @@ import homecare_records
 import homecare_store
 import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -26,10 +27,9 @@ def _world(tmp_path, patients):
         for month in (1, 2, 3):
             issued = f"2026-0{month}-01"
             prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": "合成医院",
-                                      "lines": [{"drug_name": "合成薬A", "days": 28, "started_on": issued},
-                                                {"drug_name": "合成薬B", "days": 14, "started_on": issued},
-                                                {"drug_name": "合成頓服", "days": 60, "started_on": issued,
-                                                 "line_kind": "prn"}]},
+                                      "lines": [line("合成薬A", days=28, started_on=issued),
+                                                line("合成薬B", 2, days=14, started_on=issued),
+                                                line("合成頓服", 3, form="2", times=60, started_on=issued)]},
                                  actor=actor)
     return db
 

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問エピソードの登録・編集で未対応の指示を含む依頼を拒否",
+  "summary": "薬局の訪問エピソードや作業項目を登録・編集するAPIに、中止や完了など未対応の指示も送ると、ほかの項目だけを保存して成功と返すことがありました。今後は入力エラーを返し、記録も履歴も変更しません。",
+  "upgrade": "追加操作は不要です。APIで登録するときはactorとvaluesを、編集するときはさらにidとexpected_versionを指定してください。",
+  "details": ["valuesの内側と外側のどちらに未対応の項目があっても、invalid_fieldsを返します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_api.py", "tests/homecare/test_pharmacy_episodes.py"]
+}

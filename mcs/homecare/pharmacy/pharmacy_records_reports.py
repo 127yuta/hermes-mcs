@@ -10,7 +10,7 @@ import time
 import homecare_records as records
 import homecare_settings
 import homecare_visits
-from pharmacy_document import document
+from homecare_document_render import document, review_digest
 import pharmacy_settings
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -191,7 +191,7 @@ def _source(db, record_id, patient_id=None, expected_record_version=None, expect
 
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
-                    expected_record_version=None, expected_visit_version=None):
+                    expected_record_version=None, expected_visit_version=None, expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
@@ -205,6 +205,12 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
+    # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
+    if expected_report_count is not None:
+        count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",
+                           (record_id, recipient_kind)).fetchone()[0]
+        if type(expected_report_count) is not int or count != expected_report_count:
+            raise Conflict("version_conflict")
     snapshot = _snapshot(row)
     now = time.time()
     cursor = db.execute(
@@ -225,12 +231,16 @@ def _for_write(db, report_id, expected_version):
     return _report(db, report_id, expected_version)
 
 
-def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None):
+def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None,
+                      expected_digest=None, expected_visit_version=None):
     require_pharmacist(db, actor, registry)
     row = _for_write(db, report_id, expected_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
-    _source(db, row["record_id"], row["patient_id"], expected_record_version)
+    _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
+    # Name and footer come from the live ledger and can change without a new report version.
+    if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
+        raise Conflict("version_conflict")
     now = time.time()
     db.execute("UPDATE pharmacy_reports SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (actor, now, now, report_id))
@@ -238,7 +248,7 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
     return _report(db, report_id)
 
 
-def record_provided_tx(db, report_id, values, *, expected_version, actor):
+def record_provided_tx(db, report_id, values, *, expected_version, actor, expected_visit_version=None):
     """Store a single provision on a confirmed report. This does not send or mark anything read."""
     row = _for_write(db, report_id, expected_version)
     records.require_actor(db, actor)
@@ -246,6 +256,8 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor):
         raise Conflict("not_confirmed")
     if row["provided_on"]:
         raise Conflict("already_provided")
+    if expected_visit_version is not None:
+        _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version)
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = []
@@ -299,4 +311,15 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
     changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())
-    return {**rendered, **identity, "source_changed": changed, "source_version": source["version"]}
+    result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
+              "digest": review_digest(identity, rendered)}
+    # The live visit is review context only for a selected patient and report version.
+    # Keep it off the printed document and out of the existing document digest.
+    if patient_id is not None and expected_version is not None:
+        visit = db.execute(
+            "SELECT visit_id,visit_date,start_time,status,actual_start_time,actual_end_time,actual_end_next_day,version "
+            "FROM visits WHERE visit_id=? AND patient_id=?", (source["visit_id"], patient_id)).fetchone()
+        if visit is None:
+            raise ValueError("not_found")
+        result["visit"] = dict(visit)
+    return result

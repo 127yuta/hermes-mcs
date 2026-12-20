@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方の小数を入力欄と確認画面で同じ表記に統一",
+  "summary": "1日量や総量の小さな値を入力欄でも通常の小数で表示し、確認画面と見比べやすくしました。",
+  "details": [
+    "表示の変更のみです。登録済みの値は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

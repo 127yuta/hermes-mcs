@@ -133,11 +133,9 @@ def events_for_day(db, day):
         "WHERE event_date=? ORDER BY all_day DESC,start_time,event_id", (day,))]
 
 
-def for_day(db, day, *, patients=None):
-    """Visits and staff events of one day; the screen merges them with the day's rounds by time.
-
-    ``patients`` limits the visit rows to those patients (staff events carry no patient data, #1206)."""
-    return {"visits": homecare_visits.for_day(db, day, patients=patients), "events": events_for_day(db, day)}
+def for_day(db, day):
+    """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
+    return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
 
 
 def _blocks(registry, event_row, start_time):
@@ -166,7 +164,11 @@ def event_warnings(db, registry, visit):
 
 def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
     """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
-    return (event_warnings(db, registry, visit)
+    warnings = event_warnings(db, registry, visit)
+    if (visit["status"] == "planned" and visit["staff_id"] is not None and visit["start_time"]
+            and meeting_conflicts(db, visit["staff_id"], visit["visit_date"], visit["start_time"])):
+        warnings.append({"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"})
+    return (warnings
             + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
             + homecare_preferences.warnings_for_visit(db, visit))
 

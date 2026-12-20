@@ -759,7 +759,8 @@ def test_timeline_reads_each_post_detail_once_per_page(snapshot, monkeypatch):
     result, statements = _page_statements(snapshot, "timeline", "project=1")
     assert len(result["items"]) == 2
     once = ("FROM message_revisions r", "FROM message_reaction_actor_fetch WHERE message_id IN",
-            "ROW_NUMBER() OVER (PARTITION BY parent_id", "SELECT message_id,profession,organization,sender_id FROM messages",
+            "ROW_NUMBER() OVER (PARTITION BY parent_id",
+            "SELECT m.message_id,m.profession,m.organization,m.sender_id,m.content_hash,p.is_archived FROM messages",
             "SELECT parent_id,count(*),project_id FROM messages", "SELECT message_id,state,count(*) AS count FROM attachments")
     for text in once:
         if text == "FROM message_revisions r":

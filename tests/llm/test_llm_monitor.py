@@ -28,6 +28,32 @@ class MonitorTests(unittest.TestCase):
         mon.record(self.settings, model, dict(ts=at, predicted_n=tokens, predicted_ms=1000,
                    seconds=1, status=status, finish_reason="stop", prompt="do-not-store"))
 
+    def test_wire_calls_only_monitor_switch_endpoint(self):
+        import llm_switch as sw
+        import local_llm
+
+        (self.home / "profile.json").touch()
+        body = {"model": "i", "messages": []}
+        other = "http://127.0.0.1:9090/v1/chat/completions"
+        ok = (200, {}, b'{"choices":[{"finish_reason":"stop"}]}')
+        with (patch.dict(os.environ, MCS_SYNTHETIC_EVALUATION="0"),
+              patch.object(sw, "ROOT", self.home),
+              patch.object(sw, "read_profile", return_value=dict(self.settings, monitor=True)),
+              patch.object(local_llm, "_emit_call_record") as emit,
+              patch.object(local_llm.bounded_http, "bounded_http_request",
+                           side_effect=[ok, TimeoutError(), ok, TimeoutError()])):
+            for endpoint in (other, sw.ENDPOINT):
+                local_llm.bounded_request(endpoint, "POST", body, 1)
+                with self.assertRaises(TimeoutError):
+                    local_llm.bounded_request(endpoint, "POST", body, 1)
+                if endpoint == other:
+                    self.assertEqual(mon._read("calls"), [])
+            self.assertEqual(emit.call_count, 4)
+            self.assertNotIn("http://", repr(emit.call_args_list))
+        rows = mon._read("calls")
+        self.assertEqual(sum(row[2] for row in rows), 2)
+        self.assertEqual(sum(row[3] for row in rows), 1)
+
     def test_tenant_isolation(self):
         self.add(self.now)
         self.assertTrue(mon.owner(self.settings))
@@ -64,6 +90,36 @@ class MonitorTests(unittest.TestCase):
     def test_no_estimate_when_queue_grows_or_repeats(self):
         for counts in ((1, 2, 3), (5, 5, 5)):
             self.assertIsNone(mon.eta([(i, None, None, n, i*600, "qwen") for i, n in enumerate(counts, 1)]))
+
+    def test_eta_requires_recent_observation_and_report(self):
+        now = self.now
+        with mon.edit("samples", 0) as rows:
+            rows.append([now, 2, 0, 0, now - 601, "qwen"])
+        data = mon.snapshot("qwen", now)
+        self.assertIsNone(data["eta"])
+        self.assertEqual(data["flags"], ["pressure"])
+        self.assertEqual(mon.eta([[now, 1, 0, 0, now - 600, "qwen"]], now), 0)
+        self.assertIsNone(mon.eta([[now - 601, 1, 0, 0, now - 601, "qwen"]], now))
+
+    def test_eta_legacy_samples_and_hour_boundary(self):
+        now = self.now
+        rows = [[now - age, 1, 0, n, now - age, "qwen"]
+                for age, n in ((3500, 12), (300, 10), (0, 8))]
+        rows[0][4] = now - 3600
+        self.assertEqual(mon.eta(rows), 7200)
+        rows[0][4] -= 1
+        self.assertIsNone(mon.eta(rows))
+
+    def test_eta_excludes_reports_from_before_switch(self):
+        for old, source in ((-1000, -1000), (-1000, -901), (-900, -900)):
+            with self.subTest(old=old, source=source):
+                rows = [[self.now + age, 1, 0, n, self.now + report, model]
+                        for age, n, report, model in (
+                            (old, 20, old, "qwen"), (-900, 20, source, "strata"),
+                            (-600, 12, -599.5, "strata"), (-300, 10, -299.5, "strata"),
+                            (0, 8, .5, "strata"))]
+                self.assertIsNone(mon.eta(rows[:-1]))
+                self.assertEqual(mon.eta(rows), 1200)
 
     def test_quality_per_preset(self):
         row = dict(n=112, errors=0, forbidden=0, recall=.9, precision=.8, p95=82)

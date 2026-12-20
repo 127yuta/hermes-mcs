@@ -13,3 +13,9 @@ restale stored candidates."""
 from datetime import timedelta, timezone
 
 JST = timezone(timedelta(hours=9))
+
+
+def observation_timestamp(value):
+    """Return a valid stored observation time, otherwise unknown (None)."""
+    return (value if type(value) in (int, float)
+            and 0 < value < 253402214400 else None)

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "チャットで患者情報を開くときに部屋の対応を再確認",
+  "summary": "共有部屋や、カルテ変更などで対応を確認できない部屋からは、患者IDを指定しても個人の情報を開けません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["統合した部屋の片方が保留になっても、有効な部屋からは引き続き患者情報を確認できます。", "患者IDだけで開いた場合、共有部屋の投稿は個人の確認事項に含めません。"],
+  "refs": ["mcs/homecare/core/homecare_api.py", "tests/views/test_patient_workspace.py"]
+}

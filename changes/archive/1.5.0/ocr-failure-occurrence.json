@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "再取得した添付を前回の文字認識の失敗と区別",
+  "summary": "添付を再取得したり親投稿の版が変わったりした場合に、前の入力上限・出力上限の失敗を引き継いでいた表示を修正しました。再処理を待つ添付は未処理と表示し、前の失敗は運用通知の受付対象から外します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "取得時点と親投稿の版を照合できる失敗記録が対象です。原本、失敗履歴、過去の受付記録は削除しません。",
+    "再処理の条件や、同じ取得分で上限による失敗が続く場合の自動再試行の停止条件は変わりません。"
+  ],
+  "refs": ["mcs/extract/attachment_ocr.py", "mcs/extract/attachment_ocr_ack.py", "tests/extract/test_attachment_ocr_rejection.py"]
+}

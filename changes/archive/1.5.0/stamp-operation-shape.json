@@ -1,0 +1,8 @@
+{
+ "category":"fixed",
+ "title":"スタンプの種類が正しくない操作を受け付けないように修正",
+ "summary":"スタンプの種類が読み取れない送信や、取り消しと送信の指定が混ざった操作は、ケアボードで受け付けずに止めます。",
+ "upgrade":"追加の設定は不要です。",
+ "details":["画面と処理側で操作の形式を同じ条件で検査します。通常の送信・切り替え・取り消しの手順は変わりません。"],
+ "refs":["mcs/ops/local_chat/local_chat_stamps.py","mcs/stamps/stamp_contract.py","mcs/stamps/stamp_write.py"]
+}

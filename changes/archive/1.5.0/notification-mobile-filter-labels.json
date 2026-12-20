@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"狭い画面で通知の絞り込み条件を判別しやすく",
+  "summary":"「連絡・タスク」の通知で、種別と重要度がどちらも「すべて…」と省略されないようにしました。",
+  "details":["初期表示を「全種別」「全重要度」とし、「事業所内の連絡」も読めるように種別欄を広げました。"],
+  "upgrade":"ケアボードを再読み込みしてください。",
+  "refs":["mcs/views/local_chat/collab.js","mcs/views/local_chat/homecare.css"]
+}

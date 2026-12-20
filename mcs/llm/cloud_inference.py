@@ -421,10 +421,26 @@ class _UnitGuard:
             raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
         return state.settings, state.key, recovered
 
-    def current_settings(self):
-        if self.pin is None:
+    def _check_semantic_send(self, live):
+        # A paid answer may still be adopted. Neither reopening the route nor
+        # an old reservation authorizes a new prompt under a local judge.
+        if self.route == "semantic_backlog" and (
+                cloud_policy.semantic_kept_local(self.unit._profile_cfg)
+                or cloud_policy.semantic_kept_local(live)):
+            raise CloudFallback("cloud_send_blocked")
+
+    def current_settings(self, *, reserving=False):
+        if self.pin is None and not (reserving and self.route == "semantic_backlog"):
             return _current_cloud_settings()
-        return _read_settings(lambda live: self._pinned(live, inference=True)[0])
+
+        def resolve(live):
+            if reserving:
+                self._check_semantic_send(live)
+            if self.pin is None:
+                return resolve_cloud_settings(live)
+            return self._pinned(live, inference=True)[0]
+
+        return _read_settings(resolve)
 
     def _live_profile(self, live, inference):
         if live.get("provider_unavailable"):
@@ -506,6 +522,7 @@ class _UnitGuard:
             else:
                 self._refresh_selection(chosen, inference)
                 if inference:
+                    self._check_semantic_send(live)
                     self._admit_send(now)
                 denied = not self.current()
         except CloudFallback:
@@ -643,7 +660,7 @@ class CloudInferenceUnit:
             # every new attempt (retry, repair, next chunk) is judged against the
             # budget in force now, not the one the unit started under
             try:
-                current_cfg = {"cloud_llm": guard.current_settings()}
+                current_cfg = {"cloud_llm": guard.current_settings(reserving=True)}
                 current_caps = cloud_send_admission.caps(current_cfg["cloud_llm"])
             except CloudFallback:
                 raise

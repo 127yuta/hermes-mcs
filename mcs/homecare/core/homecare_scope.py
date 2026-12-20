@@ -20,7 +20,7 @@ def _parse(scope):
                 value = int(scope[len(prefix):])
             except ValueError:
                 break
-            if value > 0:
+            if positive(value):
                 return prefix[:-1], value
     raise ValueError("bad_scope")
 

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "ケアボードのチャット初期表示で重複する照会を削減",
+  "summary": "抽出記録のない投稿が並ぶとき、チャットの初期表示に必要なデータベースへの問い合わせを減らしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["要約の表示に使う一括照会の結果を進捗確認にも使い、抽出記録のない投稿では使用モデルの照会を省きます。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/views/extraction_progress.py", "tests/views/test_chat_page_reads.py"]
+}

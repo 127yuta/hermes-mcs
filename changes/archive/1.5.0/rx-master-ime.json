@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "薬剤名の変換を取り消したときに選択済みのコードを保持",
+  "summary": "処方で薬剤名の変換を取り消しても、選択済みの薬剤コードは消えません。別の薬剤名を確定すると元のコードが外れます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "薬剤の検索待ちや検索中にEnterキーを押しても、処方の登録確認には進みません。",
+    "採用薬の追加画面では候補を検索欄の下に表示します。変換を始めると前の候補が消えます。",
+    "採用薬がまだないときも、狭い画面で案内文が折り返され、候補が画面内に収まります。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_drugs.js", "mcs/views/local_chat/homecare.css"]
+}

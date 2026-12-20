@@ -196,3 +196,54 @@ def test_skipped_patient_does_not_consume_travel_time(world):
     # 見送った患者への移動は進めない: 出発地からの5分だけ
     assert result["items"][0]["start_time"] == "09:05"
 
+
+def test_skipped_patient_does_not_change_the_next_nearest_visit(world):
+    import homecare_preferences as preferences
+    db, actor, _ = world
+    skipped = _patient(db, actor, "合成 見送り", 34.01, 135.0)
+    far = _patient(db, actor, "合成 遠方", 34.03, 135.0)
+    near = _patient(db, actor, "合成 近隣", 33.98, 135.0)
+    with homecare_store.transaction(db):
+        for pid, end in ((skipped, "09:30"), (near, "10:30")):
+            preferences.set_tx(db, pid, {"preferred_weekdays": "", "preferred_start": "",
+                                         "preferred_end": end, "avoid_note": ""}, expected_version=0, actor=actor)
+    args = (db, REGISTRY, "2026-01-12", [skipped, far, near], actor, "pharmacy.home_visit")
+    result = proposals.propose(*args, origin=(34.0, 135.0))
+    # From the skipped address the far patient looks closer, costing the near patient their window.
+    assert [item["patient_id"] for item in result["items"]] == [near, far]
+    assert [item["patient_id"] for item in result["unplaceable"]] == [skipped]
+    assert [item["patient_id"] for item in proposals.propose(*args)["items"]] == [far]
+
+
+
+def test_proposal_retry_must_match_the_confirmed_visits_and_actor(world):
+    db, actor, _ = world
+    first = _patient(db, actor, "合成 甲", 34.01, 135.01)
+    other = _patient(db, actor, "合成 乙", 34.01, 135.01)
+    colleague = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=actor, registry=REGISTRY)["staff_id"]
+    proposal = proposals.propose(db, REGISTRY, "2026-01-12", [first], actor, "pharmacy.home_visit")
+
+    def send(who=actor, **changes):
+        item = {**proposal["items"][0], **changes}
+        return proposals.confirm(db, REGISTRY, {**proposal, "items": [item]}, actor=who, request_key="synthetic-retry")
+
+    original = send()
+    assert send()["reused"] is True
+    for changes in ({"patient_id": other}, {"start_time": "10:00"}, {"who": colleague}):
+        with pytest.raises(homecare_records.InvalidFields) as error:
+            send(**changes)
+        assert error.value.fields == ["request_key"]
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 1
+    proposals.batches.revert(db, REGISTRY, original["batch"]["batch_id"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        send()
+
+
+@pytest.mark.parametrize("lat, lon", [("NaN", "135"), ("34", "Infinity"), ("91", "135"), ("34", ""), ("34", "-181")])
+def test_invalid_origin_is_not_used_for_a_proposal(world, lat, lon):
+    import homecare_api
+    db, actor, pid = world
+    params = {"day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patients": str(pid),
+              "origin_lat": lat, "origin_lon": lon}
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_api.read(db, "visit-proposal", params, registry=REGISTRY)

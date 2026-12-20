@@ -1,10 +1,15 @@
 """Prescription voids: rows stay with their reason, calculations drop them, restores need a note."""
+import json
+
 import pytest
 
+import homecare_api
 import homecare_catalog
+import homecare_conditions
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_testkit import line as rx_line
 import pharmacy_prescriptions as prescriptions
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -28,7 +33,7 @@ def _patient(db, actor):
 
 def _rx(db, patient, actor, issued_on="2026-11-20"):
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on,
-                                     "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
+                                     "lines": [rx_line("合成錠A", days=7)]}, actor=actor)
 
 
 def test_a_void_keeps_the_row_drops_the_calculations_and_restores(db):
@@ -64,13 +69,111 @@ def test_a_void_keeps_the_row_drops_the_calculations_and_restores(db):
     assert "pharmacy.prescription.void" in kinds and "pharmacy.prescription.restore" in kinds
 
 
+def test_restore_reason_is_audited_separately_from_the_prescription_note(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    created = pharmacy_api.write(db, "prescription.create", {"values": {
+        "patient_id": patient, "issued_on": "2026-11-20", "note": "合成の処方メモ", "lines": [rx_line("合成錠", days=7)]}},
+        actor=actor, registry=REGISTRY)["record"]
+    target = {"id": created["prescription_id"]}
+    pharmacy_api.write(db, "prescription.void", {**target, "expected_version": 1, "kind": "other", "note": "合成の取消理由"},
+                       actor=actor, registry=REGISTRY)
+    restored = pharmacy_api.write(db, "prescription.restore", {**target, "expected_version": 2, "note": "  合成の復元理由  "},
+                                  actor=actor, registry=REGISTRY)["record"]
+    assert restored["note"] == created["note"] and "reason" not in restored
+    assert prescriptions.for_patient(db, patient) == [restored]
+    event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='pharmacy.prescription.restore' "
+                       "AND entity_id=?", (target["id"],)).fetchone()
+    assert json.loads(event["before_json"])["void_note"] == "合成の取消理由"
+    assert json.loads(event["after_json"]) == {**restored, "reason": "合成の復元理由"}
+
+
+@pytest.mark.parametrize(("op", "params"), [
+    ("update", {"values": {"note": "合成の訂正"}}),
+    ("void", {"kind": "entry_error"}),
+    ("restore", {"note": "合成の復元理由"}),
+    ("confirm-periods", {}),
+])
+def test_existing_prescription_checks_reviewed_patient_and_version(db, op, params):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    other = _patient(db, actor)
+
+    def target(pid):
+        made = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20",
+                                         "lines": [rx_line("合成錠", days=7, started_on="2026-11-21")]}, actor=actor)
+        if op == "restore":
+            return prescriptions.void(db, made["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+        return made
+
+    current, wrong = target(patient), target(other)
+    review = {**params, "id": current["prescription_id"], "expected_version": current["version"],
+              "expected_patient_id": patient, "expected_patient_version": 1}
+
+    def submit(**changes):
+        return pharmacy_api.write(db, "prescription." + op, {**review, **changes}, actor=actor, registry=REGISTRY)["record"]
+
+    for change in ({"id": wrong["prescription_id"]}, {"expected_patient_id": True},
+                   {"expected_patient_version": True}, {"expected_version": 0}):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            submit(**change)
+    records.update(db, "patient", patient, {"name": "合成 改名"}, expected_version=1, actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit()
+    assert prescriptions.for_patient(db, patient) == [current]
+    assert prescriptions.for_patient(db, other) == [wrong]
+    assert submit(expected_patient_version=2)["version"] == current["version"] + 1
+
+
+@pytest.mark.parametrize("op", ["create", "update", "confirm-periods"])
+def test_prescription_checks_allergies_seen_on_patient_screen(db, op):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    values = {"patient_id": patient, "issued_on": "2026-11-20",
+              "lines": [rx_line("合成錠", days=7, started_on="2026-11-21")]}
+    if op == "create":
+        body = {"values": values, "confirm_periods": True}
+    else:
+        current = prescriptions.create(db, values, actor=actor)
+        body = {"id": current["prescription_id"], "expected_version": current["version"]}
+        if op == "update":
+            body["values"] = {"note": "合成の訂正"}
+
+    def digest(pid):
+        row = homecare_api.read(db, "patient", {"patient": str(pid)}, registry=REGISTRY, mcs_patients=list)["patient"]
+        return row["allergies_digest"]
+
+    def submit(review):
+        return pharmacy_api.write(db, "prescription." + op, {**body, "expected_patient_version": 1,
+                                  "expected_allergies_digest": review}, actor=actor, registry=REGISTRY)["record"]
+
+    before = prescriptions.for_patient(db, patient)
+    other = digest(_patient(db, actor))
+    empty = digest(patient)
+    assert empty != other
+    for invalid in (other, None):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            submit(invalid)
+    homecare_conditions.record_none(db, patient, "side_effect", "2026-11-19", actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit(empty)
+    checked = digest(patient)
+    homecare_conditions.create_allergy(db, patient, {"kind": "allergy", "cause": "合成錠", "source": "other"}, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        submit(checked)
+    assert prescriptions.for_patient(db, patient) == before
+    assert submit(digest(patient))["version"] == 2
+
+
 def test_the_void_input_checks(db):
     actor = _staff(db)
     patient = _patient(db, actor)
     rx = _rx(db, patient, actor)
     other_patient_rx = _rx(db, _patient(db, actor), actor)
-    with pytest.raises(records.InvalidFields):
-        prescriptions.void(db, rx["prescription_id"], "unknown", "", expected_version=1, actor=actor)
+    for kind in ("unknown", [], {}):
+        with pytest.raises(records.InvalidFields) as exc:
+            prescriptions.void(db, rx["prescription_id"], kind, "", expected_version=1, actor=actor)
+        assert exc.value.fields == ["kind"]
     # `other` always carries its reason
     with pytest.raises(records.InvalidFields):
         prescriptions.void(db, rx["prescription_id"], "other", "", expected_version=1, actor=actor)

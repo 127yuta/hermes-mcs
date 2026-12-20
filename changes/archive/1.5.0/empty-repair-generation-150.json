@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "更新前に中断した空要約の修復結果を新しい世代で再利用する問題を修正",
+  "summary": "要約の生成ルールが変わった後に処理を再開すると、以前の監査記録を残したまま要約を作り直し、改めて監査します。",
+  "upgrade": "追加操作は不要です。費用上限と通知条件に変更はありません。",
+  "details": ["空要約の修復予約と候補の意味世代を照合し、両方が同じ旧世代なら通常の生成処理に戻します。世代が一致しない場合は再利用を保留します。"],
+  "refs": ["mcs/semantic/semantic_summary_stages.py", "tests/semantic/test_empty_repair_generation.py"]
+}

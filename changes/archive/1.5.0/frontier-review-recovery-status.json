@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"復旧時も確認待ちの部屋を稼働状況に表示",
+  "summary":"障害からの復旧時など、新着と履歴の組み合わせで再確認しない回も、人の確認を待つ部屋が稼働状況から消えないようにしました。",
+  "details":["一覧に戻った部屋とアーカイブされた患者を除いて、確認待ちを frontier_review に引き継ぎます。取得対象や既読化の条件は変わりません。"],
+  "upgrade":"追加の操作は不要です。",
+  "refs":["mcs/ingest/frontier_retry.py","mcs/ingest/run_check.py"]
+}

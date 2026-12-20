@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬剤名のない剤で用法や服用期間が消えるのを防止",
+  "summary": "薬剤名を消した後に用法、服用期間、投与方法などが残っているときは、処方の登録・訂正前に薬剤名の入力を促します。",
+  "upgrade": "画面を再読み込みしてください。",
+  "details": ["同じ剤に薬剤名が入った行がある場合、予備の空行に名前は求めません。一括入力した開始日だけが残った剤も対象外です。"],
+  "refs": ["mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom_checks.js"]
+}

@@ -1,9 +1,11 @@
 """Synthetic human stamp commands preserve single-attempt and restore boundaries."""
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
+import sqlite3
 import time
 
 import pytest
@@ -14,7 +16,10 @@ from notify_testkit import (
     CFG, CLICKER, NOW, _attach, _card, _dispatch, _intent, _seed_thread, _spec,
     _token_for, _uuid, led, pinned_clock,
 )
+import maintenance
 import message_observations
+import notify_card_state
+import stamp_read
 import stamp_write
 
 __all__ = ["led", "pinned_clock"]
@@ -141,6 +146,7 @@ def test_add_change_and_cancel_are_explicit_single_post(scene, before, desired, 
     assert _drain(scene)["confirmed"] == 1
     assert scene[3].posts == [expected]
     assert scene[3].own == desired
+    assert stamp_read.LOCAL_CONFIRMATION not in stamp_read.instance_metadata(scene[0].db.execute)[1]
     assert _receipt(scene, request)["stamp_state"] == "confirmed"
     _drain(scene)
     assert scene[3].posts == [expected]
@@ -1083,6 +1089,15 @@ def test_validate_local_operation_accepts_a_wellformed_command():
     assert stamp_write.validate_local_operation(bare, base) == "stamp_operation_invalid"
 
 
+@pytest.mark.parametrize("invalid", [10**350, 253402214400, float("inf"), float("nan")])
+def test_unrepresentable_stamp_time_cannot_interrupt_processing(invalid):
+    meta = {"reactions_status": "observed", "reactions": [], "reactions_observed_at": invalid}
+    assert stamp_write._own(meta)["state"] == "unknown"
+    assert validate(_local_req(confirmed_at=invalid)) == "stamp_target_invalid"
+    assert validate(_local_req(expected_own={"type": None, "observed_at": invalid})) == "stamp_observation_required"
+    assert stamp_write._publish_state({"publish_next_at": invalid}, NOW) == (0, True, True)
+
+
 def test_only_legacy_chat_commands_may_omit_the_confirmation_time(scene):
     chat = _command(scene)
     local = _local_req()
@@ -1196,6 +1211,149 @@ def test_local_execution_posts_once_and_proves_the_readback(scene):
     assert len(api.posts) == 1
 
 
+@pytest.mark.parametrize(("before", "after"), [(None, "viewed"), ("viewed", None)])
+def test_local_rejection_publishes_the_changed_own_stamp_once(scene, monkeypatch, before, after):
+    import notify_cards
+
+    ledger, cfg, root, api, _ = scene
+    _local_cfg(cfg)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *_: [])
+    _capture(scene, before)
+    request = _local_req(expected_own={"type": before, "observed_at": NOW})
+    if before is not None:
+        request["op"] = "cancel"
+        del request["reaction_type"]
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    notify_card_state.clear_snapshot_dirty(ledger, notify_card_state.snapshot_dirty(ledger))
+    path = str(root / "ledger.db")
+    previous = maintenance._content_signature(path)
+    api.own = after
+    assert _drain(scene)["rejected"] == 1
+    assert _receipt(scene, request)["stamp_error"] == "stamp_own_changed"
+    assert stamp_write.live_post_state(ledger.db, request)[0]["type"] == after
+    current = maintenance._content_signature(path)
+    assert current["command_receipts"] == previous["command_receipts"]
+    assert current["artifacts@local_confirmation"] > 0
+    assert not maintenance._interval_defers({"sig": previous, "published_at": NOW}, current, NOW + 1)
+    dirty = notify_card_state.snapshot_dirty(ledger)
+    assert dirty > 0
+    notify_card_state.clear_snapshot_dirty(ledger, dirty)
+    assert _apply(scene, request)["stamp_state"] == "rejected"
+    _drain(scene)
+    assert notify_card_state.snapshot_dirty(ledger) == 0
+    assert api.posts == []
+
+
+def test_local_rejection_without_a_changed_stamp_does_not_force_a_copy(scene, monkeypatch):
+    import notify_cards
+
+    ledger, cfg, _, api, _ = scene
+    _local_cfg(cfg)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *_: [])
+    request = _local_req()
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    notify_card_state.clear_snapshot_dirty(ledger, notify_card_state.snapshot_dirty(ledger))
+    api.account = 78
+    assert _drain(scene)["rejected"] == 1
+    assert _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
+    assert stamp_read.LOCAL_CONFIRMATION not in stamp_read.instance_metadata(ledger.db.execute)[1]
+    assert notify_card_state.snapshot_dirty(ledger) == 0 and api.posts == []
+
+
+def test_local_confirmation_refreshes_an_already_published_queue_without_reposting(scene, monkeypatch, tmp_path):
+    import notify_cards
+
+    ledger, cfg, root, api, _ = scene
+    _local_cfg(cfg)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *_: [])
+    snapshots = tmp_path / "snapshots"
+    monkeypatch.setattr(maintenance, "SNAPSHOT_DIR", str(snapshots))
+    monkeypatch.setattr(maintenance.local_backup, "disk_floor_mb", lambda: 0)
+    copies = []
+
+    def publish(path, **kwargs):
+        copies.append(path)
+        if len(copies) == 2:  # the first post-confirmation tick fails
+            return False
+        (snapshots / "ledger-snapshot.db").touch()
+        return True
+
+    def namespace():
+        return ledger.db.execute("SELECT content FROM artifacts WHERE kind=?",
+                                 (stamp_write.INSTANCE_KIND,)).fetchone()[0]
+
+    monkeypatch.setattr(maintenance, "publish_snapshot", publish)
+    request = _local_req()
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    original = namespace()
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=? WHERE kind=?", ('{"keep":1}', stamp_write.INSTANCE_KIND))
+    notify_card_state.clear_snapshot_dirty(ledger, notify_card_state.snapshot_dirty(ledger))
+    path = str(root / "ledger.db")
+    assert maintenance.refresh_snapshot(path, now=NOW) == "published"
+    previous = maintenance._content_signature(path)
+    assert "artifacts@local_confirmation" not in previous
+    assert _drain(scene)["confirmed"] == 1
+    assert namespace() == original
+    assert stamp_read.instance_metadata(ledger.db.execute)[1]["keep"] == 1
+    current = maintenance._content_signature(path)
+    assert current["command_receipts"] == previous["command_receipts"]
+    assert current["artifacts@local_confirmation"] > 0
+    assert not maintenance.snapshot_publish_deferrable(path, now=NOW + 1)
+    assert maintenance.refresh_snapshot(path, now=NOW + 1, dirty=True) is None
+    # A restarted publisher needs only the persisted ledger and the last successful marker.
+    with closing(sqlite3.connect(path)) as reopened:
+        reopened.row_factory = sqlite3.Row
+        dirty = notify_card_state.snapshot_dirty(reopened)
+        assert dirty > 0
+        assert maintenance.commands_publish_due(path, dirty=True, now=NOW + 2)
+        assert maintenance.refresh_snapshot(path, now=NOW + 2, dirty=True, commands_retry=True) == "published"
+        notify_card_state.clear_snapshot_dirty(reopened, dirty)
+    assert _apply(scene, request)["stamp_state"] == "confirmed"
+    _drain(scene)
+    assert notify_card_state.snapshot_dirty(ledger) == 0
+    assert maintenance.refresh_snapshot(path, now=NOW + 3) == "unchanged"
+    assert maintenance.refresh_snapshot(path, now=NOW + 3, dirty=True) == "deferred"
+    assert len(copies) == 3 and api.posts == [(100, "accepted", False)]
+
+    # Once the marker exists, changing just its value must still bypass the background interval.
+    change = _local_req(command_id=_uuid(902), reaction_type="viewed",
+                        expected_own={"type": "accepted", "observed_at": NOW})
+    assert _apply(scene, change)["stamp_state"] == "queued"
+    assert maintenance.refresh_snapshot(path, now=NOW + 4) == "published"
+    assert _drain(scene)["confirmed"] == 1
+    assert maintenance.commands_publish_due(path, dirty=True, now=NOW + 5)
+    assert api.posts == [(100, "accepted", False), (100, "viewed", False)]
+
+
+@pytest.mark.parametrize("bad", ["{", "null", "[]"])
+def test_invalid_instance_metadata_cannot_undo_a_confirmed_stamp(scene, bad):
+    ledger, cfg, root, api, _ = scene
+    _local_cfg(cfg)
+    request = _local_req()
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=? WHERE kind=?", (bad, stamp_write.INSTANCE_KIND))
+    assert _drain(scene)["confirmed"] == 1
+    assert _receipt(scene, request)["stamp_state"] == "confirmed"
+    meta = ledger.db.execute("SELECT meta FROM artifacts WHERE kind=?", (stamp_write.INSTANCE_KIND,)).fetchone()[0]
+    assert meta == bad
+    assert notify_card_state.snapshot_dirty(ledger) > 0
+    assert "artifacts@local_confirmation" not in maintenance._content_signature(str(root / "ledger.db"))
+    _drain(scene)
+    assert len(api.posts) == 1
+
+
+def test_stamp_publication_marker_is_optional_on_partial_schemas(tmp_path):
+    path = str(tmp_path / "partial.db")
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY,kind TEXT)")
+        stamp_write._mark_local_confirmation(db, 1)
+        db.execute("CREATE TABLE notification_meta(singleton INTEGER,notify_dirty INTEGER)")
+        stamp_write._mark_local_confirmation(db, 1)
+    assert maintenance._content_signature(path)["artifacts"] is None
+
+
 def test_local_timeout_reconciles_without_a_second_write(scene):
     _, cfg, _, api, _ = scene
     _local_cfg(cfg)
@@ -1203,8 +1361,10 @@ def test_local_timeout_reconciles_without_a_second_write(scene):
     assert _apply(scene, req)["stamp_state"] == "queued"
     api.failure = TimeoutError()
     assert _drain(scene)["unknown"] == 1
+    assert stamp_read.LOCAL_CONFIRMATION not in stamp_read.instance_metadata(scene[0].db.execute)[1]
     api.own, api.failure = "accepted", None
     assert _drain(scene)["confirmed"] == 1
+    assert stamp_read.instance_metadata(scene[0].db.execute)[1][stamp_read.LOCAL_CONFIRMATION] > 0
     assert _receipt(scene, req)["stamp_state"] == "confirmed"
     assert api.posts == [(100, "accepted", False)]
 

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import dataclasses
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +10,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import attachment_ocr
@@ -20,9 +21,11 @@ import homecare_mcs_import
 import homecare_modules
 import homecare_records
 import homecare_store
+import homecare_team
 import homecare_visits
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
+import local_chat_files
 import local_chat_homecare
 import local_chat_view as chat
 import mcs_local_chat as server
@@ -119,6 +122,26 @@ class PatientChannelsTest(unittest.TestCase):
                              ("timeline", "project=11&q=2&partial_id=1")):
             with self.assertRaisesRegex(ValueError, "bad_arguments"):
                 server.response(self.snapshot, None, route, query)
+
+    def test_unnamed_room_label_does_not_enable_partial_id_search(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT)")
+            db.executemany("INSERT INTO patients VALUES(?,?)",
+                           [(23, "合成"), (12345, None), (9234, "合成二"), (789, "合成２３号")])
+            view = SimpleNamespace(db=db, meta={})
+
+            def listed(query, partial=False):
+                page = patient_directory.people(view, None, self.hc, query=query, partial_id=partial,
+                                                filters=("unlinked",))
+                return {row["project_id"]: row for row in page["items"]}
+
+            for term in ("23", "２３"):
+                self.assertEqual(set(listed(term)), {23, 789})
+                self.assertEqual(set(listed(term, True)), {23, 12345, 9234, 789})
+            unnamed = listed("１２３４５")[12345]
+            self.assertEqual(unnamed["name"], "MCS ID 12345")
+            self.assertTrue(unnamed["name_is_id"])
 
     def test_waiting_selection_uses_the_same_terms_across_both_rooms(self):
         with patch.object(chat, "_settings", return_value=({}, None)), \
@@ -352,9 +375,11 @@ class PatientChannelsTest(unittest.TestCase):
 
         def change_during_read(reader, **options):
             self.assertTrue(reader.in_transaction)
+            # A deferred BEGIN pins the SQLite snapshot only on the first read.
+            decisions = original(reader, **options)
             writer.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=22")
             writer.commit()
-            return original(reader, **options)
+            return decisions
 
         with patch.object(homecare_links, "_active", side_effect=change_during_read):
             before = server.response(app.snapshot, None, "people", "q=22", homecare_path=app.homecare)
@@ -744,7 +769,7 @@ class PatientChannelsTest(unittest.TestCase):
             read = local_chat_homecare.room_posts_reader(
                 self.hc, self.snapshot, allowed, record_access=lambda room: recorded.append(room) is None)
             page = read(pid, "2026-11-03", "2026-11-03")
-            self.assertEqual(page["state"], "ok" if expected else "missing")
+            self.assertEqual(page["state"], "partial" if expected else "missing")
             self.assertEqual({row["project_id"] for row in page["posts"]}, set(expected))
             self.assertEqual(len(page["posts"]), 27 * len(expected))
             self.assertEqual(read(pid, "2026-11-03", "2026-11-03"), page)
@@ -829,6 +854,21 @@ class PatientChannelsTest(unittest.TestCase):
         panels[0]["head"].append("別の条件")
         self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
                          ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
+
+    def test_measurement_panel_uses_the_same_vital_names_as_the_source_card(self):
+        rows = [{"project_id": 11, "message_id": 92, "state": "observed", "subject": "patient",
+                 "verification": "quote_supported", "kind": "vital", "key": key, "unit": "mmHg",
+                 "measured_on": "2026-10-02", "posted_at": "2026-10-03T06:32:00+09:00", "value": value}
+                for key, value in (("sbp", 132), ("dbp", 80))]
+        rows.append({**rows[0], "kind": "lab", "key": "creatinine", "name": "Cr", "unit": "mg/dL", "value": 1.1})
+        rows.append({**rows[0], "subject": "family"})
+        raw = {"coverage": {"reader_state": "bounded", "scope_state": "observed"}, "records": rows}
+        with patch("measurement_reader.patient_scope_valid", return_value=True), \
+                patch("measurement_reader.read_measurements", return_value=raw):
+            data = chat._measurements_panel(self.view, 11, 0, {})
+        names = ["収縮期血圧", "拡張期血圧", "Cr"]
+        self.assertEqual([row["name"] for row in data["measurements"]], names)
+        self.assertEqual([item["text"].split(":")[0] for item in data["items"]], names)
 
     def test_two_room_measurements_keep_their_table_rows(self):
         def measured(view, project, page, cfg):
@@ -952,6 +992,48 @@ class PatientChannelsTest(unittest.TestCase):
                                  registry=registry, generation="synthetic")
         return app, db, homecare_links.patient_of(db, 11)
 
+    def test_original_rechecks_patient_scope_channel_and_exact_attachment_before_open(self):
+        app, db, patient = self._sheet_app()
+        app.tailnet_host = "synthetic"
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=app.homecare_registry)["staff_id"]
+        assignment = homecare_team.assign(db, app.homecare_registry, patient, actor, "pharmacy.primary_pharmacist",
+                                          expected_assignments=[], actor=actor)
+        handler = Mock(server=app, user={"staff_id": actor})
+        handler._view.side_effect = lambda: closing(mcs_view.View(app.snapshot))
+        opened = self.enterContext(patch.object(local_chat_files, "_open_mcs_file",
+                                               side_effect=lambda *_: (BytesIO(b"%PDF-"), b"%PDF-")))
+        params = dict(id=2, project=22, patient=patient, projects="11,22", message=4, chat=1, scope="mine")
+
+        def check(code, query):
+            opened.reset_mock()
+            handler.reset_mock()
+            local_chat_files.mcs_attachment(handler, query)
+            if code == 200:
+                opened.assert_called_once()
+                handler._audit.assert_called_once()
+                self.assertEqual(handler._send.call_args.args[0], code)
+            else:
+                opened.assert_not_called()
+                self.assertEqual(handler._error.call_args.args[0], code)
+
+        check(200, urlencode(params))
+        check(200, urlencode(dict(params, chat=0)))
+        for key in params:
+            check(400, urlencode({k: v for k, v in params.items() if k != key}))
+        for extra in ({"chat": 2}, {"scope": ""}, {"actor": actor}, {"projects": "22,22"},
+                      {"projects": "11,22,33"}, {"message": 0}):
+            check(400, urlencode({**params, **extra}))
+        check(400, urlencode(params) + "&scope=all")
+        for extra in ({"message": 2}, {"project": 11}, {"projects": "22"}, {"patient": homecare_links.patient_of(db, 33)}):
+            check(404, urlencode({**params, **extra}))
+        homecare_team.end(db, app.homecare_registry, assignment, actor=actor)
+        check(404, urlencode(params))
+        homecare_links.unlink(db, patient, 11, actor=actor)
+        check(404, urlencode(dict(params, scope="all", chat=0)))
+        check(200, "id=2&project=22")
+        check(200, "id=2")
+
     def test_sheet_post_reads_both_origins_in_place_and_records_the_visible_channel(self):
         app, _, patient = self._sheet_app()
         clock = self.enterContext(patch.object(mcs_view, "time", wraps=mcs_view.time))
@@ -1006,6 +1088,29 @@ class PatientChannelsTest(unittest.TestCase):
         for part in ("evidence", "thread", "attachments", "meds"):
             with self.assertRaisesRegex(ValueError, "project_not_allowed"):
                 get(part=part)
+
+    def test_sheet_missing_room_never_returns_patient_details(self):
+        app, db, patient = self._sheet_app()
+
+        def missing(**params):
+            result = local_chat_homecare.answer(app, "GET", "sheet-timeline", urlencode(params))
+            echo = {"patient_id": patient} if "patient" in params else {}
+            self.assertEqual(result, {"patient": echo, "mcs": {"project_id": None}})
+
+        missing(patient=patient, project=33)
+        missing(patient=patient, project=22)
+        missing(project=22)
+        app.allowed = {33}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            missing(patient=patient)
+        app.allowed = None
+        db.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=11")
+        db.commit()
+        missing(patient=patient, project=11)
+        missing(project=11)
+        for route, extra in (("sheet-post", "&message=1&part=evidence"), ("sheet-brief", "")):
+            with self.subTest(route=route), self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                local_chat_homecare.answer(app, "GET", route, "project=11" + extra)
 
     def test_patient_timeline_checks_the_live_link_scope_cursor_and_access_log_for_each_page(self):
         app, db, patient = self._sheet_app()

@@ -37,7 +37,7 @@ def message_progress(db, row, *, cfg=None):
     return message_progresses(db, [row], cfg=cfg).get(row["message_id"])
 
 
-def message_progresses(db, rows, *, cfg=None):
+def message_progresses(db, rows, *, cfg=None, extraction_candidates=None):
     """``{message_id: counts}`` of one page, batching the shared extraction proof probes."""
     rows = [dict(row) for row in rows]
     result = {row["message_id"]: None for row in rows}
@@ -71,7 +71,10 @@ def message_progresses(db, rows, *, cfg=None):
             if extract_llm is None:
                 continue
             model = extract_llm.resolved_model(cfg)
-            if isinstance(model, str) and model:
+            # A negative message_extraction_candidates result on this snapshot rules out
+            # an actual-model override, but not chunk progress or quality evidence.
+            if (isinstance(model, str) and model
+                    and (extraction_candidates is None or row["message_id"] in extraction_candidates)):
                 latest = db.execute(
                     "SELECT model, meta FROM artifacts WHERE kind=? AND message_id=? "
                     "AND (project_id IS NULL OR project_id=?) AND "

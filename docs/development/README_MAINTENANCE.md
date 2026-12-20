@@ -8,7 +8,7 @@ READMEはMCS通知を使うスタッフ・導入を判断する責任者・導�
 
 - 冒頭は「誰のどんな作業に役立つか」、導入のメリット、目的別の短い導線を置く。
 - AIエージェント向けの導入・更新・復旧の分岐は`docs/guides/AGENT_START.md`に置く。READMEには相対リンクとraw URLを冒頭近くへ1〜2行で残し、手順そのものは戻さない。
-- 画面例は完全合成の説明用データだけを使い、実患者・実投稿・秘密値を載せない。Slackを先頭にし、Discord・LINE WORKS・ケアボード・運用確認も機能の順に見せる。
+- 画面例は完全合成の説明用データだけを使い、実患者・実投稿・秘密値を載せない。標準のケアボードを先頭にし、チャットから訪問・申し送りまでを実際の画面と図・表で案内する。Slack・Discord・LINE WORKSの画面例はサービスごとに折りたたみ、初めは閉じておく。
 - Slack・LINE WORKSの画像はSVGとPNGを生成スクリプトで一緒に更新する。画面変更時はそれぞれのgallery READMEと`--check`に従う。
 - 機能は利用者の目的と対応させる。内部モジュールの一覧はDEVELOPMENTに置く。
 - データの外部送信・人承認・暫定集約の境界は折りたたみだけに隠さない。データがMacへ保存されること、通知先とロック画面へ患者情報が出ること、外部AIが任意で匿名化なしであること、既読化が保存完了後であることを本文に残す。
@@ -19,7 +19,7 @@ READMEはMCS通知を使うスタッフ・導入を判断する責任者・導�
 ## 自動生成する部分
 
 `<!-- BEGIN GENERATED:release -->`から`<!-- END GENERATED:release -->`の間は
-最新のCHANGELOGから対象版を読み、CHANGELOGとGitHub Releaseへのリンクを生成する。変更点・比較表・更新時の注意・リリースの説明図はCHANGELOGとRelease本文に掲載する。生成部分は手で編集しない。
+最新のCHANGELOGから対象版を読み、CHANGELOGとGitHub Releaseへのリンクを生成する。対象版に補足の変更記録がある場合は、GitHubで読める版別の変更履歴にもリンクする。変更点・比較表・更新時の注意・リリースの説明図はCHANGELOGとRelease本文に掲載する。生成部分は手で編集しない。
 
 ```bash
 python3 scripts/development/readme_release.py          # READMEの対象版とリンクを同期
@@ -68,7 +68,7 @@ CIはrunと対象SHAごとに記録し、失敗・skip・runner未割当のcance
 見直し結果は`docs/development/readme-review.json`へ記録する。
 `version`を新しい版にし、5項目それぞれの`notes`に確認内容、`sources`に照合したリポジトリ内のファイルを記載する。
 内容を確認せずversionだけを上げたり、前版の確認文を機械的にコピーしたりしない。
-`demos`ではSlackを先頭にし、表示例の根拠・本人向け回答・人承認条件を再確認する。
+`demos`では[ケアボードの画面例](../screenshots/careboard/README.md)を現行の画面と照合する。最初に開く画面、職員の権限、端末の幅による違いを確認する。外部通知の例では表示の根拠・本人向け回答・人承認条件も再確認する。
 Slackの画面を変更した場合はSVG・PNGの両方を更新し、`generate_slack_gallery.py --check`で
 すべての画像とハッシュ記録が一致することを検査する。LINE WORKSの画像も対応する更新手順に従い、
 SVG・PNGと現行実装の表示・人承認条件を照合する。枚数を固定値で前提にしない。

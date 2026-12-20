@@ -5,6 +5,7 @@ import stat
 
 import pytest
 
+import artifact_compress_cli
 import artifact_content
 import mcs_artifact_compress
 import mcs_util
@@ -87,6 +88,22 @@ def test_apply_records_and_decode_restores_the_exact_text(root, capsys, monkeypa
     code, out = _run(capsys, "--decode", "--kinds", KIND, "--apply", "--confirm-human", "--reason", "合成の巻き戻し")
     assert code == 0 and out["mode"] == "decode" and out["totals"]["rewritten"] == 3
     assert _contents(root) == before
+
+
+@pytest.mark.parametrize("cursor", [-1, 2**63])
+def test_invalid_cursor_refused_before_lock_or_record(root, capsys, monkeypatch, cursor):
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({KIND}))
+    monkeypatch.setattr(mcs_artifact_compress.locked_command, "run_locked", lambda *a, **k: pytest.fail("locked"))
+    code, out = _run(capsys, "--apply", "--confirm-human", "--reason", "合成の確認", "--after-id", str(cursor))
+    assert code == 1 and out == {"ok": False, "error": "artifact_compress_cursor_invalid"}
+    assert not (root / "data" / "artifact_compress").exists()
+
+
+def test_decode_hint_reports_rows_that_were_not_rewritten_and_calls_for_a_final_check():
+    hint = artifact_compress_cli.result_hint({"dry_run": False, "status": "complete", "mode": "decode",
+                                             "totals": {"unreadable": 2, "conflict": 1}})
+    assert "読み取れない行が2件" in hint and "競合した行が1件" in hint
+    assert "--decode" in hint and "圧縮行が0件" in hint
 
 
 def test_busy_writer_lock_stops_with_a_resumable_record(root, capsys, monkeypatch):

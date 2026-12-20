@@ -12,11 +12,11 @@ from test_patient_context_refresh import CFG, _prepare_summary, document, runtim
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 
-def _failed_progress(led, clock, *, source_keys=None):
+def _failed_progress(led, clock, *, source_keys=None, held=True):
     snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False, source_keys=source_keys)
     progress = {'source_sig': snapshot['source_sig'], 'attempts': 3,
                 'next_try': clock.wall + 3600, 'failure': 'patient_context_length_stop',
-                'held': True, 'checks': state._checks(), 'quality_state': 'held',
+                'held': held, 'checks': state._checks(), 'quality_state': 'held',
                 'retry_generation': state.RETRY_GENERATION,
                 'retry_model': readiness.local_llm.resolve(CFG)[1]}
     if source_keys is not None:
@@ -24,6 +24,19 @@ def _failed_progress(led, clock, *, source_keys=None):
     with led.db:
         state._replace(led, state.PROGRESS, 1, progress, {})
     return progress
+
+
+@pytest.mark.parametrize('held,expected', [(True, 'held'), (False, 'failed')])
+def test_coverage_shows_overview_failure_only_for_its_own_inputs(runtime, held, expected):
+    led, clock, _ = runtime
+    seed(led)
+    stored = _failed_progress(led, clock, source_keys=[1], held=held)
+    assert readiness.inference_coverage(led.db, 1, CFG)['status'] == expected
+    seed(led, mid=2)
+    coverage = readiness.inference_coverage(led.db, 1, CFG)
+    assert coverage['status'] == 'scan_pending' and coverage['sources']['pending'] == 2
+    assert not coverage['complete'] and not coverage['publication_eligible']
+    assert document(led, state.PROGRESS) == stored
 
 
 @pytest.mark.parametrize('held', [False, True])

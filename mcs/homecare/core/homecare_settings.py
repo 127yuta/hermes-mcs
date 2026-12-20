@@ -3,8 +3,10 @@ import json
 import math
 import time
 
+import homecare_locations as locations
 import homecare_records as records
-from homecare_store import Conflict, audit
+from homecare_store import audit
+from mcs_util import strict_json
 
 DEFAULT_MAX_LENGTH = 500
 
@@ -16,7 +18,7 @@ DEFAULT_MAX_LENGTH = 500
 CORE_SCHEMA = {
     "core.office.name": {
         "label": "事業所名", "type": "str", "default": "", "max_length": 120,
-        "description": "帳票や案内に表示する事業所の名称",
+        "description": "設定と変更履歴に保存します。ほかの画面や帳票の事業所名には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.office.lat": {
@@ -33,12 +35,12 @@ CORE_SCHEMA = {
     },
     "core.office.open_hour": {
         "label": "営業開始時刻（時）", "type": "int", "default": 9, "min": 0, "max": 23,
-        "description": "事業所の通常営業の開始時刻（0〜23時）",
+        "description": "通常営業の開始時刻（0〜23時）。ほかの画面や帳票、訪問時刻には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.office.close_hour": {
         "label": "営業終了時刻（時）", "type": "int", "default": 18, "min": 1, "max": 24,
-        "description": "事業所の通常営業の終了時刻（1〜24時）",
+        "description": "通常営業の終了時刻（1〜24時）。ほかの画面や帳票、訪問時刻には反映されません。",
         "admin_only": True, "implemented": True,
     },
     "core.security.normal_mode_write_level": {
@@ -55,15 +57,14 @@ CORE_SCHEMA = {
         "implemented": True,
     },
     "core.security.upload_free_floor_mb": {
-        "label": "保存を止める空き容量の下限(MB)", "type": "int", "default": 500, "min": 50, "max": 102400,
-        "description": "ファイルを上げる操作は、保存後にこの空きを残せないとき保存の前に止まる",
+        "label": "添付保存後に残す空き容量（MB）", "type": "int", "default": 500, "min": 50, "max": 102400,
+        "description": "下限を割る場合は保存しません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
     "core.tasks.default_due_days": {
         "label": "作業の既定の期限(日)", "type": "int", "default": 7, "min": 1, "max": 90,
-        "description": "タスク作成画面で期限日の初期値に使う日数（作成日から数える）。期限なしのタスクは引き続き作れ、"
-                       "サーバー側で期限を自動補完しない（期限なしは有効な状態のため）",
+        "description": "新規タスクの期限日を作成日の何日後にするかを指定します（1〜90日）。作成時に期限を変更したり、空欄にしたりできます。",
         "admin_only": True, "implemented": True,
     },
     "core.schedule.show_staff_names": {
@@ -148,6 +149,21 @@ def _validate(declaration, value):
             raise ValueError("invalid_fields")
 
 
+def _stored_state(row, declaration):
+    """Return the original value for audit, and whether it must be withheld from consumers."""
+    if row is None:
+        return declaration["default"], False
+    try:
+        saved = strict_json(row["value_json"])
+    except (ValueError, RecursionError, TypeError):
+        return None, True
+    try:
+        _validate(declaration, saved)
+    except ValueError:
+        return saved, True
+    return saved, False
+
+
 def read(db, registry, *, module=None):
     """Default-merged snapshot of every declared key, with stored versions; never carries secrets (none are stored)."""
     declared = schema_for(registry)
@@ -159,8 +175,10 @@ def read(db, registry, *, module=None):
     values = {}
     for key, meta in declared.items():
         row = rows.get(key)
-        values[key] = {"value": json.loads(row["value_json"]) if row else meta["default"],
-                       "version": row["version"] if row else 0, **meta}
+        saved, invalid = _stored_state(row, meta)
+        values[key] = {"value": None if invalid else saved, "version": row["version"] if row else 0, **meta}
+        if invalid:
+            values[key]["invalid"] = True
     return {"settings": values}
 
 
@@ -181,7 +199,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     now = time.time()
     results = []
     for change in changes:
-        if not isinstance(change, dict) or "key" not in change:
+        if not isinstance(change, dict) or not isinstance(change.get("key"), str):
             raise ValueError("bad_request")
         key = change["key"]
         meta = declared.get(key)
@@ -200,10 +218,9 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         value = change["value"]
         _validate(declaration, value)
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-        stored_version = row["version"] if row else 0
-        if change.get("expected_version") != stored_version:
-            raise Conflict("version_conflict")
-        before = json.loads(row["value_json"]) if row else declaration["default"]
+        current = row if row else {"version": 0}
+        records.require_same_version(current, change.get("expected_version"))
+        before, invalid = _stored_state(row, declaration)
         if row:
             db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
                        "WHERE setting_id=?", (json.dumps(value), actor, now, row["setting_id"]))
@@ -212,19 +229,21 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
             cur = db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
                              "VALUES(?,?,?,?,?,?)", (key, meta["module"], json.dumps(value), actor, now, now))
             setting_id = cur.lastrowid
-        audit(db, actor, "settings.update", setting_id, {"key": key, "value": before},
+        previous = {"key": key, "value": before}
+        if invalid:
+            previous["invalid"] = True
+        if key == "core.tasks.default_due_days":
+            # 最初の保存前はスキーマ上の値が7でも、作成画面は当日を使う。
+            previous["version"] = current["version"]
+        audit(db, actor, "settings.update", setting_id, previous,
               {"key": key, "value": value, "reason": reason})
-        results.append({"key": key, "version": stored_version + 1})
+        results.append({"key": key, "version": current["version"] + 1})
     return {"updated": results}
 
 
 def value(db, registry, key):
     """One key's effective value (default-merged) for server-side consumers."""
-    meta = schema_for(registry).get(key)
-    if meta is None:
-        return None
-    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    return json.loads(row["value_json"]) if row else meta["default"]
+    return stored_value(db, schema_for(registry), key)
 
 
 def stored_value(db, settings, key):
@@ -234,24 +253,15 @@ def stored_value(db, settings, key):
     if declaration is None:
         return None
     row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
-    return json.loads(row["value_json"]) if row else declaration["default"]
+    saved, invalid = _stored_state(row, declaration)
+    return None if invalid else saved
 
 
 def office_coordinates(db, registry):
-    """Return ``(lat, lon)`` when both office coordinates are stored as finite numbers, else ``None``."""
+    """Return ``(lat, lon)`` when both office coordinates are stored within geographic bounds, else ``None``."""
     lat = value(db, registry, "core.office.lat")
     lon = value(db, registry, "core.office.lon")
-    for v in (lat, lon):
-        if type(v) not in (int, float) or isinstance(v, bool):
-            return None
-    try:
-        lat, lon = float(lat), float(lon)
-    except OverflowError:
-        # A hand-edited ledger can hold an integer beyond float range; no coordinates then.
-        return None
-    if not (math.isfinite(lat) and math.isfinite(lon)):
-        return None
-    return (lat, lon)
+    return (float(lat), float(lon)) if locations.valid_coordinates(lat, lon) else None
 
 
 def history(db, registry, *, limit=50, offset=0):
@@ -275,6 +285,8 @@ def history(db, registry, *, limit=50, offset=0):
             "key": key,
             "label": labels.get(key, key),
             "before": before.get("value"),
+            **({"before_invalid": True} if before.get("invalid") is True else {}),
+            **({"before_version": before["version"]} if "version" in before else {}),
             "after": after.get("value"),
             "reason": after.get("reason", ""),
         })

@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 
 import clinical_scope
-import patient_context_projection as context_state
+from measurement_timeline import measurement_date_conflict
 from clinical_dates import written_day
 from clinical_values import VITAL_PATTERNS, vital_match_values
 from mcs_queries import JST
@@ -56,55 +56,55 @@ def _posted_measurement_day(m, value):
 
 
 def _dated_vitals(m, values, patient_name):
-    """Return (source_bound, date) for a single panel; date may be unknown."""
-    from measurement_sources import _adjacent_measurement_retraction
+    """Return only source-bound, unretracted values and their date, if known."""
+    from measurement_sources import unretracted_vitals
 
     body = m["body_text"]
+    values = unretracted_vitals(body, values)
     if not isinstance(body, str) or not values:
-        return False, None
+        return {}, None
     spans = []
     for key, value in values.items():
         pattern_key = "sbp" if key == "dbp" else key
         pattern = VITAL_PATTERNS.get(pattern_key)
         if pattern is None:
-            return False, None
+            return {}, None
         patterns = (pattern, _PULSE_LABEL) if key == "hr" else (pattern,)
         matches = [match for candidate in patterns for match in re.finditer(candidate, body, re.I)
                    if vital_match_values(pattern_key, match).get(key) == value
                    and clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
                                                            measurement=True) == "patient"]
         if len(matches) != 1:
-            return False, None
+            return {}, None
         assertion = clinical_scope.source_assertion_span(body, matches[0].group())
         if assertion is None:
-            return False, None
+            return {}, None
         left, right = assertion
         if (_VITAL_UNCERTAIN_PREFIX.search(body[left:matches[0].start()])
-                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])
-                or _adjacent_measurement_retraction(body, assertion, target=key)):
-            return False, None
+                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])):
+            return {}, None
         spans.append(matches[0].span())
     start = max((body.rfind(mark, 0, min(s for s, _ in spans)) for mark in "。！？!?;；\n"), default=-1) + 1
     end_match = re.search(r"[。！？!?;；\n]", body[max(e for _, e in spans):])
     end = max(e for _, e in spans) + end_match.start() if end_match else len(body)
     clause = body[start:end]
     if any(not start <= s < e <= end for s, e in spans):
-        return False, None
+        return {}, None
     marker = list(_DATED_MEASUREMENT.finditer(clause))
     day = written_day(clause)
     if (len(marker) != 1 or day is None or day[0] != "ymd"
             or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
             or written_day(marker[0].group(1)) != day
-            or context_state.paired_date_conflict(clause, m["posted_at_ts"])):
-        return True, None
+            or measurement_date_conflict(clause, m["posted_at_ts"])):
+        return values, None
     # The date can carry a different owner from the measurement label:
     # "家族の2026-09-19測定でP72" must not become the patient's pulse.
     date_start = start + marker[0].start(1)
     date_end = start + marker[0].end(1)
     if clinical_scope.patient_source_scope(body, date_start, date_end,
                                             patient_name=patient_name, measurement=True) != "patient":
-        return False, None
-    return True, _posted_measurement_day(m, day[1].isoformat())
+        return {}, None
+    return values, _posted_measurement_day(m, day[1].isoformat())
 
 
 def _has_patient_vital(body, patient_name):

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "採用薬CSVで同じ品名の別製品を見落とす問題を修正",
+  "summary": "採用薬のCSVを取り込むときは、承認済みの辞書全体から品名が完全に一致する製品を探します。同じ品名に複数のコードがある行は取り込まず、確認画面にコードを最大5件表示します。",
+  "upgrade": "追加操作は不要です。同じ品名の製品が複数ある場合は、該当するコードをCSVに記入してください。",
+  "details": ["部分一致の候補が200件を超えても、完全一致する製品を見落とさないようにしました。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_adopted.py", "mcs/medications/drug_catalog.py", "mcs/views/local_chat/pharmacy_drugs.js"]
+}

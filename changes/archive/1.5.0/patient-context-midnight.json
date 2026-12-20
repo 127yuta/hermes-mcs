@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "日付が変わるときの患者コンテキストの優先順と次回予定を修正",
+  "summary": "日本時間の午前0時を過ぎたら、新しい日付で訪問の優先対象を選び直します。1日4回の作成上限に達し、3時間の作成間隔が翌日にまたがる場合は、その間隔が終わる時刻をケアボードに表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["23時に4回目を作成した場合、次の作成予定は翌日の午前2時以降と表示します。作成上限、作成間隔、患者コンテキストの内容と保存形式は変わりません。"],
+  "refs": ["mcs/patients/patient_context_quota.py", "mcs/patients/patient_context_refresh_selection.py"],
+  "meaning_contract": "unchanged"
+}

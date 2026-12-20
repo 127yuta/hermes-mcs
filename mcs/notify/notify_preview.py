@@ -180,14 +180,21 @@ def structured_block(db, mid, plain=False, request_first=False, grouped=False, t
             "text": "📋 要約\n" + "\n".join(lines if tiered else ("・" + ln for ln in lines))}
 
 
-def extraction_failed(db, mid) -> bool:
-    """The LLM extraction of the post's current body ran out of retries."""
-    return db.execute(
-        """SELECT 1 FROM artifacts a JOIN messages m
+def extraction_failures(db, ids) -> set[int]:
+    """Return posts whose current body exhausted the extraction retries."""
+    if not ids:
+        return set()
+    marks = ",".join("?" * len(ids))
+    return {r[0] for r in db.execute(
+        f"""SELECT DISTINCT a.message_id FROM artifacts a JOIN messages m
              ON m.message_id=a.message_id
-           WHERE a.message_id=? AND a.kind='extract_llm'
+           WHERE a.message_id IN ({marks}) AND a.kind='extract_llm'
              AND json_valid(a.meta)
              AND json_extract(a.meta,'$.error')=1
              AND COALESCE(json_extract(a.meta,'$.attempts'),0)>=5
-             AND json_extract(a.meta,'$.hash') IS m.content_hash
-           LIMIT 1""", (mid,)).fetchone() is not None
+             AND json_extract(a.meta,'$.hash') IS m.content_hash""", ids)}
+
+
+def extraction_failed(db, mid) -> bool:
+    """The LLM extraction of the post's current body ran out of retries."""
+    return bool(extraction_failures(db, (mid,)))

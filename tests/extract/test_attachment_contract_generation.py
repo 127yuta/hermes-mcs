@@ -107,11 +107,11 @@ REVIEWED = {
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
     'extract_field_validator': '832449be27a9e8ca8da83c41ea65c28fde8e8cde75e792201440ca77d65c1511',
-    # The same unpaid calls are reserved once per sibling. Prompts, evidence and stored leaves agree.
-    'extract_llm_engine': '661351086a6ec9087cb999c4f3400a1c998134a91dcad6934cf8ff0bd922b85e',
+    # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
+    'extract_llm_engine': '9cbf9d93bf1d24d0896895f5d9e1d96a2897c4357f1663511cdfb6bcbbd05716',
     'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
-    'extract_quality': 'd060727665dfc4b04ce274116847da57b5ca0bda78166c58ee95471dba6d88d1',
+    'extract_quality': '7b6ed7082ef74fbea9781a4b0f0e9c32602f56404a1c79875f32737a357739cb',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
@@ -136,8 +136,9 @@ REVIEWED = {
 PINNED = {
     # An optional system part and history that no extraction request passes: the body each call
     # sends, the sampling the model runs with and the stored outputs are unchanged.
-    # Switching only guards transport; no page schema, prompt or Qwen payload change.
-    ('local_llm', 'chat'): '03a7c5b413f39480d9e9efd5689f4e7b4eab4264e92613e367c2553e7255b68c',
+    # Pre-POST deferral and idle checks use the actual switch/slot. Page payload,
+    # response parsing and stored fields are unchanged on both backends.
+    ('local_llm', 'chat'): '3add4ba8363673075153e940500563407e1e14ddd47531ccfb0557881c15c0a6',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',

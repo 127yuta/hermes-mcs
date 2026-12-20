@@ -34,9 +34,14 @@ def test_lineworks_adapter_is_diagnosed_but_never_installed_by_services():
 
 def _darwin(monkeypatch, *, exists, loaded, launchctl_out=""):
     monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
-    monkeypatch.setattr(environment_diagnostics.os.path, "exists", exists)
-    monkeypatch.setattr(environment_diagnostics.os.path, "isfile", lambda p: True)
-    monkeypatch.setattr(environment_diagnostics.os, "access", lambda p, m: True)
+    # Keep the launchd and Chrome fixtures local. pathlib (including Strata's active
+    # marker and pytest's traceback renderer) must still see the real os.path.
+    darwin = SimpleNamespace(**vars(environment_diagnostics.os))
+    darwin.path = SimpleNamespace(**vars(darwin.path))
+    darwin.path.exists = exists
+    darwin.path.isfile = lambda p: True
+    darwin.access = lambda p, m: True
+    monkeypatch.setattr(environment_diagnostics, "os", darwin)
     monkeypatch.setattr(mcs_util.shutil, "which", lambda *a: "/x/hermes")
     monkeypatch.setattr(local_llm, "bounded_request", lambda *a, **k: (200, {}, b"{}"))
     monkeypatch.setattr(lifecycle_io.subprocess, "run",

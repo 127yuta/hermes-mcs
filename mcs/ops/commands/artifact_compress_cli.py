@@ -35,7 +35,14 @@ def result_hint(result):
         return ("試行のため台帳は変更していません。内容を確認し、バックアップを取ったうえで "
                 "--apply --confirm-human --reason を指定して実行してください。")
     if result["status"] == "complete":
-        return "対象の行をすべて確認しました。結果は record に記録しています。"
+        totals = result["totals"]
+        message = "対象の行をすべて確認しました。結果は record に記録しています。"
+        if totals["unreadable"] or totals["conflict"]:
+            message += (f'読み取れない行が{totals["unreadable"]}件、競合した行が{totals["conflict"]}件あり、'
+                        "これらは書き換えていません。")
+        if result["mode"] == "decode":
+            message += "圧縮に未対応の版を起動する前に、--decode の試行で圧縮行が0件になったことを確認してください。"
+        return message
     if result["status"] == "lock_busy":
         return ("ほかの保存処理が続いているため途中で止めました。少し待ってから、"
                 "record の next_after_id を --after-id に指定して続けてください。")
@@ -51,7 +58,7 @@ def refusal_hint(code):
     if code == "artifact_compress_confirmation_required":
         return "書き換えには --confirm-human と、患者情報を含まない --reason（2000文字以内）が必要です。"
     if code in ("artifact_compress_cursor_invalid", "artifact_compress_time_invalid"):
-        return "--after-id は0以上の整数、--max-seconds は1〜3600秒で指定してください。"
+        return "--after-id は0〜9223372036854775807の整数、--max-seconds は1〜3600秒で指定してください。"
     if code in ("ledger_unavailable", "update_in_progress", "restore_in_progress"):
         return "台帳を書き換えられる状態ではありません。更新や復元の状態と台帳の場所を確認してください。"
     if code == "artifact_content_roundtrip_mismatch":

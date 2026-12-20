@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の処方と比べるときに服用時点や回数の変更を表示",
+  "summary": "薬剤名と用法の文章が同じでも、服用時点、1日の回数、間隔、薬剤の区分が違えば、入力中の比較と保存後の「前回との違い」に変更内容を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["服用時点の並び順だけが変わった場合は同じとみなします。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py", "tests/homecare/test_pharmacy_prep.py"]
+}

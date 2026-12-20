@@ -135,7 +135,10 @@ def _parts_in_flight(db, latest) -> bool:
 def _card_parts_in_flight(db, card_id) -> bool:
     """_parts_in_flight over every delivered render of the card, in one query."""
     return db.execute(
-        "SELECT 1 FROM notification_renders r JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
+        # This runs for every swept card. The state index can walk every delivered
+        # render in the database before SQLite filters by card_id.
+        "SELECT 1 FROM notification_renders r INDEXED BY idx_nrenders_card "
+        "CROSS JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
         f"WHERE r.card_id=? AND r.state='delivered' AND {PARTS_IN_FLIGHT_SQL} LIMIT 1",
         (card_id,)).fetchone() is not None
 

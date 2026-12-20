@@ -80,6 +80,31 @@ def test_confirmation_codes_must_be_namespaced():
     reject(lambda: Contract([bad]), "invalid_confirmation")
 
 
+def test_a_version_cannot_be_changed_via_its_declaration_lists():
+    choices, subjects = ["a", "b"], ["patient"]
+    fields = [Field("kind", "choice", choices=choices)]
+    schema = Schema("pharmacy.plan", 1, "manual", fields, subjects=subjects)
+    c = Contract([schema])
+    choices.clear()
+    subjects.clear()
+    fields.append(Field("new", "text"))
+    assert schema.subjects == ("patient",)
+    assert c.read_instance(schema.kind, 1, {"kind": "a"}) == {"kind": "a"}
+    reject(lambda: c.read_instance(schema.kind, 1, {"kind": "a", "new": "x"}), "unknown_item")
+
+
+def test_invalid_declaration_types_raise_contract_errors():
+    for field in (Field("x", "choice", choices="abc"), Field("x", "choice", choices=(["a"],)),
+                  Field("x", "text", required=0), Field("x", "text", max_length=True)):
+        reject(lambda: Contract([care_plan(fields=(field,))]), "invalid_field")
+    for item in (None, "x\n"):
+        reject(lambda: Contract([care_plan(fields=(Field(item, "text"),))]), "invalid_item_id")
+    reject(lambda: Contract([care_plan(fields=iter([Field("x", "text")]))]), "invalid_schema")
+    reject(lambda: Contract([Schema(None, 1, "manual", ())]), "invalid_document_kind")
+    reject(lambda: Contract([Schema("pharmacy.plan", 1, "manual", (Field("x", "text"),),
+                                    confirmation=Confirmation(role=[]))]), "invalid_confirmation")
+
+
 # ---- 確定文書の読取り ----
 
 def test_unknown_kind_version_and_item_are_refused_when_reading():
@@ -88,6 +113,32 @@ def test_unknown_kind_version_and_item_are_refused_when_reading():
     reject(lambda: c.schema("pharmacy.care_plan", 9), "unknown_version")
     values = {"patient_name": "合成 花子", "issued_on": "2026-12-20", "smuggled": "x"}
     reject(lambda: c.read_instance("pharmacy.care_plan", 1, values), "unknown_item")
+
+
+def test_only_integer_versions_can_resolve_a_recorded_schema():
+    c = Contract([care_plan()])
+    for version in (True, 1.0, []):
+        reject(lambda: Contract([care_plan(version=version)]), "invalid_version")
+        reject(lambda: c.schema("pharmacy.care_plan", version), "invalid_version")
+    reject(lambda: c.versions([]), "unknown_document_kind")
+    reject(lambda: c.schema([], 1), "unknown_document_kind")
+    reject(lambda: contract.validate_subject(Subject("patient", True)), "invalid_subject")
+
+
+def test_a_boolean_does_not_match_an_integer_choice():
+    c = Contract([care_plan(fields=(Field("x", "choice", choices=[1]),))])
+    assert c.read_instance("pharmacy.care_plan", 1, {"x": 1}) == {"x": 1}
+    reject(lambda: c.read_instance("pharmacy.care_plan", 1, {"x": True}), "invalid_instance")
+
+
+def test_date_spelling_and_single_line_text_match_the_document_contract():
+    c = Contract([care_plan()])
+    values = {"patient_name": "合成", "issued_on": "2024-02-29", "conditions": "甲\r乙"}
+    assert c.read_instance("pharmacy.care_plan", 1, values) == values
+    for date in ("20240101", "2024-W01-1", "2025-02-29"):
+        reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**values, "issued_on": date}), "invalid_instance")
+    for name in ("甲\r乙", "甲\u2028乙", "甲\n"):
+        reject(lambda: c.read_instance("pharmacy.care_plan", 1, {**values, "patient_name": name}), "invalid_instance")
 
 
 def test_a_valid_instance_reads_back_in_schema_order():
@@ -157,10 +208,19 @@ def test_date_fields_accept_only_strict_iso_shape():
            "invalid_instance")
 
 
+# ---- 文書対象 ----
+
+def test_only_a_single_patient_subject_is_allowed_initially():
+    contract.validate_subject(Subject("patient", 42))
+    reject(lambda: contract.validate_subject(Subject("facility", 1)), "unsupported_subject")
+    reject(lambda: contract.validate_subject(Subject("planet", 1)), "unknown_subject_kind")
+    reject(lambda: contract.validate_subject(Subject("patient", 0)), "invalid_subject")
+
+
 def test_number_fields_reject_nan_and_infinity():
     c = Contract([care_plan()])
     base = {"patient_name": "合成", "issued_on": "2026-12-20"}
-    for bad in (float("nan"), float("inf"), float("-inf")):
+    for bad in (True, float("nan"), float("inf"), float("-inf")):
         reject(lambda bad=bad: c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": bad}),
                "invalid_instance")
     assert c.read_instance("pharmacy.care_plan", 1, {**base, "coverage_ratio": 0.1})["coverage_ratio"] == 0.1
@@ -189,12 +249,3 @@ def test_lines_values_are_copied_not_shared():
                            {"patient_name": "合成", "issued_on": "2026-12-20", "medications": lines})
     lines.append("2行目")
     assert read["medications"] == ["1行目"], "the read result is detached from the caller's list"
-
-
-# ---- 文書対象 ----
-
-def test_only_a_single_patient_subject_is_allowed_initially():
-    contract.validate_subject(Subject("patient", 42))
-    reject(lambda: contract.validate_subject(Subject("facility", 1)), "unsupported_subject")
-    reject(lambda: contract.validate_subject(Subject("planet", 1)), "unknown_subject_kind")
-    reject(lambda: contract.validate_subject(Subject("patient", 0)), "invalid_subject")

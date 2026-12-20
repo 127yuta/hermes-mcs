@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "用量の再確認を最後に確認した単位と照合する",
+  "summary": "薬品の単位を変えたときだけ用量の再確認を求め、元の単位に戻すと単位の警告が消えます。",
+  "details": [
+    "単位が空欄のまま確認しても、別の単位での確認にはなりません。薬品や剤形の変更による確認は残ります。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

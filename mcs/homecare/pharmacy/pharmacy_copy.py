@@ -1,19 +1,29 @@
 """処方の内容を決まった書式の文字にする。同じ処方からは同じ文字が出る。推論は使わない。"""
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime, time as day_time
+from decimal import Decimal
+from fractions import Fraction
 import hashlib
 import json
+import re
+import unicodedata
 
 from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, transaction
 import homecare_outputs
+import pharmacy_directions as directions
+from pharmacy_dosage import with_unit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
 import pharmacy_usage
+from site_time import JST
 import drug_catalog
 import drug_map
 
+_RECEIPT_PRODUCTS = {"mhlw_medicine": "薬品", "mhlw_material": "材料"}
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
 
@@ -21,15 +31,71 @@ def _voided_head(rx):
     return f"取消し済み（{prescriptions.VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）"
 
 
+def _quantity(quantity, unit):
+    if quantity is None:
+        return ""
+    # The text also determines whether two quantities differ. Preserve the stored precision without exponents.
+    amount = format(Decimal(str(quantity)), "f").removesuffix(".0")
+    return with_unit(amount, unit or "")
+
+
+def _form(direction):
+    name = directions.FORMS[direction["form"]]
+    return f"{name}（{direction['form_name']}）" if direction["form_name"] else name
+
+
+def _supplements(direction):
+    def shown(item):
+        label, text = directions.SUPPLEMENTS[item["kind"]], item["text"]
+        if label == text:
+            return label
+        # A separator inside one instruction must not look like the start of the next 181 record.
+        return f"{label} 「{text}」" if "、" in text else f"{label} {text}"
+
+    return "、".join(map(shown, direction["supplements"]))
+
+
+def _dose_fields(line):
+    """Keep the recorded decimal/fraction and unit together. Do not infer anything from the usage text."""
+    dosage = line["dosage"]
+    form = line["direction"]["form"]
+    unit = dosage["unit"]
+    fields = {}
+    fields[{"1": "daily", "2": "single"}.get(form, "total")] = with_unit(dosage["amount"], unit)
+    if dosage["single"]:
+        fields["single"] = with_unit(dosage["single"], unit)
+    if dosage["portions"]:
+        fields["portions"] = "・".join(with_unit(part, unit) for part in dosage["portions"])
+    if dosage["potency"] == "2":
+        fields["potency"] = "力価"
+    if dosage["conversion"]:
+        fields["conversion"] = with_unit("1", unit) + "＝" + with_unit(dosage["conversion"], dosage["standard_unit"])
+    # A legacy free entry may carry instructions beyond the projected 1回量.
+    if line.get("dose") and line["dose"] != fields.get("single"):
+        fields["dose"] = line["dose"]
+    return fields
+
+
 def _total(line):
-    return f"{line['total_quantity']:g}{line.get('total_unit') or ''}" if line.get("total_quantity") is not None else ""
+    return _quantity(line.get("total_quantity"), line.get("total_unit"))
+
+
+def _copy_total(line):
+    total = _total(line)
+    if total and line.get("dosage"):
+        fields = _dose_fields(line)
+        if fields.get("total") == total or (line.get("times") == 1 and fields.get("single") == total):
+            return ""
+    return total
 
 
 def _count(line):
     """An as-needed line counts times, others days; the two never mix in one text (design 2.12)."""
     if line.get("times"):
         return f"{line['times']}回分"
-    return f"{line['days']}日分" if line.get("days") else ""
+    form = (line.get("direction") or {}).get("form")
+    suffix = "日間" if form in ("3", "4", "5", "6", "9") else "日分"
+    return f"{line['days']}{suffix}" if line.get("days") else ""
 
 
 def _amount(count, totals):
@@ -43,13 +109,64 @@ def _injection(line):
     return [part for part in (rp.ROUTES.get(route, route), line.get("administration") or "") if part]
 
 
+def _usage_details(line, usage):
+    """Match only displayed words, as in rxUsageDetails. Never derive instructions from the text."""
+    electronic = bool(line.get("direction"))
+    words = re.split(r"[、\s]+", unicodedata.normalize("NFKC", usage) if electronic else usage)
+    at = [word for word in words if re.search(r"朝|昼|夕|眠前|起床時", word)]
+    counts = [word for word in words if "回" in word]
+    count = f"1日{line['per_day']}回" if line.get("per_day") else ""
+    # Official names can join the daily count to the first meal, e.g. １日３回朝昼夕食後.
+    tail = counts[0][len(count):] if electronic and count and len(counts) == 1 and counts[0].startswith(count) else ""
+    same_count = len(counts) == 1 and (counts[0] == count or re.fullmatch(r"[朝昼夕就寝起床][^回]*", tail))
+    if same_count and tail and at and at[0] == counts[0]:
+        at[0] = tail
+    meal = re.sub(r"食(直前|前|後|間)$", "", at[0]) if len(at) == 1 else ""
+    timings = _timings(line.get("timings") or [])
+    extra = []
+    if timings and meal != timings and not (electronic and meal == timings.replace("・", "")):
+        extra.append("服用時点 " + timings)
+    if count and not same_count:
+        extra.append(count)
+    if line.get("interval_days"):
+        extra.append(f"間隔 {line['interval_days']}日")
+    return extra
+
+
+def _copy_usage(line):
+    """Keep the entered text, and identify stored details it does not already express."""
+    usage = line["usage"] or ""
+    extra = _usage_details(line, usage)
+    if extra:
+        details = "、".join(extra)
+        usage = f"{usage}［内訳 {details}］" if usage else details
+    if direction := line.get("direction"):
+        return " ".join(part for part in (_form(direction), usage, _supplements(direction)) if part)
+    return usage
+
+
+def _copy_dose(line):
+    if line.get("dosage"):
+        labels = {"daily": "1日量 ", "single": "1回量 ", "total": "総量 ", "portions": "不均等 ", "conversion": "換算 "}
+        fields = _dose_fields(line)
+        if "single" in fields and fields["single"] == fields.get("daily"):
+            labels["daily"] = "1日量・1回量 "
+            del fields["single"]
+        return " ".join(labels.get(field, "") + value for field, value in fields.items())
+    dose = line["dose"] or ""
+    daily = _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
+    if not daily:
+        return dose
+    return f"{dose}（1日量 {daily}）" if dose else f"1日量 {daily}"
+
+
 def _line_text(line):
     parts = [line["drug_name"]]
-    for value in (line["dose"], line["usage"]):
+    for value in (_copy_dose(line), _copy_usage(line)):
         if value:
             parts.append(value)
     parts.extend(_injection(line))
-    amount = _amount(_count(line), _total(line))
+    amount = _amount(_count(line), _copy_total(line))
     if amount:
         parts.append(amount)
     return " ".join(parts)
@@ -57,11 +174,12 @@ def _line_text(line):
 
 def _rp_text(number, lines):
     """One rp: its drugs and doses, then what they share — 「Rp2 見本錠 1錠、見本錠B 1錠／朝食後 14日分」."""
-    drugs = "、".join(" ".join(part for part in (line["drug_name"], line["dose"]) if part) for line in lines)
+    drugs = "、".join(" ".join(part for part in (line["drug_name"], _copy_dose(line)) if part) for line in lines)
     head = lines[0]
-    rest = ([head["usage"]] if head["usage"] else []) + _injection(head)
-    totals = _total(head) if len(lines) == 1 else "、".join(
-        f"{line['drug_name']} {_total(line)}" for line in lines if line.get("total_quantity") is not None)
+    usage = _copy_usage(head)
+    rest = ([usage] if usage else []) + _injection(head)
+    totals = _copy_total(head) if len(lines) == 1 else "、".join(
+        f"{line['drug_name']} {total}" for line in lines if (total := _copy_total(line)))
     amount = _amount(_count(head), totals)
     if amount:
         rest.append(amount)
@@ -70,6 +188,12 @@ def _rp_text(number, lines):
 
 def _timings(timings):
     return "・".join(word for key, word in pharmacy_usage.TIMING_WORDS.items() if key in timings)
+
+
+def _exclusion(line):
+    reason = line.get("pack_exclusion")
+    label = rp.PACK_EXCLUSIONS.get(reason, reason)
+    return "・".join(part for part in (label, line.get("pack_exclusion_note")) if part)
 
 
 def _prep_texts(rx):
@@ -89,8 +213,7 @@ def _prep_texts(rx):
     kept_out = []
     for line in rx["lines"]:
         if line.get("pack_exclusion"):
-            why = (rp.PACK_EXCLUSIONS.get(line["pack_exclusion"], line["pack_exclusion"]), line.get("pack_exclusion_note"))
-            kept_out.append(f"{line['drug_name']}（{'・'.join(part for part in why if part)}）")
+            kept_out.append(f"{line['drug_name']}（{_exclusion(line)}）")
     if kept_out:
         out.append(f"包外: {'、'.join(kept_out)}")
     mixes = []
@@ -102,14 +225,45 @@ def _prep_texts(rx):
     return out
 
 
+def _prepared_line(rx, position, line, *, single=False):
+    """Preserve standalone marks. A single line never includes other drugs, group names, notes or ratios."""
+    groups = [g for g in rx.get("prep_groups", []) if position in g["positions"]]
+    marks = []
+    if line.get("one_pack") and not any(g["kind"] == "one_pack" for g in groups):
+        marks.append("一包化")
+    if line.get("mixing") and not line.get("mix_no"):
+        marks.append("混合")
+    if single:
+        for group in groups:
+            label = f"{rp.PREP_KINDS[group['kind']]}{group['group_no']}"
+            marks.append(f"{label}({_timings(group['timings'])})" if group["timings"] else label)
+        if line.get("mix_no"):
+            marks.append(f"混合{line['mix_no']}")
+        if line.get("pack_exclusion"):
+            marks.append("包外")
+    if not marks:
+        return line
+    return {**line, "drug_name": f"{line['drug_name']}［{'・'.join(marks)}］"}
+
+
+def _number_duplicates(lines):
+    counts = Counter(_comparison_key(line["drug_name"]) for line in lines)
+    return [{**line, "drug_name": f"{line['drug_name']}［{pos}行目］"}
+            if counts[_comparison_key(line["drug_name"])] > 1 else line
+            for pos, line in enumerate(lines, 1)]
+
+
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
-    if not rp.is_rp_form(rx["lines"]):
-        return [_line_text(line) for line in rx["lines"]]
+    lines = rx["lines"]
+    if not rp.is_rp_form(lines):
+        return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
+    # Keep references in preparation instructions and the corresponding drug rows identical.
+    named = _number_duplicates(lines)
     rps = {}
-    for line in rx["lines"]:
-        rps.setdefault(line["rp_no"], []).append(line)
-    return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts(rx)
+    for pos, line in enumerate(named, 1):
+        rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
+    return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
 
 def full_text(rx):
@@ -135,7 +289,9 @@ def _selected_line(rx, position):
 
 def line_text(rx, position):
     """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
-    text = _line_text(_selected_line(rx, position))
+    _selected_line(rx, position)
+    line = _number_duplicates(rx["lines"])[position - 1]
+    text = _line_text(_prepared_line(rx, position, line, single=True))
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
 
@@ -173,35 +329,123 @@ def generic_resolver():
 
 # The compared fields and their names; a line identical in all of them is no difference. The rp form adds the
 # count, the total, the route, the administration and the exclusion (design 2.11); old lines have them empty.
-_COMPARED = (("dose", "用量"), ("usage", "用法"), ("days", "日数"), ("times", "回数"), ("total", "総量"),
-             ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"))
+_COMPARED = (("dose", "用量"), ("usage", "用法"), ("line_kind", "区分"), ("daily", "1日量"),
+             ("timings", "服用時点"), ("per_day", "1日の回数"), ("interval_days", "間隔"),
+             ("days", "日数"), ("times", "回数"), ("total", "総量"),
+             ("route", "経路"), ("administration", "投与方法"), ("pack_exclusion", "包外"),
+             ("usage_code", "用法コード"), ("supplements", "用法補足"),
+             ("portions", "不均等"), ("potency", "力価区分"), ("conversion", "換算"))
 
 
 def _compared(line, field):
+    if direction := line.get("direction"):
+        if field == "line_kind":
+            return _form(direction)
+        if field == "usage_code":
+            return direction["code"]
+        if field == "supplements":
+            return _supplements(direction)
+    if field == "line_kind":
+        return pharmacy_usage.LINE_KINDS.get(line.get(field) or "", line.get(field))
+    if field == "timings":
+        return _timings(line.get(field) or [])
+    if field in ("per_day", "interval_days"):
+        unit = "回" if field == "per_day" else "日"
+        return f"{line[field]}{unit}" if line.get(field) is not None else ""
+    if field == "daily":
+        if line.get("daily_quantity") is None and line.get("quantity_unit"):
+            return f"数量未入力（{line['quantity_unit']}）"
+        return _quantity(line.get("daily_quantity"), line.get("quantity_unit"))
     if field == "total":
         return _total(line)
     if field == "route":
         return rp.ROUTES.get(line.get("route") or "", line.get("route"))
     if field == "pack_exclusion":
-        return rp.PACK_EXCLUSIONS.get(line.get("pack_exclusion") or "", line.get("pack_exclusion"))
+        return _exclusion(line)
     return line.get(field)
 
 
-def compare_lines(previous, current, generics=None):
+def _comparison_key(text):
+    """Keep numeric boundaries that drug-name folding erases, e.g. 1・11 and 11・1."""
+    text = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    parts = re.split(r"(?<=\d)([ ・()]+)(?=\d)", text)
+    key = tuple(part.replace(" ", "") if index % 2 else drug_map.fold(part) for index, part in enumerate(parts))
+    return key if any(key) else ()
+
+
+def _same_direction(old, line):
+    # Names distinguish instructions sharing the fallback code. Counts of days or doses
+    # may change independently of the directions, so leave those for the comparison.
+    return (bool(old.get("direction")) and old["direction"] == line.get("direction")
+            and all(old.get(key) == line.get(key) for key in
+                    ("usage", "timings", "per_day", "interval_days", "route", "administration")))
+
+
+def _unique_pairs(pairs):
+    """A match must be the only option for both the old and the new row."""
+    left = Counter(i for i, j in pairs)
+    right = Counter(j for i, j in pairs)
+    return {(i, j) for i, j in pairs if left[i] == right[j] == 1}
+
+
+def _same_strength_spelling(left, right):
+    """Only a decimal spelling may differ. Never convert units or infer compound strengths."""
+    def key(surface):
+        strength = surface["strength"]
+        match = re.fullmatch(r"([0-9]+(?:[.][0-9]+)?)(mg|μg|mcg|g|ml|%)", strength or "")
+        name = drug_map.fold(surface["surface"])
+        if match and name.count(strength) == 1:
+            return name.partition(strength)[::2], Decimal(match[1]), match[2]
+        return None
+
+    first = key(left)
+    return first is not None and first == key(right)
+
+
+def _mix_groups(rows, mixes, identities, uncertain):
+    """Keep member order because the ratio follows it. Mix numbers are local to one prescription."""
+    result = {}
+    for mix in mixes:
+        members = [i for i, row in enumerate(rows) if row.get("mix_no") == mix["mix_no"]]
+        key = tuple(identities[i] for i in members)
+        names = "＋".join(f"{i + 1}行目 {rows[i]['drug_name']}" for i in members)
+        if uncertain.intersection(members):
+            names += "（対応未確定）"
+        result[key] = (f"混合{mix['mix_no']}　{names}", mix)
+    return result
+
+
+def _mix_changes(prior, present):
+    fields = (("ratio_text", "比率"), ("note", "指示"))
+    for key, (head, old) in prior.items():
+        if key not in present:
+            yield "前回の" + "　".join([head] + [f"{label} {old[k]}" for k, label in fields if old[k]])
+            continue
+        title, new = present[key]
+        changes = [f"{label} {_shown(old[k])} → {_shown(new[k])}" for k, label in fields if old[k] != new[k]]
+        if changes:
+            yield f"{title}（{'、'.join(changes)}）"
+    for key, (head, new) in present.items():
+        if key not in prior:
+            yield "今回の" + "　".join([head] + [f"{label} {new[k]}" for k, label in fields if new[k]])
+
+
+def compare_lines(previous, current, generics=None, *, previous_mixes=(), current_mixes=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
-    Lines identical in every compared field pair up regardless of order first, so rewriting the same
-    lines in a different order is no difference. What remains pairs in stages of declining evidence:
-    the same official code, the same generic name in the approved dictionary (``generics``, a brand
+    Match identical rows first, then reserve the same official code before matching unchanged
+    rows across systems. What remains pairs by the same generic name in the approved dictionary (``generics``, a brand
     change), the same folded name, and finally the same base of the surface (a strength or form change —
     a product's code differs per strength, so code-only matching would report those as stop+add).
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
-    strength variant first would invent a false change. Ambiguous lines are never called unchanged:
-    only an exact pair silences a line."""
+    strength variant first would invent a false change. For electronic rows, prefer unique matching
+    instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
     before, after = list(previous), list(current)
     used = [False] * len(before)
     partner = [None] * len(after)
     surfaces = {}
+    lines = before + after
+    folded = {id(line): _comparison_key(line["drug_name"]) for line in lines}
 
     def surface_of(line):
         key = id(line)
@@ -212,9 +456,15 @@ def compare_lines(previous, current, generics=None):
                 surfaces[key] = None
         return surfaces[key]
 
+    def comparable_codes(old, line):
+        return bool(old.get("drug_code") and line.get("drug_code") and old.get("code_system")
+                    and old["code_system"] == line.get("code_system"))
+
     def same_code(old, line):
-        return bool(old.get("drug_code")) and old.get("code_system") == line.get("code_system") \
-            and old.get("drug_code") == line.get("drug_code")
+        return comparable_codes(old, line) and old["drug_code"] == line["drug_code"]
+
+    def changed_code(old, line):
+        return comparable_codes(old, line) and old["drug_code"] != line["drug_code"]
 
     def same_generic(old, line):
         # The dictionary is the mhlw medicine master: a code of any other system means nothing to it,
@@ -227,26 +477,64 @@ def compare_lines(previous, current, generics=None):
         return bool(known) and known == generics(line["drug_code"])
 
     def same_fold(old, line):
-        folded = drug_map.fold(old.get("drug_name") or "")
-        return bool(folded) and folded == drug_map.fold(line.get("drug_name") or "")
+        return old["drug_name"] == line["drug_name"] or bool(folded[id(old)]) and folded[id(old)] == folded[id(line)]
+
+    def identified(line, position=""):
+        # Keep changes to two products with the same name distinguishable, including stops and additions.
+        if any(same_fold(other, line) and changed_code(other, line) for other in lines):
+            if product := _RECEIPT_PRODUCTS.get(line["code_system"]):
+                label = "・".join(part for part in (position, f"同名の別{product}") if part)
+            else:
+                label = f"薬剤コード {line['drug_code']}"
+            return {**line, "drug_name": f"{line['drug_name']}［{label}］"}
+        return line
 
     def same_base(old, line):
         left, right = surface_of(old), surface_of(line)
         return bool(left and right and left["base"]) and left["base"] == right["base"]
 
+    # One projection per line, shared by matching and output. Electronic fields supersede their legacy mirrors.
+    doses = {}
+    single_keys = {}
+    for item in lines:
+        if item.get("dosage"):
+            fields = _dose_fields(item)
+            if "single" in fields:
+                dosage = item["dosage"]
+                amount = dosage["single"] or dosage["amount"]
+                single_keys[id(item)] = (Fraction(amount), dosage["unit"], fields.get("dose"))
+                fields["dose"] = " ".join(fields[k] for k in ("single", "dose") if k in fields)
+            doses[id(item)] = {"potency": "力価以外", **fields}
+
+    def value(item, field):
+        dose = doses.get(id(item))
+        return dose[field] if dose and field in dose else _compared(item, field)
+
     def differs(old, line, field):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
-        if field in ("dose", "usage"):
-            return drug_map.fold(str(old.get(field) or "")) != drug_map.fold(str(line.get(field) or ""))
-        return _shown(_compared(old, field)) != _shown(_compared(line, field))
+        if field == "supplements":
+            return (old.get("direction") or {}).get("supplements", []) != (line.get("direction") or {}).get("supplements", [])
+        if field == "dose" and id(old) in single_keys and id(line) in single_keys:
+            return single_keys[id(old)] != single_keys[id(line)]
+        if field == "usage" or (field == "dose" and not (old.get("dosage") and line.get("dosage"))):
+            return _comparison_key(value(old, field)) != _comparison_key(value(line, field))
+        return _shown(value(old, field)) != _shown(value(line, field))
 
     def exact(old, line):
-        return old["drug_name"] == line["drug_name"] and not any(differs(old, line, field) for field, _label in _COMPARED)
+        return (not changed_code(old, line) and same_fold(old, line)
+                and not any(differs(old, line, field) for field, _label in _COMPARED))
+
+    def identical(old, line):
+        return (old.get("code_system") == line.get("code_system")
+                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
 
     def name_change(old, line):
         """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
-        if old["drug_name"] == line["drug_name"] or same_fold(old, line):
+        if same_fold(old, line):
             return None
+        # Surface parsing joins separate numbers, so it cannot classify this change.
+        if drug_map.fold(old["drug_name"]) == drug_map.fold(line["drug_name"]):
+            return "変更"
         left, right = surface_of(old), surface_of(line)
         if left and right and left["base"] and left["base"] == right["base"]:
             try:
@@ -255,45 +543,111 @@ def compare_lines(previous, current, generics=None):
             except ValueError:
                 reasons = set()
             if reasons == {"strength_difference"}:
+                if same_code(old, line) and _same_strength_spelling(left, right):
+                    return "薬品名の表記変更"
                 return "規格の変更"
             if reasons == {"form_difference"}:
                 return "剤形の変更"
             # both differ, or the surface parse could not separate them: the names still differ
             return "規格・剤形の変更"
-        if generics and old.get("drug_code") and line.get("drug_code"):
-            known = generics(old["drug_code"])
-            if known and known == generics(line["drug_code"]):
-                return "銘柄の変更"
+        if same_generic(old, line):
+            return "銘柄の変更"
         return "変更"
 
-    for stage in (exact, same_code, same_generic, same_fold, same_base):
-        for j, line in enumerate(after):
-            if partner[j] is not None:
-                continue
-            for i, old in enumerate(before):
-                if used[i]:
+    def pair(i, j):
+        used[i] = True
+        partner[j] = i
+
+    # Reserve same-code matches (including ambiguous ones) before matching across systems.
+    uncertain_before, uncertain_after = set(), set()
+    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
+        if stage is identical or stage is exact:
+            for j, line in enumerate(after):
+                if partner[j] is not None or j in uncertain_after:
                     continue
-                if stage(old, line):
-                    used[i] = True
-                    partner[j] = i
-                    break
+                for i, old in enumerate(before):
+                    if not used[i] and i not in uncertain_before and stage(old, line):
+                        pair(i, j)
+                        break
+            continue
+        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
+                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
+        if not candidates:
+            continue
+        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
+            pair(i, j)
+        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
+        unique = _unique_pairs(remaining)
+        for i, j in remaining:
+            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
+                # Do not let a weaker spelling match turn an unresolved dose into a change.
+                uncertain_before.add(i)
+                uncertain_after.add(j)
+        for i, j in remaining:
+            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
+                pair(i, j)
+
+    def repeated(rows, index):
+        line = rows[index]
+        return any(k != index and (same_code(line, other) or (same_fold(line, other) and not changed_code(line, other)))
+                   for k, other in enumerate(rows))
+
     out = []
     for j, line in enumerate(after):
         if partner[j] is None:
-            out.append(f"追加 {_line_text(line)}")
+            label = f"対応未確定　今回{j + 1}行目" if j in uncertain_after else "追加"
+            added = identified(line, "" if j in uncertain_after else f"今回{j + 1}行目")
+            out.append(f"{label} {_line_text(added)}")
             continue
         old = before[partner[j]]
-        changes = [f"{label} {_shown(_compared(old, field))} → {_shown(_compared(line, field))}"
-                   for field, label in _COMPARED if differs(old, line, field)]
+        changes = []
+        for field, label in _COMPARED:
+            if not differs(old, line, field) or (field == "usage_code" and differs(old, line, "usage")):
+                continue
+            if field == "dose" and all("single" in doses.get(id(item), {}) for item in (old, line)):
+                label = "1回量"
+            changes.append(f"{label} {_shown(value(old, field))} → {_shown(value(line, field))}")
         renamed = name_change(old, line)
+        product = None
+        if not renamed and changed_code(old, line):
+            product = _RECEIPT_PRODUCTS.get(line["code_system"])
+            changes.insert(0, f"{product}の変更" if product else f"薬剤コード {old['drug_code']} → {line['drug_code']}")
         if renamed and renamed != "変更":
             changes.insert(0, renamed)
         if changes or renamed:
-            head = f"変更 {line['drug_name']}" if not renamed else f"変更 {old['drug_name']} → {line['drug_name']}"
+            i = partner[j]
+            position = ""
+            if old.get("direction") and line.get("direction"):
+                position = f"今回{j + 1}行目" if repeated(after, j) else f"前回{i + 1}行目" if repeated(before, i) else ""
+            name = line["drug_name"]
+            if not renamed and same_code(old, line):
+                name = identified(line, "" if position else f"今回{j + 1}行目")["drug_name"]
+            elif product and not position:
+                if any(k != j and same_fold(item, line) for k, item in enumerate(after)):
+                    name += f"［今回{j + 1}行目］"
+                elif any(k != i and same_fold(item, old) for k, item in enumerate(before)):
+                    name += f"［前回{i + 1}行目］"
+            head = f"変更 {name}" if not renamed else f"変更 {old['drug_name']} → {name}"
+            if position:
+                details = [position]
+                if not differs(old, line, "usage"):
+                    details.append(line["usage"])
+                if not differs(old, line, "supplements"):
+                    details.extend(item["text"] for item in line["direction"]["supplements"]
+                                   if item["kind"] in ("3", "5", "6"))
+                head += f"［{'・'.join(details)}］"
             out.append(f"{head}（{'、'.join(changes)}）" if changes else f"{head}")
     for i, old in enumerate(before):
         if not used[i]:
-            out.append(f"今回の処方に記載なし {_line_text(old)}")
+            label = f"対応未確定　前回{i + 1}行目" if i in uncertain_before else "今回の処方に記載なし"
+            removed = identified(old, "" if i in uncertain_before else f"前回{i + 1}行目")
+            out.append(f"{label} {_line_text(removed)}")
+    if previous_mixes or current_mixes:
+        prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
+        # Unmatched members have no previous index. Never infer a pairing from a shared mix number.
+        identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
+        present = _mix_groups(after, current_mixes, identities, uncertain_after)
+        out.extend(_mix_changes(prior, present))
     return out
 
 
@@ -301,7 +655,8 @@ def compare_course(previous, current):
     """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
     写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
     entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
-    return compare_lines(previous, current, generics=generic_resolver())
+    return compare_lines(previous["lines"], current["lines"], generics=generic_resolver(),
+                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()))
 
 
 def _previous(db, rx, key):
@@ -313,7 +668,8 @@ def _previous(db, rx, key):
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
     return db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
         "AND prescription_kind<>'temporary' "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
@@ -336,14 +692,79 @@ def select_comparison(db, rx):
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key) if key is not None else None
-    if found is not None:
-        return {"previous": prescriptions.prescription(db, found["prescription_id"]), "state": "ok", "unchosen": None}
-    other = _previous(db, rx, None)
+    previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
+    other = _previous(db, rx, None) if previous is None else None
+    return _selection_result(key, previous, other)
+
+
+def _selection_result(key, previous, other):
+    if previous is not None:
+        return {"previous": previous, "state": "ok", "unchosen": None}
     if other is None:
         return {"previous": None, "state": "first", "unchosen": None}
-    unchosen = reference(prescriptions.prescription(db, other["prescription_id"]))
     state = "unlinked" if key is None else "no_same_source"
-    return {"previous": None, "state": state, "unchosen": unchosen}
+    return {"previous": None, "state": state, "unchosen": reference(other)}
+
+
+def _comparison_caution(previous, rx):
+    if not previous or len(rx["lines"]) >= len(previous["lines"]):
+        return ""
+    if not rx["prescription_kind"] or not previous["prescription_kind"]:
+        return "定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"
+    return ""
+
+
+def _order_timestamp(day):
+    """The end of a date-only event's day, for ordering only; it is not a recorded time."""
+    try:
+        date = datetime.strptime(day, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+    return datetime.combine(date, day_time(23, 59, 59), tzinfo=JST).timestamp()
+
+
+def timeline_events(db, patient_id, *, limit=14):
+    """A patient's prescription history as date-precision events for a chronological care-board view.
+
+    Comparison rows use the same source and matching rules as the prescription detail, visit sheet and
+    copy preview. A date-only event carries an ``order_ts`` so a caller can interleave it with timed posts;
+    the timestamp is a display ordering aid, never a recorded time."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("bad_request")
+    events = []
+    total, page = prescriptions.effective_history(db, patient_id, limit)
+    for rx, key, previous, other in page:
+        if rx["prescription_kind"] == "temporary":
+            selection = select_comparison(db, rx)
+        else:
+            selection = _selection_result(key, previous, other)
+        differences = compare_course(previous, rx) if previous is not None else []
+        body = _body_texts(rx)
+        events.append({
+            "kind": "prescription",
+            "prescription_id": rx["prescription_id"],
+            "version": rx["version"],
+            "issued_on": rx["issued_on"],
+            "received_at": rx["received_at"],
+            "order_ts": _order_timestamp(rx["issued_on"]),
+            "time_precision": "day",
+            "institution": rx["institution"],
+            "department": rx["department"],
+            "prescriber": rx["prescriber"],
+            "prescription_kind": rx["prescription_kind"],
+            "voided_at": rx["voided_at"],
+            "void_kind": rx["void_kind"],
+            "line_count": len(rx["lines"]),
+            "comparison_state": selection["state"],
+            "previous": reference(previous),
+            "unchosen": selection["unchosen"],
+            "comparison_caution": _comparison_caution(previous, rx),
+            "differences": differences[:8],
+            "difference_count": len(differences),
+            "lines": body[:3] if selection["state"] != "ok" or not differences else [],
+            "body_line_count": len(body),
+        })
+    return {"items": events, "total": total, "truncated": total > len(events), "limit": limit}
 
 
 def newest_comparable(db, patient_id):
@@ -382,11 +803,9 @@ def _diff_text(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    rows = compare_course(previous["lines"], rx["lines"])
-    caution = []
-    if (not rx["prescription_kind"] or not previous["prescription_kind"]) and len(rx["lines"]) < len(previous["lines"]):
-        caution = ["定期・臨時の区別が未入力の処方を含む比較です。行が減っているのは、比べる相手が違うためかもしれません。"]
-    return "\n".join(head + caution + (rows or ["前回から変わりはありません。"]))
+    rows = compare_course(previous, rx)
+    caution = _comparison_caution(previous, rx)
+    return "\n".join(head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"]))
 
 
 def _selection(db, prescription_id, fmt, position):
@@ -406,6 +825,8 @@ def _selection(db, prescription_id, fmt, position):
     # Bind the review to the versions of all records it used. No names, drug text or notes in the digest.
     key = [prescription_id, rx["version"], fmt, position, patient["patient_id"], patient["version"],
            [previous["prescription_id"], previous["version"]] if previous else None]
+    if fmt == "diff":
+        key.append(selection["state"])
     digest = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
     return rx, patient, selection, digest
 

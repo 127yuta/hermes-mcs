@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "一致した薬品名を先に表示し、表示外の同名薬も照合する",
+  "summary": "薬品名が一致した薬を採用薬より先に表示します。21件目以降に画面上で区別できない薬がある場合も、絞り込むまで処方や採用での選択を止めます。",
+  "details": [
+    "同じ一般名に属する複数の製品には、そのうちの1製品だけを指す別名を割り当てません。一般名での検索は引き続き使えます。",
+    "正式コードで検索を絞り込めます。候補への番号の表示はありません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/medications/drug_catalog.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_search.py",
+    "mcs/views/local_chat/pharmacy_drugs.js",
+    "tests/medications/test_drug_catalog.py",
+    "tests/homecare/test_pharmacy_drug_search.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

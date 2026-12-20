@@ -23,9 +23,6 @@ import time
 from typing import TypedDict
 
 from ledger import SCHEMA_VERSION, valid_mcs_db
-import homecare_catalog
-import homecare_modules
-import homecare_store
 import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
@@ -55,20 +52,24 @@ class HomecareInventory(TypedDict):
     counts: dict[str, int | None]
 
 
-HOMECARE_COUNT_TABLES = (
-    "schema_migrations",
-    "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
+HOMECARE_COUNT_TABLES = tuple(local_backup.HOMECARE_TABLE_MIGRATIONS)
+# Older inventories (#1123) normally omit only tables absent from the database.
+HOMECARE_COUNT_TABLES_ADDED = frozenset(
+    table for table, (module, number) in local_backup.HOMECARE_TABLE_MIGRATIONS.items()
+    if module == "pharmacy" and number >= 20)
+# The original 0024 and 0025 writers omitted the three episode counts. Freeze both
+# shapes so adding other tables later cannot widen this read-only exception.
+_HOMECARE_0024_ORIGINAL_TABLES = frozenset({
+    "schema_migrations", "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
     "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
-    "pharmacy_prescriptions", "pharmacy_prescription_lines",
-    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets",
-)
-# Tables added to HOMECARE_COUNT_TABLES after inventories were already being saved (#1123): an inventory
-# saved before may omit them, and then the backup must not hold them. Every other table is required.
-HOMECARE_COUNT_TABLES_ADDED = frozenset({
-    "pharmacy_prescription_prep_groups", "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes",
-    "pharmacy_adopted_drugs", "pharmacy_supply_adjustments", "pharmacy_usage_presets"})
-
+    "pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_prescription_prep_groups",
+    "pharmacy_prescription_prep_members", "pharmacy_prescription_mixes", "pharmacy_adopted_drugs",
+    "pharmacy_supply_adjustments",
+})
+_HOMECARE_ORIGINAL_TABLES = {
+    24: _HOMECARE_0024_ORIGINAL_TABLES,
+    25: _HOMECARE_0024_ORIGINAL_TABLES | {"pharmacy_usage_presets"},
+}
 
 
 def bundle_ceiling(policy) -> int:
@@ -1229,34 +1230,12 @@ def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
         if not local_backup.homecare_integrity_ok(db, full=True):
             raise BackupError("backup_integrity_failed")
         migrations = local_backup.homecare_migrations(db)
-        known_modules = {"core", *homecare_catalog.AVAILABLE}
-        if (migrations is None or any(
-                module not in known_modules
-                or re.fullmatch(r"[a-z][a-z0-9]{1,30}", module) is None
-                or type(number) is not int or number < 1
-                for module, number in migrations.items())):
+        if migrations is None:
             raise BackupError("backup_homecare_schema_invalid")
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                   if table in tables else None for table in HOMECARE_COUNT_TABLES}
-        rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()
-        migration_sql = {"core": homecare_store.migrations(homecare_modules.CORE.migrations),
-                         **{name: homecare_store.migrations(module.migrations)
-                            for name, module in homecare_catalog.AVAILABLE.items()}}
-        seen = set()
-        for module, number, name, digest in rows:
-            known = migration_sql.get(module, [])
-            if (type(number) is not int or not 1 <= number <= len(known)
-                    or (module, number) in seen):
-                raise BackupError("backup_homecare_schema_invalid")
-            seen.add((module, number))
-            expected_name, sql = known[number - 1][1:]
-            if (name, digest) != (expected_name, hashlib.sha256(sql.encode()).hexdigest()):
-                raise BackupError("backup_homecare_schema_invalid")
-        for module, highest in migrations.items():
-            if {number for row_module, number in seen if row_module == module} != set(range(1, highest + 1)):
-                raise BackupError("backup_homecare_schema_invalid")
         return {"migrations": migrations, "counts": counts}
 
 
@@ -1267,14 +1246,18 @@ def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
     if not isinstance(expected, dict) or set(expected) != {"migrations", "counts"}:
         return False
     counts = expected["counts"]
-    if (not isinstance(counts, dict)
+    migrations = expected["migrations"]
+    if (not isinstance(migrations, dict) or any(type(n) is not int for n in migrations.values())
+            or not isinstance(counts, dict) or any(n is not None and type(n) is not int for n in counts.values())
             or not set(HOMECARE_COUNT_TABLES) - HOMECARE_COUNT_TABLES_ADDED <= set(counts) <= set(HOMECARE_COUNT_TABLES)):
         return False
     actual = homecare_inventory_snapshot(path, max_steps=max_steps, deadline=deadline)
-    # A table the saved inventory predates must be absent from the backup, not merely uncounted.
-    return (actual["migrations"] == expected["migrations"]
-            and {table: actual["counts"][table] for table in counts} == counts
-            and all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts)))
+    if actual["migrations"] != migrations or any(actual["counts"][table] != n for table, n in counts.items()):
+        return False
+    # Both the verified schema and all saved counts must match before recognizing the old shape.
+    if counts.keys() == _HOMECARE_ORIGINAL_TABLES.get(migrations.get("pharmacy")):
+        return True
+    return all(actual["counts"][table] is None for table in set(HOMECARE_COUNT_TABLES) - set(counts))
 
 
 def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None = None,

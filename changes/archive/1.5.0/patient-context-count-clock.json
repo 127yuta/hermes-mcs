@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "時計を戻した後も患者コンテキストの作業待ち件数を更新できるように修正",
+  "summary": "端末の時計を戻すと、診断で患者コンテキストの作業待ち件数を確認できない状態が続くことがありました。保存した集計時刻が現在より5分を超えて先の場合や、時刻の値が大きすぎて読めない場合は、次の集計で結果を更新します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "集計中に時計が戻り、開始時刻が許容範囲を外れた場合は、次の処理で集計をやり直します。",
+    "別の処理が後から開始した集計をすでに保存し、診断で読み取れる場合は、その結果を残します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_status.py",
+    "tests/ops/test_patient_context_refresh_setup.py"
+  ]
+}

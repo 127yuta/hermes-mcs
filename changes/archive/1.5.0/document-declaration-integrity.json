@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "在宅文書の登録後に版や項目の定義が変わる問題を修正",
+  "summary": "文書を登録した後に元の一覧を編集しても、利用できる版の一覧と登録済みの文書の読み方が変わらないようにしました。既存の薬局文書には影響しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["種別、項目、選択肢、対象の宣言を登録時に固定します。版や患者IDの代わりに真偽値を指定した場合は受け付けません。", "共通の文書契約に従い、日付はYYYY-MM-DD形式の実在する日付だけを受け付け、1行の項目には改行を許可しません。"],
+  "refs": ["mcs/homecare/core/homecare_document_contract.py", "mcs/homecare/core/homecare_modules.py"]
+}

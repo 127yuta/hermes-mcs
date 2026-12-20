@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "処方の写しと差分に電子処方箋の補足と用量を反映",
+  "summary": "処方の写しと前回比較で、用量の基準、力価、部位や使用条件、各回の分量、単位換算の違いを確認できます。",
+  "details": [
+    "保存済みの過去の記録は、入力されていた原文を使います。",
+    "出力前の確認と出力記録の扱いは従来どおりです。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_copy_electronic.py",
+    "tests/homecare/test_pharmacy_copy.py",
+    "tests/homecare/test_pharmacy_copy_acceptance.py"
+  ]
+}

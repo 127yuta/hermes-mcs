@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "薬名や剤形を直したときも調剤指示の欠落を防ぐ",
+  "summary": "処方の訂正と前回Doで、薬名の表記や剤形を変えたときに混合の対象や包外の理由を省いた登録を止めます。",
+  "details": [
+    "一包化の対象を変えるときは、薬ごとの指示も必要です。調剤メモだけの訂正はそのまま行えます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "tests/homecare/test_pharmacy_prep.py"
+  ]
+}

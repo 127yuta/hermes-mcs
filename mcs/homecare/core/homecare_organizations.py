@@ -226,15 +226,32 @@ def link_tx(db, values, *, actor):
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     _exists(db, "SELECT 1 FROM patients WHERE patient_id=?", patient_id)
-    org = db.execute("SELECT active FROM organizations WHERE organization_id=?", (organization_id,)).fetchone()
+    org = db.execute("SELECT active,version FROM organizations WHERE organization_id=?", (organization_id,)).fetchone()
     if org is None:
         raise ValueError("not_found")
     if not org["active"]:
         raise Conflict("organization_inactive")
-    # 担当者は結ぶ事業所の担当者に限る
-    if contact_id is not None and db.execute(
-            "SELECT 1 FROM organization_contacts WHERE contact_id=? AND organization_id=?",
-            (contact_id, organization_id)).fetchone() is None:
+    # 旧クライアントは版を送らない。版付きの選択では表示した双方を照合する。
+    guarded = "organization_version" in values or "contact_version" in values
+    if guarded:
+        if not positive(values.get("organization_version")):
+            raise records.InvalidFields(["organization_version"])
+        if org["version"] != values["organization_version"]:
+            raise Conflict("version_conflict")
+    if contact_id is not None:
+        contact = db.execute(
+            "SELECT version FROM organization_contacts WHERE contact_id=? AND organization_id=?",
+            (contact_id, organization_id)).fetchone()
+        if contact is None:
+            if guarded:
+                raise Conflict("version_conflict")
+            raise records.InvalidFields(["contact_id"])
+        if guarded:
+            if not positive(values.get("contact_version")):
+                raise records.InvalidFields(["contact_version"])
+            if contact["version"] != values["contact_version"]:
+                raise Conflict("version_conflict")
+    elif values.get("contact_version") is not None:
         raise records.InvalidFields(["contact_id"])
     if db.execute(
             "SELECT 1 FROM patient_organizations WHERE patient_id=? AND relation=? AND started_on<=? "
@@ -249,7 +266,7 @@ def link_tx(db, values, *, actor):
     audit(db, actor, "patient_organization.link", cursor.lastrowid, None,
           {"patient_id": patient_id, "organization_id": organization_id, "relation": relation})
     return {"link_id": cursor.lastrowid, "patient_id": patient_id, "organization_id": organization_id,
-            "relation": relation, "started_on": started_on, "ended_on": ended_on, "version": 1}
+            "contact_id": contact_id, "relation": relation, "started_on": started_on, "ended_on": ended_on, "version": 1}
 
 
 def end_link_tx(db, link_id, ended_on, *, expected_version, actor):

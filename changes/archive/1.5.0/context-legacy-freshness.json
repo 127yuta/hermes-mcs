@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの更新診断に旧形式の要約も反映",
+  "summary": "旧形式で保存した患者コンテキストがあるのに、診断で一度も作成していないと数えたり、待機時間を長く表示したりする問題を修正しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["新旧の記録のうち最後に保存した時刻を使って、未更新の人数と待機時間を集計します。患者の更新順や要約の公開条件は変わりません。"],
+  "refs": ["mcs/ops/diagnostics/pipeline_doctor.py", "tests/ops/test_pipeline_doctor.py"]
+}

@@ -1,5 +1,34 @@
 """台帳の現在の住所に対応する保存済みの位置だけを読み取る。外部検索はしない。"""
 import hashlib
+import math
+
+
+def valid_coordinates(lat, lon):
+    return (type(lat) in (float, int) and type(lon) in (float, int)
+            and -90 <= lat <= 90 and -180 <= lon <= 180)
+
+
+def optional_coordinates(lat, lon):
+    """Read a query's latitude and longitude together. Only an absent pair means no override."""
+    if lat in (None, "") and lon in (None, ""):
+        return None
+    if type(lat) not in (str, float, int) or type(lon) not in (str, float, int):
+        raise ValueError("bad_request")
+    try:
+        lat, lon = float(lat), float(lon)
+    except (ValueError, OverflowError):
+        raise ValueError("bad_request") from None
+    if not valid_coordinates(lat, lon):
+        raise ValueError("bad_request")
+    return lat, lon
+
+
+def distance_km(a, b):
+    """Great-circle distance between two (latitude, longitude) pairs."""
+    lat1, lon1 = map(math.radians, a)
+    lat2, lon2 = map(math.radians, b)
+    cosine = math.sin(lat1) * math.sin(lat2) + math.cos(lat1) * math.cos(lat2) * math.cos(lon1 - lon2)
+    return 6371.0 * math.acos(max(-1.0, min(1.0, cosine)))
 
 
 def address_digest(address):

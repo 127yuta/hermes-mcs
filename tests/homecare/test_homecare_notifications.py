@@ -19,6 +19,7 @@ import homecare_records
 import homecare_store
 import homecare_tasks
 import homecare_team
+import homecare_visits
 from homecare_visits import SITE_TIME
 import local_chat_homecare as hc
 
@@ -371,6 +372,92 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     assert [item["notification_id"] for item in notices if not item["read"]] == [reminder, clipped["notification_id"]]
 
 
+def test_only_current_visible_assignment_notice_can_update_the_task(db):
+    author, old, new, pid = _setup_tenant(db)
+    task = homecare_tasks.create(db, {"title": "合成の依頼", "assignee_staff_id": old}, actor=author)
+    tid = task["task_id"]
+    homecare_tasks.update(db, tid, {"version": 1, "assignee_staff_id": new}, actor=author)
+
+    def quick(who, notice):
+        return homecare_api.write(
+            db, "task.update", {"actor": who, "task_id": tid, "notification_id": notice["notification_id"],
+                                "values": {"version": 2, "status": "done", "assignee_staff_id": new}},
+            registry=REGISTRY, allowed=None)["record"]
+
+    changed, assigned = homecare_notifications.listing(db, actor=old)["items"]
+    assert not changed["quick_task"] and not assigned["quick_task"]
+    with pytest.raises(homecare_store.Conflict):
+        quick(old, changed)
+    assert homecare_tasks.detail(db, tid, actor=old)["assignee_staff_id"] == new
+    current, = homecare_notifications.listing(db, actor=new)["items"]
+    assert current["quick_task"]["version"] == 2
+    mid = homecare_messages.create(db, {"channel": "patient", "patient_id": pid, "body": "合成の連絡"},
+                                   actor=author)["message_id"]
+    msg = homecare_notifications.listing(db, actor=new)["items"][0]
+    assert msg["entity_id"] == mid and msg["can_ack"]
+    for notice in (current, msg):
+        homecare_notifications.dismiss(db, notice["notification_id"], actor=new)
+    hidden = homecare_notifications.listing(db, actor=new, dismissed_only=True)["items"]
+    assert len(hidden) == 2 and all(not row["quick_task"] and not row["can_ack"] for row in hidden)
+    with pytest.raises(homecare_store.Conflict):
+        quick(new, current)
+    with pytest.raises(homecare_store.Conflict):
+        homecare_api._write_message_ack(
+            db, {"actor": new, "message_id": mid, "notification_id": msg["notification_id"]},
+            "message.ack", SimpleNamespace(allowed=None))
+    assert [row["task_id"] for row in homecare_tasks.listing(db, actor=new)["items"]] == [tid]
+    for notice in (current, msg):
+        homecare_notifications.undismiss(db, notice["notification_id"], actor=new)
+    assert homecare_notifications.listing(db, actor=new)["items"][0]["can_ack"]
+    assert quick(new, current)["status"] == "done"
+
+
+def test_task_visit_keeps_patient_and_shows_current_visit_separately_from_task(db):
+    author, me, other, pid = _setup_tenant(db)
+    second = patient(db, author, name="合成患者1")["patient_id"]
+    homecare_links.link(db, pid, 101, actor=author)
+    homecare_links.link(db, second, 102, actor=author)
+    visit = homecare_visits.create(db, REGISTRY, {
+        "patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": author,
+        "visit_date": "2026-12-04", "start_time": "10:00"}, actor=author)
+    vid = visit["visit_id"]
+    values = {"visit_id": vid, "assignee_staff_id": me, "title": "合成の確認", "due_date": "2026-12-08"}
+    message = homecare_messages.create(db, {"channel": "patient", "patient_id": second, "body": "別の連絡"},
+                                       actor=author)
+    for extra in ({"patient_id": second}, {"project_id": 102},
+                  {"patient_id": pid, "project_id": 101, "source_message_id": message["message_id"]}):
+        with pytest.raises(homecare_records.InvalidFields):
+            homecare_tasks.create(db, {**values, **extra}, actor=author)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_tasks.create(db, {**values, "project_id": 101}, actor=author, allowed_projects={102})
+    task = homecare_tasks.create(db, values, actor=author, allowed_projects={101})
+    tid = task["task_id"]
+    assert (task["patient_id"], task["project_id"], task["visit"]["status"]) == (pid, 101, "planned")
+    assert not homecare_notifications.patient_brief(db, second, actor=me)["tasks"]
+    assert not homecare_tasks.listing(db, actor=me, allowed_projects={102})["items"]
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_visits.update(db, REGISTRY, vid, {"patient_id": second}, expected_version=1, actor=author)
+    homecare_visits.update(db, REGISTRY, vid, {"visit_date": "2026-12-06", "status": "cancelled", "staff_id": other},
+                           expected_version=1, actor=author)
+    mine, = homecare_tasks.listing(db, actor=me)["items"]
+    brief, = homecare_notifications.patient_brief(db, pid, actor=me)["tasks"]
+    shift, = homecare_notifications.handover_summary(db, actor=me)["tasks"]
+    notice, = homecare_notifications.listing(db, actor=me, allowed_projects={101})["items"]
+    for item in (mine, brief, shift, notice, homecare_tasks.detail(db, tid, actor=me)):
+        assert item["visit"] == dict(visit_id=vid, patient_id=pid, visit_date="2026-12-06",
+                                     start_time="10:00", status="cancelled")
+        assert "task_visit_id" not in item
+    assert (mine["status"], mine["assignee_staff_id"], mine["due_date"]) == ("open", me, "2026-12-08")
+    cancelled = homecare_tasks.update(db, tid, {"version": 1, "status": "cancelled"}, actor=author)
+    assert cancelled["status"] == cancelled["visit"]["status"] == "cancelled"
+    assert not homecare_notifications.patient_brief(db, pid, actor=me)["tasks"]
+    assert not any(row["quick_task"] for row in homecare_notifications.listing(db, actor=me)["items"])
+    # An inconsistent legacy link must not disclose another patient's current visit details.
+    db.execute("UPDATE tenant_tasks SET patient_id=? WHERE task_id=?", (second, tid))
+    assert "visit" not in homecare_tasks.detail(db, tid, actor=me)
+    assert all("visit" not in row for row in homecare_notifications.listing(db, actor=me)["items"])
+
+
 def _sqlite_work(db, read):
     """Count SQLite progress callbacks instead of measuring wall time on a shared runner."""
     calls = 0
@@ -576,13 +663,17 @@ def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path,
     assert homecare_notifications.project_sync_cursors(db)[101] == (base + count, count)
 
 
-def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed_sql", ["DISTINCT message_id", "FROM followup_items f", "PRAGMA table_info(messages)"])
+def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(db, tmp_path, monkeypatch, failed_sql):
     import ledger
 
     sender, recipient, _s3, _p1 = _setup_tenant(db)
     homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
     base = 1_800_000_000.0
-    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
+    # The follow-up may become urgent after the original post was already synced.
+    late = failed_sql == "FROM followup_items f"
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=int(late), now=base,
+                                         project_baselines={101: (base + 1, 1)} if late else None)
     path = tmp_path / "synthetic.db"
     store = ledger.Ledger(str(path))
     try:
@@ -604,13 +695,13 @@ def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(d
                              allowed={101}, snapshot=snapshot)
 
     class FailingDb:
-        """Fails only the per-page urgent lookup, like a transient read error after the batch read."""
+        """Fail one read without changing the snapshot or its generation."""
 
         def __init__(self, real):
             self._real = real
 
         def execute(self, sql, *args):
-            if "DISTINCT message_id" in sql:
+            if failed_sql in sql:
                 raise sqlite3.OperationalError("synthetic read failure")
             return self._real.execute(sql, *args)
 
@@ -630,7 +721,7 @@ def test_failed_urgent_lookup_aborts_the_sync_instead_of_downgrading_to_normal(d
     # The aborted sync wrote nothing: no normal downgrade of the urgent post, and the cursor stayed.
     assert db.execute(
         "SELECT count(*) FROM staff_notifications WHERE category IN ('mcs_post','mcs_urgent')").fetchone()[0] == 0
-    assert 101 not in homecare_notifications.project_sync_cursors(db)
+    assert homecare_notifications.project_sync_cursors(db).get(101) == ((base + 1, 1) if late else None)
 
     # After the transient failure clears, the same post arrives as an urgent notification.
     monkeypatch.setattr(hc, "View", real_view)

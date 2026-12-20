@@ -333,9 +333,9 @@ class MCSAdapter(MCSReadMixin, MCSAuthenticationMixin):
         time.sleep(seconds)
 
     def _get(self, path: str, params: dict | None = None,
-             extend_session: bool = True) -> dict:
+             extend_session: bool = True, *, retries: int = 2) -> dict:
         status, body, _ = self._request("GET", path, params,
-                                      extend_session=extend_session)
+                                      extend_session=extend_session, retries=retries)
         try:
             out = json.loads(body)
         except json.JSONDecodeError as e:
@@ -522,25 +522,23 @@ class MCSAdapter(MCSReadMixin, MCSAuthenticationMixin):
         confirmed (Oracle B02)."""
         if not valid_id(snapshot_ts):
             raise MCSError("bad_snapshot_ts")
+        # This GET changes read state. A replay could clear newer arrivals.
+        path = f"/projects/{project_id}/messages"
+        params = {"timestamp": snapshot_ts, "per_page": 1, "page": 1,
+                  "include_paginate_totals": 0}
         try:
-            self._get(f"/projects/{project_id}/messages", {
-                "unread": 1, "timestamp": snapshot_ts,
-                "per_page": 1, "page": 1, "include_paginate_totals": 0})
+            self._get(path, {**params, "unread": 1}, retries=0)
         except MCSError as e:
-            # F-5 fallback: the unread-filtered route can fail once a
-            # project holds more unread rows than the screen cap. Only a
-            # caller that verified ledger.unread_cap_cleared may clear
-            # through the plain list read (same side effect, verified
-            # live) — everything else keeps the strict route. The
-            # snapshot timestamp still rides along so the read stays
-            # gated to the collection snapshot wherever the server
-            # honors it.
-            if not (fallback_plain and e.kind == "http_error"):
+            # Only a rejected unread filter on a verified cap-cleared
+            # snapshot permits a plain mark. Never replay an uncertain GET.
+            if not (fallback_plain and e.kind == "http_error" and e.status == 400):
                 raise
-            self._get(f"/projects/{project_id}/messages", {
-                "timestamp": snapshot_ts,
-                "per_page": 1, "page": 1, "include_paginate_totals": 0})
-        r, proj = self._project_detail(project_id)
+            self._get(path, params, retries=0)
+        try:
+            r, proj = self._project_detail(project_id)
+        except MCSError as e:
+            # Even an explicit denial here is about the confirmation only.
+            raise MCSError("mark_result_unknown") from e
         if proj is not None and proj.get("oldest_unread_message") is None:
             return r
         raise MCSError("mark_result_unknown")

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "初期設定でAPIキーの形式に問題があるときにパスワードだけが変わる問題を修正",
+  "summary": "初期設定で環境変数のAPIキーに空白や制御文字が含まれる場合は、キーチェーンや.envのパスワードを変更する前に中止します。対話入力でAnthropicまたはOpenAIのキーの先頭部分だけを貼り付けたときは、再入力を案内します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["対話入力では警告を確認してそのまま進めることもできます。キーの保存確認と外部解析の利用条件は変わりません。"],
+  "refs": ["mcs/ops/setup/setup_integration.py", "mcs/ops/setup/api_key_setup.py"]
+}

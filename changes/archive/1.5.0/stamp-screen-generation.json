@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "確認した投稿の取得時点が変わったらスタンプの操作を停止",
+  "summary": "投稿を表示してからサーバーが操作を受け付けるまでにデータが更新されたときは、スタンプを送信したり取り消したりせず、投稿の確認を促します。確認時と異なるスタンプを取り消してしまうのを防ぎます。",
+  "upgrade": "ケアボードの更新前から開いているページはブラウザで読み直してください。以前の画面からのスタンプ操作は、確認時点を照合できないため受け付けません。",
+  "details": ["操作対象やスタンプの状態はサーバーで照合します。職員の権限と実行結果の記録は従来どおり必要です。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/views/local_chat/ops.js", "mcs/ops/local_chat/local_chat_stamps.py", "tests/homecare/test_homecare.py", "tests/views/test_local_chat.py"]
+}

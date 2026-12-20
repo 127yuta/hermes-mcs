@@ -102,6 +102,7 @@ def test_missing_required_batch_item_retries_only_that_message(tmp_path, monkeyp
         result = llm.run_pending(ledger, budget_s=300, batch_k=2)
         assert result["done"] == 2
         assert calls == [extract_schema.SCHEMA_BATCH, None]
+        assert result["llm_calls"]["repair_issues"]["structure"] == 1
         assert all(json.loads(row["content"])["symptoms"] == []
                    for row in ledger.artifacts(llm.KIND))
     finally:

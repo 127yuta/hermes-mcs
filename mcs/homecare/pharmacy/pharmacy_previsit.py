@@ -25,7 +25,7 @@ def sheet(db, patient_id):
         diff_section = {"items": [], "state": selection["state"], "evidence": [_rx_source(current)],
                         "unchosen": selection["unchosen"]}
         if previous is not None:
-            lines = copying.compare_course(previous["lines"], current["lines"])
+            lines = copying.compare_course(previous, current)
             diff_section = {"items": lines, "state": "ok" if lines else "no_change",
                             "evidence": [_rx_source(current), _rx_source(previous)], "unchosen": None}
     expected_day = expected.expected_next(db, patient_id)

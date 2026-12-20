@@ -298,8 +298,13 @@ def scan_plan(source, saved):
         # a reset restarts the whole plan: a finer split must not outlive its cursor
         cursor, saved = 0, {}
         chunks = scan_chunks(source["body_text"])
-    chunk = chunks[cursor]
-    items = context_items({"patient_context": source["items"]}, chunk)
+    # Resolve a seed once against the entire source. A different chunk may contain
+    # a width or whitespace variant that would match only in isolation.
+    items = context_items({"patient_context": source["items"]}, source["body_text"])
+    if len(chunks) > 1:
+        # context_items returns the unique verbatim quote. A quote crossing the
+        # boundary stays in the original facts, never a hint for either fragment.
+        items = [item for item in items if item["evidence"] in chunks[cursor]]
     return chunks, cursor, saved, items
 
 

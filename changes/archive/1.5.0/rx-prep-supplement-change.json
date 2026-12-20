@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "薬剤の変更時に用法補足の一包化・粉砕も引継ぎを確認する",
+  "summary": "薬を差し替えたり、同じ剤に別の薬を加えたりしたとき、前から残った一包化・粉砕の用法補足は適用を確認してから保存します。",
+  "details": [
+    "引き継ぐ内容と薬品名を並べます。変更していない薬をもう一度保存するときは確認を求めません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

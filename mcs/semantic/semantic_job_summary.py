@@ -4,6 +4,7 @@ import functools
 import json
 import time
 from inference_version import CURRENT_VERSION, VERSION_KEY
+import mcs_util
 import semantic_facts
 import semantic_publication as v4
 import semantic_runtime as runtime
@@ -15,6 +16,7 @@ from semantic_policy import (KIND_AUDIT, KIND_CANDIDATE, KIND_REPAIR, KIND_SUMMA
 from semantic_store import current_artifact
 from semantic_summary_stages import (
     _claim_input_binding,
+    _current_pair_newest,
     _empty_repair_candidate,
     _summarize_observed,
     _summary_producer,
@@ -126,6 +128,12 @@ def _output_overlong_failure(error: dict) -> bool:
         or detail.get("backend") == "local" and detail.get("length_level", 0) >= 2
 
 
+def _refund_format_repair(db, reservation_id):
+    """Release only this attempt's unsent format repair."""
+    with db:
+        db.execute("DELETE FROM artifacts WHERE artifact_id=?", (reservation_id,))
+
+
 def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     facts, verdicts, existing, deadline, *, diagnostics: dict):
     """Stored, candidate, or freshly generated summary for one target, with
@@ -180,21 +188,21 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                         model=semantic_transport.llm_model(),
                         meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy,
                               "repair_count": 1, **semantic_summary_chunks.generation_meta()})
+                    format_dispatch = runtime.RepairDispatch(llm_fn)
                     (summary, summary_reason), producer = _summarize_observed(
-                        llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
+                        format_dispatch, bundle, mid, facts, verdicts.get(mid, {}),
                         format_repair=first_error_code,
                         deadline=deadline, return_reason=True,
                         error_out=summary_error, part_store=part_store)
+                    if summary is None and summary_reason == "deadline" and not format_dispatch.sent:
+                        _refund_format_repair(ledger.db, format_repair_id)
                 if summary is None and summary_reason == "model" \
                         and _output_overlong_failure(summary_error):
                     import semantic_llm
                     summary = semantic_llm._output_overlong_stub(bundle, mid)
             except runtime.RuntimeGuardError as e:
-                if format_repair_id is not None and not runtime.llm_request_was_dispatched(e):
-                    with ledger.db:
-                        ledger.db.execute(
-                            "DELETE FROM artifacts WHERE artifact_id=?",
-                            (format_repair_id,))
+                if format_repair_id is not None and format_dispatch.refundable(e):
+                    _refund_format_repair(ledger.db, format_repair_id)
                 if not isinstance(e, (runtime.LLMNotSent, runtime.RuntimeBudget)):
                     raise
                 # the local model never got (or ran out of budget
@@ -229,6 +237,52 @@ def summarize_targets(run):
     run.diagnostics.pop("target", None)
 
 
+def _verified_size_stub(run, mid, revision, facts, old, audit):
+    """Replay the exact no-claims size failure and verify its durable audit receipt."""
+    import semantic_llm
+    import semantic_render
+    from semantic_audit_rules import audit_code
+
+    db, pid, fp, policy = run.ledger.db, run.pid, run.fp, run.policy
+    sm, am = old["meta"], audit["meta"]
+    generation = sm.get(semantic_summary_chunks.META_KEY, 1)
+    if type(generation) is not int or not 1 <= generation < semantic_summary_chunks.summary_meaning_generation():
+        return False
+    for meta in (sm, am):
+        if (meta.get("audit_status") != "NEEDS_REVIEW" or meta.get("target_revision") != revision
+                or meta.get("publication_mode") != run.scfg["summary_mode"] or meta.get("schema") != SCHEMA_VERSION
+                or meta.get("stale") or meta.get("invalidated")):
+            return False
+    if (not _current_pair_newest(db, pid, mid, fp, policy, audit)
+            or semantic_store.paired_audit(db, mid, fp, policy) != audit
+            or type(am.get("summary_artifact_id")) is not int
+            or any(type(am.get(k)) is not int or am[k] != 0 for k in ("repair_count", "jev_requests"))
+            or am.get("claim_audit") != {} or am.get("claim_input_binding", False) is not None):
+        return False
+    if sm.get("input_oversize") is True and sm.get("output_overlong") is False:
+        stub = semantic_llm._oversize_stub(run.bundle, mid)
+    elif sm.get("output_overlong") is True and sm.get("input_oversize") is False:
+        stub = semantic_llm._output_overlong_stub(run.bundle, mid)
+    else:
+        return False
+    findings = audit_code(run.bundle, facts, stub)
+    doc = None
+    if run.fact_source == "canonical":
+        doc = v4.target_doc(db, mid, fp, run.v2_docs_by_target)
+        if doc is None:
+            return False
+        semantic_render.apply_mandatory_render(stub, findings, "NEEDS_REVIEW", doc)
+    if any(f["code"] not in ("input_oversize", "output_overlong", "fact_dropped") for f in findings):
+        return False
+    stub["audit_status"] = "NEEDS_REVIEW"
+    expected = {k: v for k, v in stub.items() if not k.startswith("_")}
+    receipt = {"status": "NEEDS_REVIEW", "findings": findings, "target_message_id": mid}
+    return (old["content"] == expected and audit["content"] == receipt
+            and am.get("summary_hash") == mcs_util.payload_hash(expected)
+            and am.get("audit_content_hash") == mcs_util.payload_hash(receipt)
+            and _summary_built_over_current(db, run.scfg, pid, mid, fp, policy, revision, old, facts, doc))
+
+
 def _prepare_target(run, mid, facts):
     """Reuse a terminal audit, or obtain the summary to audit and keep its pre-audit snapshot.
 
@@ -248,6 +302,7 @@ def _prepare_target(run, mid, facts):
         # result until its replacement is written. It is regenerated, never
         # re-audited or reused, and its audit and spent repairs belong to it.
         superseded = True
+        old_summary = existing
         superseded_summary_id = semantic_store.current_row_id(ledger.db, KIND_SUMMARY, mid, fp, policy)
         existing = None
         prev_audit = None
@@ -262,7 +317,8 @@ def _prepare_target(run, mid, facts):
         existing = None
     prev_status = (prev_audit["meta"].get("audit_status")
                    if prev_audit else None)
-    pass_unverified = False
+    pass_unverified = (superseded and raw_prev_audit is None) or (
+        existing is None and prev_status == "NEEDS_REVIEW")
     if existing is not None and prev_status == "PASS":
         import semantic_send_gate
         if not semantic_send_gate.passed_summary_current(
@@ -344,6 +400,19 @@ def _prepare_target(run, mid, facts):
                   **semantic_summary_chunks.generation_meta()})
     # Reserve before dispatch: a crash cannot refund the repair (INV-10).
     repaired = _generation_repair_spent(ledger.db, mid, fp, policy, prev_audit)
+    # Only a verified skip or a replayed size-only stub can discharge the prior check.
+    # Its repair budget and summary still belong to the superseded generation.
+    # A claim request may be the first operation to hit the service limit.
+    if (superseded and raw_prev_audit
+            and raw_prev_audit["meta"].get("audit_status") == "SKIPPED"):
+        import semantic_send_gate
+        if semantic_send_gate.verified_skipped_summary_current(
+                ledger.db, pid, mid, fp, policy, revision, scfg["summary_mode"],
+                bundle=run.bundle, fact_source=run.fact_source):
+            prev_audit = raw_prev_audit
+    elif (superseded and raw_prev_audit and not repaired
+          and _verified_size_stub(run, mid, revision, facts, old_summary, raw_prev_audit)):
+        prev_audit = raw_prev_audit
     summary["_facts"] = facts   # evidence context for the Jev audit
     return None, TargetAudit(run, mid, facts, revision, summary, producer, repaired,
                              prev_audit=prev_audit, prior_audit=raw_prev_audit,

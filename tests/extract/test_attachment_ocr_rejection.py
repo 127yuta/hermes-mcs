@@ -376,6 +376,41 @@ def test_other_failures_keep_ordinary_retry_timing(case, monkeypatch, reason, at
     assert _drain(case, cfg).get('complete', 0) == 0 and calls == []
 
 
+@pytest.mark.parametrize('reason', ['input_limits', 'output_limits'])
+@pytest.mark.parametrize('change', ['reacquire', 'parent'])
+def test_new_occurrence_does_not_inherit_old_limit_alert_or_acknowledgement(case, reason, change):
+    bind(case, reason=reason)
+    cfg = configured()
+    fields = {'input_limits_version': ocr.INPUT_LIMITS_VERSION}
+    if reason == 'output_limits':
+        fields['output_limit_attempts'] = 3
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=json_patch(content,?) WHERE artifact_id=?',
+                        (json.dumps(fields), case.artifact))
+    before = originals(case)
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'failed'
+    assert observed(case, cfg)['pending_failed'] == 1
+    assert operator.list_failures(case.root)['unacknowledged_count'] == int(reason == 'input_limits')
+    with case.db:
+        if change == 'reacquire':
+            case.db.execute('UPDATE attachments SET downloaded_at=downloaded_at+1 WHERE attachment_id=1')
+        else:
+            case.db.execute('UPDATE messages SET content_hash=? WHERE message_id=1', ('d' * 64,))
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'unprocessed'
+    assert ocr.awaiting_result(case.db, 1)
+    assert mcs_queries.attachment_ocr_coverage(case.db, 1, cfg)['pending'] == 1
+    assert observed(case, cfg)['pending_failed'] == 0
+    assert operator.list_failures(case.root)['pending_failed_count'] == 0
+    if reason == 'input_limits':
+        case.db.execute('BEGIN')
+        try:
+            with pytest.raises(ValueError, match='ocr_ack_target_changed'):
+                ack.build_plan(case.db, [case.artifact])
+        finally:
+            case.db.rollback()
+    assert originals(case) == before
+
+
 @pytest.mark.parametrize('resume', ['manual', 'reacquire', 'parent', 'runtime', 'limits'])
 def test_repeated_output_limit_pauses_only_the_same_input_and_keeps_original(case, monkeypatch, resume):
     cfg, clock = configured(), [10 ** 9]

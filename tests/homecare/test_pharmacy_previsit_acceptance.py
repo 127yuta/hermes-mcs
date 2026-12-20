@@ -12,6 +12,7 @@ import homecare_visits as visits
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -70,10 +71,11 @@ def test_confirmation_requires_content_so_a_bare_confirmed_record_cannot_exist(w
     db, actor, pid = world
     visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": "2026-01-10", "status": "done"}, actor=actor)
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(homecare_records.InvalidFields) as refused:
         with homecare_store.transaction(db):
             row = records_reports.create_tx(db, {"patient_id": pid, "visit_id": visit["visit_id"]}, actor=actor)
             records_reports.confirm_tx(db, REGISTRY, row["record_id"], expected_version=row["version"], actor=actor)
+    assert refused.value.fields == ["patient_specific"]
     carry = previsit.sheet(db, pid)["carryover"]
     assert carry["state"] == "none", "the refused confirmation left no record the sheet would use"
 
@@ -94,15 +96,16 @@ def test_diff_evidence_pins_versions_so_a_corrected_record_is_reread(world):
     with homecare_store.transaction(db):
         prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成病院",
                                      "prescription_kind": "regular",
-                                     "lines": [{"drug_name": "合成薬A", "days": 14}]}, actor=actor)
+                                     "lines": [line("合成薬A", days=14)]}, actor=actor)
         second = prescriptions.create_tx(db, {"patient_id": pid, "issued_on": "2026-01-15", "institution": "合成病院",
                                               "prescription_kind": "regular",
-                                              "lines": [{"drug_name": "合成薬A", "days": 14}]}, actor=actor)
+                                              "lines": [line("合成薬A", days=14)]}, actor=actor)
     sheet = previsit.sheet(db, pid)
     for source in sheet["prescription_diff"]["evidence"]:
         assert source["prescription_id"] and isinstance(source["version"], int) and source["version"] >= 1
     current = sheet["prescription_diff"]["evidence"][0]
     assert current["prescription_id"] == second["prescription_id"]
-    updated = prescriptions.update(db, second["prescription_id"], {"lines": [{"drug_name": "合成薬B", "days": 7}]},
+    updated = prescriptions.update(db, second["prescription_id"],
+                                   {"lines": [line("合成薬B", days=7)], "prep_groups": [], "mixes": []},
                                    expected_version=second["version"], actor=actor)
     assert updated["version"] != current["version"], "a corrected prescription no longer matches the pinned evidence"

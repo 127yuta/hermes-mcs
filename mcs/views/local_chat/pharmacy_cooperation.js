@@ -86,8 +86,9 @@ function coopWrite(name, idField, transform = values => values) {
     : {op: `pharmacy/cooperation/${name}.create`, body: {values: transform(values)}};
 }
 function coopSave(name, patientId, transform = values => values) {
+  // These patient singletons start at version 1. Expecting 0 means nobody has registered one yet.
   return (current, values) => ({op: `pharmacy/cooperation/${name}.save`,
-    body: {values: {...transform(values), patient_id: patientId}, expected_version: current?.version ?? null}});
+    body: {values: {...transform(values), patient_id: patientId}, expected_version: current ? current.version : 0}});
 }
 
 function coopCaseValues(values) {
@@ -98,12 +99,12 @@ function coopCaseValues(values) {
   values.physician_requested = values.physician_requested === "yes" ? 1 : values.physician_requested === "no" ? 0 : null;
   return values;
 }
-function coopCaseForm(patientId, record, onSaved) {
+function coopCaseForm(patientId, record, onSaved, prepare = null) {
   const shaped = record ? {...record,
     physician_requested: record.physician_requested == null ? "unknown" : record.physician_requested ? "yes" : "no",
     base_amount: record.base_amount ?? "", transport_amount: record.transport_amount ?? 0, rate_percent: record.rate_percent ?? 150} : null;
   const form = recordForm("cooperation-case", COOP_CASE_FORM, shaped, onSaved, {
-    fixed: {patient_id: patientId}, createLabel: "代行案件を登録",
+    fixed: {patient_id: patientId}, createLabel: "代行案件を登録", prepare,
     idField: "case_id", request: coopWrite("case", "case_id", coopCaseValues),
     groups: coopGroups(COOP_CASE_FORM, [
       ["依頼", ["status", "requested_at", "needed_by", "urgency", "reason", "request_details"]],
@@ -136,39 +137,32 @@ function coopCaseForm(patientId, record, onSaved) {
   refreshSuggestion();
   return form;
 }
-// pharmacy.cooperation.default_backup_pharmacy_name initializes a new enrollment, so the field
-// shows what will be stored instead of a blank that the server only fills afterwards. Only a
-// stored value (version > 0) applies; a failed read is retried on the next form, and typing in
-// the field first always wins over the late-arriving default.
-let backupPharmacyRead = null;
-function backupPharmacyDefault() {
-  if (!backupPharmacyRead) {
-    backupPharmacyRead = api("hc/settings", {module: "pharmacy"}).then(data => {
-      const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
-      return entry && Number.isInteger(entry.version) && entry.version > 0 && typeof entry.value === "string" ? entry.value : "";
-    }).catch(() => {
-      backupPharmacyRead = null;
-      return "";
-    });
+// Read once per new enrollment. The office can change its default between patients, even from another screen.
+async function fillBackupPharmacy(input) {
+  let touched = false;
+  input.addEventListener("input", () => {touched = true;}, {once: true});
+  try {
+    const data = await api("hc/settings", {module: "pharmacy"});
+    const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
+    if (!Number.isInteger(entry?.version) || entry.version < 0 || typeof entry.value !== "string") throw new Error();
+    // A manual edit, including a deliberate clear, takes precedence over a late reply.
+    if (entry.version > 0 && !touched && !input.value) input.value = entry.value;
+  } catch {
+    input.after(el("span", "既定の協力薬局名を取得できませんでした。空欄で登録すると事業所の既定値が使われます。",
+      "state-note", {role: "status"}));
   }
-  return backupPharmacyRead;
+}
+function coopEnrollmentValues(values) {
+  if (values.status !== "ended" && (values.ended_on || values.end_reason.trim())) {
+    throw new Error("「終了」以外で保存するには、連携終了日と終了理由を確認して、両方を空欄にしてください。");
+  }
+  return values;
 }
 function coopEnrollmentForm(patientId, record, onSaved) {
   const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
-    idField: "enrollment_id", request: coopSave("enrollment", patientId)});
-  if (!record) {
-    const input = form.querySelector('[name="backup_pharmacy_name"]');
-    if (input) {
-      input.addEventListener("input", () => { input.dataset.touched = "1"; }, {once: true});
-      backupPharmacyDefault().then(name => {
-        // No input event: an untouched form still closes without a warning, and any later
-        // keystroke compares against the empty baseline as usual.
-        if (!name || input.dataset.touched || input.value) return;
-        input.value = name;
-      });
-    }
-  }
+    idField: "enrollment_id", request: coopSave("enrollment", patientId, coopEnrollmentValues)});
+  if (!record) fillBackupPharmacy(form.querySelector('[name="backup_pharmacy_name"]'));
   return form;
 }
 function coopTriStateShape(record) {
@@ -200,39 +194,65 @@ function coopIncidentForm(patientId, record, onSaved) {
     {fixed: {patient_id: patientId}, createLabel: "記録する", idField: "incident_id", request: coopWrite("incident", "incident_id")});
 }
 
-// The text is read first, so a browser may refuse the clipboard write as no longer tied to the click (Safari).
-// Then the fetched text is shown read-only to select by hand, as the prescription copy does.
-async function copyCoopTemplate(button, area, params) {
+// A later copy, even from another row, supersedes an outstanding read.
+let coopCopyTurn = 0;
+async function copyCoopTemplate(button, area, params, label) {
+  if (button.disabled) return;
+  const turn = ++coopCopyTurn, actor = hc.actor, view = hc.view, patient = hc.patient;
+  const current = () => turn === coopCopyTurn && actor === hc.actor && view === hc.view && patient === hc.patient &&
+    button.isConnected && !button.closest("[hidden], details:not([open])");
+  const incident = params.kind === "incident_report";
+  const stale = "報告の対象か内容が変わりました。写していません。画面を更新して確認してください。";
+  const read = async () => {
+    const doc = await api("hc/pharmacy/cooperation/template", params);
+    if (!doc?.text || (incident && (doc.kind !== params.kind || doc.patient_id !== params.patient ||
+        doc.incident_id !== params.incident || !Number.isInteger(doc.version) || doc.version !== params.version))) {
+      throw new Error(stale);
+    }
+    return doc.text;
+  };
   button.disabled = true;
-  const old = button.textContent;
   area.replaceChildren();
-  let text;
   try {
-    text = (await api("hc/pharmacy/cooperation/template", params)).text;
-  } catch (error) {
-    button.disabled = false;
-    fail(error);
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    button.textContent = "写しました";
-    setTimeout(() => {button.textContent = old;}, 1600);
-  } catch {
-    if (area.isConnected) {
+    const text = await read();
+    if (!current()) return;
+    if (incident) {
+      const accepted = await reviewAction({title: "報告文を写しますか？",
+        fields: [rxPatient(params.patient), ["記録番号", String(params.incident)]],
+        description: "氏名・住所・生年月日などが文面に残っていないか確認してください。個人を特定できる情報が残っていたら「戻る」を選んでください。",
+        controls: [reviewField("写す文面", el("textarea", null, "", {readOnly: true, rows: 12, value: text}))],
+        accept: "確認して写す"});
+      if (!accepted || !current()) return;
+      // The management number or patient details can change without editing this incident.
+      if (await read() !== text) throw new Error(stale);
+      if (!current()) return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (!current()) return;
+      // Browsers can refuse a write after a read. Offer the same reviewed text for manual selection.
       const field = el("textarea", null, "rx-selectable", {readOnly: true, rows: 6, value: text});
       const close = el("button", "写す文面を閉じる", "text-button", {type: "button"});
       close.onclick = () => {area.replaceChildren(); button.focus();};
       area.append(el("p", "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。", "state-note", {role: "status"}),
         reviewField("写す文面", field), close);
       field.focus(); field.select();
+      return;
     }
+    if (!current()) return;
+    button.textContent = "写しました";
+    setTimeout(() => {button.textContent = label;}, 1600);
+  } catch (error) {
+    if (current()) area.replaceChildren(el("p", incident && ["not_found", "version_conflict"].includes(error.code)
+      ? stale : error.message, "state-note", {role: "alert"}));
   } finally {button.disabled = false;}
 }
 function coopTemplateButton(label, params) {
-  const box = el("span", null, "coop-copy"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  const box = el("span", null, "coop-copy actor-restricted"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  box.refreshActor = () => {++coopCopyTurn; area.replaceChildren(); button.textContent = label;};
   button.type = "button";
-  button.onclick = () => copyCoopTemplate(button, area, params);
+  button.onclick = () => copyCoopTemplate(button, area, params, label);
   box.append(button, area);
   return box;
 }
@@ -311,28 +331,54 @@ function coopToggle(label, makeForm) {
 }
 
 function coopPatientSection(patientId, current, readPart = api) {
-  const section = registerSection("在宅協力薬局", async (box, reload) => {
+  const title = "在宅協力薬局";
+  let generation = 0;
+  const readEnrollment = () => readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId});
+  const knownEnrollment = answer => answer && (answer.record === null ||
+    (answer.record?.patient_id === patientId && Object.hasOwn(COOP_STATUS, answer.record.status)));
+  // Another staff member can end the enrollment while this request is being drafted.
+  // The transaction still checks it again. Existing cases remain editable after the end.
+  const prepareCase = async () => {
+    const answer = await readEnrollment().catch(() => null);
+    if (!knownEnrollment(answer)) throw new Error("制度の利用状態を確認できませんでした。代行案件は登録していません。");
+    if (answer.record?.status === "ended") throw new Error("連携が終了しているため、新しい代行依頼は登録できません。入力は残しています。");
+    return {};
+  };
+  const section = registerSection(title, async (box, reload, initial, addCase) => {
+    const turn = ++generation;
+    const blockNewCase = blocked => {
+      addCase.button.disabled = blocked;
+      if (blocked && addCase.area.firstChild) addCase.area.reveal();
+    };
+    if (initial) blockNewCase(true);
     const [enrollmentAnswer, caseAnswer, eventAnswer, profileAnswer, contactAnswer, incidentAnswer] = await Promise.all([
-      readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
+      readEnrollment().catch(() => null),
       readPart("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
       readPart("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
-    if (!current()) return;
-    if (!enrollmentAnswer || !caseAnswer || !eventAnswer || !profileAnswer || !contactAnswer || !incidentAnswer) {
+    if (!current() || turn !== generation) return;
+    const ready = knownEnrollment(enrollmentAnswer) && caseAnswer && eventAnswer && profileAnswer && contactAnswer && incidentAnswer;
+    blockNewCase(!ready || enrollmentAnswer.record?.status === "ended");
+    if (preserveEditors(box, reload, title)) return;
+    if (!ready) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を読み込めませんでした。", null, reload));
       return;
     }
     const enrollment = enrollmentAnswer.record, nodes = [];
+    const savedEnrollment = saved => {
+      blockNewCase(saved.status === "ended");
+      return reload();
+    };
     if (enrollment) {
       const summary = el("div", null, "hc-inline"), missing = coopChecklist(enrollment);
       summary.append(chip(COOP_STATUS[enrollment.status] || enrollment.status, enrollment.status === "active" ? "info" : "muted"),
         el("span", missing.length ? `未完了: ${missing.join("・")}` : "開始手続きはそろっています", missing.length ? "visit-caution" : "hc-quiet"));
-      nodes.push(summary, ...coopToggle("制度利用を編集", () => coopEnrollmentForm(patientId, enrollment, reload)));
+      nodes.push(summary, ...coopToggle("制度利用を編集", () => coopEnrollmentForm(patientId, enrollment, savedEnrollment)));
     } else {
       nodes.push(el("p", "制度利用はまだ登録されていません。契約・説明・初回文書の進捗をここで管理します。", "hc-quiet"),
-                 coopEnrollmentForm(patientId, null, reload));
+                 coopEnrollmentForm(patientId, null, savedEnrollment));
     }
     const notices = (eventAnswer.items || []).filter(event => !event.case_id).slice(0, 3);
     for (const event of notices)
@@ -384,7 +430,7 @@ function coopPatientSection(patientId, current, readPart = api) {
         return wrap;
       }, 4);
     if (!contactAnswer.items.length) contactRows.body.append(emptyRow("直接連絡の記録はまだありません。", 4));
-    const contactAdd = adder("＋ 直接連絡を記録", () => coopContactForm(patientId, null, async () => {await reload(); contactAdd.close();}));
+    const contactAdd = sectionAdder("＋ 直接連絡を記録", added => coopContactForm(patientId, null, added), reload);
     nodes.push(coopDetails("直接連絡", `${contactAnswer.items.length}${contactAnswer.more ? "件以上" : "件"}`, [
       contactRows.table,
       historyPages(contactRows.body, contactAnswer, contactRow, offset => api("hc/pharmacy/cooperation/contacts", {patient: patientId, offset}), "以前の直接連絡を表示", current),
@@ -393,12 +439,13 @@ function coopPatientSection(patientId, current, readPart = api) {
     const incidentRow = row => expandRow([row.occurred_at || "—", COOP_INCIDENT_KIND[row.incident_kind] || row.incident_kind, COOP_INCIDENT_SCENE[row.scene] || row.scene, COOP_REPORT_STATE[row.report_state] || row.report_state],
       () => {
         const wrap = el("div"), line = el("div", null, "hc-inline");
-        line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id}));
+        line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id,
+          patient: patientId, version: row.version}));
         wrap.append(line, coopIncidentForm(patientId, row, reload));
         return wrap;
       }, 4);
     if (!incidentAnswer.items.length) incidentRows.body.append(emptyRow("事故・ヒヤリハット・苦情の記録はまだありません。", 4));
-    const incidentAdd = adder("＋ 事故・苦情を記録", () => coopIncidentForm(patientId, null, async () => {await reload(); incidentAdd.close();}));
+    const incidentAdd = sectionAdder("＋ 事故・苦情を記録", added => coopIncidentForm(patientId, null, added), reload);
     nodes.push(coopDetails("事故・ヒヤリハット・苦情", `${incidentAnswer.items.length}${incidentAnswer.more ? "件以上" : "件"}・報告文では管理番号を使います`, [
       el("p", "報告文には氏名・生年月日・住所を書かず、患者は管理番号で示します。", "hc-note"), incidentRows.table,
       historyPages(incidentRows.body, incidentAnswer, incidentRow, offset => api("hc/pharmacy/cooperation/incidents", {patient: patientId, offset}), "以前の記録を表示", current),
@@ -410,7 +457,7 @@ function coopPatientSection(patientId, current, readPart = api) {
     if (!caseAnswer.items.length) body.append(emptyRow("代行案件はまだありません。", 4));
     box.replaceChildren(...nodes, table,
       historyPages(body, caseAnswer, caseRow, offset => api("hc/pharmacy/cooperation/cases", {patient: patientId, offset}), "以前の代行案件を表示", current));
-  }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added)});
+  }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added, prepareCase)});
   section.dataset.registerSection = "cooperation";
   return section;
 }
@@ -438,19 +485,14 @@ function coopSheetNodes(part) {
   return nodes;
 }
 
-async function markCoopSettlement(row, settlementStatus, reload) {
-  await hcPost("pharmacy/cooperation/case.update", {
-    id: row.case_id, values: {settlement_status: settlementStatus}, expected_version: row.version});
-  await reload();
-}
-function settlementActions(row, reload) {
+function settlementActions(row, update) {
   const box = el("span", null, "hc-inline");
   for (const [status, label] of [["confirmed", "確認"], ["invoiced", "請求"], ["paid", "支払"]]) {
-    if (row.settlement_status === status) continue;
+    if (row.status === "settled" || row.settlement_status === status) continue;
     const button = el("button", label, "reply-link"); button.type = "button";
     button.onclick = async event => {
-      event.stopPropagation(); button.disabled = true;
-      try {await markCoopSettlement(row, status, reload);} catch (error) {button.disabled = false; fail(error);}
+      event.stopPropagation();
+      await update([row], status);
     };
     box.append(button);
   }
@@ -548,7 +590,10 @@ async function showCooperationScreen(options = {}) {
     const line = el("tr");
     const first = el("td");
     first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id), () => openMcs(event.project_id).catch(fail)));
-    const excerpt = el("td"); excerpt.append(clipped((event.body_excerpt || "").replace(/\n/g, " ")));
+    const excerpt = el("td", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
+    if (event.body_excerpt?.trim()) {
+      excerpt.append(el("details", null, "coop-excerpt", el("summary", "原文の抜粋"), el("p", event.body_excerpt)));
+    } else excerpt.append(el("span", "　抜粋なし", "hc-quiet"));
     line.append(first, el("td", event.posted_at ? coopTime(event.posted_at) : "—"),
                 el("td", event.organization || event.sender_name || "—"), excerpt);
     return line;
@@ -574,7 +619,7 @@ async function showCooperationScreen(options = {}) {
       line.append(coopPatientButton(row), el("td", `${COOP_CASE_STATUS[row.status] || row.status}${row.management_no ? `・管理番号${row.management_no}` : ""}`),
                   el("td", row.base_amount == null ? `提案${row.suggested_base_amount ? row.suggested_base_amount.toLocaleString() : "—"}円` : coopYen(row.base_amount)),
                   el("td", coopYen(row.transport_amount)), el("td", row.settlement_amount == null ? "—" : coopYen(row.settlement_amount)));
-      const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, loadSettlement));
+      const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, update));
       line.append(state);
       rows.body.append(line);
     }
@@ -585,15 +630,23 @@ async function showCooperationScreen(options = {}) {
       : el("p", "精算の確認文は事業所全体の文書のため、範囲を限定した起動では写せません。", "hc-note");
     const confirmAll = el("button", "未確認をすべて確認済にする", "text-button"); confirmAll.type = "button";
     confirmAll.disabled = !data.unconfirmed;
-    confirmAll.onclick = async () => {
+    confirmAll.onclick = () => update(data.items.filter(row => row.settlement_status === "unconfirmed"), "confirmed");
+    async function update(items, status) {
+      const actor = hc.actor, user = hc.user, scope = hc.scope;
+      const visible = () => current() && turn === settlementTurn && month.value === shownMonth && rows.table.isConnected;
+      const active = () => visible() && actor === hc.actor && user === hc.user && scope === hc.scope && !closingSession;
+      if (!active() || rows.table.inert || !items.length) return;
+      rows.table.inert = true;
       confirmAll.disabled = true;
       try {
-        for (const row of data.items.filter(item => item.settlement_status === "unconfirmed"))
-          await hcPost("pharmacy/cooperation/case.update", {id: row.case_id, values: {settlement_status: "confirmed"}, expected_version: row.version});
-      } catch (error) {fail(error);}
-      // confirmed or not, the table shows what the ledger actually holds now
-      await loadSettlement();
-    };
+        for (const row of items) {
+          if (!active()) break;
+          await hcPost("pharmacy/cooperation/case.update", {id: row.case_id, values: {settlement_status: status}, expected_version: row.version},
+            {quiet: true, verify: data => data.record?.case_id === row.case_id && data.record.settlement_status === status});
+        }
+      } catch (error) {if (active()) fail(error);}
+      if (visible() && !closingSession) await loadSettlement();
+    }
     // A restricted launch tallies only its in-scope rows: say so, or the partial sum reads as the month total.
     const scoped = hc.officeWide ? "" : "（この起動の範囲内だけの集計です）";
     settlementBox.replaceChildren(el("p", `合計 ${data.case_count}件・精算額 ${coopYen(data.settlement_total)}（交通費 ${coopYen(data.transport_total)}を含む）・未確認 ${data.unconfirmed}件${scoped}`, "hc-note"), rows.table, copy, confirmAll);

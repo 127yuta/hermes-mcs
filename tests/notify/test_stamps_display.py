@@ -746,6 +746,7 @@ def test_stamp_actor_late_names_and_fetch_state_refresh_existing_parts(led, monk
         assert notify_cards.issue_render(led.db, 1, CFG, NOW, specs) is not None
     body = "".join(specs[0]["parts"]["thread_body_parts"])
     assert "スタンプ 👀2 合成後着 · 押した人 取得失敗 · " in body
+    assert "内訳と記録が一致しません" in body
 
 
 def test_stamp_actor_late_name_updates_an_existing_post_outside_the_card_page(led, monkeypatch):
@@ -878,3 +879,26 @@ def test_legacy_text_empty_summary_keeps_current_failure_state(led, monkeypatch)
         led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=100")
     with pytest.raises(semantic_send_gate.StaleSend, match="messages_unavailable"):
         notify_flush._format_event(led, {"kind": "new_messages", "project_id": 1, "payload": '{"message_ids":[100]}'})
+
+
+@pytest.mark.parametrize("count, people", [(1, 2), (3, 2), (0, 2), (2, 0)])
+def test_notification_stamp_count_changed(led, count, people):
+    _patient(led)
+    _self_known(led)
+    _post(led, 100, SELF, ts=NOW - 100)
+    _meta(led, 100, reactions=[_r("viewed", count)] if count else [])
+    led.save_reaction_actors(100, [
+        {"actor_id": 90 + i, "reaction_type": "viewed", "name": f"合成担当{i}"}
+        for i in range(people)], True, now=NOW - 10)
+    line = notify_render.thread_stamp_row(led.db, 100, SELF)
+    assert line.startswith("スタンプ " + (f"👀{count}" if count else "なし"))
+    assert "内訳と記録が一致しません" in line
+    assert line.count("合成担当") == (people if people < count else 0)
+
+
+def test_notification_stamp_cap_is_not_a_count_change():
+    meta = {"reactions": [_r("viewed", 13)], "last_error": None}
+    actors = [{"reaction_type": "viewed", "name": f"合成担当{i}"} for i in range(13)]
+    summary = {"state": "complete", "complete_at": NOW, "actors": actors}
+    line = thread_stamp_line(meta, summary, observed_time=False, notification=True)
+    assert line.count("合成担当") == 12 and "他1名" in line and "一致しません" not in line

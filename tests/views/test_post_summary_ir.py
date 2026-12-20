@@ -564,3 +564,46 @@ def test_grouped_card_never_attaches_a_detail_the_validated_context_reader_rejec
         'evidence': '服薬管理: 一包化済み。',
         'details': [{'key': 'storage_place', 'value': '薬箱', 'evidence': '薬は薬箱で保管している。'}]}]})
     assert lines == ['薬剤: 服薬管理: 一包化済み。']
+
+
+def test_summary_and_details_exclude_the_corrected_value_only():
+    vitals = {'bt': 36.4, 'sbp': 132, 'dbp': 80}
+    doc = {'vitals': vitals}
+    for suffix in ['。正しくは、120/75 mmHgです。', '、正しくは120/75 mmHg。', '、正しくは120/75です。']:
+        body = '本人の体温36.4℃、血圧132/80 mmHg' + suffix
+        frame = post_summary.post_summary_from_documents({}, doc, body=body)
+        for text in (' '.join(post_summary.render_post_summary(frame)), structured_view.vital_line(doc, {}, body)):
+            assert '36.4' in text and '132' not in text and '120' not in text
+    quote = '2026-10-02受診時の検査結果 CRP 5.2 mg/dL'
+    doc = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'evidence': quote}]}
+    for suffix, kept in [('。正しくは、0.5 mg/dLです。', False), ('。正しくはCRP 0.5 mg/dLです。', False),
+                         ('、正しくは0.5です。', False), ('。正しくは、0.5。', False),
+                         ('、正しくは、0.5 mg/dL。', False), ('。正しくはCr 0.5 mg/dLです。', True)]:
+        body = quote + suffix
+        frame = post_summary.post_summary_from_documents({}, doc, body=body)
+        for lines in (post_summary.render_post_summary(frame), structured_view._lab_lines(doc, body)):
+            assert ('5.2' in ' '.join(lines)) == kept and '0.5' not in ' '.join(lines)
+
+
+def test_lab_views_use_the_source_sentence_for_sampling_qualifiers():
+    quote = '2026-10-02受診時の検査結果 CRP 5.2 mg/dL'
+    doc = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL',
+                     'measured_on': '2026-10-02', 'evidence': quote}]}
+    for tail, dated in [('（前日の採血）。', False), ('、前日より低下。', True), ('。前日の結果は別紙。', True)]:
+        body = quote + tail
+        frame = post_summary.post_summary_from_documents({}, doc, body=body)
+        for lines in (post_summary.render_post_summary(frame), structured_view._lab_lines(doc, body)):
+            text = ' '.join(lines)
+            assert 'CRP 5.2mg/dL' in text and ('2026-10-02' in text) == dated
+
+
+def test_lab_views_keep_visit_date_only_for_same_day_sampling():
+    for timing in ('前日', '翌日', '当日'):
+        body = f'2026-10-02の受診日の{timing}に採血。CRP 5.2mg/dL'
+        doc = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL',
+                         'measured_on': '2026-10-02', 'evidence': body}]}
+        frame = post_summary.post_summary_from_documents({}, doc, body=body)
+        for lines in (post_summary.render_post_summary(frame), structured_view._lab_lines(doc, body)):
+            text = '\n'.join(lines)
+            assert 'CRP 5.2mg/dL' in text
+            assert ('2026-10-02' in text) == (timing == '当日')

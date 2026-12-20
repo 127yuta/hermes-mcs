@@ -284,6 +284,11 @@ def test_init_handles_key_failure_without_hiding_partial_state(tmp_path, termina
     assert mcs_setup.main(['init']) == expected
     assert bool(called) is proceeds
     assert '設定は保存済み' in capsys.readouterr().out
+@pytest.mark.parametrize("key", api_key_setup.KNOWN_PREFIXES)
+def test_prefix_alone_is_not_a_complete_key(key):
+    assert "先頭部分" in api_key_setup._format_warning(key, api_key_setup.KNOWN_PREFIXES[key])
+
+
 def test_format_warning_detects_cross_provider_paste():
     assert api_key_setup._format_warning('MCS_OPENAI_API_KEY', 'sk-ant-api03-synthetic') is not None
     assert api_key_setup._format_warning('MCS_ANTHROPIC_API_KEY', 'sk-proj-synthetic') is not None

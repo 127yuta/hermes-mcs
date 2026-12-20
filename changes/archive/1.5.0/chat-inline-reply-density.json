@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"投稿内で開いた返信のスタンプを1行に整理",
+  "summary":"ケアボードのチャットで、投稿内の返信に重なっていた余白を減らし、狭い画面でもスタンプを選びやすくしました。",
+  "upgrade":"ケアボードを再読み込みしてください。",
+  "details":["返信をその場で開ける投稿とその中の返信では、重複する文言を省いて「詳細」と表示します。読み上げには返信件数を残しました。"],
+  "refs":["mcs/views/local_chat/chat.js","mcs/views/local_chat/mcs.css","mcs/views/local_chat/app.js"]
+}

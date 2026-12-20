@@ -236,6 +236,43 @@ def test_preview_covers_the_period_and_only_the_visits_shown_for_reversal(db):
     assert _status(db, first["visit_id"]) == "planned" and _status(db, second["visit_id"]) == "cancelled"
 
 
+def test_absence_cancel_and_restore_recheck_visits_completed_overnight(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 実績")
+    values = {"patient_id": patient, "staff_id": actor, "kind": KIND, "visit_date": TODAY, "start_time": "21:00"}
+    first, second, last = [_write(db, "visit.create", {"actor": actor, "values": values})["record"] for _ in range(3)]
+    aid = _absence(db, actor, patient, TODAY)["absence_id"]
+    actual = {"actual_start_time": "23:40", "actual_end_time": "00:25", "actual_end_next_day": 1}
+
+    def complete(visit, version):
+        _write(db, "visit.update", {"actor": actor, "id": visit["visit_id"], "expected_version": version,
+                                    "values": {"status": "done", **actual}})
+
+    preview = _read(db, "absence-visits", {"absence": str(aid)})
+    complete(first, first["version"])
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": aid, "expected_digest": preview["digest"]})
+    batch_id = _cancel(db, actor, aid)["record"]["batch_ids"][0]
+    params = {"id": str(batch_id), "plan": "1"}
+    old = _read(db, "visit-batch", params)
+    complete(second, old["items"][0]["current_version"])
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "visit-batch.revert", {"actor": actor, "id": batch_id, "expected_digest": old["digest"]})
+    assert _status(db, last["visit_id"]) == "cancelled"
+
+    latest = _read(db, "visit-batch", params)
+    skipped, remaining = latest["items"]
+    assert skipped["visit_id"] == second["visit_id"] and skipped["skip_reason"] == "already_done"
+    assert not skipped["revertible"] and remaining["revertible"]
+    assert {key: skipped[key] for key in actual} == actual
+    result = _write(db, "visit-batch.revert", {"actor": actor, "id": batch_id, "expected_digest": latest["digest"]})
+    assert [row["visit_id"] for row in result["record"]["reverted"]] == [last["visit_id"]]
+    assert _status(db, last["visit_id"]) == "planned"
+    for visit in (first, second):
+        row = db.execute("SELECT * FROM visits WHERE visit_id=?", (visit["visit_id"],)).fetchone()
+        assert row["status"] == "done" and {key: row[key] for key in actual} == actual
+
+
 def test_more_than_200_planned_visits_are_cancelled_in_chunks_of_one_transaction(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 多数")

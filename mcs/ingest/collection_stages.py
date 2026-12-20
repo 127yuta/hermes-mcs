@@ -18,6 +18,7 @@ from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, loads_dict
 import attachment_refetch
+import frontier_retry
 import health_report
 import job_ops
 import mcs_download
@@ -189,6 +190,10 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
     ledger.db.commit()
     result["projects"] = len(snap.patients)
     result["snapshot_ts"] = snap.timestamp
+    # The per-room reads may lose the session before this stage returns its snapshot.
+    returned = frontier_retry.listed_rooms(snap)
+    if returned:
+        frontier_retry.clear_listed(ledger, returned)
 
     # Commit every new cohort at the earliest snapshot timestamp before the first HTTP fetch.
     known = dict(ledger.db.execute("SELECT project_id,project_type FROM patients WHERE is_archived=0"))
@@ -355,14 +360,23 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
             try:
                 adapter.mark_patient_read(p.project_id, snap.timestamp,
                                           fallback_plain=p.ack_fallback)
-                ledger.mark_read(p.project_id, snap.timestamp, "confirmed")
-                result["marked_read"].append(p.project_id)
-                # strict acks too: a post landing between list_unread and
-                # this GET is cleared server-side without being stored
-                _post_ack_gap(adapter, ledger, p.project_id, result)
             except MCSError as e:
                 result["errors"].append(
                     f"mark {p.project_id}: {describe_error(e)}")
+                # A gateway failure, redirect or missing status cannot prove
+                # the mark was rejected. Keep the original diagnostic above.
+                uncertain_http = e.kind == "http_error" and (
+                    e.status == 408 or not 400 <= (e.status or 0) < 500)
+                if not (uncertain_http
+                        or e.kind in {"network_error", "deadline_exceeded", "timeout",
+                                      "response_too_large", "schema_error", "mark_result_unknown"}
+                        or (e.kind == "session_expired" and e.status is None)):
+                    continue
+            else:
+                ledger.mark_read(p.project_id, snap.timestamp, "confirmed")
+                result["marked_read"].append(p.project_id)
+            # A lost response can hide the same cleared arrivals as a confirmed mark.
+            _post_ack_gap(adapter, ledger, p.project_id, result)
     for p in snap.listed_patients:
         if p.project_id not in known:
             continue

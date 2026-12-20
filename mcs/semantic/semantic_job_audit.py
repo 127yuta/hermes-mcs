@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 from contextlib import nullcontext
+from functools import wraps
 import mcs_util
 from mcs_util import strict_json
 from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, valid_meta_pred
@@ -21,6 +22,7 @@ from semantic_summary_stages import (
     _empty_repair_prior,
     _jev_fail_flag,
     _prior_pending_findings,
+    _set_pending_repair,
     _store_empty_repair,
     _summarize_observed,
     _summary_repair_evidence,
@@ -297,6 +299,9 @@ def _claim_audit(run, t, attempt):
         known, unbound = _prior_pending_findings(ledger.db, pid, mid, fp, policy,
                                                  t.revision, scfg["summary_mode"], t.repaired, t.prev_audit,
                                                  summary, t.claim_input_binding)
+        if t.prev_audit and t.prev_audit["meta"].get("audit_status") == "SKIPPED":
+            known.extend(semantic_audit.claim_answers_findings(
+                t.prev_audit["meta"].get("claim_audit", {}), scfg["match_threshold"]))
         unbound = unbound or t.pass_unverified
         prior_blocked = bool(known) or unbound or attempt > 0
         if known:
@@ -338,8 +343,9 @@ def _repair(run, t):
             ledger.db.execute('BEGIN IMMEDIATE')
         run.guard("repair_reservation_tx")
         if not empty_repair:
-            _write_result(ledger, pid, mid, repair_pending, fp, members,
-                          "PENDING", policy, scfg["summary_mode"], model=jev.model_in_use(scfg))
+            audit_id = _write_result(
+                ledger, pid, mid, repair_pending, fp, members, "PENDING", policy,
+                scfg["summary_mode"], model=jev.model_in_use(scfg), reserve_repair=True)
         import semantic_summary_chunks
         repair_id = ledger.artifact_add_tx(
             KIND_REPAIR, json.dumps({"target_message_id": mid}),
@@ -350,12 +356,14 @@ def _repair(run, t):
     t.repaired = True
     if empty_repair:
         t.empty_repair_id = repair_id
+    dispatch = runtime.RepairDispatch(llm_fn)
     repair_answers = []
     repair_parts = []
 
-    def summary_repair_llm(prompt):
+    @wraps(llm_fn)
+    def summary_repair_llm(prompt, **kwargs):
         previous_requests = set(semantic_transport.inference_requests())
-        value = llm_fn(prompt)
+        value = dispatch(prompt, **kwargs)
         record = (None if empty_repair else
                   semantic_transport.repair_answer_record(prompt, value, previous_requests))
         if record is not None:
@@ -371,17 +379,17 @@ def _repair(run, t):
                           for f in t.code_f + t.jev_f],
                 parts_out=repair_parts)
     except runtime.RuntimeGuardError as error:
-        if not runtime.llm_request_was_dispatched(error):
+        if dispatch.refundable(error):
             # A proven pre-dispatch stop did not spend the one
             # repair. A crash or post-dispatch stop still does.
             with ledger.db:
-                ledger.db.execute(
-                    "DELETE FROM artifacts WHERE artifact_id=?",
-                    (repair_id,))
+                removed = ledger.db.execute(
+                    "DELETE FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=? AND message_id=?",
+                    (repair_id, KIND_REPAIR, pid, mid))
                 if not empty_repair:
-                    repair_pending["repaired"] = False
-                    _write_result(ledger, pid, mid, repair_pending, fp, members,
-                                  "PENDING", policy, scfg["summary_mode"], model=jev.model_in_use(scfg))
+                    if removed.rowcount != 1:
+                        raise RuntimeError("repair_marker_changed")
+                    _set_pending_repair(ledger.db, pid, mid, audit_id, reserved=False)
         if isinstance(error, (runtime.LLMNotSent,
                               runtime.RuntimeBudget)):
             if getattr(error, "stage", None) in semantic_transport.MEMBER_HOLD_STAGES:

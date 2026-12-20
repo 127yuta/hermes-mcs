@@ -7,7 +7,7 @@ from collections import defaultdict
 import time
 
 import patient_channels
-from homecare_records import get, require_actor
+from homecare_records import get, record_id, require_actor
 from patient_name_search import patient_name_key
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
@@ -57,8 +57,29 @@ def holds(db):
     return dict(db.execute("SELECT project_id,hold_reason FROM mcs_patient_channels WHERE hold_reason IS NOT NULL"))
 
 
+def review_projects(db, rooms=()):
+    """Return disputed project IDs, including visible peers of a disputed chart."""
+    if not db.execute("PRAGMA table_info(mcs_chart_reviews)").fetchone():
+        return set()
+    charts = set()
+    projects = set()
+    for chart, project in db.execute("SELECT karte_id,project_id FROM mcs_chart_reviews"):
+        charts.add(chart)
+        projects.add(project)
+    projects.update(row["project_id"] for row in rooms if row.get("karte_id") in charts)
+    return projects
+
+
 def require_available(db, projects, *, rooms=None):
     """Neither a preview nor a staff decision may attach an unresolved source."""
+    if rooms is not None:
+        # A disputed chart may have no saved channel yet. Check the same visible
+        # peers as import before accepting even a single-room confirmation.
+        identified, _ = patient_channels.charts(rooms)
+        for chart, peers in patient_channels.chart_index(rooms).items():
+            if chart not in identified and any(
+                    row["project_id"] in projects and patient_channels.eligible(row) for row in peers):
+                raise Conflict("version_conflict")
     if not unavailable_sources(db, rooms=rooms, allowed=projects).isdisjoint(projects):
         raise Conflict("version_conflict")
 
@@ -106,11 +127,11 @@ def _expanded(active, channels):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
-def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None):
+def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None, decisions=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
-    held = set(holds(db))
     if rooms is None and mcs_db is not None:
         rooms = patient_channels.rooms(mcs_db, allowed, project=project)
+    held = set(holds(db)) | review_projects(db, rooms or ())
     if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
         if project is not None:
@@ -124,16 +145,26 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
             held.update(patient_channels.discrepancies(known, rooms, identified=identified))
     if rooms is not None:
         held.update(row["project_id"] for row in rooms if patient_channels.inactive(row))
+        # Facility groups and manually linked rooms without a chart have no channel row to compare above.
+        # Check only observed kinds. Older snapshots can lack project_type altogether.
+        shared = {row["project_id"]: row["project_type"] == "group" for row in rooms
+                  if row.get("project_type") and (allowed is None or row["project_id"] in allowed)}
+        if shared:
+            if decisions is None:
+                _, decisions = _active(db, projects=tuple(shared) if len(shared) <= 2 else ())
+            held.update(row["project_id"] for row in decisions if row["project_id"] in shared
+                        and shared[row["project_id"]] != (row["kind"] == "facility_group"))
     return held
 
 
 def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_PATIENTS, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
-    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed)
-    return [row for row in reserved_rows(db, project=project, patient_id=patient_id) if row["project_id"] not in held]
+    rows = reserved_rows(db, project=project, patient_id=patient_id)
+    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed, decisions=rows)
+    return [row for row in rows if row["project_id"] not in held]
 
 
-def confirmed_sources(db, *, patient_id=None):
+def confirmed_sources(db, *, patient_id=None, rooms=()):
     """The exact patient / source pairs seen in the latest active staff confirmation."""
     clause = "" if patient_id is None else "WHERE patient_id=?"
     params = () if patient_id is None else (patient_id,)
@@ -143,8 +174,17 @@ def confirmed_sources(db, *, patient_id=None):
         JOIN (SELECT max(link_id) AS link_id FROM patient_mcs_links {clause} GROUP BY patient_id) latest USING(link_id)
         {join}
         WHERE l.action='link' AND l.kind='patient_room'""", params)
-    return {(patient, project) for patient, original, extra in rows
-            for project in (original, extra) if project is not None}
+    pairs = {(patient, project) for patient, original, extra in rows
+             for project in (original, extra) if project is not None}
+    # A decision made before chart IDs were available proves the room, not a later chart.
+    # Keep the historic decision intact. A new confirmation pins a currently observed identity.
+    charted = {row["project_id"] for row in rooms if patient_channels.valid_id(row.get("karte_id"))}
+    if not charted or not pairs:
+        return pairs
+    pinned = set()
+    if _has_channels(db):
+        pinned = {row[0] for row in db.execute("SELECT project_id FROM mcs_patient_channels")}
+    return {(patient, project) for patient, project in pairs if project not in charted or project in pinned}
 
 
 def current(db, *, allowed=None):
@@ -155,8 +195,8 @@ def current(db, *, allowed=None):
 def directory_links(db, *, allowed, rooms=None):
     """Preferred visible room and review status from the same set of reserved links."""
     result = {}
-    held = unavailable_sources(db, rooms=rooms, allowed=allowed)
     rows = reserved_rows(db)
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed, decisions=rows)
     for row in rows:
         patient, project = row["patient_id"], row["project_id"]
         if result.setdefault(patient, None) is None and project not in held and (allowed is None or project in allowed):
@@ -171,9 +211,9 @@ def _paused(rows, held, allowed):
 
 def snapshot_channels(db, rooms, *, allowed, identified=None):
     """Usable links, patients on hold and non-pairable rooms for a single published view."""
-    held = unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified)
     decisions, channels = _channel_decisions(db)
     rows = decisions if channels is None else _expanded(decisions, channels)
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified, decisions=rows)
     return ([row for row in rows if row["project_id"] not in held], _paused(rows, held, allowed),
             _separate(decisions, channels, held))
 
@@ -238,8 +278,26 @@ def patient_of(db, project_id):
     return patients[0] if len(patients) == 1 else None
 
 
+def _remember_channel(db, project_id, rooms):
+    """Pin only the selected room from this decision's snapshot, never a later import."""
+    if db.execute("SELECT 1 FROM mcs_patient_channels WHERE project_id=?", (project_id,)).fetchone():
+        return
+    charts, _ = patient_channels.charts(rooms)
+    for chart, members in charts.items():
+        for row in members:
+            if row["project_id"] != project_id:
+                continue
+            # Joining a saved sibling would silently expand the reviewed scope.
+            if db.execute("SELECT 1 FROM mcs_patient_channels WHERE karte_id=?", (chart,)).fetchone():
+                raise Conflict("version_conflict")
+            db.execute("""INSERT INTO mcs_patient_channels
+                          (project_id,karte_id,project_type,created_at) VALUES(?,?,?,?)""",
+                       (project_id, chart, row["project_type"], time.time()))
+            return
+
+
 def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room",
-            reviewed=(), confirm_current=False):
+            reviewed=(), confirm_current=False, rooms=()):
     """The checked patient-MCS link inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("link write outside transaction")
@@ -255,10 +313,12 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     if confirm_current:
         # Keep the original anchor even if the medical side arrived second.
         current = next(iter(_active(db, patient_id=patient_id)[1]), None)
-        checked = confirmed_sources(db, patient_id=patient_id)
+        checked = confirmed_sources(db, patient_id=patient_id, rooms=rooms)
         if (not reviewed or kind != "patient_room" or not current or current["kind"] != kind
                 or current["project_id"] not in projects or all((patient_id, pid) in checked for pid in projects)):
             raise Conflict("version_conflict")
+        if rooms and _has_channels(db):
+            _remember_channel(db, project_id, rooms)
         _record(db, patient_id, current["project_id"], "link", actor, "MCSの対応付けを確認", kind, reviewed)
         return
     if _active(db, patient_id=patient_id)[1]:
@@ -266,6 +326,8 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     _, same_project = _active(db, projects=projects)
     if kind == "patient_room" and same_project or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
         raise Conflict("already_linked")
+    if kind == "patient_room" and rooms and _has_channels(db):
+        _remember_channel(db, project_id, rooms)
     _record(db, patient_id, project_id, "link", actor, reason, kind, reviewed)
 
 
@@ -390,10 +452,10 @@ def patient_in_scope(db, patient_id, allowed):
     """A restricted launch reaches a patient only when one of their linked rooms is inside its scope.
 
     ``allowed`` None is the whole office and reaches everyone. An unlinked patient is outside every
-    restricted scope, matching the name-hiding rule of office-wide lists (#1147)."""
+    restricted scope, matching the filtering rule of office-wide lists (#1206)."""
     if allowed is None:
         return True
-    return any(row["project_id"] in allowed for row in reserved_rows(db, patient_id=patient_id))
+    return any(row["project_id"] in allowed for row in current_rows(db, patient_id=patient_id))
 
 
 def in_scope_patient_ids(db, allowed):
@@ -403,16 +465,7 @@ def in_scope_patient_ids(db, allowed):
     a row of a patient outside its scope, however the row is shaped."""
     if allowed is None:
         return None
-    return {row["patient_id"] for row in reserved_rows(db) if row["project_id"] in allowed}
-
-
-def intersect_patient_filter(filter_ids, scope_ids):
-    """Narrow a display filter's patient set by the launch scope; None on either side is unbounded (#1206)."""
-    if filter_ids is None:
-        return scope_ids
-    if scope_ids is None:
-        return filter_ids
-    return filter_ids & scope_ids
+    return {row["patient_id"] for row in current_rows(db) if row["project_id"] in allowed}
 
 
 def require_patient_scope(db, patient_id, allowed):
@@ -473,11 +526,11 @@ def require_params_in_scope(db, allowed, mapping):
     if allowed is None or not isinstance(mapping, dict):
         return
     for key in ("patient", "patient_id"):
-        value = mapping.get(key)
-        if isinstance(value, str) and value.isdecimal():
-            value = int(value)
-        if type(value) is int and value > 0:
-            require_patient_scope(db, value, allowed)
+        try:
+            patient_id = record_id(mapping.get(key))
+        except ValueError:
+            continue
+        require_patient_scope(db, patient_id, allowed)
 
 
 def require_row_patient_scope(db, table, key, row_id, allowed):
@@ -489,4 +542,3 @@ def require_row_patient_scope(db, table, key, row_id, allowed):
     row = db.execute(f"SELECT patient_id FROM {table} WHERE {key}=?", (row_id,)).fetchone()
     if row is not None:
         require_patient_scope(db, row["patient_id"], allowed)
-

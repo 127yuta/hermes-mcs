@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "開始手続きの取り込みで既定の協力薬局名を反映",
+  "summary": "MCSの開始手続きの共有から在宅協力の制度利用を新規登録するときも、画面での登録と同じく事業所の「既定の協力薬局名」を入れます。設定が空なら空欄のままです。",
+  "upgrade": "追加操作は不要です。登録済みの協力薬局名は変更しません。",
+  "details": ["後から協力薬局名を消した場合、次の取り込みで再入力しません。終了連絡だけを取り込む場合の扱いは変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_cooperation_import.py", "mcs/homecare/pharmacy/pharmacy_cooperation.py"]
+}

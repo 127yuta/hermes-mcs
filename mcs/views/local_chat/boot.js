@@ -250,11 +250,12 @@ function searchPosts(query, live = false) {
     state.search.live = false;
     return;
   }
-  state.query = query;
-  $("clear-search").hidden = !query;
-  state.panel = "";
-  closeDetail();
-  return loadMain(null, {live});
+  return leaveRequestPage(() => {
+    setPostQuery(query);
+    state.panel = "";
+    closeDetail();
+    return loadMain(null, {live});
+  }, {live});
 }
 $("message-search").oninput = () => {
   clearSearchError();
@@ -326,11 +327,11 @@ $("message-form").onsubmit = event => {
   livePostSearch.cancel();
   return searchPosts($("message-search").value.trim());
 };
-$("clear-search").onclick = () => {
+$("clear-search").onclick = () => leaveRequestPage(() => {
   clearPostSearch();
   (compactHeader?.matches ? $("toggle-search") : $("message-search")).focus();
   closeDetail(); loadMain();
-};
+});
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetailByReader;
 $("refresh").onclick = () => leaveEditors(document.body, () => {

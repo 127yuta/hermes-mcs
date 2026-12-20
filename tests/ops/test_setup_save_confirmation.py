@@ -78,6 +78,38 @@ def test_stamp_availability_reuses_existing_gate(monkeypatch, capsys):
     assert "設定上は利用可能。操作者の個別操作と承認記録" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("viewer", [{}, {"viewer": "personal", "https_identity": "a" * 64}])
+def test_save_preview_distinguishes_board_only_stamp_sending(monkeypatch, capsys, viewer):
+    cfg = {"notify_target": "off", "notify": {"interactive": "off"}, "mcs_account_user_id": 123,
+           "remote_access": {"tailnet_host": "synthetic.example.ts.net", **viewer},
+           "stamps": {"operators": ["homecare:987"]}}
+    before = copy.deepcopy(cfg)
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    assert not setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={})
+    output = capsys.readouterr().out
+    assert "ケアボード: 設定上は利用可能" in output and "通知カード: カード通知を使用しません" in output
+    assert "stamps.operators" in output and "homecare:<職員ID>" in output
+    assert "homecare:987" not in output and "MCSスタンプ送信: 現在の設定では無効" not in output
+    assert cfg == before
+
+
+def test_stamp_summary_does_not_grant_board_access_to_card_users_or_readers():
+    cfg = {"notify": {"interactive": "slack"}, "mcs_account_user_id": 123,
+           "remote_access": {"tailnet_host": "synthetic.example.ts.net"},
+           "stamps": {"operators": ["slack:T1:U1"]}}
+    text = setup_wizard._stamp_summary(cfg)
+    assert "通知カード: 設定上は利用可能" in text and "ケアボード: 操作者の職員が未登録" in text
+    cfg["stamps"]["operators"].append("homecare:8")
+    assert setup_wizard._stamp_summary(cfg).count("設定上は利用可能") == 2
+    for viewer in ("personal", "staff"):
+        cfg["remote_access"]["viewer"] = viewer
+        assert "ケアボード: 閲覧専用" in setup_wizard._stamp_summary(cfg)
+    del cfg["remote_access"]
+    assert "書き込み可能な固定URLの設定が必要" in setup_wizard._stamp_summary(cfg)
+    cfg["stamps"]["enabled"] = False
+    assert "設定上は利用可能" not in setup_wizard._stamp_summary(cfg)
+
+
 def test_lineworks_credentials_are_initialized_like_other_connectors(monkeypatch, capsys):
     cfg = {"runtime_mode": "standalone", "notify_target": "lineworks:synthetic-room",
            "notify": {"interactive": "lineworks"}}

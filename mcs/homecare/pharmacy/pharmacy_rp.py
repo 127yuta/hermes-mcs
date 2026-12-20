@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import json
-import re
-import unicodedata
 
 from homecare_records import text_field
 import pharmacy_usage
 
 # The fields every line of one rp shares. usage_read, the daily quantity and the dose belong to each drug.
 RP_SHARED = ("usage", "line_kind", "kind_source", "timings", "per_day", "interval_days", "days", "times",
-             "started_on", "ended_on", "route", "administration")
+             "started_on", "ended_on", "route", "administration", "direction")
 MAX_RP = 60
 MAX_GROUPS = 20
 MAX_MIXES = 20
@@ -19,21 +17,13 @@ ROUTES = {"subcutaneous": "皮下", "intravenous": "静脈", "intramuscular": "�
           "central_venous": "中心静脈", "other": "その他"}
 PACK_EXCLUSIONS = {"moisture": "吸湿", "light": "遮光", "size": "大きさ", "shape": "形", "physician": "医師の指示",
                    "preference": "本人や家族の希望", "prn": "頓用", "other": "その他"}
-KIND_SOURCES = ("", "master", "usage", "manual")
+# An electronic form is chosen on the prescription. Historical sources are read as stored.
+KIND_SOURCES = ("", "manual")
 PREP_KINDS = {"one_pack": "一包化", "crush": "粉砕", "separate": "別包"}
 # A total is written for what is not taken every day; a daily line's amount follows from its days.
 TOTAL_KINDS = ("prn", "topical", "injection", "other")
 GROUP_FIELDS = ("group_no", "kind", "label", "timings", "note", "positions")
 MIX_FIELDS = ("mix_no", "rp_no", "ratio_text", "note")
-_DOSE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([^\s0-9.]{1,10})")
-
-
-def dose_amount(dose):
-    """``(amount, unit)`` of a plain dose such as 「1錠」 or 「0.5 錠」; None when it is anything else."""
-    if not isinstance(dose, str):
-        return None
-    match = _DOSE.fullmatch(unicodedata.normalize("NFKC", dose).strip())
-    return (float(match.group(1)), match.group(2)) if match else None
 
 
 def prn_times(line):
@@ -88,20 +78,16 @@ def kind_errors(line):
         errors.append("route")
     if line["kind_source"] not in KIND_SOURCES:
         errors.append("kind_source")
-    if line["pack_exclusion"] and line["pack_exclusion"] not in PACK_EXCLUSIONS:
+    if line["pack_exclusion"] and (line.get("one_pack") or line["pack_exclusion"] not in PACK_EXCLUSIONS):
         errors.append("pack_exclusion")
     if (line["pack_exclusion"] == "other" and not line["pack_exclusion_note"]) or (
             line["pack_exclusion_note"] and not line["pack_exclusion"]):
         errors.append("pack_exclusion_note")
-    amount = dose_amount(line["dose"])
-    if (line["times"] and line["total_quantity"] is not None and amount and amount[1] == line["total_unit"]
-            and abs(line["total_quantity"] - line["times"] * amount[0]) > 1e-6):
-        errors.append("total_quantity")
     return errors
 
 
 def rp_errors(lines):
-    """``lines.N.<field>`` for rp numbers that are partly missing, out of order, or rps whose shared fields differ."""
+    """``lines.N.<field>`` for invalid numbering, inconsistent shared fields or impossible packing instructions."""
     numbers = [line.get("rp_no") for line in lines]
     if all(number is None for number in numbers):
         return []
@@ -116,6 +102,11 @@ def rp_errors(lines):
             heads[number], last = line, number
         else:
             errors.append(f"lines.{index}.rp_no")
+    # A shared one-pack instruction can still apply to the other drugs in the same rp.
+    packable = {line["rp_no"] for line in lines if not line.get("pack_exclusion")}
+    for index, line in enumerate(lines, 1):
+        if line["rp_no"] not in packable and any(item["kind"] == "2" for item in line["direction"]["supplements"]):
+            errors.append(f"lines.{index}.pack_exclusion")
     return errors
 
 
@@ -124,6 +115,14 @@ def _numbered(raw, name, limit, bad):
         bad.append(name)
         return []
     return raw
+
+
+def clean_timings(timings, errors):
+    """Validate and normalize the same dosing slots for a drug and a preparation group."""
+    if not isinstance(timings, list) or any(not isinstance(t, str) or t not in pharmacy_usage.TIMING_WORDS for t in timings):
+        errors.append("timings")
+        return []
+    return sorted(set(timings))
 
 
 def _clean_groups(raw, count, bad):
@@ -136,21 +135,19 @@ def _clean_groups(raw, count, bad):
         errors = []
         if type(group.get("group_no")) is not int or group["group_no"] != index:
             errors.append("group_no")  # numbered 1.. in order, without gaps
-        if group.get("kind") not in PREP_KINDS:
+        if not isinstance(group.get("kind"), str) or group["kind"] not in PREP_KINDS:
             errors.append("kind")
         label = text_field(group, errors, "label", 20)
         note = text_field(group, errors, "note", 100)
-        timings = group.get("timings", [])
-        if not isinstance(timings, list) or any(timing not in pharmacy_usage.TIMING_WORDS for timing in timings):
-            errors.append("timings")
-            timings = []
+        timings = clean_timings(group.get("timings", []), errors)
         positions = group.get("positions")
-        if (not isinstance(positions, list) or not positions or len(set(positions)) != len(positions)
-                or any(type(position) is not int or not 1 <= position <= count for position in positions)):
+        if (not isinstance(positions, list) or not positions
+                or any(type(position) is not int or not 1 <= position <= count for position in positions)
+                or len(set(positions)) != len(positions)):
             errors.append("positions")
             positions = []
         bad.extend(f"{where}.{field}" for field in errors)
-        groups.append({"group_no": index, "kind": group.get("kind"), "label": label, "timings": sorted(set(timings)),
+        groups.append({"group_no": index, "kind": group.get("kind"), "label": label, "timings": timings,
                        "note": note, "positions": sorted(positions)})
     return groups
 

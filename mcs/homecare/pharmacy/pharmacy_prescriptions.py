@@ -1,20 +1,24 @@
 """The pharmacy module's prescription history: a prescription and its drug lines, versioned and audited."""
 from __future__ import annotations
 
+import hashlib
 import json
-import re
 import time
 
+import homecare_conditions
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+import pharmacy_directions as directions
 import pharmacy_rp as rp
+import pharmacy_rx_products as products
 import pharmacy_sources as sources
 import pharmacy_staff
+import pharmacy_usage_master
 
-FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note", "lines",
-          "prep_groups", "mixes")
+HEADER_FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note")
+FIELDS = (*HEADER_FIELDS, "lines", "prep_groups", "mixes")
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
               "duplicate": "二重の登録", "other": "その他"}
@@ -23,10 +27,8 @@ EFFECTIVE = "voided_at IS NULL"
 LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
                "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read",
                "one_pack", "mixing", "comment", "rp_no", "times", "total_quantity", "total_unit", "route", "administration",
-               "mix_no", "pack_exclusion", "pack_exclusion_note", "kind_source")
+               "mix_no", "pack_exclusion", "pack_exclusion_note", "kind_source", "direction", "dosage")
 MAX_LINES = 60
-_CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
-_SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
 
 
 def _clean(db, values):
@@ -62,106 +64,106 @@ def _clean(db, values):
         cleaned.append(_clean_line(line, bad, f"lines.{index}"))
     if not bad:
         bad.extend(rp.rp_errors(cleaned))
+    if not bad:
+        directions.check_supplements(cleaned, bad)
+    identities = {}
+    unverified = []
+    if not bad:
+        selections = {i: line["selection_digest"] for i, line in enumerate(lines, 1) if "selection_digest" in line}
+        unverified = products.validate(cleaned, bad, identities=identities, selections=selections)
     groups, mixes = [], []
     if not bad:
         groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), cleaned, bad)
     if bad:
         raise InvalidFields(bad)
-    return row, cleaned, {"prep_groups": groups, "mixes": mixes}
+    return row, cleaned, {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified,
+                          "product_identities": identities}
+
+
+def _line_value(line, field, blank):
+    """Only null and empty text clear a field. Keep other types for the field's validation."""
+    value = line.get(field)
+    return blank if value in (None, "") else value
 
 
 def _clean_line(line, bad, where):
-    if not isinstance(line, dict) or any(key not in LINE_FIELDS for key in line):
+    if not isinstance(line, dict) or any(key not in LINE_FIELDS and key != "selection_digest" for key in line):
         bad.append(where)
         return {}
     errors = []
-    row = {"drug_name": text_field(line, errors, "drug_name", 100, required=True),
-           "dose": text_field(line, errors, "dose", 60), "usage": text_field(line, errors, "usage", 100),
+    row = {"drug_name": line.get("drug_name"), "usage": line.get("usage"),
            "comment": text_field(line, errors, "comment", 200)}
+    if not directions.valid_text(row["drug_name"], 180):
+        errors.append("drug_name")
     # A mark records an instruction. No mark says nothing about the work actually performed.
     for field in ("one_pack", "mixing"):
         mark = line.get(field)
         if mark is not None and not isinstance(mark, bool):
             errors.append(field)
         row[field] = True if mark is True else None
-    system, code = line.get("code_system") or None, line.get("drug_code") or None
-    # A master code is kept with the system it belongs to, or not at all.
-    if (system is None) != (code is None) or system is not None and (
-            not isinstance(system, str) or not _SYSTEM.fullmatch(system) or not isinstance(code, str)
-            or not _CODE.fullmatch(code)):
+    system, code = _line_value(line, "code_system", None), _line_value(line, "drug_code", None)
+    if not isinstance(system, str) or not system:
+        errors.append("code_system")
+    if not isinstance(code, str) or not code:
         errors.append("drug_code")
     row["code_system"], row["drug_code"] = system, code
-    for field, low, high in (("days", 1, 365), ("times", 1, 999), ("rp_no", 1, rp.MAX_RP), ("mix_no", 1, rp.MAX_MIXES)):
+    for field, low, high in (("days", 1, 999), ("times", 1, 999), ("rp_no", 1, rp.MAX_RP), ("mix_no", 1, rp.MAX_MIXES)):
         row[field] = line.get(field)
         if row[field] is not None and (type(row[field]) is not int or not low <= row[field] <= high):
             errors.append(field)
             row[field] = None
     for field in ("started_on", "ended_on"):
-        row[field] = line.get(field) or None
+        row[field] = _line_value(line, field, None)
         if row[field] is not None and not calendar_date(row[field]):
             errors.append(field)
+            row[field] = None
     if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
         errors.extend(("started_on", "ended_on"))
-    import pharmacy_usage as _usage
-    kind = line.get("line_kind") or ""
-    if kind and kind not in _usage.LINE_KINDS:
-        errors.append("line_kind")
-    row["line_kind"] = kind if kind in _usage.LINE_KINDS else ""
-    timings = line.get("timings", [])
-    if not isinstance(timings, list) or any(timing not in _usage.TIMING_WORDS for timing in timings):
-        errors.append("timings")
-        timings = []
-    row["timings"] = json.dumps(sorted({timing for timing in timings if timing in _usage.TIMING_WORDS}), ensure_ascii=False)
-    row["per_day"] = line.get("per_day")
-    if row["per_day"] is not None and (type(row["per_day"]) is not int or not 1 <= row["per_day"] <= 24):
-        errors.append("per_day")
-    row["daily_quantity"] = line.get("daily_quantity")
-    if row["daily_quantity"] is not None:
-        if isinstance(row["daily_quantity"], bool) or not isinstance(row["daily_quantity"], (int, float)) or row["daily_quantity"] <= 0:
-            errors.append("daily_quantity")
-        else:
-            row["daily_quantity"] = float(row["daily_quantity"])
-    row["quantity_unit"] = text_field(line, errors, "quantity_unit", 10)
-    if row["daily_quantity"] is not None and not row["quantity_unit"]:
-        errors.append("quantity_unit")
-    row["total_quantity"] = line.get("total_quantity")
-    if row["total_quantity"] is not None:
-        if isinstance(row["total_quantity"], bool) or not isinstance(row["total_quantity"], (int, float)) or row["total_quantity"] <= 0:
-            errors.append("total_quantity")
-            row["total_quantity"] = None
-        else:
-            row["total_quantity"] = float(row["total_quantity"])
-    for field, limit in (("total_unit", 10), ("route", 20), ("administration", 100), ("pack_exclusion", 20),
+    row["timings"] = rp.clean_timings(line.get("timings", []), errors)
+    for field, limit in (("route", 20), ("administration", 100), ("pack_exclusion", 20),
                          ("pack_exclusion_note", 100), ("kind_source", 10)):
         row[field] = text_field(line, errors, field, limit)
     row["interval_days"] = line.get("interval_days")
     if row["interval_days"] is not None and (type(row["interval_days"]) is not int or not 1 <= row["interval_days"] <= 31):
         errors.append("interval_days")
-    usage_read = line.get("usage_read") or ""
-    if usage_read and usage_read not in ("manual", "rule"):
+    if line.get("usage_read") not in (None, "", "manual"):
         errors.append("usage_read")
-    # Any structured value is a person's save: without the mark the read never happened on this row.
-    row["usage_read"] = usage_read if usage_read in ("manual", "rule") else ""
-    # An as-needed count sent as days (the screen before the rp form) is read by the same rule as a stored one.
-    row = rp.prn_times(row)
+    row["usage_read"] = "manual"
+    directions.clean(line, row, errors)
     if not errors:
         errors.extend(rp.kind_errors(row))
-    bad.extend(f"{where}.{field}" for field in errors)
+    bad.extend(f"{where}.{field}" for field in dict.fromkeys(errors))
     return row
 
 
+_JSON_FIELDS = ("timings", "direction", "dosage")
+
+
 def _line(row):
-    # Every reader goes through here, so an old as-needed count reads as a count everywhere (copy, differences, review).
-    return rp.prn_times({**dict(row), "timings": json.loads(row["timings"] or "[]"),
-                         "one_pack": True if row["one_pack"] else None, "mixing": True if row["mixing"] else None})
+    # Only rows predating Rp entry can contain an as-needed count in the days column.
+    line = dict(row)
+    for field in _JSON_FIELDS:
+        if line[field] is not None:
+            line[field] = json.loads(line[field])
+    for field in ("one_pack", "mixing"):
+        line[field] = True if line[field] else None
+    return rp.prn_times(line)
+
+
+def _stored_values(line):
+    return tuple(json.dumps(line[key], ensure_ascii=False, separators=(",", ":")) if key in _JSON_FIELDS else line[key]
+                 for key in LINE_FIELDS)
 
 
 def period_end(started_on, days):
     """The last day of a dosing period: start + days - 1 (the first day is the start itself). None without both."""
-    if not started_on or type(days) is not int or days < 1:
+    if not calendar_date(started_on) or type(days) is not int or days < 1:
         return None
     import datetime
-    return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
+    try:
+        return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
+    except OverflowError:
+        return None
 
 
 def _with_lines(db, rows):
@@ -203,13 +205,63 @@ def prescription(db, prescription_id):
     return _with_lines(db, [row])[0]
 
 
-def _unvoided(db, prescription_id, expected_version):
-    """The prescription at the version the operator saw; restore a voided one first, it is never changed."""
+# Earlier clients omit the check. A supplied null must not bypass it.
+UNREVIEWED = object()
+
+
+def _draft_comparison(db, prescription_id, row, lines, prep):
+    """Use the same partner for preview and save. New drafts follow saved entries on the same day."""
+    import pharmacy_copy
+
+    source_id = sources.find(db, row["institution"], row["department"])
+    if source_id is None and sources.fold_of(row["institution"], row["department"]):
+        source_id = -1
+    subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
+    selection = pharmacy_copy.select_comparison(db, subject)
+    previous = selection["previous"]
+    selection["differences"] = (pharmacy_copy.compare_course(previous, {"lines": lines, "mixes": prep["mixes"]})
+                                if previous else [])
+    return source_id, selection
+
+
+def _review_digest(prescription_id, copied_from, row, lines, prep, selection):
+    """Bind the normalized draft and the products still needing manual verification to one review."""
+    previous = selection["previous"]
+    partner = [previous["prescription_id"], previous["version"]] if previous else None
+    reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner,
+                selection["differences"], selection["unchosen"]]
+    return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep):
+    if expected is UNREVIEWED:
+        return
+    _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
+    if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection):
+        raise InvalidFields(["expected_digest"])
+
+
+def _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest):
+    if expected_patient_version is not None:
+        require_same_version(get(db, "patient", patient_id), expected_patient_version)
+    if expected_allergies_digest is not UNREVIEWED:
+        current = homecare_conditions.allergies_for_patient(db, patient_id)
+        if expected_allergies_digest != homecare_conditions.allergies_digest(patient_id, current):
+            raise Conflict("version_conflict")
+
+
+def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                           *, restoring=False, expected_allergies_digest=UNREVIEWED):
+    """Check the prescription and the patient reviewed on screen under the same write lock."""
     before = prescription(db, prescription_id)
-    if before["voided_at"] is not None:
+    if restoring and before["voided_at"] is None:
+        raise Conflict("not_voided")
+    if not restoring and before["voided_at"] is not None:
         raise ValueError("prescription_voided")
-    if before["version"] != expected_version:
+    require_same_version(before, expected_version)
+    if expected_patient_id is not None and (not positive(expected_patient_id) or before["patient_id"] != expected_patient_id):
         raise Conflict("version_conflict")
+    _review_patient(db, before["patient_id"], expected_patient_version, expected_allergies_digest)
     return before
 
 
@@ -220,7 +272,7 @@ def _write_lines(db, prescription_id, lines, prep):
         db.execute(f"DELETE FROM {table} WHERE prescription_id=?", (prescription_id,))
     db.executemany(f"INSERT INTO pharmacy_prescription_lines(prescription_id,position,{','.join(LINE_FIELDS)}) "
                    f"VALUES(?,?,{','.join('?' * len(LINE_FIELDS))})",
-                   [(prescription_id, position, *(line[field] for field in LINE_FIELDS))
+                   [(prescription_id, position, *_stored_values(line))
                     for position, line in enumerate(lines, 1)])
     groups, members = rp.group_rows(prescription_id, prep["prep_groups"])
     db.executemany("INSERT INTO pharmacy_prescription_prep_groups(prescription_id,group_no,kind,label,timings,note) "
@@ -231,28 +283,47 @@ def _write_lines(db, prescription_id, lines, prep):
                    [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
-def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
+def _check_copy_source(db, patient_id, values, *, expected_source_version, expected_previous_key):
+    """Check the source of a new draft both in the preview and inside the registration transaction."""
+    copied_from = values.get("copied_from")
+    if copied_from is None:
+        if expected_source_version is not None or expected_previous_key is not None:
+            raise InvalidFields(["copied_from"])
+        return None
+    if not positive(copied_from):
+        raise InvalidFields(["copied_from"])
+    origin = prescription(db, copied_from)
+    require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
+    # The patient on a wrong-patient void is precisely the person this prescription did not belong to.
+    if origin["patient_id"] != patient_id or origin["void_kind"] == "wrong_patient":
+        raise ValueError("copy_not_allowed")
+    # 前回Do alone promises the latest effective record. An insertion or a source merge
+    # does not increment the copied prescription's version.
+    if expected_previous_key is not None:
+        if not isinstance(expected_previous_key, str) or not expected_previous_key:
+            raise InvalidFields(["expected_previous_key"])
+        previous = next((item for item in sources.previous_for_patient(db, patient_id)
+                         if item["prescription_id"] == copied_from), None)
+        if previous is None or sources.group_key(previous["effective_source_id"], previous["institution"],
+                                                 previous["department"]) != expected_previous_key:
+            raise Conflict("version_conflict")
+    _check_carry_over(origin, values, copying=True)
+    return copied_from
+
+
+def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
+              expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED):
     """The checked prescription creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    copied_from = values.get("copied_from")
     row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
-    if expected_patient_version is not None:
-        if type(expected_patient_version) is not int or get(db, "patient", row["patient_id"])["version"] != expected_patient_version:
-            raise Conflict("version_conflict")
-    if copied_from is None and expected_source_version is not None:
-        raise InvalidFields(["copied_from"])
-    if copied_from is not None:
-        if not positive(copied_from):
-            raise InvalidFields(["copied_from"])
-        origin = prescription(db, copied_from)
-        require_same_version(origin, expected_source_version, optional=True)
-        if origin["patient_id"] != row["patient_id"]:
-            # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
-            raise ValueError("copy_not_allowed")
+    _review_patient(db, row["patient_id"], expected_patient_version, expected_allergies_digest)
+    copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+                                     expected_previous_key=expected_previous_key)
+    _review_draft(db, expected_digest, None, copied_from, row, lines, prep)
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
@@ -265,13 +336,17 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     return created
 
 
-def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
+def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
+           expected_previous_key=None, expected_allergies_digest=UNREVIEWED):
     with transaction(db):
         return create_tx(db, values, actor=actor, expected_source_version=expected_source_version,
-                         expected_patient_version=expected_patient_version)
+                         expected_patient_version=expected_patient_version, expected_previous_key=expected_previous_key,
+                         expected_allergies_digest=expected_allergies_digest)
 
 
-def update_tx(db, prescription_id, values, *, expected_version, actor):
+def update_tx(db, prescription_id, values, *, expected_version, actor,
+              expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+              expected_digest=UNREVIEWED):
     """The checked prescription replacement inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -279,18 +354,18 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "copied_from" in values:
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    before = _unvoided(db, prescription_id, expected_version)
-    _check_carry_over(before, values)
-    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    expected_allergies_digest=expected_allergies_digest)
+    row, lines, prep = _clean_correction(db, before, values)
+    _review_draft(db, expected_digest, prescription_id, None, row, lines, prep)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
     _write_lines(db, prescription_id, lines, prep)
-    # Both sides are read through prn_times, so reading an old as-needed count as times changes no period.
+    # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    periods = ("started_on", "ended_on", "days")
-    if [[line[field] for field in periods] for line in before["lines"]] != [[line[field] for field in periods] for line in lines]:
+    if _periods(before["lines"]) != _periods(lines):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
@@ -299,28 +374,106 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     return after
 
 
+def _periods(lines):
+    return [(line["started_on"], line["ended_on"], line["days"], directions.spacing(line)) for line in lines]
+
+
 def _rp_form(record):
     """A record of the rp form: a line with a stored rp number, or a group or mix."""
     return any(line["rp_no"] is not None for line in record["lines"]) or bool(record["prep_groups"] or record["mixes"])
 
 
-def _check_carry_over(before, values):
+def _supplied(line, field):
+    if field in line:
+        return True
+    # A fixed official frequency is always restored from the validated code in directions.clean.
+    if field == "per_day" and isinstance(line.get("direction"), dict):
+        entry = pharmacy_usage_master.get(line["direction"].get("code"))
+        return bool(entry and entry["per_day"])
+    return False
+
+
+def _matching_products(previous, line):
+    """Use the product code across spelling changes and the name to distinguish repeated codes."""
+    coded = [item for item in previous if item["drug_code"] and item["drug_code"] == line.get("drug_code")
+             and item["code_system"] == line.get("code_system")]
+    name = line["drug_name"].strip()
+    return [item for item in coded or previous if item["drug_name"] == name] or coded
+
+
+def _check_line_fields(previous, lines):
+    """An empty field on a sibling must never count as a deliberate removal on this line.
+
+    Rp numbers change on a move. When several rows could be the retained drug, require an explicit
+    value (including a blank) for every previously used field. Never reassign the old instructions.
+    """
+    fields = ("times", "route", "administration", "kind_source")
+    schedule = ("timings", "per_day", "interval_days")
+    for line in lines:
+        if not isinstance(line, dict) or not isinstance(line.get("drug_name"), str):
+            continue  # The regular field validator reports malformed rows.
+        old = _matching_products(previous, line)
+        # Legacy kinds can change during transcription. Preparation instructions
+        # and comments still belong to the drug, even across that change.
+        for item in old:
+            for key in ("one_pack", "mixing", "mix_no", "comment", "pack_exclusion", "pack_exclusion_note"):
+                if key == "mixing" and line.get("mix_no") is not None:
+                    continue  # clean_prep derives the mark from validated membership.
+                if item[key] and key not in line:
+                    raise ValueError("stale_client")
+        same_kind = [item for item in old if item["line_kind"] == line.get("line_kind", item["line_kind"])]
+        for item in same_kind:
+            # Historical inferences are not instructions to transfer to a transcription.
+            relevant = (*fields, *schedule) if item["direction"] else fields
+            if any(item[key] and not _supplied(line, key) for key in relevant):
+                raise ValueError("stale_client")
+
+
+def _pack_members(groups):
+    return {(group["group_no"], position) for group in groups if group["kind"] == "one_pack"
+            for position in group["positions"]}
+
+
+def _clean_correction(db, before, values):
+    """Only a correction with explicit rows can transfer their one-pack marks."""
+    _check_carry_over(before, values)
+    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    if "lines" not in values and _pack_members(prep["prep_groups"]) != _pack_members(before["prep_groups"]):
+        raise ValueError("stale_client")
+    return row, lines, prep
+
+
+def _check_carry_over(before, values, *, copying=False):
     """What an update takes over from before (the table of design 2.8), judged on what was sent.
 
-    No lines: everything carries over. Lines with rp numbers: groups and mixes are sent too, never filled from
-    before. Lines without: an old screen, refused once the record has the rp form."""
+    Without lines, one-pack membership must stay unchanged. Lines with rp numbers require groups
+    and mixes too, never filled from before. Lines without: an old screen, refused once the record has the rp form."""
     lines = values.get("lines")
-    if not isinstance(lines, list):
-        return
+    if not isinstance(lines, list) or len(lines) > MAX_LINES:
+        return  # _clean reports the row limit before any previous instructions can be compared.
+    if any(line["direction"] for line in before["lines"]):
+        # An older editor can echo a code or the daily amount while silently dropping the
+        # subdivisions or a site. Only explicit blanks can clear a previously used field.
+        for group, keys in (("direction", ("form_name", "supplements")),
+                            ("dosage", ("portions", "single", "standard_unit", "conversion"))):
+            required = {key for line in before["lines"] for key in keys if (line[group] or {}).get(key)}
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue  # the normal field check reports this row
+                sent = line.get(group)
+                if not isinstance(sent, dict) or not sent or required - sent.keys():
+                    raise ValueError("stale_client")
     if any(isinstance(line, dict) and line.get("rp_no") is not None for line in lines):
         missing = [key for key in ("prep_groups", "mixes") if key not in values]
-        if missing:
+        if missing and (not copying or _rp_form(before)):
             raise InvalidFields(missing)
     elif _rp_form(before):
         raise ValueError("stale_client")
+    _check_line_fields(before["lines"], lines)
 
 
-def draft(db, values, *, prescription_id=None):
+def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
+          expected_version=UNREVIEWED):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -328,25 +481,34 @@ def draft(db, values, *, prescription_id=None):
     has yet (a save would create it, so no earlier prescription shares it)."""
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
+    before = None
     if prescription_id is not None:
         if "patient_id" in values or "copied_from" in values:
             raise InvalidFields(["values"])
         before = prescription(db, prescription_id)
-        _check_carry_over(before, values)
-        values = {field: before[field] for field in FIELDS} | values
-    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
-    source_id = sources.find(db, row["institution"], row["department"])
-    if source_id is None and sources.fold_of(row["institution"], row["department"]):
-        source_id = -1
-    shown = [_line(line) for line in lines]
-    return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": shown, **prep,
-            "rp_numbers": rp.rp_numbers(shown)}
+        if before["voided_at"] is not None:
+            raise ValueError("prescription_voided")
+        if expected_version is not UNREVIEWED:
+            require_same_version(before, expected_version)
+        row, lines, prep = _clean_correction(db, before, values)
+    else:
+        row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+                                     expected_previous_key=expected_previous_key)
+    source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
+    digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection)
+    return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines,
+            "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
+            "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection}
 
 
-def update(db, prescription_id, values, *, expected_version, actor):
+def update(db, prescription_id, values, *, expected_version, actor,
+           expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """Replace a prescription's fields and lines; it stays with the patient it was recorded for."""
     with transaction(db):
-        return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor)
+        return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor,
+                         expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
+                         expected_allergies_digest=expected_allergies_digest)
 
 
 def for_patient(db, patient_id, *, limit=20, offset=0):
@@ -365,12 +527,52 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
 
 
-def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor):
+def effective_history(db, patient_id, limit):
+    """Return the newest effective rows and their comparison partners, loading each course once."""
+    get(db, "patient", patient_id)
+    page = list(db.execute(
+        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
+    ids = dict.fromkeys(row["prescription_id"] for row in page)
+    partners = {}
+    latest = {}
+    last = None
+    total = 0
+    # Scan headers only, including older courses beyond the page boundary.
+    for row in db.execute(
+            "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+            f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)):
+        total += 1
+        if row["prescription_kind"] == "temporary":
+            continue
+        key = row["source_key"]
+        if row["prescription_id"] in ids:
+            partners[row["prescription_id"]] = (key, latest.get(key), last)
+        if key is not None:
+            latest[key] = row["prescription_id"]
+        last = row
+    missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
+    if missing:
+        page.extend(db.execute(
+            f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+            f"AND prescription_id IN ({','.join('?' * len(missing))})", (patient_id, *missing)))
+    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, page)}
+    history = []
+    for i in ids:
+        key, prior, other = partners.get(i, (None, None, None))
+        history.append((courses[i], key, courses.get(prior), other))
+    return total, history
+
+
+def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor,
+            expected_patient_id=None, expected_patient_version=None):
     """The checked void inside a caller's transaction; the row and its history stay."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     bad = []
-    if kind not in VOID_KINDS:
+    if not isinstance(kind, str) or kind not in VOID_KINDS:
         bad.append("kind")
     note = text_field({"note": note}, bad, "note", 200)
     if kind == "other" and not note:
@@ -380,7 +582,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     if bad:
         raise InvalidFields(bad)
     require_actor(db, actor)
-    before = _unvoided(db, prescription_id, expected_version)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version)
     if superseded_by is not None:
         if not positive(superseded_by) or superseded_by == prescription_id:
             raise InvalidFields(["superseded_by"])
@@ -395,14 +597,17 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     return after
 
 
-def void(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor):
+def void(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor,
+         expected_patient_id=None, expected_patient_version=None):
     """Void a mistaken or superseded prescription: it leaves every calculation but stays readable in the history."""
     with transaction(db):
         return void_tx(db, prescription_id, kind, note, superseded_by=superseded_by,
-                       expected_version=expected_version, actor=actor)
+                       expected_version=expected_version, actor=actor,
+                       expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
-def restore_tx(db, prescription_id, note, *, expected_version, actor):
+def restore_tx(db, prescription_id, note, *, expected_version, actor,
+               expected_patient_id=None, expected_patient_version=None):
     """The checked undo of a void inside a caller's transaction; nothing is deleted either way."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -415,26 +620,26 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor):
     if bad:
         raise InvalidFields(bad)
     require_actor(db, actor)
-    before = prescription(db, prescription_id)
-    if before["voided_at"] is None:
-        raise Conflict("not_voided")  # restored already (perhaps by someone else): a state conflict
-    if before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    restoring=True)
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (time.time(), prescription_id, expected_version))
     after = prescription(db, prescription_id)
-    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, after)
+    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
     return after
 
 
-def restore(db, prescription_id, note, *, expected_version, actor):
+def restore(db, prescription_id, note, *, expected_version, actor,
+            expected_patient_id=None, expected_patient_version=None):
     """Undo a void that was itself a mistake; the prescription counts again."""
     with transaction(db):
-        return restore_tx(db, prescription_id, note, expected_version=expected_version, actor=actor)
+        return restore_tx(db, prescription_id, note, expected_version=expected_version, actor=actor,
+                          expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
-def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry):
+def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -443,7 +648,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     if type(expected_version) is not int:
         raise InvalidFields(["expected_version"])
     pharmacy_staff.require_pharmacist(db, actor, registry)
-    before = _unvoided(db, prescription_id, expected_version)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    expected_allergies_digest=expected_allergies_digest)
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)
@@ -455,7 +661,10 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     return after
 
 
-def confirm_periods(db, prescription_id, *, expected_version, actor, registry):
+def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
-        return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry)
+        return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
+                                  expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
+                                  expected_allergies_digest=expected_allergies_digest)

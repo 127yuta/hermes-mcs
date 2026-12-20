@@ -94,9 +94,12 @@ def save_tx(db, patient_id, values, *, actor):
     homecare_store.audit(db, actor, "patient.profile", patient_id, before, answers)
 
 
-def on_sheet(db, patient_id):
+def on_sheet(db, patient_id, *, alerts_only=False):
     """Send only populated rows with their display labels. A report never sets a clinical fact."""
     values = for_patient(db, patient_id)
+    if alerts_only:
+        values = {key: values[key] for key in ("allergy", "allergy_details", "reaction", "reaction_details")
+                  if key in values}
     if not values:
         return []
     sections = []

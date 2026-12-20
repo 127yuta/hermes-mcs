@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の総量を写すときや前回と比べるときの丸めを修正",
+  "summary": "薬剤の総量を有効数字6桁に丸めずに表示し、丸めで消えていた総量の違いも表示します。1日量と総量には、数値として扱えない値や保存できる範囲を超える値を登録できません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["総量を小数で表示し、整数の末尾の小数点とゼロは省きます。保存済みの値は変更しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py"]
+}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from homecare_records import get
+from homecare_records import calendar_date, get
 import pharmacy_cooperation as cooperation
 
 
@@ -17,6 +17,19 @@ def _birth(value):
 def _date_jp(value):
     if isinstance(value, str) and re.match(r"^\d{4}-\d{2}-\d{2}", value):
         return f"{int(value[5:7])}月{int(value[8:10])}日"
+    return "＿月＿日"
+
+
+def _settlement_visit_date(value, month):
+    """Only the date from the visit field can go into the management-number-only statement."""
+    text = (value or "").strip()
+    match = (re.match(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", text) or
+             re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)", text))
+    if match:
+        year, visit_month, day = match.groups()
+        if calendar_date(f"{year or month[:4]}-{int(visit_month):02}-{int(day):02}"):
+            prefix = f"{year}年" if year and year != month[:4] else ""
+            return f"{prefix}{int(visit_month)}月{int(day)}日"
     return "＿月＿日"
 
 
@@ -159,12 +172,21 @@ def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=No
 対応可否のご回答をお願いいたします。"""
     if kind == "availability":
         case = case or {}
-        accepted = case.get("status") != "declined"
-        answer = "対応できます" if accepted else "対応できません"
-        detail = (f"・訪問予定: {case.get('planned_visit_at') or '＿月＿日 ＿時頃'}\n"
-                  f"・訪問者: {case.get('visitor_name') or '＿＿＿＿'}（薬剤師）\n"
-                  "・患者・家族への連絡: 当薬局から行います／基幹薬局からお願いします") if accepted else \
-                 "・理由: ＿＿＿＿\n・主担当として、主治医・訪問看護と代わりの方法のご検討をお願いします"
+        status = case.get("status")
+        if status == "cancelled":
+            answer, detail = "この依頼は取り消されました。", "可否の回答は不要です。"
+        elif status == "declined":
+            answer = "対応できません"
+            detail = "・理由: ＿＿＿＿\n・主担当として、主治医・訪問看護と代わりの方法のご検討をお願いします"
+        else:
+            # The importer leaves the case open while both alternatives remain on the answer line.
+            accepted = status in cooperation.ACCEPTED_CASE_STATUSES
+            answer = "対応できます" if accepted else "対応できます／対応できません"
+            detail = (f"・訪問予定: {case.get('planned_visit_at') or '＿月＿日 ＿時頃'}\n"
+                      f"・訪問者: {case.get('visitor_name') or '＿＿＿＿'}（薬剤師）\n"
+                      "・患者・家族への連絡: 当薬局から行います／基幹薬局からお願いします")
+            if not accepted:
+                detail += "\n・対応できない場合の理由: ＿＿＿＿"
         return f"""【代行可否のご回答】
 患者: {patient['name']} 様（管理番号: {management}）
 
@@ -233,9 +255,8 @@ def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=No
         month_number = int(month.split("-")[1])
         lines = []
         for index, row in enumerate(rows["items"], 1):
-            visited = row.get("reported_at") or row.get("requested_at") or ""
-            day = str(int(visited[8:10])) if re.match(r"^\d{4}-\d{2}-\d{2}", visited) else "＿"
-            lines.append(f"{index}. {month_number}月{day}日 管理番号{row.get('management_no') or '＿＿＿'} 区分: {_category_text(row)}")
+            visited = _settlement_visit_date(row.get("planned_visit_at"), month)
+            lines.append(f"{index}. {visited} 管理番号{row.get('management_no') or '＿＿＿'} 区分: {_category_text(row)}")
         count = len(lines)
         return f"""【{month_number}月分 代行案件の照合】
 以下の内容で請求書を発行します。相違がないかご確認ください。

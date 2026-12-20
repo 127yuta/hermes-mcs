@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "在宅ケアの設定に誤りがあるときに薬局の機能が有効になる問題を修正",
+  "summary": "config.json の homecare に誤った形式や未対応の項目を指定しても、薬局の機能が意図せず有効になることはありません。この設定に誤りがある場合、在宅台帳を使うケアボードの起動、職員登録、在宅協力薬局の定期取込を停止します。",
+  "upgrade": "homecare が未設定か空のオブジェクトなら、従来どおり薬局の機能が有効です。設定の誤りが表示された場合は、homecare に modules だけを指定し、有効にするモジュール名を配列で記入してください。",
+  "details": [
+    "手動起動時に --homecare-module で指定したモジュールは、その起動に限り設定ファイルより優先されます。保存済みの台帳には変更を加えません。"
+  ],
+  "refs": ["mcs/core/mcs_config.py", "mcs/homecare/homecare_catalog.py", "tests/homecare/test_homecare_modules.py"]
+}

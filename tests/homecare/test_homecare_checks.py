@@ -242,3 +242,21 @@ def test_the_check_period_is_real_dates_and_at_most_93_days(db, world):
             _checks(db, params)
     with pytest.raises(ValueError, match="period_too_long"):
         _checks(db, {"start": "2026-06-01", "end": "2026-09-02"})
+
+
+def test_exception_and_hospital_cancellation_are_not_pending(db, world, monkeypatch):
+    import homecare_absences
+
+    actor, pid = world
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2027-01-01")
+    first, excluded = "2027-01-04", "2027-01-11"
+    homecare_series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                          "rule": "weekly", "weekday": 0, "start_date": first,
+                                          "end_date": "2027-01-17", "exceptions": [excluded]}, actor=actor)
+    absence = homecare_absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": first}, actor=actor)
+    aid = absence["absence_id"]
+    digest = homecare_absences.planned_visits(db, aid)["digest"]
+    assert homecare_absences.cancel_visits(db, REGISTRY, aid, expected_digest=digest, actor=actor)["count"] == 1
+    for day in (first, excluded):
+        result = homecare_checks.run(db, REGISTRY, day, day)
+        assert any(f["rule"] == "no_visits_in_period" for f in result["findings"])

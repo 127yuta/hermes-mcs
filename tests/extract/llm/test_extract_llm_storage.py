@@ -134,13 +134,14 @@ def test_fail_stamps_extract_version(tmp_path):
     db.close()
 
 
-def test_fail_persists_bounded_failure_observation_without_free_text(tmp_path):
+@pytest.mark.parametrize("chunk", ["0", "12", "0:1", "10:0:2"])
+def test_fail_persists_bounded_failure_observation_without_free_text(tmp_path, chunk):
     db = _ledger(tmp_path)
     db.save_messages([_message()])
     row = dict(db.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
     row["_failure_observation"] = {
         "failure_reason": "validation",
-        "failed_chunk": "0",
+        "failed_chunk": chunk,
         "fallback_code": "cloud_validation_failed",
         "refusal_stage": "after_send",
         "refusal_code": "transport",
@@ -151,6 +152,13 @@ def test_fail_persists_bounded_failure_observation_without_free_text(tmp_path):
     meta = json.loads(db.artifacts("extract_llm", message_id=1)[0]["meta"])
     assert meta["failure_observation"] == row["_failure_observation"]
     db.close()
+
+
+@pytest.mark.parametrize("chunk", [None, 0, "", "０", "０:１", "0:", ":1", "0::1", "0:01", "0:-1",
+                                  "0:1\n", "0:合成", "0:1:2:3:4:5:6:7:8"])
+def test_failure_observation_omits_invalid_or_overlong_chunk_paths(chunk):
+    observation = {"failed_chunk": chunk, "failure_reason": "split_exhausted"}
+    assert extract_llm_errors._failure_observation(observation) == {"failure_reason": "split_exhausted"}
 
 
 def test_fail_records_validation_failure_receipt_annotation(tmp_path):

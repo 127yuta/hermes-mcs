@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "繰り返し予定の確認や変更から別の患者の訪問を除外",
+  "summary": "既存の訪問が別の患者の繰り返し予定に紐づいていても、その訪問は予定変更や停止の対象に含めません。本来の患者の予定が欠けている日は、追加する候補に表示します。",
+  "upgrade": "追加操作は不要です。既存の紐づけは自動で変更しません。",
+  "details": ["予定の生成、変更、停止では、繰り返し予定と患者が一致する訪問だけを対象にします。"],
+  "refs": ["mcs/homecare/core/homecare_series.py", "tests/homecare/test_homecare_series.py"]
+}

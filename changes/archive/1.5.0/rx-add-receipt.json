@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "処方の登録結果を待つ間に開いた別の下書きを保護",
+  "summary": "登録や一覧の再読を待つ間に追加画面を閉じて新しい入力を始めても、先の登録が完了したときに新しい下書きは閉じません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方の保存結果に薬剤明細がない場合や、薬剤数や薬剤名が送信内容と違う場合は、入力を残して記録の確認を案内します。新規登録の結果が不明な間は、同じ画面からの再登録を止めます。"
+  ],
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/pharmacy_editor.js"]
+}

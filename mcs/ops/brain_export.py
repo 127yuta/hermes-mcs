@@ -195,11 +195,11 @@ def _facts_block(db, snap_ts: float, open_signals: int) -> str:
     return "\n".join(rows) + "\n"
 
 
-def _stats_md(view, today: str, open_signals: int,
+def _stats_md(view, stats_db, today: str, open_signals: int,
               stats_results: dict) -> str:
     lines = [_fm(f"MCS stats {today}"), f"# MCS stats — {today}\n\n",
              _banner(view), "## Facts\n\n",
-             _facts_block(view.db, view.meta["generated_at"],
+             _facts_block(stats_db, view.meta["generated_at"],
                           open_signals)]
     for preset, res in stats_results.items():
         lines.append(f"\n## preset: {preset}\n\n")
@@ -456,14 +456,15 @@ def run(out_dir: Path, snapshot: Path) -> dict:
                                       excluded_project_ids=lost_pids)
         _write(out_dir, "meta.md", _meta_md(view, excluded=len(lost_pids)))
         _write(out_dir, "health.md", _health_md(view))
+        stats_db = mcs_stats.ExportStatsReader(view.db, lost_pids) if lost_pids else view.db
         stats_results = {
             "operational": mcs_stats.run_stats(
-                view.db, view.meta["generated_at"],
+                stats_db, view.meta["generated_at"],
                 {"preset": "operational", "limit": 50}),
             "pharmacy": mcs_stats.run_stats(
-                view.db, view.meta["generated_at"],
+                stats_db, view.meta["generated_at"],
                 {"preset": "pharmacy", "limit": 50})}
-        stats = _stats_md(view, today, sig_res["total"], stats_results)
+        stats = _stats_md(view, stats_db, today, sig_res["total"], stats_results)
         _write(out_dir, "stats/latest.md", stats)
         _write(out_dir, f"stats/{today}.md", stats)
         _write(out_dir, "signals/latest.md", _signals_md(view, sig_res))

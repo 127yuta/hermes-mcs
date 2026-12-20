@@ -22,6 +22,7 @@ import pharmacy_module
 import pharmacy_prescriptions
 import pharmacy_records_reports
 from homecare_testkit import REGISTRY, connect, first_staff, patient
+from rx_testkit import line as rx_line
 
 TOO_LARGE = 2**63
 
@@ -51,7 +52,8 @@ WRITES = {
     "suggestion": lambda db, actor, pid: homecare_suggestions.propose_tx(
         db, "合成", TOO_LARGE, {}, {}, "synthetic-dedupe", actor=actor),
     "prescription": lambda db, actor, pid: pharmacy_prescriptions.create_tx(
-        db, {"patient_id": TOO_LARGE, "issued_on": "2026-12-01"}, actor=actor),
+        db, {"patient_id": TOO_LARGE, "issued_on": "2026-12-01",
+             "lines": [rx_line(days=7, code_system="yj", drug_code="9999999Z1001")]}, actor=actor),
     "care_plan": lambda db, actor, pid: pharmacy_care_plans.create_tx(db, {"patient_id": TOO_LARGE}, actor=actor),
     "count_exception": lambda db, actor, pid: pharmacy_count_exceptions.create_tx(
         db, TOO_LARGE, {"started_on": "2026-12-01"}, actor=actor),

@@ -111,7 +111,7 @@ def test_summary_before_saving_lists_features_by_section_with_the_recommended_va
            "urgency_escalation": {"mode": "shadow", "room_cooldown_min": 30}}
     lines = setup_wizard.feature_summary(cfg)
     by_section = {line.split("］")[0].split("［")[1]: line for line in lines}
-    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["通知カードからのMCS操作"]
+    assert "MCSへのスタンプ送信: オン（推奨: オン）" in by_section["MCSの操作（ケアボード・通知カード共通）"]
     assert "薬情報の更新確認: オフ（推奨: オン）" in by_section["更新と保守"]
     assert "緊急投稿の再確認通知: 記録だけ（通知は送らない）（推奨: 使わない）" in by_section["確認が必要な内容の通知"]
     assert "既読の返信も通知: 未設定（その版の既定）" in by_section["通知のまとめ方と対象期間"]
@@ -271,6 +271,14 @@ def test_summary_names_the_missing_operator_when_the_account_is_set():
     assert "MCSへのスタンプ送信: オン（推奨: オン）" in line
 
 
+def test_shared_stamp_switch_does_not_require_a_card_operator_for_a_board_operator():
+    cfg = {"notify": {"interactive": "slack"}, "mcs_account_user_id": 1,
+           "remote_access": {"tailnet_host": "synthetic.example.ts.net"}, "stamps": {"operators": ["homecare:8"]}}
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
+    assert "今の通知先の操作者を設定するまで送信しません" not in line
+    assert "通知カード: 今の通知先の操作者が未登録" in setup_wizard._stamp_summary(cfg)
+
+
 def test_summary_morning_delivery_toggles_are_shown_with_their_defaults():
     cfg = {"daily_digest": {"enabled": True}, "periodic_summary": {"enabled": True}}
     lines = "\n".join(setup_wizard.feature_summary(cfg))
@@ -285,3 +293,30 @@ def test_digest_suppression_cannot_be_on_when_the_morning_brief_is_off():
     problem = setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", True)
     assert problem and "morning_brief が false" in problem
     assert setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", False) is None
+
+
+def test_board_only_setup_can_disable_and_reenable_stamps_without_cards(monkeypatch):
+    cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local",
+           "semantic": {"mode": "off"}, "remote_access": {"tailnet_host": "synthetic.example.ts.net"},
+           "mcs_account_user_id": 7, "stamps": {"operators": ["homecare:8"]}}
+    assert _run(monkeypatch, cfg, {}).count("stamps.enabled") == 1
+    assert "enabled" not in cfg["stamps"]
+    assert "stamps.enabled" in _run(monkeypatch, cfg, {"stamps.enabled": "2"})
+    assert cfg["stamps"]["enabled"] is False
+    assert any("MCSへのスタンプ送信: オフ" in line for line in setup_wizard.feature_summary(cfg))
+    assert "stamps.enabled" in _run(monkeypatch, cfg, {"setup_detail": "2", "stamps.enabled": "1"})
+    assert cfg["stamps"] == {"operators": ["homecare:8"], "enabled": True}
+
+
+def test_board_only_stamp_switch_requires_a_writable_board_and_registered_staff():
+    gate = dict((item[0], item[4]) for _, item in _items())["stamps.enabled"]
+    remote = {"tailnet_host": "synthetic.example.ts.net"}
+    cfg = {"notify": {"interactive": "off"}, "stamps": {"operator": "homecare:8", "enabled": False}}
+    for access in ({}, {**remote, "viewer": "staff"}, {**remote, "viewer": "personal"}):
+        assert not gate({**cfg, "remote_access": access})
+    cfg["remote_access"] = {**remote, "viewer": "personal", "https_identity": "a" * 64}
+    assert gate(cfg)
+    assert "ユーザーID" in setup_wizard.item_problem(cfg, "stamps.enabled", True)
+    for stamps in ({}, {"operators": []}, {"operator": "slack:T1:U1"},
+                   {"operators": ["homecare:8"], "operator": "homecare:8"}):
+        assert not gate({**cfg, "stamps": stamps})

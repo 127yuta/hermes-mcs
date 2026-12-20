@@ -7,6 +7,7 @@ import pytest
 
 import drug_catalog
 import drug_search_file
+import import_drug_master
 import mcs_drug
 from test_drug_catalog import _cfg, _products_document
 from test_import_drug_master import _row
@@ -32,9 +33,12 @@ def _home(tmp_path, monkeypatch):
     return home
 
 
-def _dictionary(tmp_path):
-    return _cfg(tmp_path, _products_document([("900000501", "見本錠5mg"),
-                                              ("900000502", "見本錠10mg")]))
+def _dictionary(tmp_path, bundle=None):
+    document = _products_document([("900000501", "見本錠5mg"), ("900000502", "見本錠10mg")])
+    if bundle is not None:
+        manifest = json.loads(next(bundle.glob("*/manifest.json")).read_bytes())
+        document["dict_id"] = drug_search_file.dict_id(manifest["edition"], manifest["archive_sha256"])
+    return _cfg(tmp_path, document)
 
 
 def test_build_writes_a_private_file_atomically(tmp_path, monkeypatch):
@@ -63,10 +67,11 @@ def test_build_writes_a_private_file_atomically(tmp_path, monkeypatch):
 
 def test_hints_add_codes_kana_and_the_generic_mark_only_to_dictionary_products(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
-    cfg = _dictionary(tmp_path)
+    bundle = _bundle(tmp_path, _rows())
+    cfg = _dictionary(tmp_path, bundle)
     assert drug_catalog.search(cfg, "ナガイカナ") == []
     assert drug_catalog.search(cfg, "ab12345") == []
-    drug_search_file.build(home=str(home), directory=_bundle(tmp_path, _rows()))
+    drug_search_file.build(home=str(home), directory=bundle)
     assert [item["code"] for item in drug_catalog.search(cfg, "ナガイカナ")] == ["900000502"]
     assert [item["code"] for item in drug_catalog.search(cfg, "AB12345F2")] == ["900000502"]
     page = drug_catalog.search_page(cfg, "見本")
@@ -74,6 +79,25 @@ def test_hints_add_codes_kana_and_the_generic_mark_only_to_dictionary_products(t
         "900000501": False, "900000502": True}
     # 900000503 is in the file but not in the dictionary: never a candidate
     assert drug_catalog.search(cfg, "20") == []
+
+
+def test_another_edition_cannot_match_a_different_strength_by_kana_or_price_code(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    bundle = _bundle(tmp_path, _rows())
+    cfg = _dictionary(tmp_path, bundle)
+    drug_search_file.build(home=str(home), directory=bundle)
+    assert drug_catalog.search(cfg, "AB12345F1")[0]["name"] == "見本錠5mg"
+    target = drug_search_file.path(str(home))
+    hints = json.loads(target.read_bytes())
+    hints["edition"] = "20200101"
+    hints["dict_id"] = drug_search_file.dict_id(hints["edition"], hints["source_sha256"])
+    hints["rows"]["900000501"][:2] = ["OLD12345F001", "ミホン15mg"]
+    target.write_bytes(json.dumps(hints).encode())
+    for query in ("ミホン15mg", "OLD12345F001", "old123", "AB12345F1", "ナガイカナ"):
+        assert drug_catalog.search(cfg, query) == []
+        assert drug_catalog.search_page(cfg, query, preferred={}) == {"items": [], "more": 0}
+    assert drug_catalog.search(cfg, "900000501")[0]["name"] == "見本錠5mg"
+    assert drug_catalog.search_page(cfg, "見本 5")["items"][0]["generic"] is False
 
 
 @pytest.mark.parametrize("damage", ["missing", "garbage", "shared", "foreign"])
@@ -97,7 +121,7 @@ def test_search_works_without_a_usable_or_current_file(tmp_path, monkeypatch, da
     # another edition still marks the products whose codes match; a broken file marks nothing
     assert items[0]["generic"] is (True if damage == "foreign" else None)
     expected = {"missing": "missing", "garbage": "invalid", "shared": "invalid", "foreign": "stale"}
-    bundled_id = drug_search_file.dict_id("20261203", "f" * 64)
+    bundled_id = drug_search_file.dict_id(import_drug_master.EDITION, "f" * 64)
     assert drug_search_file.state(bundled_id, target)["state"] == expected[damage]
 
 

@@ -16,6 +16,7 @@ import pharmacy_expected as expected
 import pharmacy_module
 import pharmacy_prescriptions as rx
 import pharmacy_sources as sources
+from rx_testkit import line as rx_line
 
 
 @pytest.fixture
@@ -27,7 +28,8 @@ def ledger(tmp_path):
 
 def _values(pid, count=1, **fields):
     return {"patient_id": pid, "issued_on": "2026-12-01",
-            "lines": [{"drug_name": f"合成薬{i}", "days": 7} for i in range(count)], **fields}
+            "lines": [rx_line(f"合成薬{i}", days=7, single="1", per_day=1, drug_code=f"69000{i:04}") for i in range(count)],
+            "prep_groups": [], "mixes": [], **fields}
 
 
 def test_existing_lines_survive_migration_and_edit(tmp_path):
@@ -55,14 +57,15 @@ def test_existing_lines_survive_migration_and_edit(tmp_path):
         assert sources.institution_names(db, pid) == ["合成旧医院"]
         assert sources.previous_for_patient(db, pid)[0]["prescription_id"] == 1
         record = rx.prescription(db, 1)
-        edited = rx.update(db, 1, {"note": "合成追記"}, expected_version=1, actor=actor)
-        assert edited["lines"] == record["lines"]
-        assert edited["received_at"] is None and edited["entry_method"] == edited["prescription_kind"] == ""
+        with pytest.raises(homecare_records.InvalidFields):
+            rx.update(db, 1, {"note": "合成追記"}, expected_version=1, actor=actor)
+        assert rx.prescription(db, 1) == record
+        assert record["received_at"] is None and record["entry_method"] == record["prescription_kind"] == ""
         after = [dict(row) for row in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY position")]
-        # 0019 added the marks and the comment, 0020 the rp form (#1084); both leave the old values as they were.
+        # 0019, 0020 and 0027 leave old values intact, without inventing electronic directions.
         added = {"one_pack": None, "mixing": None, "comment": "", "rp_no": None, "times": None, "total_quantity": None,
                  "total_unit": "", "route": "", "administration": "", "mix_no": None, "pack_exclusion": "",
-                 "pack_exclusion_note": "", "kind_source": ""}
+                 "pack_exclusion_note": "", "kind_source": "", "direction": None, "dosage": None}
         assert after == [dict(line, **added) for line in before]
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("UPDATE pharmacy_prescription_lines SET position=61 WHERE position=1")
@@ -85,7 +88,8 @@ def test_entry_limit_marks_and_visit_sheet(ledger, count):
     assert last["one_pack"] is True and last["mixing"] is True and last["comment"] == "仮" * 200
     assert set(last) == set(rx.LINE_FIELDS)
     with pytest.raises(homecare_records.InvalidFields) as error:
-        rx.update(db, record["prescription_id"], {"lines": _values(pid, 61)["lines"]}, expected_version=1, actor=actor)
+        rx.update(db, record["prescription_id"], {"lines": _values(pid, 61)["lines"], "prep_groups": [], "mixes": []},
+                  expected_version=1, actor=actor)
     assert "lines.61" in error.value.fields
     assert record == rx.prescription(db, record["prescription_id"])
     edited = rx.update(db, record["prescription_id"], {"received_at": "", "prescription_kind": ""},
@@ -105,7 +109,7 @@ def test_invalid_entry_is_atomic_and_method_is_server_owned(ledger):
             rx.create(db, _values(pid, **fields), actor=actor)
     for field, bad in (("one_pack", "false"), ("mixing", 1), ("comment", "仮" * 201)):
         with pytest.raises(homecare_records.InvalidFields) as error:
-            rx.create(db, _values(pid, lines=[{"drug_name": "合成", field: bad}]), actor=actor)
+            rx.create(db, _values(pid, lines=[rx_line("合成", days=7, **{field: bad})]), actor=actor)
         assert error.value.fields == [f"lines.1.{field}"]
     assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 0
     saved = rx.create(db, _values(pid), actor=actor)
@@ -115,7 +119,7 @@ def test_invalid_entry_is_atomic_and_method_is_server_owned(ledger):
 
 def test_temporary_issues_do_not_replace_or_shift_the_refill_forecast(ledger):
     db, actor, pid = ledger
-    temporary = _values(pid, prescription_kind="temporary", lines=[{"drug_name": "合成臨時", "days": 30}])
+    temporary = _values(pid, prescription_kind="temporary", lines=[rx_line("合成臨時", days=30)])
     rx.create(db, temporary, actor=actor)
     assert expected.expected_next(db, pid) is None
     rx.create(db, _values(pid), actor=actor)
@@ -172,7 +176,10 @@ def test_one_change_in_thirty_preserves_original_and_checks_version(ledger):
     confirmed = rx.confirm_periods(db, source_id, actor=actor, registry=REGISTRY, expected_version=1)
     draft = _values(pid, issued_on="2026-12-08", copied_from=source_id,
                     lines=[dict(line, started_on=None, ended_on=None) for line in confirmed["lines"]])
-    draft["lines"][13]["dose"] = "合成変更"
+    changed = draft["lines"][13]
+    changed["dosage"] = {**changed["dosage"], "amount": "2", "single": "2"}
+    changed.pop("dose")
+    changed.pop("daily_quantity")
     with pytest.raises(homecare_store.Conflict):
         rx.create(db, draft, actor=actor, expected_source_version=1)
     other = patient(db, actor, name="合成 別人")["patient_id"]

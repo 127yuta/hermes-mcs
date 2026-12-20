@@ -373,6 +373,9 @@ def _apply_daily_close_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
         (req["close_date"], version, req["actor"], req["command_id"], req["input_hash"],
          json.dumps(current["counts"], ensure_ascii=False, sort_keys=True),
          json.dumps(current["unconfirmed"]), json.dumps(current["uncounted"]), now))
+    scope = req.get("project_ids")
+    db.execute("INSERT INTO daily_closing_scopes(closing_id,project_ids_json) VALUES(?,?)",
+               (cursor.lastrowid, json.dumps("all" if scope is None else sorted(set(scope)))))
     return None, {"closing_id": cursor.lastrowid, "close_date": req["close_date"], "version": version,
                   "counts": current["counts"], "unconfirmed_count": len(current["unconfirmed"]),
                   "uncounted_count": len(current["uncounted"])}

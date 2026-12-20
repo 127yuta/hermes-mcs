@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方の剤形で用法の候補を絞る",
+  "summary": "用法を探すときに内服・頓服・外用などの剤形を反映します。「毎食後」から「朝昼夕食後」の公式候補も探せます。",
+  "details": [
+    "正式名またはコードを指定した場合は、剤形が異なる候補も照合できるようにします。用法の自動選択はしません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_usage_master.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "tests/homecare/test_pharmacy_usage_master.py",
+    "tests/homecare/test_pharmacy_usage_presets.py"
+  ]
+}

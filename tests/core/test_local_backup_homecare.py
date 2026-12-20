@@ -24,6 +24,8 @@ def world(tmp_path, monkeypatch):
     homecare = data / "homecare.db"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     monkeypatch.setattr(local_backup, "HOMECARE_DB", str(homecare))
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(data / "homecare_files"))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(backups / "homecare_files"))
     usage = local_backup.shutil.disk_usage(tmp_path)
     monkeypatch.setattr(local_backup.shutil, "disk_usage",
                         lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
@@ -264,6 +266,51 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
     assert not (parent / "restored").exists()
 
 
+@pytest.mark.parametrize("damage", [
+    "DELETE FROM schema_migrations WHERE module='core' AND number=2",
+    "UPDATE schema_migrations SET name='other.sql' WHERE module='pharmacy' AND number=1",
+    "UPDATE schema_migrations SET sha256='bad' WHERE module='core' AND number=1",
+    "UPDATE schema_migrations SET module='unknown' WHERE module='pharmacy'",
+    "DROP TABLE pharmacy_work_items",
+    "DROP TABLE patient_files",
+    "ALTER TABLE patient_files RENAME COLUMN size TO other_size",
+])
+def test_missing_inventory_invalidates_the_old_marker_and_blocks_restore(world, monkeypatch, capsys, damage):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute(damage)
+        db.commit()
+    backups.mkdir(mode=0o700)
+    copy = backups / "homecare-20261101.db"
+    shutil.copyfile(homecare, copy)
+    st = copy.stat()
+    copy.with_suffix(".db.ok").write_text(f"fk2 {st.st_size} {st.st_mtime_ns}")
+    _stamp(monkeypatch, "20261101")
+    assert not local_backup.marker_matches(str(copy))
+    with pytest.raises(local_backup.MaintenanceError, match="backup_verify_failed"):
+        local_backup.daily_homecare_backup()
+    code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
+    assert code == 1 and out == {"error": "backup_homecare_schema_invalid"}
+    assert not (parent / "restored").exists()
+
+
+def test_unreadable_file_list_does_not_publish_an_empty_result(world, monkeypatch, capsys):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    backups.mkdir(mode=0o700)
+    copy = backups / "homecare-20261101.db"
+    shutil.copyfile(homecare, copy)
+
+    def fail_read(path):
+        raise sqlite3.OperationalError("synthetic read failure")
+
+    monkeypatch.setattr(local_backup, "homecare_file_rows", fail_read)
+    code, out = _cli(capsys, "restore", "--backup", copy.name, "--destination", str(parent / "restored"))
+    assert code == 1 and out == {"error": "backup_io_or_policy_failed"}
+    assert not (parent / "restored").exists()
+
+
 def _file_row(db_path, sha, size, *, withdrawn=False):
     import homecare_records
     db = homecare_store.connect(db_path, MODULES)
@@ -296,6 +343,68 @@ def _content(store_dir, sha, body=b"synthetic-image"):
     return digest, len(body)
 
 
+def test_preupdate_preserves_files_added_after_daily_until_discard(world):
+    homecare, backups, parent = world
+    _records(homecare, "合成").close()
+    assert local_backup.daily_homecare_backup() is None
+    live = homecare.parent / "homecare_files"
+    body = b"%PDF-1.4 synthetic"
+    sha, size = _content(live, "x", body)
+    _file_row(homecare, sha, size)
+    path = local_backup.preupdate_homecare_backup()
+    (live / sha).unlink()
+    assert local_backup.daily_homecare_files_backup()["pruned"] == 0
+    target = parent / "restored"
+    result = mcs_local_backup.restore(os.path.basename(path), destination=str(target))
+    assert result["files_restored"] == 1 and result["files_missing"] == 0
+    assert (target / "homecare_files" / sha).read_bytes() == body
+    local_backup.discard_homecare_preupdate(path)
+    assert not os.path.exists(path + ".files")
+    assert local_backup.daily_homecare_files_backup()["pruned"] == 1
+
+
+def test_preupdate_allows_cleaned_withdrawals_unless_hash_is_still_active(world):
+    homecare, _, _ = world
+    _records(homecare, "合成").close()
+    sha = "b" * 64
+    _file_row(homecare, sha, 10, withdrawn=True)
+    kept = local_backup.preupdate_homecare_backup()
+    assert local_backup._referenced_file_hashes(kept) == {sha: 10}
+    _file_row(homecare, sha, 10)
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.preupdate_homecare_backup()
+    assert local_backup._homecare_preupdate_backups() == [kept]
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, SystemExit, RuntimeError])
+def test_interrupted_preupdate_discards_only_incomplete_copy(world, monkeypatch, failure):
+    homecare, backups, _ = world
+    _records(homecare, "合成").close()
+    local_backup.preupdate_homecare_backup()
+    before = {p: p.read_bytes() for p in backups.glob("homecare-preupdate-*")}
+    error = failure()
+
+    def interrupt(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(local_backup, "_backup_homecare_files", interrupt)
+    with pytest.raises(failure) as caught:
+        local_backup.preupdate_homecare_backup()
+    assert caught.value is error
+    assert {p: p.read_bytes() for p in backups.glob("homecare-preupdate-*")} == before
+
+
+def test_missing_preupdate_content_discards_only_failed_snapshot(world):
+    homecare, backups, _ = world
+    _records(homecare, "合成").close()
+    kept = local_backup.preupdate_homecare_backup()
+    _file_row(homecare, "a" * 64, 10)
+    with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
+        local_backup.preupdate_homecare_backup()
+    assert local_backup._homecare_preupdate_backups() == [kept]
+    assert list(backups.glob("*.files")) == [backups / (os.path.basename(kept) + ".files")]
+
+
 def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkeypatch, tmp_path):
     homecare, backups, _ = world
     files_live = tmp_path / "data" / "homecare_files"
@@ -313,6 +422,10 @@ def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkey
     assert (files_backup / sha).is_file()
     counts = local_backup.daily_homecare_files_backup()
     assert counts["present"] == 1 and counts["copied"] == 0
+    (files_backup / sha).write_bytes(b"!" * size)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["present"] == 0 and counts["copied"] == 1
+    assert (files_backup / sha).read_bytes() == (files_live / sha).read_bytes()
     # pruning: a file no copy references is removed, a planted symlink's target survives
     orphan = files_backup / ("0" * 64)
     orphan.write_bytes(b"orphan")
@@ -327,6 +440,129 @@ def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkey
     assert not orphan.exists() and counts["pruned"] >= 1
     if link is not None:
         assert outside.read_text() == "keep me" and not link.exists()
+
+
+def test_pre_attachment_ledger_has_no_references_and_does_not_block_pruning(world):
+    homecare, _, _ = world
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute("CREATE TABLE schema_migrations(module, number, name, sha256, applied_at)")
+        for number, name, sql, digest in homecare_store._compiled_migrations(MODULES[0].migrations):
+            if number >= local_backup.PATIENT_FILES_VERSION:
+                break
+            db.executescript(sql)
+            db.execute("INSERT INTO schema_migrations VALUES ('core', ?, ?, ?, 1)", (number, name, digest))
+        db.commit()
+    assert local_backup._referenced_file_hashes(homecare) == {}
+
+
+@pytest.mark.parametrize("damage", [("bad", 1), ("0" * 64, -1), ("0" * 64, 2)])
+def test_bad_attachment_reference_cannot_authorize_pruning(world, damage):
+    homecare, _, _ = world
+    with closing(sqlite3.connect(homecare)) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", [("0" * 64, 1), damage])
+        db.commit()
+    assert local_backup._referenced_file_hashes(homecare) is None
+    assert not homecare.with_suffix(".db.files").exists()
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_truncated_file_list_never_prunes_referenced_attachments(world, monkeypatch, compressed):
+    import lzma
+
+    _, backups, _ = world
+    store = backups / "homecare_files"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    db_path = backups / "homecare-20261101.db"
+    sidecar = backups / "homecare-20261101.db.files"
+    refs = [_content(store, "x", body) for body in (b"one", b"two")]
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", refs)
+        db.commit()
+    assert local_backup._referenced_file_hashes(db_path) == dict(refs)
+    if compressed:
+        db_path.with_suffix(".db.xz").write_bytes(lzma.compress(db_path.read_bytes()))
+        db_path.unlink()
+    intact = sidecar.read_bytes()
+    for damaged in (b"", b"".join(intact.splitlines(keepends=True)[:-1]), f"{refs[0][0]} 3\n".encode()):
+        sidecar.write_bytes(damaged)
+        counts = local_backup.daily_homecare_files_backup()
+        assert counts["present"] == 2 and counts["pruned"] == 0
+        assert sidecar.read_bytes() == intact
+        assert all((store / sha).is_file() for sha, _ in refs)
+
+
+def test_old_manifest_timeout_preserves_files_and_prioritizes_the_newest_copy(world, monkeypatch):
+    import lzma
+
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    old = _content(store, "x", b"old")
+    new = _content(live, "x", b"new")
+    orphan = _content(store, "x", b"unreferenced")
+    for name, entry in (("homecare-20261101.db", old), ("homecare-20261102.db", new)):
+        with closing(sqlite3.connect(backups / name)) as db:
+            db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+            db.execute("INSERT INTO patient_files VALUES (?, ?)", entry)
+            db.commit()
+    plain = backups / "homecare-20261101.db"
+    compressed = backups / "homecare-20261101.db.xz"
+    compressed.write_bytes(lzma.compress(plain.read_bytes()))
+    plain.unlink()
+    manifest = backups / "homecare-20261101.db.files"
+    legacy = f"{old[0]} {old[1]}\n".encode()
+    manifest.write_bytes(legacy)
+    reads = []
+    read = lzma.LZMAFile.read
+
+    def expire_after_one_chunk(stream, size=-1):
+        reads.append(size)
+        return read(stream, size)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(local_backup, "COMPRESS_CHUNK", 1024)
+        clock.setattr(lzma.LZMAFile, "read", expire_after_one_chunk)
+        clock.setattr(local_backup, "monotonic", lambda: float(bool(reads)))
+        counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert reads == [1024] and counts["copied"] == 1
+    assert counts["skipped_deadline"] == counts["prune_skipped"] == 1
+    assert counts["pruned"] == counts["unreadable_copies"] == 0
+    assert manifest.read_bytes() == legacy and not list(backups.glob("probe-*"))
+    assert all((store / sha).is_file() for sha, _ in (new, old, orphan))
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["pruned"] == 1 and not (store / orphan[0]).exists()
+    assert manifest.read_bytes() != legacy and (store / old[0]).read_bytes() == b"old"
+
+
+def test_expired_manifest_scan_never_replaces_the_file_list_or_prunes(world, monkeypatch):
+    _, backups, _ = world
+    store = backups / "homecare_files"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    sha, size = _content(store, "x")
+    with closing(sqlite3.connect(backups / "homecare-20261101.db")) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", [(sha, size)] * 1000)
+        db.commit()
+    clock = [0]
+    stop_at = local_backup.sql_deadline.stop_at
+
+    def expire_during_query(db, deadline, **kwargs):
+        stop_at(db, deadline, **kwargs)
+        clock[0] = deadline
+
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_backup.sql_deadline, "stop_at", expire_during_query)
+    counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert counts["skipped_deadline"] == counts["prune_skipped"] == 1
+    assert counts["unreadable_copies"] == counts["pruned"] == 0
+    assert (store / sha).is_file() and not list(backups.glob("*.files"))
 
 
 def test_compressed_rotation_keeps_file_sidecar_and_references(world, monkeypatch, tmp_path):
@@ -440,15 +676,17 @@ def test_malformed_file_hashes_are_never_used_as_paths(world, monkeypatch, tmp_p
     try:
         _file_row(homecare, "../escaped", 3)
         _stamp(monkeypatch, "20261101")
-        assert local_backup.daily_homecare_backup() is None
+        assert local_backup.daily_homecare_backup() == "skipped_files_unreadable"
     finally:
         live.close()
-    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") is None
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["unreadable_copies"] == 1 and counts["prune_skipped"] == 1
     assert local_backup._copy_one_file("../escaped", 3, None) == "failed"
     assert not (backups / "escaped").exists()
     # a sidecar carrying a malformed name is not trusted; the copy is read again
     (backups / "homecare-20261101.db.files").write_text("../escaped 3\n", encoding="ascii")
-    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") is None
     out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
     assert out["files_restored"] == 0 and out["files_missing"] == 1
     assert not (parent / "escaped").exists() and not (parent / "restored" / "homecare_files").exists()
@@ -525,3 +763,38 @@ def test_damaged_source_is_reported_and_retried(world, monkeypatch):
     (live / sha).write_bytes(b"one")
     assert local_backup.daily_homecare_backup() is None
     assert (store / sha).read_bytes() == b"one"
+
+
+def test_unstored_files_precede_full_hash_rechecks(world, monkeypatch):
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    entries = sorted(_content(live, "x", data) for data in (b"one", b"two", b"three"))
+    store.mkdir(parents=True)
+    for sha, size in entries[:-1]:
+        (store / sha).write_bytes((live / sha).read_bytes())
+    with closing(sqlite3.connect(backups / "homecare-20261101.db")) as db:
+        db.execute("CREATE TABLE patient_files(sha256, size)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", entries)
+        db.commit()
+    clock = [0]
+    read = local_backup.homecare_content.read_verified
+
+    def charge_read(*args):
+        body = read(*args)
+        clock[0] += 1
+        return body
+
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_backup.homecare_content, "read_verified", charge_read)
+    counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert counts["copied"] == counts["prune_skipped"] == 1
+    assert counts["skipped_deadline"] == 2
+    assert (store / entries[-1][0]).read_bytes() == (live / entries[-1][0]).read_bytes()
+    broken, size = entries[0]
+    (store / broken).write_bytes(b"x" * size)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["copied"] == 1 and counts["present"] == 2
+    assert (store / broken).read_bytes() == (live / broken).read_bytes()

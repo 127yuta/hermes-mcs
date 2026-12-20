@@ -160,6 +160,31 @@ def test_ocr_search_does_not_require_local_inference_but_rejects_replaced_docume
         ledger.close()
 
 
+@pytest.mark.parametrize("damage", [
+    {"state": []}, {"state": {}}, {"attachment_id": True}, {"attachment_id": 1.0},
+    {"pages": ["broken"]}, {"engine": []}, {"page_extra": "\ud800"},
+])
+def test_invalid_ocr_fields_keep_the_post_searchable_and_the_attachment_pending(tmp_path, damage):
+    ledger, key = seeded(tmp_path)
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+    try:
+        artifact = int(key.split(":")[1])
+        doc = json.loads(ledger.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact,)).fetchone()[0])
+        if "page_extra" in damage:
+            doc["pages"][0].update(damage)
+        else:
+            doc.update(damage)
+        ledger.artifact_add(attachment_ocr.KIND, json.dumps(doc), project_id=1, message_id=10,
+                            meta={"attachment_id": 1})
+        result = notify_task_views.patient_search_view(ledger.db, 1, "合成", cfg=cfg, keep_message_id=True)
+        assert [item["source"] for item in result["items"]] == ["chat"]
+        assert result["skipped"]["ocr_pending"] == 1
+        assert attachment_ocr.current(ledger.db, 1, 1) is None
+        assert attachment_ocr.view(ledger.db, 1, 1, include_text=True) == {"state": "unprocessed", "page_count": 0}
+    finally:
+        ledger.close()
+
+
 def test_ocr_page_cursor_keeps_remaining_pages(tmp_path):
     ledger, key = seeded(tmp_path)
     cfg = {'attachment_ocr': {'enabled': True, 'executable': '/synthetic/yomitoku'}}

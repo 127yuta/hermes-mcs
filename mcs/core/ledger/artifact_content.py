@@ -27,7 +27,7 @@ MIGRATION_BATCH_ROWS = 300
 MIGRATION_BATCH_BYTES = 4 * 1024 * 1024
 
 _MAGIC_SQL = "x'4d435a31'"
-_DIGITS_GLOB = "'" + "[0-9]" * 10 + "'"
+_DIGITS_HEX_GLOB = "'" + "3[0-9]" * 10 + "'"
 
 
 class ContentError(ValueError):
@@ -118,24 +118,33 @@ def encoded_sql(column):
     return f"(typeof({column})='blob' AND substr({column},1,4)={_MAGIC_SQL})"
 
 
+def _declared_sql(column):
+    """The header is ASCII even in a UTF-16 database, where a direct blob cast misreads it."""
+    header = f"substr({column},5,10)"
+    # Each ASCII digit is 0x30..0x39. Take its low nibble only on UTF-16 ledgers.
+    digits = "||".join(f"substr(hex({header}),{i},1)" for i in range(2, 21, 2))
+    return f"CAST(CASE WHEN octet_length('x')=1 THEN {header} ELSE {digits} END AS INTEGER)"
+
+
 def stored_bytes_sql(column):
-    """SQL for the bytes a reader materializes from ``column``: the declared length of a compressed value."""
-    return (f"CASE WHEN {encoded_sql(column)} THEN CAST(substr({column},5,10) AS INTEGER) "
-            f"ELSE octet_length({column}) END")
+    """SQL for the bytes a reader materializes, using the declared length of a compressed value."""
+    return f"CASE WHEN {encoded_sql(column)} THEN {_declared_sql(column)} ELSE octet_length({column}) END"
+
+
+def unsafe_plain_sql(column, limit):
+    """Bound the stored field before checking for NUL characters in text or zero bytes in a BLOB."""
+    return (f"CASE WHEN octet_length({column})>{int(limit)} THEN 1 "
+            f"WHEN typeof({column})='text' AND octet_length('x')=2 THEN instr({column},char(0))>0 "
+            f"WHEN instr(CAST({column} AS BLOB),x'00')>0 THEN 1 ELSE 0 END")
 
 
 def unsafe_sql(column, limit):
-    """SQL that is 1 when ``column`` is over ``limit`` bytes once read, or holds NUL, else 0.
-
-    A compressed value is judged by both its stored size and its declared length (a header
-    that is not 10 digits is unsafe); its NUL check happens on decode. Other values keep the
-    byte-length and embedded-NUL checks, evaluated in that order."""
+    """Bound both the stored size and declared size. Check NUL in compressed values on decode."""
     return (f"CASE WHEN {encoded_sql(column)} THEN CASE "
             f"WHEN octet_length({column})>{int(limit)} THEN 1 "
-            f"WHEN NOT (CAST(substr({column},5,10) AS TEXT) GLOB {_DIGITS_GLOB}) THEN 1 "
-            f"WHEN CAST(substr({column},5,10) AS INTEGER)>{int(limit)} THEN 1 ELSE 0 END "
-            f"WHEN octet_length({column})>{int(limit)} THEN 1 "
-            f"WHEN instr(CAST({column} AS BLOB),x'00')>0 THEN 1 ELSE 0 END")
+            f"WHEN NOT (hex(substr({column},5,10)) GLOB {_DIGITS_HEX_GLOB}) THEN 1 "
+            f"WHEN {_declared_sql(column)}>{int(limit)} THEN 1 ELSE 0 END "
+            f"ELSE {unsafe_plain_sql(column, limit)} END")
 
 
 def check_kinds(kinds, decode_rows=False):
@@ -163,6 +172,12 @@ def migration_plan(db, kinds, *, decode_rows=False) -> dict:
     return out
 
 
+def check_cursor(after_id):
+    """A resume point must fit SQLite's signed row ID, including the initial zero."""
+    if type(after_id) is not int or not 0 <= after_id < 2**63:
+        raise ValueError("artifact_compress_cursor_invalid")
+
+
 def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
                   max_rows=MIGRATION_BATCH_ROWS, max_bytes=MIGRATION_BATCH_BYTES) -> dict:
     """Rewrite one short batch of rows after ``after_id`` in one write transaction.
@@ -171,11 +186,10 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
     rows back as their text. Each row is written only after its new value is proven to read
     back as the old text, and only while the row still holds the value read (a concurrent
     rewrite is skipped as a conflict). Rows that stay as they are count as ``kept``; a
-    compressed row that cannot be decoded is left untouched as ``unreadable``. Repeating a
+    row that cannot be decoded is left untouched as ``unreadable``. Repeating a
     batch, or the whole migration, changes nothing more."""
     kinds = check_kinds(kinds, decode_rows)
-    if type(after_id) is not int or after_id < 0:
-        raise ValueError("artifact_compress_cursor_invalid")
+    check_cursor(after_id)
     stats = {"rewritten": 0, "kept": 0, "conflict": 0, "unreadable": 0,
              "bytes_before": 0, "bytes_after": 0}
     marks = ",".join("?" for _ in kinds)
@@ -183,10 +197,13 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
     with db:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
+        # Read TEXT as bytes: one malformed legacy value must not abort the entire fetch.
+        # SQLite casts to the database encoding, which need not be UTF-8.
+        encoding = None if decode_rows else db.execute("PRAGMA encoding").fetchone()[0]
         # Rows are fetched one at a time until the byte budget is spent, so one batch never
         # reads or holds more than about max_bytes (plus one row) under the write lock.
         cursor = db.execute(
-            f"SELECT artifact_id,kind,content FROM artifacts WHERE kind IN ({marks}) "
+            f"SELECT artifact_id,kind,CAST(content AS BLOB) FROM artifacts WHERE kind IN ({marks}) "
             f"AND artifact_id>? AND {form} ORDER BY artifact_id LIMIT ?",
             (*kinds, after_id, max_rows))
         rows, read, exhausted = [], 0, False
@@ -197,8 +214,7 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
                     exhausted = True
                     break
                 rows.append(row)
-                old = row[2]
-                read += len(old) if isinstance(old, bytes) else len(old.encode("utf-8", "surrogatepass"))
+                read += len(row[2])
         finally:
             cursor.close()
         last_id = after_id
@@ -212,6 +228,11 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
                     continue
                 stored = "typeof(content)='blob'"
             else:
+                try:
+                    old = old.decode(encoding)
+                except UnicodeDecodeError:
+                    stats["unreadable"] += 1
+                    continue
                 new = _compress(old)
                 if new is None:
                     stats["kept"] += 1

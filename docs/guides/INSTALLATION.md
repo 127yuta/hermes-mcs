@@ -665,7 +665,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
 | `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
-| `stamps.enabled` | bool | `true`（版の既定に従う） | 通知カードからMCSへスタンプを送る。カード通知・操作者（`stamps.operators`）・MCSアカウント（`mcs_account_user_id`）がそろったときだけ働く。ウィザードはカード通知と操作者があれば質問し、MCSアカウントが未設定の間はオンを明示できない（オフと既定のままは選べる）。[スタンプの仕様](../specs/stamp-management.md) |
+| `stamps.enabled` | bool | `true`（版の既定に従う） | ケアボードと通知カードからのスタンプ送信をまとめて切り替える。送信にはMCSアカウント（`mcs_account_user_id`）と操作する人の登録（`stamps.operators`）が必要。ウィザードはカード通知と操作者を設定した場合に質問する。通知カードを使わない場合も、書き込み可能なケアボードに職員の操作者（`homecare:<職員ID>`）を登録すると質問が出る。MCSアカウントが未設定の間はオフか既定のままを選べる。[スタンプの仕様](../specs/stamp-management.md) |
 | `attachment_ocr.enabled` | bool | `false`（未設定は `false` と同じ） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
 | `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧。以前の名前 `extract.patient_context_nightly` だけがある設定では、ウィザードもその名前のまま読み書きする |
 | `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |

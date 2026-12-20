@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "初回取得の履歴だけで確認済みのカードを未確認に戻さない",
+  "summary": "Slackの未確認一覧で、初回取り込みの履歴や通知対象の期間より古い返信を新しい返信として扱わなくなります。",
+  "details": [
+    "閲覧できる部屋ごとに履歴の範囲をまとめて調べ、対象になる新しい返信があれば一覧に残します。確認記録は変更しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/notify/notify_task_views.py",
+    "tests/notify/test_card_extras.py"
+  ]
+}

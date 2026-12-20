@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "一覧に戻った部屋の確認待ちをその場で解除する",
+  "summary": "一覧で再び確認できた部屋は、その後の取得が中断した場合も巡回対象に戻ります。再試行できる時刻になっただけで未取得を完了にしません。",
+  "details": [
+    "通常の未読一覧と部屋一覧のどちらで復帰しても対象の部屋だけを解除します。人による確認が必要なほかの部屋はそのまま残します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/ingest/frontier_retry.py",
+    "mcs/ingest/collection_stages.py",
+    "mcs/ingest/job_ops.py",
+    "tests/ingest/test_walk_tick_cap.py"
+  ]
+}

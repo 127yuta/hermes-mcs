@@ -7,6 +7,12 @@ Hermes経由の導入・更新にはuvが必要です。Hermesのディレクト
 一般の認証情報は環境変数を優先し、必要に応じて `~/.mcs/.env`、`~/.hermes/.env` の順に探します。更新前に、使っているファイルの所有者と権限を `ls -l` で確認してください。ファイルの中身を表示する必要はありません。
 一般の読取りに使えるのは、MCSの実行ユーザーが所有し、グループと他のユーザーには権限がない、64 KiB以下の通常ファイルです。`0644` のファイルやシンボリックリンクなど、この条件を満たさないファイルは警告 `local_file_permissions_weak` を出して読み飛ばします。本人が所有する通常ファイルの権限が `0644` なら、対象のファイルを `chmod 600` で変更してください。Jev・Anthropic・OpenAIの実行時キーにはMCS専用の `~/.mcs/.env` を使い、権限は `0600` が必要です。
 
+### 1.5.0 への更新前に在宅台帳と添付を保全する
+
+更新前に、旧版で開ける在宅台帳と必要な添付がそろっていることを[ローカルバックアップの手順](BACKUP.md#local)で確認してください。版を切り替えるとき、更新処理は原本DB（ledger）に加え、標準の `data/homecare.db` があれば台帳を `homecare-preupdate-*.db` に、台帳が参照する患者ファイルの実体を `data/backups/homecare_files/` に退避します。別の場所にある台帳は対象外です。
+
+巻戻しで自動復元の対象になるのは原本DBです。旧版が移行後の台帳を開けない場合は、更新後の台帳と添付を保全し、[台帳を戻す手順](BACKUP.md#homecare-restore)で更新前の世代を新しい私有ディレクトリに復元します。復元した台帳には退避後の入力がなく、手入力の記録はMCSから取り直せません。記録の差分と添付の不足数（`files_missing`）を確認し、担当者が復旧方針を決めるまで稼働中の台帳や添付を上書きしないでください。
+
 ### 固定URLと職員の認証を引き継ぐ
 
 Tailscale専用HTTPSを使う場合は、配信元のMacの端末名とTailscaleの登録、`config.json` の `remote_access`、台帳 `data/homecare.db` を引き継ぎます。更新前に台帳のバックアップを確認してください。台帳の移行（0036）で端末の承認とパスキーの保存先を追加します。既存の有効なログインは元の期限まで使えます。通常の更新で端末の再承認やパスキーの再登録は不要です。
@@ -105,7 +111,7 @@ git -C "$REPO" show "${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"   #
 | `current` / `target` | 現在のタグ・SHA・DB schema / 移行先 |
 | `blockers` | 解消が必要なエラートークン |
 | `reinstall` | `install_sh_changed`（install.sh 変更）・`standalone_requirements_changed`（独立モード SDK 固定版の変更）・`ocr_requirements_changed`（前回 `--with-yomitoku` を選択し、OCR の依存一覧・固定版一覧・導入スクリプト・モデルの定義のいずれかが変わった場合） |
-| `schema_bump` | DB の版変更。あれば事前バックアップからの復元が巻戻しに含まれる |
+| `schema_bump` | 原本DB（ledger）の版変更。あれば事前バックアップからの復元が巻戻しに含まれる |
 | `restarts` | 更新後に必要な再起動（`gateway`・`lineworks_adapter`・`local_chat`） |
 | `recovery_tool_changed` | 復旧 watchdog の変更。`reinstall` 経路なら自動で反映（`--no-recovery` を付けた場合を除く）。`apply` 経路では適用後に、承認を得て `./install.sh <opt-out> --no-services` を再実行する |
 | `install_args` | 前回の導入で省略した項目。設定の集約後は `~/.mcs/config.json` から読み取る。移行前だけ旧 `data/install_options.json` と照合する。`null` は未記録、読取不能、形式不正、または移行前の記録の不一致 |
@@ -125,6 +131,8 @@ merge 後の `services` が置き換える。`reinstall` 経路では `--install
 
 ### 2-A. 公開前の固定候補をこのMacへ適用する場合
 
+以下はHermes連携の例です。standaloneでは `--repo "$REPO"` の後、`plan` と `apply` の前にそれぞれ `--target-standalone` を付けます。`--installed-standalone` と対話形式の `guide` では未公開候補を指定できません。
+
 運用者が「本番で動作を確認してから公開する」と承認した場合は、`--candidate-sha` で未公開のローカル候補を指定できます。タグ・GitHub Releaseは作成しません。候補の40桁SHAと、レビュー時点の本番HEADの40桁SHAを固定し、変更をコミットしてから使います。branch名・省略SHA・tag object・tree・blobは指定できません。候補は本番checkoutのローカルGit objectとして存在し、本番HEADの子孫である必要があります。
 
 ```bash
@@ -138,7 +146,7 @@ git -C "$REPO" show "${CANDIDATE_SHA}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 
 release owner を使わない通常更新で、提供元別設定に未移行の既存環境では、まず橋渡し版 `efd6df5a8870fc15aaf9ce749759f1b02a5f67ff`、続けて今回の候補を適用します。どちらもこの手順の更新プログラムを使い、それぞれの更新開始時点のHEADと導入引数を指定します。移行元を確認できない場合や、処理の停止・ロックを確認できない場合は、設定を分離せず停止します。旧版の3ファイルを使っている場合は、提供元ごとの内容と確定記録を照合したうえで、各施設の `config.json` にまとめます。移行後の設定変更には設定画面またはCLIを使います。承認待ちや送信結果不明の記録は解除しません。
 
-`plan`の`target.kind`は`local_candidate`、`target.tag`は`null`です。`blockers`が空になるまで§3の手順で対処します。候補に`install.sh`等の変更があれば、公開版と同じく`route=reinstall`になります。前回の導入内容とopt-outは§4で確認し、そのまま引き継いでください。復旧watchdogを導入済みなら省略しません。
+`plan`の`target.kind`は`local_candidate`、`target.tag`は`null`です。`blockers`が空になるまで§3の手順で対処します。候補に`install.sh`等の変更があれば、公開版と同じく`route=reinstall`になります。前回の導入内容とopt-outは§4で確認し、そのまま引き継いでください。導入済みの復旧監視は§3-A・§4に従って扱います。
 
 明示承認後、`route=apply`なら次を実行します。`route=reinstall`では同じコマンドに`--reinstall`と、§4で確認した各`--install-arg=...`を追加します。理由には秘密値・患者情報を含めず、200字以内で記載してください。
 
@@ -214,15 +222,17 @@ C の適用がコード切替前に失敗した場合は、HEAD が B で、未�
 次をまとめて提示し、適用の承認を得る（既に同じ内容で承認済みなら聞き直さない）。
 
 - 現在版→移行先、`route`、停止の見込み時間
+- 更新前のバックアップを取る前から、更新または復旧後の検証が終わるまで、ケアボードへの書込みを控えるよう利用者に伝える。提供元設定の移行後は旧版へ戻せない場合がある（§7）。
 - `notes` の要約（版ごと。必要な追加操作を明示）
 - `reinstall` の場合: install.sh の再実行と、使う opt-out。`plan` の `install_args` が配列なら
   その opt-out を使い、確認は不要（空配列は opt-out なし）。`null` のときは記録の欠落・不正・
   不一致を区別できないため、自動更新と再導入を停止し、担当者に確認を依頼する。
   旧記録と中央設定の両方に省略項目がないと確認できた場合は、ユーザーに
   `--no-llm`（自前 LLM サーバ）・`--no-brew`・`--no-plugin`・`--no-recovery` のどれを使っていたか確認する
-  （`--mode` は不要。設定から自動判定）。`~/.mcs-recovery/` があるなら復旧機能は導入済みなので、
-  `install_args` や回答に `--no-recovery` があっても除き、`notes` が求める場合だけ付ける
-  （付けると復旧ツールが古いまま残る）。
+  （`--mode` は不要。設定から自動判定）。復旧監視の導入状況は `org.mcs.recovery` の登録と配置で判断します。
+  再導入では保存済みの引数と今回の指定を統合するため、コマンドから `--no-recovery` を外しても保存済みの指定は残ります。
+  導入済みの監視を更新する必要があるのに保存済みの指定で省略される場合は、適用前に止め、担当者に設定の確認を依頼してください。
+  §2の `notes` が監視の修復のために省略を求める場合だけ、今回の指定に `--install-arg=--no-recovery` を追加します。§3-Aの移行では省略できません。
   新しい選択は利用者が install.sh を直接実行して成功したときに記録する。standalone では
   明示指定の有無にかかわらず `--no-plugin` を記録する。通常の更新では、
   検証済みの旧記録があり中央設定に記録がなければ、run.lock を取得後、mergeの前にその値を中央設定へ写す。
@@ -280,7 +290,7 @@ C の適用がコード切替前に失敗した場合は、HEAD が B で、未�
 `--no-fetch` は起動役の事前取得を省くだけで、plan・applyのタグ照合はネットワークを使う。
 適用は移行先版の `mcs_update.apply` が行う: 更新ロック取得 → 検査 → `data/backups/preupdate-*.db` 取得 →
 実行ロック → 常駐処理の停止 → `git merge --ff-only` → 新コードで（再導入 →）サービス再同期 → 再起動 →
-DB を開いて移行（加法 migration）→ 事後検証。失敗時は自動で元の SHA へ戻し、schema 変更があれば DB を復元する
+DB を開いて移行（加法 migration）→ 事後検証。失敗時は自動巻戻しを試みる。§7の条件で保留されず元の SHA へ戻った場合、原本DB（ledger）の schema 変更があれば原本DBを復元する
 （復元前の損失報告に人承認が必要な場合は保留になる）。移行記録にあるHermesのコードとvenvは退避から戻せるが、brewなど再導入のその他の副作用は巻き戻らない。
 
 【検証】終了コード 0。0 以外は §7。
@@ -310,6 +320,8 @@ mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human 
 5. 使用中のgatewayまたは独立host・通知アダプターと抽出ワーカー3本について、更新後に起動したプロセスであることと稼働状態を確認します。古いworkerが新しい通知形式を保留している場合、保存ファイルを削除して再送させず、更新したworkerで通常の配送を再開します。
    Hermes の Slack では、カードを送るのは plugin settings の `slack_profile` の profile だけです。複数 profile の gateway で他の profile の接続が見送られた場合は、イベントログ `hermes.plugin.mcs_slack` に `worker_disabled`（`reason=profile_mismatch`）が出ます。これは正常な動作です。`channel_not_found` だけを根拠に再送しません。成否不明（`unknown`）や再送上限（`resend_exhausted`）の配送を、保存データの書換えや強制再送で解除しません。
 6. 検証:
+
+候補の適用失敗は `state.attempts` の `candidate:<SHA>`（候補の40桁SHA）で確認します。Slackの準備は適用後に行うため、準備に失敗すると適用済みでもコマンドが異常終了することがあります。次の条件で適用済みと確認できたら、同じ候補を再適用せず、本節の手順でSlackの準備だけを再開してください。
 
 以下は公開タグの確認例です。§2-Aの未公開候補では、`git -C "$REPO" rev-parse HEAD` と `status` の `current_sha`・`state.applied[-1].sha` が候補SHAに一致し、`state.applied[-1].target_kind=local_candidate`、`state.applying=null` であることを確認します。
 再planでは `--to "$TAG"` の代わりに `--candidate-sha "$CANDIDATE_SHA" --base-sha <適用後HEADの40桁SHA>` を指定します。更新前の `BASE_SHA` を再利用すると `base_sha_mismatch` で止まるため、その結果だけで更新失敗と判断せず、適用後のHEADで再計画してください。
@@ -342,6 +354,9 @@ Pythonや接続用ライブラリの移行中に止まった場合は、**移行
 Hermesのコードが更新開始時・移行先のどちらとも違う場合、ブランチ上や変更中の場合、移行記録が空・不正な場合も、環境や退避を動かす前に停止します。既存の`--keep-hermes-checkout`を明示した環境は、記録したcommitから変わっておらず変更もない場合に限り、ブランチ上でも保持できます。変更を破棄したり記録を削除したりして回避しないでください。
 1.0.24以前の更新ツールが作った古い移行記録が残っている場合も、移行先の版を記録から確認できず停止することがあります。管理担当者が元の更新対象と退避を確認してください。
 
+- 提供元設定の移行後、旧版の読取り処理が移行後の設定に対応すると検証できない場合は、通常の `rollback` も適用失敗時の自動巻戻しも `provider_rollback_target_unverified` で旧版への切替前に保留します。
+  適用失敗時に再導入とサービス設定の再生成が完了し、現在の提供元設定の再検証と常駐処理の再起動に成功した場合は、現在版で復旧を続けます。`data/recovery_report.json` の `recovery_action` が `forward_recovery_after_completed_reinstall` なら、`mcs_update.py recover` で後処理を確認してください。
+  保留が続く場合は `mcs_update.py status` と復旧レポートを確認し、記録を残したまま管理担当者に引き継いでください。
 - apply が非0: `status` の `attempts[$TAG].detail` を報告する。自動巻戻し済みなら checkout は元の SHA。
   `rollback failed — escalate` の場合は追加操作をせず報告する（復旧 watchdog と人の判断に委ねる）。
   schema 変更を伴う更新で旧版の checkout へ戻した後なら、DB 復元が完了するまで抽出処理と更新 marker を止めたままにする（通知は復旧レポートで行う）。

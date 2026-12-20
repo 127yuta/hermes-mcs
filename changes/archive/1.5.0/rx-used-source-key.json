@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "同じ受付で登録した処方元を前回Doの次の候補から除外",
+  "summary": "過去の日付で処方を登録したときも、医療機関名の全角・半角の違いや統合前の名称で、同じ処方元が「続けて」の候補にもう一度出るのを防ぎます。同名でも別の処方元や未連携の履歴は候補に残します。",
+  "upgrade": "追加操作は不要です。保存済みの処方や処方元の統合状態は変わりません。",
+  "details": ["処方の登録・訂正後は、処方元を統合している場合は統合先の番号で、未連携の履歴は医療機関名と診療科で照合します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_api.py", "tests/views/local_chat_dom_checks.js"]
+}

@@ -17,13 +17,14 @@ _SCRIPTS = (
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "settings.js", "monthly_outputs.js", "recipient_output.js",
     "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js",
-    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
+    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
-    "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat.js",
+    "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )
 _STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css")
 FILES = {"": ("index.html", _HTML),
+         "mcs-reactions.png": ("mcs-reactions.png", "image/png"),
          **{name: (name, _JS) for name in _SCRIPTS},
          **{name: (name, _CSS) for name in _STYLES}}
 BUNDLES = {"workspace.js": _JS, "workspace.css": _CSS}
@@ -47,7 +48,12 @@ def resident_page():
     page, styles = _combine(page, _STYLES, '<link rel="stylesheet" href="{}">', "workspace.css", b"\n")
     page, scripts = _combine(page, _SCRIPTS, '<script src="{}" defer></script>', "workspace.js", b"\n;\n")
     files = {"": page.encode("utf-8"), "workspace.css": styles, "workspace.js": scripts}
-    return {name: (data, gzip.compress(data, compresslevel=5, mtime=0)) for name, data in files.items()}
+    result = {}
+    for name, data in files.items():
+        compressed = gzip.compress(data, compresslevel=5, mtime=0)
+        tags = (_etag(data), _etag(compressed)) if name in BUNDLES else None
+        result[name] = (data, compressed, tags)
+    return result
 
 
 def build_hash():
@@ -67,10 +73,10 @@ def _etag(data):
     return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
 
 
-def content(route, resident, encodings):
+def content(route, resident, encodings, *, bundled=False):
     """Return the bytes, media type and headers for an already authorized static file."""
-    if resident and (not route or route in BUNDLES):
-        data, compressed = resident_page()[route]
+    if (resident or bundled) and (not route or route in BUNDLES):
+        data, compressed, tags = resident_page()[route]
         mime = BUNDLES.get(route, _HTML)
         headers = (("Vary", "Accept-Encoding"),)
         # Use the explicit, unweighted browser token. Fall back to identity for unknown preferences.
@@ -78,11 +84,12 @@ def content(route, resident, encodings):
         body = compressed if gzipped else data
         if gzipped:
             headers += (("Content-Encoding", "gzip"),)
-        if route in BUNDLES:
+        # Capability URLs must stay no-store, including their static bundles.
+        if resident and tags:
             # The bundles hold no session or patient data. The browser may keep them, but must ask
             # again on every load, so an unchanged file costs a 304 and each request still passes
             # the sign-in check. The page itself stays no-store so a signed-out screen is never restored.
-            headers += (("ETag", _etag(body)), ("Cache-Control", "private, no-cache"))
+            headers += (("ETag", tags[gzipped]), ("Cache-Control", "private, no-cache"))
         return body, mime, headers
     name, mime = FILES[route]
     return (ASSETS / name).read_bytes(), mime, ()

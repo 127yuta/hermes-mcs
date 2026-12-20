@@ -30,7 +30,8 @@ def compare(left, right):
     if a.keys() != b.keys():
         raise ValueError("unpaired cases")
     def metrics(report):
-        return {"model": report["actual_model"], "errors": len(report["errors"]),
+        return {"model": report["actual_model"], "preset": report.get("preset"),
+                "errors": len(report["errors"]),
                 "success": report["e2e_success_rate"], "seconds": report["elapsed_s"],
                 "latency": report["performance"], "forbidden": report["false_assertion"]["total"],
                 "fields": report["fields"], "server_rss_kib": report.get("server_rss_kib")}
@@ -93,6 +94,7 @@ def measure(directory, backend, progress=None):
                 report = json.loads(path.read_text())
                 if report["actual_model"] != model or not report["n_cases"]:
                     raise ValueError("unexpected report")
+                report["preset"] = profile.get("preset", "inkling")
                 report["server_rss_kib"] = [before, rss(sw)]
                 reports[name] = report
             staged = Path(temp) / "result.json"
@@ -101,11 +103,23 @@ def measure(directory, backend, progress=None):
             os.link(staged, output)
 
 
-def publish_summary(results, root):
+def publish_summary(results, root, profile):
     """Publish only numeric aggregates. No case IDs, message text or model paths."""
-    summary = {}
+    import llm_switch as sw
+    if set(results) != set(CORPORA):
+        raise ValueError("missing or changed comparison corpus")
+    preset = results[CORPORA[0]]["inkling"].get("preset")
+    if (not isinstance(preset, str) or not preset.strip()
+            or preset != profile.get("preset", "inkling")
+            or profile.get("qwen") == profile.get("inkling")):
+        raise ValueError("missing or changed comparison preset")
+    summary = {"preset": preset, "comparison_key": sw.comparison_key(profile)}
     for key in ("qwen", "inkling"):
         rows = [pair[key] for pair in results.values()]
+        model = profile.get(key)
+        if (not isinstance(model, str) or not model.strip()
+                or any(row.get("model") != model or row.get("preset") != preset for row in rows)):
+            raise ValueError("missing or changed comparison identity")
         meds = [row["fields"].get("meds", {}) for row in rows]
         tp, fp, fn = (sum(item.get(metric, 0) for item in meds) for metric in ("tp", "fp", "fn"))
         usage = [v for row in rows for v in row.get("server_rss_kib") or [] if type(v) is int]
@@ -117,8 +131,6 @@ def publish_summary(results, root):
                             precision=tp / (tp + fp) if tp + fp else None,
                             recall=tp / (tp + fn) if tp + fn else None,
                             rss=max(usage) * 1024 if usage else None)
-    preset = root / "preset"
-    summary["preset"] = preset.read_text().strip() if preset.is_file() else "inkling"
     summary["recorded"] = int(time.time())
     summary["regressions"] = sum(len(pair.get("regressions", [])) for pair in results.values())
     with tempfile.TemporaryDirectory(dir=root) as staging:
@@ -126,6 +138,21 @@ def publish_summary(results, root):
         file.write_text(json.dumps(summary, allow_nan=False))
         file.chmod(0o600)
         os.replace(file, root / "comparison.json")
+    return summary
+
+
+def record_quality(settings, summary):
+    """History is optional once the comparison has been published."""
+    try:
+        import llm_monitor
+        if llm_monitor.owner(settings):
+            llm_monitor.quality(settings, summary)
+    except Exception:
+        print("比較結果は保存しましたが、品質履歴を更新できませんでした。", file=sys.stderr)
+
+
+class ChangedPreset(Exception):
+    pass
 
 
 class Cancelled(Exception):
@@ -146,20 +173,30 @@ def restore(sw, settings):
         raise sw.Refused("restore profile changed")
     with sw.guard(sw.ROOT / "lock"):
         # A cancelled or timed-out request can still be decoding.
-        if sw.current() and not (sw.ROOT / "pending").exists():
+        service = sw.current()
+        stopped = service is not None and service[2] is None
+        if stopped:
+            sw.switch("qwen", settings, stopped=service)
+        elif service and not (sw.ROOT / "pending").exists():
+            # Login reloads the original LaunchAgent even if Strata's marker survived.
+            if ((sw.ROOT / "active").exists()
+                    and service[1] == Path.home() / "Library/LaunchAgents" / (settings["label"] + ".plist")
+                    and sw.selected_model(sw.ENDPOINT, settings["qwen"]) == settings["inkling"]):
+                sw.switch("qwen", settings)
             sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
             if sw.verified_backend() == settings[original]:
                 journal.unlink()
                 return
         if original == "inkling" and ((sw.ROOT / "pending").exists() or not sw.current()):
             sw.switch("qwen", settings)
-        sw.switch(original, settings)
+        if not stopped or original == "inkling":
+            sw.switch(original, settings)
         if sw.verified_backend() != settings[original]:
             raise sw.Refused("restore not verified")
         journal.unlink()
 
 
-def supervised(sw, directory, action):
+def supervised(sw, directory, action, *, expected_preset=None):
     """Run in an isolated process holding operation lock, with a durable recovery record."""
     settings = sw.read_profile()
     if settings.get("web_switch") is not True:
@@ -168,6 +205,8 @@ def supervised(sw, directory, action):
     if action == "recover":
         restore(sw, settings)
         return
+    if expected_preset is not None and expected_preset != settings.get("preset", "inkling"):
+        raise ChangedPreset()
     if settings.get("web_benchmark") is not True or journal.exists():
         raise sw.Refused("disabled or recovery needed")
     sw.preflight(settings)
@@ -215,27 +254,29 @@ def supervised(sw, directory, action):
             restore(sw, settings)
     if (directory / "cancel").exists():
         raise Cancelled()
-    publish_summary(results, sw.ROOT)
-    if settings.get("monitor") is True:
-        import llm_monitor
-        if llm_monitor.owner(settings):
-            llm_monitor.quality(settings, json.loads((sw.ROOT / "comparison.json").read_text()))
+    current = sw.read_profile()
+    summary = publish_summary(results, sw.ROOT, current)
+    if current.get("monitor") is True:
+        record_quality(current, summary)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("qwen", "inkling", "compare", "auto", "recover"))
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--expected-preset", help="画面で確認した比較対象")
     parser.add_argument("--publish", action="store_true", help="更新した比較集計を管理画面に表示")
     args = parser.parse_args()
-    if args.action != "compare":
+    if args.action != "compare" or args.publish:
         sys.path.insert(0, str(REPO / "mcs"))
         import _mcs_path  # noqa: F401
         import llm_switch as sw
     if args.action in ("auto", "recover"):
         with sw.guard(sw.ROOT / "operation"):
             try:
-                supervised(sw, args.directory, args.action)
+                supervised(sw, args.directory, args.action, expected_preset=args.expected_preset)
+            except ChangedPreset:
+                sys.exit(21)
             except Cancelled:
                 sys.exit(20)
         return
@@ -249,7 +290,8 @@ def main():
                    for key in ("qwen", "inkling")]
     results = {name: compare(left[name], right[name]) for name in CORPORA}
     if args.publish:
-        publish_summary(results, Path.home() / ".mcs-llm-switch")
+        with sw.guard(sw.ROOT / "operation"):
+            publish_summary(results, sw.ROOT, sw.read_profile())
     print(json.dumps(results, ensure_ascii=False, indent=2))
     if any(r["regressions"] or r["inkling"]["errors"] or r["inkling"]["forbidden"]
            or r["qwen"]["errors"] for r in results.values()):

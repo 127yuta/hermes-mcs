@@ -507,8 +507,9 @@ def test_resealed_pending_intents_do_not_starve_text_events(tmp_path,
                       "WHERE route='interactive'", (time.time() - 1,))
         db.db.commit()
         eid = db.outbox_add("run_failed", None, {"run_id": 1})
-        notify_flush.flush(db, limit=10)       # re-entry re-seats them
-        notify_flush.flush(db, limit=10)
+        # Rechecking pending cards issues no new renders.
+        for _ in range(2):
+            assert notify_flush.flush(db, limit=10).get("dispatched", 0) == 0
         row = db.db.execute("SELECT state FROM notify_outbox "
                             "WHERE event_id=?", (eid,)).fetchone()
         assert row["state"] == "accepted" and sent

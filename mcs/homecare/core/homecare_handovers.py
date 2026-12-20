@@ -4,6 +4,7 @@ FAX・郵送は「送った」までで、「届いた」「読んだ」とは�
 備考に患者の病状や薬を書かないよう、画面の促しの文で示す。"""
 import time
 
+import homecare_absences
 import homecare_records as records
 import homecare_recipient_schedules as recipient_schedules
 import homecare_store as store
@@ -106,7 +107,7 @@ def reverse(db, handover_id, *, actor, registry=None, expected=None, scope="all"
 def _active_handovers(db, month):
     """Handover rows of the month without the reversed ones and the reversal rows themselves."""
     rows = [dict(row) for row in db.execute(
-            "SELECT * FROM schedule_handovers WHERE month=? ORDER BY created_at", (month,))]
+            "SELECT * FROM schedule_handovers WHERE month=? ORDER BY handover_id", (month,))]
     reversed_ids = {row["reverses"] for row in rows if row["reverses"]}
     return [row for row in rows if row["handover_id"] not in reversed_ids and not row["reverses"]]
 
@@ -115,31 +116,26 @@ def changed_after_handover(db, registry, month):
     """Recipients whose current schedule differs from the version they were last handed.
 
     Compare the saved summary. Only current row and cancellation counts can be reconstructed.
-    Ended or hospitalized patients and ended organizations are left out; expired months are not compared."""
-    start, end = records.month_bounds(month)
-    if end < visits.site_today():
+    Inactive recipients and currently absent patients are left out; expired months are not compared."""
+    _, end = records.month_bounds(month)
+    today = visits.site_today()
+    if end < today:
         return {"changed": [], "unrecorded_count": 0}
     out = []
     handed = {}
     for row in _active_handovers(db, month):
         key = (row["recipient_type"], row["recipient_id"])
-        handed[key] = row  # created_at order means the last one wins
+        handed[key] = row  # same append order as the preview, even if the clock was adjusted
+    absent = homecare_absences.active_on(db, today, [rid for kind, rid in handed if kind == "patient"])
     for (recipient_type, recipient_id), handover in sorted(handed.items()):
-        if recipient_type == "patient":
-            patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (recipient_id,)).fetchone()
-            if patient is None or patient["status"] != "active":
-                continue
-            in_absence = db.execute(
-                "SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? AND coalesce(ended_on,'9999-12-31')>=?",
-                (recipient_id, end, end)).fetchone()
-            if in_absence:
-                continue
-        if recipient_type == "organization":
-            active_link = db.execute(
-                "SELECT 1 FROM patient_organizations WHERE organization_id=? AND ended_on IS NULL LIMIT 1",
-                (recipient_id,)).fetchone()
-            if not active_link:
-                continue
+        if recipient_type == "patient" and recipient_id in absent:
+            continue
+        if not recipient_schedules.recipient(db, recipient_type, recipient_id)["active"]:
+            continue
+        if recipient_type == "organization" and not db.execute(
+                "SELECT 1 FROM patient_organizations WHERE organization_id=? AND ended_on IS NULL AND started_on<=? LIMIT 1",
+                (recipient_id, today)).fetchone():
+            continue
         rows = recipient_schedules.rows(db, registry, recipient_type, recipient_id, month)
         current = recipient_schedules._hash(rows)
         if current == handover["hash"]:
@@ -148,9 +144,9 @@ def changed_after_handover(db, registry, month):
         out.append({"recipient_type": recipient_type, "recipient_id": recipient_id, "month": month,
                     "method": handover["method"], "handed_on": handover["handed_on"], "differences": diffs})
     # 刷ったが渡した記録がない相手は数だけ。「知らせていない」とは書かない。
-    issued = {(row["recipient_type"], row["recipient_id"]) for row in db.execute(
-        "SELECT recipient_type,recipient_id FROM schedule_output_summaries WHERE month=?", (month,))}
-    unrecorded = len(issued - set(handed))
+    issued = db.execute("SELECT recipient_type,recipient_id,at FROM schedule_output_summaries WHERE month=?", (month,))
+    unrecorded = sum(1 for kind, rid, at in issued
+                     if (kind, rid) not in handed or handed[kind, rid]["created_at"] < at)
     return {"changed": out, "unrecorded_count": unrecorded}
 
 

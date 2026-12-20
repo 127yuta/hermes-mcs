@@ -105,6 +105,8 @@ class LLMNotSent(RuntimeGuardError):
     deferred it, or the backend refused the connection. Nothing was
     consumed, so the job waits instead of spending a retry attempt."""
 
+    prior_send = False
+
 
 class LLMRejected(RuntimeError):
     """The backend definitively refused the request itself — e.g. the
@@ -798,6 +800,29 @@ PRE_DISPATCH_STAGES = ("llm_attempt", "llm_next_call", "llm")
 def llm_request_was_dispatched(error: RuntimeGuardError) -> bool:
     """A pre-dispatch refusal must not spend the one-shot repair reservation."""
     return not (isinstance(error, LLMNotSent) or error.stage in PRE_DISPATCH_STAGES)
+
+
+class RepairDispatch:
+    """Track all parts of one repair, including backend refusals followed by a split."""
+
+    def __init__(self, fn):
+        self.sent = False
+        self.__wrapped__ = fn
+
+    def __call__(self, *args, **kwargs):
+        try:
+            result = self.__wrapped__(*args, **kwargs)
+        except LLMNotSent as error:
+            self.sent = self.sent or error.prior_send
+            raise
+        except LLMRejected:
+            self.sent = True
+            raise
+        self.sent = True
+        return result
+
+    def refundable(self, error):
+        return not self.sent and not llm_request_was_dispatched(error)
 
 
 def _accepts_explicit_keyword(fn, keyword):

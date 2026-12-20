@@ -7,9 +7,9 @@
 版の約束: 確定した文書は種別と版を記録し、読むときはその版のスキーマで読む。項目の追加・変更は
 新しい版として登録し、登録済みの版は変えない。こうして、雛形を直しても過去の確定文書の読み方は変わらない。
 """
-import math
 import re
 import datetime
+import math
 from dataclasses import dataclass
 
 # 項目ID・種別の名前面はモジュール契約（docs/specs/homecare-module-contract.md）と同じ形。
@@ -42,12 +42,16 @@ class Field:
     """文書の1項目。item はスキーマ内で一意のID、type は FIELD_TYPES のいずれか。
 
     required は確定のときに値が要るかどうか。choice では choices が許容値、
-    text・multiline・lines では max_length が1要素の上限（既定は500）。"""
+    text・multiline・lines では max_length が1要素の上限（既定は500文字）。"""
     item: str
     type: str
     required: bool = True
     choices: tuple = ()
     max_length: int = 500
+
+    def __post_init__(self):
+        if isinstance(self.choices, list):
+            object.__setattr__(self, "choices", tuple(self.choices))
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,13 @@ class Schema:
     confirmation: Confirmation = Confirmation()
     subjects: tuple = ("patient",)
 
+    def __post_init__(self):
+        # A frozen dataclass alone does not protect the version from later edits to a caller's list.
+        for name in ("fields", "subjects"):
+            values = getattr(self, name)
+            if isinstance(values, list):
+                object.__setattr__(self, name, tuple(values))
+
 
 @dataclass(frozen=True)
 class Subject:
@@ -86,7 +97,7 @@ def validate_subject(subject):
     if not isinstance(subject, Subject) or not isinstance(subject.kind, str) or subject.kind not in SUBJECT_KINDS:
         raise ContractError("unknown_subject_kind")
     if subject.kind != "patient":
-        raise ContractError("unsupported_subject", subject.kind)
+        raise ContractError("unsupported_subject")
     if type(subject.ident) is not int or subject.ident < 1:
         raise ContractError("invalid_subject")
 
@@ -94,40 +105,47 @@ def validate_subject(subject):
 def _check_field(kind, version, seen, f):
     if not isinstance(f, Field):
         raise ContractError("invalid_field", f"{kind} v{version}: {type(f).__name__}")
-    if not _SYMBOL.fullmatch(f.item):
+    if not isinstance(f.item, str) or not _SYMBOL.fullmatch(f.item):
         raise ContractError("invalid_item_id", f"{kind} v{version}: {f.item!r}")
     if f.item in seen:
         raise ContractError("duplicate_item", f"{kind} v{version}: {f.item}")
     seen.add(f.item)
     if f.type not in FIELD_TYPES:
         raise ContractError("invalid_field_type", f"{kind} v{version}: {f.item} は {f.type!r}")
+    if not isinstance(f.required, bool) or not isinstance(f.choices, tuple):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item}")
+    # A choice must not retain a mutable value from the declaration.
+    if any(value is not None and type(value) not in (str, int, float, bool) for value in f.choices):
+        raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の choices")
     if f.type == "choice" and not f.choices:
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の choices が無い")
     if f.type != "choice" and f.choices:
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} は choice でないのに choices がある")
-    if not isinstance(f.max_length, int) or f.max_length < 1:
+    if type(f.max_length) is not int or f.max_length < 1:
         raise ContractError("invalid_field", f"{kind} v{version}: {f.item} の max_length")
 
 
 def _check_schema(schema):
     if not isinstance(schema, Schema):
         raise ContractError("invalid_schema", type(schema).__name__)
-    if not _KIND.fullmatch(schema.kind):
+    if not isinstance(schema.kind, str) or not _KIND.fullmatch(schema.kind):
         raise ContractError("invalid_document_kind", repr(schema.kind))
     if type(schema.version) is not int or schema.version < 1:
         raise ContractError("invalid_version", f"{schema.kind}: {schema.version!r}")
     if schema.generation not in GENERATION_METHODS:
         raise ContractError("unknown_generation", f"{schema.kind}: {schema.generation!r}")
-    if not schema.fields:
+    if not isinstance(schema.fields, tuple) or not schema.fields:
         raise ContractError("invalid_schema", f"{schema.kind} v{schema.version}: 項目が無い")
+    if not isinstance(schema.confirmation, Confirmation):
+        raise ContractError("invalid_confirmation", schema.kind)
     for code in (schema.confirmation.qualification, schema.confirmation.role):
-        if code and not _KIND.fullmatch(code):
+        if not isinstance(code, str) or (code and not _KIND.fullmatch(code)):
             raise ContractError("invalid_confirmation", f"{schema.kind} v{schema.version}: {code!r}")
+    if not isinstance(schema.subjects, tuple) or not schema.subjects:
+        raise ContractError("invalid_schema", f"{schema.kind} v{schema.version}: subjects が無い")
     unknown_subjects = [kind for kind in schema.subjects if kind not in SUBJECT_KINDS]
     if unknown_subjects:
         raise ContractError("unknown_subject_kind", f"{schema.kind}: {unknown_subjects[0]!r}")
-    if not schema.subjects:
-        raise ContractError("invalid_schema", f"{schema.kind} v{schema.version}: subjects が無い")
     seen = set()
     for f in schema.fields:
         _check_field(schema.kind, schema.version, seen, f)
@@ -151,21 +169,21 @@ class Contract:
     def kinds(self):
         return sorted(self._kinds)
 
-    def versions(self, kind):
-        if kind not in self._kinds:
+    def _versions(self, kind):
+        if not isinstance(kind, str) or kind not in self._kinds:
             raise ContractError("unknown_document_kind", repr(kind))
-        return sorted(self._kinds[kind])
+        return self._kinds[kind]
+
+    def versions(self, kind):
+        return sorted(self._versions(kind))
 
     def schema(self, kind, version):
         """確定文書の読み方: 記録された種別と版のスキーマ。未知の種別・版は拒む。"""
         if type(version) is not int:
             raise ContractError("invalid_version", f"{kind}: 版は整数で指定する")
-        try:
-            return self._schemas[(kind, version)]
-        except KeyError:
-            if kind not in self._kinds:
-                raise ContractError("unknown_document_kind", repr(kind))
+        if version not in self._versions(kind):
             raise ContractError("unknown_version", f"{kind} v{version!r}")
+        return self._schemas[(kind, version)]
 
     def read_instance(self, kind, version, values):
         """確定文書の読取り: 記録された版のスキーマで項目を確かめ、型の合わない値・未知の項目を拒む。
@@ -198,7 +216,7 @@ def _check_value(f, value):
             return "文字列でない"
         if len(value) > f.max_length:
             return "上限を超える"
-        if f.type == "text" and "\n" in value:
+        if f.type == "text" and value and value.splitlines() != [value]:
             return "改行を含む"
         return ""
     if f.type == "lines":
@@ -209,10 +227,9 @@ def _check_value(f, value):
     if f.type == "date":
         if not isinstance(value, str):
             return "日付の文字列でない"
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            return "YYYY-MM-DD の形でない"
         try:
-            datetime.date.fromisoformat(value)
+            if datetime.date.fromisoformat(value).isoformat() != value:
+                return "日付として読めない"
         except ValueError:
             return "日付として読めない"
         return ""
@@ -228,5 +245,5 @@ def _check_value(f, value):
     if f.type == "boolean":
         return "" if isinstance(value, bool) else "真偽でない"
     if f.type == "choice":
-        return "" if value in f.choices else "許容値でない"
+        return "" if any(type(value) is type(choice) and value == choice for choice in f.choices) else "許容値でない"
     return "未知の型"

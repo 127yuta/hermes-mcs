@@ -86,3 +86,46 @@ def test_shared_records_use_a_fixed_order_and_label_signal_dismissal(tmp_path, m
                         " · MCSの外で対応: 合成 職員 01-01 09:05 · アラート却下: 合成 職員 01-01 09:06")
     finally:
         store.close()
+
+
+def test_footer_batches_local_evidence_without_scanning_delivery_history(tmp_path):
+    import json
+    import confirmation_view
+
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db = store.db
+        with db:
+            db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成','complete')")
+            db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts) VALUES(123,1,50),(124,1,60)")
+            db.executemany(
+                "INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at,withdrawn_at) "
+                "VALUES(?,1,'slack:team:U01','confirmed',?,?,?)",
+                [(123, "round-1", 110, None), (124, "round-2", 220, 230)])
+            db.executemany(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                "VALUES('signal_v1',1,?,?,'human',?,?)",
+                [(mid, json.dumps({"state": state, "dismissed_by": "slack:team:U02"}),
+                  json.dumps({"key": "shared-signal"}), at) for mid, state, at in
+                 ((123, "dismissed", 120), (124, "open", 240))])
+        shown = [123, 124]
+        expected = {mid: [r for r in confirmation_view.confirmations(db, [mid], as_of=300)[mid]
+                          if r["source"] in ("local_round", "outside")] for mid in shown}
+        assert [r["source"] for r in expected[123]] == ["local_round", "outside"]
+        assert expected[124] == []
+        assert confirmation_view.shared_records(db, shown, as_of=300) == expected
+        assert len(confirmation_view.shared_records(db, shown, as_of=225)[124]) == 1
+        card = {"card_id": "card-1", "kind": "thread", "project_id": 1, "root_message_id": 123,
+                "delivery_state": "active", "thread_state": "open"}
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            footer, _ = _footer(db, card, shown, 1, stamp_details=True, cfg={})
+        finally:
+            db.set_trace_callback(None)
+        text = "\n".join(item["text"] for item in footer)
+        assert "アラート却下" in text and "確認:" in text
+        assert not any("json_each(m.shown)" in sql for sql in statements)
+        assert sum("FROM round_confirmations" in sql for sql in statements) == 1
+    finally:
+        store.close()

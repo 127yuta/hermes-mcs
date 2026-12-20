@@ -5,6 +5,7 @@ import pytest
 
 import homecare_availability as availability
 import homecare_catalog
+import homecare_links
 import homecare_records
 import homecare_store
 import homecare_visits
@@ -121,6 +122,27 @@ def test_writing_availability_needs_an_active_actor(db, world):
             availability.set_tx(db, actor, dict(availability.DEFAULTS), expected_version=0, actor=None)
 
 
+@pytest.mark.parametrize("start, overlap", [("09:15", False), ("10:00", True), ("10:45", False)])
+def test_visit_preview_and_save_warn_about_meeting_without_patient_details(db, world, start, overlap):
+    import homecare_api
+    import homecare_meetings
+
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 乙", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    day = "2027-01-13"
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.discharge_conference", "meeting_date": day,
+                                     "start_time": "10:15", "end_time": "10:45", "staff_ids": [actor]}, actor=actor)
+    params = {"patient": str(pid), "staff_id": str(actor), "visit_date": day, "start_time": start}
+    preview = homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, mcs_patients=[])
+    values = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "start_time": start}
+    saved = homecare_api.write(db, "visit.create", {"actor": actor, "values": values},
+                               registry=REGISTRY, allowed=None, mcs_patients=list)
+    expected = [{"code": "staff_meeting_overlap", "label": "担当職員の会議と重なります"}] if overlap else []
+    assert preview["warnings"] == saved["warnings"] == expected
+
+
 def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db, world):
     import homecare_api
     actor, pid = world
@@ -212,3 +234,52 @@ def test_visit_move_preview_reads_warnings_without_writing(db, world):
                                 "staff_id": "", "start_time": "10:00"},
                                registry=REGISTRY, mcs_patients=[])
     assert "outside_working_day" not in [w["code"] for w in answer["warnings"]]
+
+
+@pytest.mark.parametrize("op", ["visit.create", "visit.update"])
+@pytest.mark.parametrize("addition", ["hospital", "visit", "unlink"])
+def test_reviewed_visit_day_conflict(db, world, op, addition):
+    import homecare_absences
+    import homecare_api
+
+    actor, pid = world
+    homecare_links.link(db, pid, 11, actor=actor)
+    day = "2030-01-02"
+    values = {"patient_id": pid, "visit_date": day, "kind": "pharmacy.home_visit"}
+    body = {"actor": actor, "values": values}
+    params = {"patient": str(pid), "visit_date": day}
+    if op == "visit.update":
+        old = homecare_visits.create(db, REGISTRY, dict(values, visit_date="2030-01-01"), actor=actor)
+        body.update(id=old["visit_id"], expected_version=old["version"], values={"visit_date": day})
+        params = {"id": str(old["visit_id"]), "visit_date": day}
+
+    def preview():
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, allowed={11}, mcs_patients=[])
+
+    body["expected_day_token"] = preview()["day_token"]
+    if addition == "unlink":
+        if op == "visit.create":
+            body["request_key"] = "synthetic-visit-key"
+        homecare_links.unlink(db, pid, 11, actor=actor)
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})
+        assert not db.execute("SELECT 1 FROM visits WHERE visit_date=?", (day,)).fetchone()
+        assert not db.execute("SELECT 1 FROM write_requests").fetchone()
+        homecare_links.link(db, pid, 11, actor=actor)
+        saved = homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})
+        assert saved["record"]["visit_date"] == day
+        if op == "visit.create":
+            homecare_links.unlink(db, pid, 11, actor=actor)
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})
+        return
+    if addition == "hospital":
+        homecare_absences.create(db, {"patient_id": pid, "started_on": day, "kind": "hospital"}, actor=actor)
+    else:
+        homecare_visits.create(db, REGISTRY, values, actor=actor)
+    before = preview()
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})
+    assert preview() == before
+    body["expected_day_token"] = before["day_token"]
+    assert homecare_api.write(db, op, body, registry=REGISTRY, allowed={11})["record"]["visit_date"] == day

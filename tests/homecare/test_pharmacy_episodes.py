@@ -215,6 +215,53 @@ def test_work_item_update_edits_only_metadata_and_assign_requires_active_staff(d
                                   expected_version=item["version"], actor=actor["staff_id"])
 
 
+@pytest.mark.parametrize("change, error", [
+    ({"status": "cancelled"}, "visit_cancelled"),
+    ({"kind": "pharmacy.delivery"}, "invalid_visit_kind"),
+])
+def test_episode_writes_follow_the_parent_visit_without_rewriting_history(db, actor, patient, change, error):
+    staff_id = actor["staff_id"]
+    parent = make_episode(db, actor, patient)
+    eid, vid = parent["episode_id"], parent["visit_id"]
+    events = episodes.episode_events(db, eid)
+
+    def write(op, body):
+        return pharmacy_api.write(db, op, body, actor=staff_id, registry=REGISTRY)["record"]
+
+    # Post-visit documentation remains possible. The visit has its own version and lifecycle.
+    done = visits.update(db, REGISTRY, vid, {"status": "done", "actual_start_time": "10:00", "actual_end_time": "10:30"},
+                         expected_version=visits.visit(db, vid)["version"], actor=staff_id)
+    create = {"values": {"episode_id": eid, "title": "合成の報告", "kind": "report"}}
+    item = write("work_item.create", create)
+    target = {"id": item["work_item_id"], "expected_version": item["version"]}
+    blocked = visits.update(db, REGISTRY, vid, change, expected_version=done["version"], actor=staff_id)
+    edit = {"id": eid, "expected_version": parent["version"], "values": {"accompanying": "yes"}}
+    update = {**target, "values": {"priority": "urgent"}}
+    assign = {**target, "staff_id": staff_id}
+    count = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    for op, body in (("episode.update", edit), ("work_item.create", create),
+                     ("work_item.update", update), ("work_item.assign", assign)):
+        with pytest.raises(ValueError, match=error):
+            write(op, body)
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == count
+    # The stored records do not change; only the current visit context follows the parent.
+    context = {"visit_status": blocked["status"], "visit_kind": blocked["kind"]}
+    assert episodes.episode(db, eid) == parent | context
+    assert episodes.work_items(db, episode_id=eid, status="open") == [item | context]
+    assert episodes.episode_events(db, eid) == events
+
+    visits.update(db, REGISTRY, vid, {"status": "planned", "kind": "pharmacy.home_visit"},
+                  expected_version=blocked["version"], actor=staff_id)
+    assert write("episode.update", edit)["accompanying"] == "yes"
+    assert write("work_item.create", create)["work_item_id"] != item["work_item_id"]
+    updated = write("work_item.update", update)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("work_item.assign", assign)
+    assigned = write("work_item.assign", {**assign, "expected_version": updated["version"]})
+    assert assigned["assignee_staff_id"] == staff_id and assigned["priority"] == "urgent"
+    assert episodes.episode_events(db, eid) == events
+
+
 def test_writes_require_an_actor_and_a_transaction(db, actor, patient):
     visit = make_visit(db, actor, patient)
     with pytest.raises(ValueError, match="actor_required"):
@@ -246,6 +293,47 @@ def test_episode_and_work_item_reads_page_and_filter(db, actor, patient):
         episodes.work_items(db, status="half_open")
     by_assignee = episodes.work_items(db, assignee=actor["staff_id"])
     assert by_assignee == []
+
+
+@pytest.mark.parametrize("change", ["reassign", "add"])
+def test_work_item_cursor_keeps_older_assignments_when_first_page_changes(db, actor, patient, change):
+    staff_id = actor["staff_id"]
+    other = records.create(db, "staff", {"name": "合成 職員"}, actor=staff_id, registry=REGISTRY)["staff_id"]
+    eid = make_episode(db, actor, patient)["episode_id"]
+    filters = {"patient": str(patient["patient_id"]), "episode": str(eid), "status": "open", "assignee": str(staff_id)}
+
+    def create(assignee):
+        return episodes.create_work_item(db, {"episode_id": eid, "kind": "report", "title": "合成の報告",
+                                              "assignee_staff_id": assignee}, actor=other)
+
+    def read(**params):
+        return pharmacy_api.read(db, "work-items", filters | params, registry=REGISTRY)
+
+    oldest = create(staff_id)
+    create(other)
+    older = create(staff_id)
+    newest = [create(staff_id) for _ in range(episodes.PAGE_SIZE)]
+    first = read()
+    assert first["items"] == newest[::-1] and first["more"] is True
+    assert first["next_before"] == newest[0]["work_item_id"]
+    assert read(offset="0") == {"items": first["items"], "more": True}
+    assert read(offset=str(episodes.PAGE_SIZE)) == {"items": [older, oldest], "more": False}
+
+    if change == "reassign":
+        episodes.assign_work_item(db, first["next_before"], other, expected_version=newest[0]["version"], actor=other)
+    else:
+        create(staff_id)
+    assert read(before=str(first["next_before"])) == {"items": [older, oldest], "more": False, "next_before": None}
+    assert read(before=oldest["work_item_id"]) == {"items": [], "more": False, "next_before": None}
+
+
+def test_work_item_cursor_rejects_invalid_ids_and_mixed_paging(db):
+    for before in (None, "", "0", -1, True, 1.5, "1e3", str(2**63)):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, "work-items", {"before": before}, registry=REGISTRY)
+    for offset in ("0", "1", ""):
+        with pytest.raises(ValueError, match="bad_request"):
+            pharmacy_api.read(db, "work-items", {"before": "1", "offset": offset}, registry=REGISTRY)
 
 
 def test_api_routes_roundtrip_and_refusals_are_fixed_codes(db, actor, patient):
@@ -292,3 +380,116 @@ def test_existing_rows_survive_the_migration(db, actor, patient):
     assert row["status"] == "planned"
     assert dict(db.execute("SELECT name FROM patients WHERE patient_id=?",
                            (patient["patient_id"],)).fetchone())["name"] == "合成 花子"
+
+
+def test_episode_lookup_checks_both_visit_and_patient(db, actor, patient):
+    entry = make_episode(db, actor, patient)
+    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "0"}, actor=actor["staff_id"], registry=REGISTRY)
+    query = {"visit": str(entry["visit_id"]), "patient": str(patient["patient_id"])}
+    assert pharmacy_api.read(db, "episodes", query, registry=REGISTRY)["episode"] == entry
+    with pytest.raises(ValueError, match="not_found"):
+        pharmacy_api.read(db, "episodes", {**query, "patient": str(other["patient_id"])}, registry=REGISTRY)
+
+
+@pytest.mark.parametrize("bad", [False, 0, [], {}])
+def test_invalid_due_date_does_not_clear_the_existing_date(db, actor, patient, bad):
+    item = make_work_item(db, actor, patient, due_date="2026-12-28")
+    with pytest.raises(records.InvalidFields) as error:
+        episodes.update_work_item(db, item["work_item_id"], {"due_date": bad},
+                                  expected_version=item["version"], actor=actor["staff_id"])
+    assert error.value.fields == ["due_date"]
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    cleared = episodes.update_work_item(db, item["work_item_id"], {"due_date": ""},
+                                        expected_version=item["version"], actor=actor["staff_id"])
+    assert cleared["due_date"] is None
+
+
+def test_non_integer_targets_cannot_alias_an_existing_episode_or_work_item(db, actor, patient):
+    item = make_work_item(db, actor, patient)
+    parent = episodes.episode(db, item["episode_id"])
+    assert parent["episode_id"] == item["work_item_id"] == 1
+    actor_id = actor["staff_id"]
+    for bad in (True, 1.0, "1", 2**63):
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.update_episode(db, bad, {"accompanying": "yes"}, expected_version=1, actor=actor_id)
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.update_work_item(db, bad, {"priority": "urgent"}, expected_version=1, actor=actor_id)
+        with pytest.raises(records.InvalidFields, match="invalid_fields"):
+            episodes.assign_work_item(db, bad, actor_id, expected_version=1, actor=actor_id)
+    assert episodes.episode(db, parent["episode_id"]) == parent
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    assert len(episodes.episode_events(db, parent["episode_id"])) == 1
+
+
+def test_work_item_invalid_text_and_empty_edits_leave_versions_and_audit_unchanged(db, actor, patient):
+    item = make_work_item(db, actor, patient, due_date="2028-02-29", priority="high")
+    actor_id = actor["staff_id"]
+    base = {"episode_id": item["episode_id"], "kind": "report"}
+    target = {"id": item["work_item_id"], "expected_version": item["version"]}
+    with pytest.raises(records.InvalidFields) as empty:
+        pharmacy_api.write(db, "work_item.update", {**target, "values": {}}, actor=actor_id, registry=REGISTRY)
+    assert empty.value.fields == ["values"]
+    for title in ("\x00合成", "合成\x00記入", "合成\ud800"):
+        for op, body in (("work_item.create", {"values": {**base, "title": title}}),
+                         ("work_item.update", {**target, "values": {"title": title}})):
+            with pytest.raises(records.InvalidFields) as err:
+                pharmacy_api.write(db, op, body, actor=actor_id, registry=REGISTRY)
+            assert err.value.fields == ["title"]
+    assert episodes.work_items(db) == [item]
+    assert [row["kind"] for row in db.execute(
+        "SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.work_item.%'")] == ["pharmacy.work_item.create"]
+    result = pharmacy_api.write(db, "work_item.update", {**target, "values": {"title": " 合成の修正𠮷 "}},
+                                actor=actor_id, registry=REGISTRY)["record"]
+    assert (result["title"], result["due_date"], result["priority"]) == ("合成の修正𠮷", "2028-02-29", "high")
+    assert result["version"] == item["version"] + 1
+
+
+def test_episode_and_item_api_reject_workflow_instructions_before_saving_metadata(db, actor, patient):
+    visit = make_visit(db, actor, patient)
+    staff_id = actor["staff_id"]
+
+    def save(op, values, forbidden, **target):
+        body = {"actor": staff_id, "values": values, **target}
+        count = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+        for key, value in forbidden.items():
+            for extra in ({key: value}, {"values": {**values, key: value}}):
+                with pytest.raises(records.InvalidFields) as err:
+                    pharmacy_api.write(db, op, body | extra, actor=staff_id, registry=REGISTRY)
+                assert err.value.fields == ["values"]
+        assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == count
+        return pharmacy_api.write(db, op, body, actor=staff_id, registry=REGISTRY)["record"]
+
+    phase = {"phase": "cancelled", "departed_at": 1.0}
+    parent = save("episode.create", {"visit_id": visit["visit_id"]}, phase)
+    eid = parent["episode_id"]
+    updated = save("episode.update", {"accompanying": "yes"}, phase, id=eid, expected_version=parent["version"])
+    assert (updated["phase"], updated["accompanying"], updated["version"]) == ("planned", "yes", 2)
+    assert len(episodes.episode_events(db, eid)) == 1
+
+    state = {"status": "done", "completed_at": 1.0, "completed_by": staff_id, "blocked_reason": "合成の保留"}
+    item = save("work_item.create", {"episode_id": eid, "kind": "report", "title": "合成の報告"}, state)
+    edited = save("work_item.update", {"priority": "urgent"}, state,
+                  id=item["work_item_id"], expected_version=item["version"])
+    assert (edited["status"], edited["priority"], edited["version"]) == ("open", "urgent", 2)
+    assert episodes.work_items(db, episode_id=eid) == [edited]
+
+
+def test_assign_rejects_workflow_instructions_without_updating_the_work_item(db, actor, patient):
+    item = make_work_item(db, actor, patient)
+    base = {"id": item["work_item_id"], "actor": actor["staff_id"], "staff_id": actor["staff_id"],
+            "expected_version": item["version"]}
+
+    def assign(body):
+        return pharmacy_api.write(db, "work_item.assign", body, actor=actor["staff_id"], registry=REGISTRY)["record"]
+
+    for extra in ({"status": "done"}, {"blocked_reason": "合成の保留"}, {"completed_by": actor["staff_id"]},
+                  {"completed_at": 1.0}, {"patient_id": patient["patient_id"]}, {"episode_id": item["episode_id"]}):
+        for payload in (extra, {"values": extra}):
+            with pytest.raises(records.InvalidFields) as err:
+                assign(base | payload)
+            assert err.value.fields == ["values"]
+    assert episodes.work_item(db, item["work_item_id"]) == item
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='pharmacy.work_item.assign'").fetchone()[0] == 0
+    assigned = assign(base)
+    assert assigned["assignee_staff_id"] == actor["staff_id"] and assigned["status"] == "open"
+    assert assigned["version"] == item["version"] + 1

@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 
+import homecare_links as links
 import homecare_records as records
 from homecare_store import transaction
 
 RETENTION_S = 24 * 3600
+# This module dispatcher supplies its own authorization checks, outside the core forms' OPS.
+DATED_MODULE_OPS = frozenset({"pharmacy/prescription.create"})
+_CLOCK_SKEW_S = 5 * 60
 # Creates whose handler only writes this database through homecare_store.transaction, which joins the
 # caller's transaction. Each op is opted in after that check; file and network work must stay outside.
 OPS = frozenset({
@@ -58,7 +63,10 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
     of a create that ran without any scope restriction cannot prove that, so it is refused instead of
     leaking the stored answer."""
     key = body.get("request_key")
-    if op not in OPS or not isinstance(key, str) or not 16 <= len(key) <= 120 or not key.isascii():
+    if ((op not in OPS and op not in DATED_MODULE_OPS) or not isinstance(key, str)
+            or not 16 <= len(key) <= 120 or not key.isascii()):
+        raise records.InvalidFields(["request_key"])
+    if op in DATED_MODULE_OPS and not re.fullmatch(r"[0-9]{13}-[a-zA-Z0-9_-]{16,106}", key):
         raise records.InvalidFields(["request_key"])
     digest = _digest(op, body, staff_id)
     with transaction(db):
@@ -71,7 +79,15 @@ def once(db, op, body, run, *, staff_id=None, allowed=None):
             answer, scope = _read_answer(row["answer_json"])
             if scope != "legacy" and allowed is not None and (scope is None or not set(scope) <= set(allowed)):
                 raise ValueError("project_not_allowed")
+            if op == "visit.create":
+                links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             return answer
+        if op in DATED_MODULE_OPS:
+            # Once a receipt is pruned, even a browser clock ahead by the maximum skew must
+            # never make its key look new again. Existing receipts retain the full 24 hours.
+            issued = int(key[:13]) / 1000
+            if not now - RETENTION_S + _CLOCK_SKEW_S < issued <= now + _CLOCK_SKEW_S:
+                raise records.InvalidFields(["request_key"])
         try:
             answer = run({name: value for name, value in body.items() if name != "request_key"})
         except ValueError as refused:

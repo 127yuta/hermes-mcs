@@ -20,6 +20,7 @@ from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
 import homecare_locations as locations
+import homecare_rounds
 import homecare_scope
 import homecare_visits as visits
 
@@ -290,6 +291,13 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
            and (patients is None or row["patient_id"] in patients)]
+    members = [row["visit_id"] for row in day if row.get("round_id")]
+    eligible = homecare_rounds.routable_visits(db, members)
+    skipped = [visit_id for visit_id in members if visit_id not in eligible]
+    exclusions = {}
+    if skipped:
+        exclusions["invalid_round_visits"] = skipped
+        day = [row for row in day if not row.get("round_id") or row["visit_id"] in eligible]
     # A round is one stop however many residents it visits, so the cap counts stops, not visits.
     # Outside rounds, individual visits to residents of one facility share a stop when the same
     # staff member is booked at the same time — or neither visit is booked at all.  Different
@@ -313,7 +321,7 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     with transaction(db):
         audit(db, actor, "route.plan", actor, None, {"date": visit_date, "visits": len(day)})
     if not day:
-        return {"date": visit_date, "stops": [], "unlocated": [], "unscheduled": []}
+        return {"date": visit_date, "stops": [], "unlocated": [], "unscheduled": [], **exclusions}
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")
@@ -384,4 +392,4 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
                           "travel_seconds": step.get("duration")})
         routed = {visit for stop in stops for visit in stop["visit_ids"]}
         unscheduled = [row["visit_id"] for item in placed for row in item["rows"] if row["visit_id"] not in routed]
-    return {"date": visit_date, "stops": stops, "unlocated": unlocated, "unscheduled": unscheduled}
+    return {"date": visit_date, "stops": stops, "unlocated": unlocated, "unscheduled": unscheduled, **exclusions}

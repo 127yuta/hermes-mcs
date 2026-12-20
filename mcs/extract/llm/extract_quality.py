@@ -307,6 +307,16 @@ _ISSUE_KEYS = ("ev", "ev_ambiguous", "conflict", "attr",
                "structure", "completeness", "thin")
 
 
+def record_validation_issues(meta, drops, *, invalid=False, missing=0, thin=False):
+    """Count first-answer validation issues, without recording source text or requesting a repair."""
+    hist = meta.setdefault("repair_issues", dict.fromkeys(_ISSUE_KEYS, 0))
+    for code in ("ev", "ev_ambiguous", "conflict", "attr", "items", "reasons", "labs", "events", "vitals"):
+        hist[code] += len(drops.get(code) or [])
+    hist["structure"] += int(invalid)
+    hist["completeness"] += missing
+    hist["thin"] += int(thin)
+
+
 def repair_drops(drops: dict) -> bool:
     """Whether validation left a failure a repair can be asked to fix. A
     value the located quote leaves open ("attr") alone is not one: the

@@ -1,6 +1,8 @@
 """患者ファイルの上げる・返す経路とMCS添付原本の閲覧経路: 常駐モードの認証済み職員だけ。通常起動では経路そのものがない。"""
+from contextlib import closing
 import hashlib
 import os
+import re
 import sqlite3
 import stat
 from urllib.parse import parse_qs
@@ -8,6 +10,7 @@ from urllib.parse import parse_qs
 import homecare_api
 import homecare_files
 import homecare_store
+import local_chat_homecare
 from mcs_util import ATTACH_DIR, strict_json
 
 # Upload bodies may carry a photo; the JSON ceiling of every other write stays as it is.
@@ -209,6 +212,43 @@ def _open_mcs_file(attachment_id, local_path, expected_bytes, expected_sha256):
     return _AttachmentBody(fd, info.st_size), head
 
 
+def _attachment_context(params):
+    if set(params) <= {"id", "project"}:
+        return None
+    if set(params) != {"id", "project", "message", "patient", "scope", "projects", "chat"}:
+        raise ValueError("bad_request")
+    if any(len(values) != 1 for values in params.values()):
+        raise ValueError("bad_request")
+    scope, chat = params["scope"][0], params["chat"][0]
+    if chat not in ("0", "1"):
+        raise ValueError("bad_request")
+    if scope not in ("all", "mine", "home"):
+        match = re.fullmatch(r"(?:person|unit|facility):([1-9][0-9]{0,18})", scope)
+        if not match or int(match[1]) >= 2**63:
+            raise ValueError("bad_request")
+    ids = {key: _positive_query_id(params, key, required=True) for key in ("project", "patient", "message")}
+    members = params["projects"][0].split(",", 2)
+    if len(members) > 2:
+        raise ValueError("bad_request")
+    projects = tuple(_positive_query_id({"project": [value]}, "project", required=True) for value in members)
+    if len(set(projects)) != len(projects) or ids["project"] not in projects:
+        raise ValueError("bad_request")
+    return {**ids, "scope": scope}, projects, chat == "1"
+
+
+def _require_attachment_context(handler, view, row, context):
+    server = handler.server
+    params, projects, chat = context
+    if (server.homecare is None or row["message_id"] != params["message"]
+            or row["project_id"] != params["project"]):
+        raise ValueError("not_found")
+    params = {**params, "actor": handler.user["staff_id"]}
+    reader = local_chat_homecare.sheet_reader(server.snapshot, server.allowed, pinned=view)
+    with closing(homecare_store.connect_readonly(server.homecare)) as db:
+        homecare_api.require_sheet_attachment(db, params, allowed=server.allowed, sheet_reader=reader,
+                                              projects=projects, chat=chat)
+
+
 def mcs_attachment(handler, query):
     """Serve one downloaded MCS attachment (PDF or image) to a resident authenticated staff member.
 
@@ -223,9 +263,8 @@ def mcs_attachment(handler, query):
         handler._send(403)
         return
     try:
-        params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
-        if set(params) - {"id", "project"}:
-            raise ValueError("bad_request")
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=7)
+        context = _attachment_context(params)
         attachment_id = _positive_query_id(params, "id", required=True)
         requested_project = _positive_query_id(params, "project", required=False)
     except ValueError:
@@ -241,6 +280,11 @@ def mcs_attachment(handler, query):
                 "WHERE a.attachment_id = ?",
                 (attachment_id,),
             ).fetchone()
+            if row is not None and context and (server.allowed is None or row["project_id"] in server.allowed):
+                _require_attachment_context(handler, view, row, context)
+    except ValueError:
+        handler._error(404, "not_found")
+        return
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return

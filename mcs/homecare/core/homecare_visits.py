@@ -1,11 +1,12 @@
 """Visits to a patient: planned, done or cancelled, with a module-declared kind, a version check and an audit trail."""
 from __future__ import annotations
 
+import json
 import time
 from datetime import date, datetime, timedelta
 
-from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor, text_field,
-                              unknown_fields)
+from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor,
+                              require_write_target, text_field, unknown_fields)
 from site_time import JST
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
@@ -115,8 +116,11 @@ def _clean(db, registry, values, held_kind=None, held_staff=None, requested=None
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
-    if "series_id" not in bad and row.get("series_id") is not None and db.execute(
-            "SELECT 1 FROM visit_series WHERE series_id=?", (row["series_id"],)).fetchone() is None:
+    # An unrelated edit (including cancellation) must remain possible on a legacy mismatched visit.
+    check_link = requested is None or "series_id" in requested
+    if check_link and "patient_id" not in bad and "series_id" not in bad and row["series_id"] is not None and db.execute(
+            "SELECT 1 FROM visit_series WHERE series_id=? AND patient_id=?",
+            (row["series_id"], row["patient_id"])).fetchone() is None:
         bad.append("series_id")
     if bad:
         raise InvalidFields(bad)
@@ -167,26 +171,44 @@ def create(db, registry, values, *, actor):
         return create_tx(db, registry, values, actor=actor)
 
 
-def leaves_round(before, after):
-    """An individually changed assignment or time removes this visit from the facility round."""
-    return before["round_id"] is not None and any(
-        after[field] != before[field] for field in ("visit_date", "staff_id", "start_time"))
+def matches_round(visit, parent):
+    """The appointment a round's confirmation describes. Actual times belong to each visit."""
+    return (visit["visit_date"], visit["staff_id"], visit["start_time"]) == (
+        parent["round_date"], parent["staff_id"], parent["start_time"])
 
 
-def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
+def leaves_round(db, before, after):
+    """A moved visit leaves its round. A restored plan can only rejoin a matching, open round."""
+    if before["round_id"] is None:
+        return False
+    if any(after[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+        return True
+    restoring = after["status"] == "planned" and before["status"] != "planned"
+    if not restoring and not (before["status"] == "cancelled" and after["status"] == "done"):
+        return False
+    # Round edits deliberately skip completed and cancelled members. Import locally: rounds write visits.
+    import homecare_rounds
+    return not homecare_rounds.can_rejoin(db, before["visit_id"], after)
+
+
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None):
     """The checked visit edit inside a caller's transaction."""
-    if not db.in_transaction:
-        raise RuntimeError("visit write outside transaction")
-    if not isinstance(values, dict) or type(expected_version) is not int:
+    require_write_target(db, actor, "visit", visit_id)
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
         raise InvalidFields(["values"])
-    require_actor(db, actor)
     before = visit(db, visit_id)
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
                  before["staff_id"], requested=values)
     _require_clinical(db, registry, row, actor, before)
-    if not in_round and leaves_round(before, row):
+    detached = not in_round and leaves_round(db, before, row)
+    if expected_leaves_round is not None:
+        if type(expected_leaves_round) is not bool:
+            raise InvalidFields(["expected_leaves_round"])
+        if expected_leaves_round != detached:
+            raise Conflict("version_conflict")
+    if detached:
         # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
         row["round_id"] = None
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
@@ -197,12 +219,17 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     return after
 
 
-def update(db, registry, visit_id, values, *, expected_version, actor):
+def update(db, registry, visit_id, values, *, expected_version, actor, expected_leaves_round=None):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
-        raise InvalidFields(["values"])
     with transaction(db):
-        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
+        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor,
+                         expected_leaves_round=expected_leaves_round)
+
+
+def history_revision(db, patient_id):
+    """Read after for_patient in the same snapshot. Visits never move between patients or get deleted."""
+    return str(db.execute(
+        "SELECT COALESCE(SUM(version),0) FROM visits WHERE patient_id=?", (patient_id,)).fetchone()[0])
 
 
 def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
@@ -257,6 +284,17 @@ def upcoming(db, patient_id, today, *, limit=3):
         (patient_id, today, limit))]
 
 
+def next_planned_dates(db, today, patient_ids):
+    """Look up only the directory's dates via visits_patient, using one bind for all IDs."""
+    if not patient_ids:
+        return {}
+    rows = db.execute(
+        "SELECT ids.value, (SELECT MIN(v.visit_date) FROM visits v "
+        "WHERE v.patient_id=ids.value AND v.status='planned' AND v.visit_date>=?) "
+        "FROM json_each(?) ids", (today, json.dumps(patient_ids)))
+    return {pid: day for pid, day in rows if day is not None}
+
+
 def next_planned(db, today):
     """Each patient's next planned visit from ``today`` on, as ``{patient_id: {"visit_date", "start_time"}}``."""
     return {row["patient_id"]: {"visit_date": row["visit_date"], "start_time": row["start_time"]} for row in db.execute(
@@ -268,13 +306,14 @@ def next_planned(db, today):
 def done(db, patient_id, *, limit=3):
     """The latest visits that took place, newest first."""
     return [dict(row) for row in db.execute(
-        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, "
-        "v.visit_id DESC LIMIT ?", (patient_id, limit))]
+        _LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
+        "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
 
 
 def started_at(visit) -> int:
-    """When a visit began, as epoch seconds; a visit without a start time counts from the start of its day."""
-    return int(datetime.fromisoformat(f"{visit['visit_date']}T{visit['start_time'] or '00:00'}").replace(
+    """Match done()'s start: actual when recorded, otherwise planned, then the start of the day."""
+    start = visit.get("actual_start_time") or visit["start_time"] or "00:00"
+    return int(datetime.fromisoformat(f"{visit['visit_date']}T{start}").replace(
         tzinfo=SITE_TIME).timestamp())
 
 
@@ -284,17 +323,13 @@ def _day(value):
     return value
 
 
-def for_day(db, visit_date, *, patients=None):
-    """Every visit on one date, in time order, with the patient's name, place, caution note and absence.
-
-    ``patients`` limits the rows to those patients — None includes all patients, an empty scope none (#1206)."""
+def for_day(db, visit_date):
+    """Every visit on one date, in time order, with the patient's name, place, caution note and absence."""
     day = _day(visit_date)
     rows = [dict(row) for row in db.execute(
         "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
         f"ORDER BY {_IN_DAY}", (day,))]
-    if patients is not None:
-        rows = [row for row in rows if row["patient_id"] in patients]
     absences = homecare_absences.active_on(db, day, [row["patient_id"] for row in rows])
     for row in rows:
         absence = absences.get(row["patient_id"])

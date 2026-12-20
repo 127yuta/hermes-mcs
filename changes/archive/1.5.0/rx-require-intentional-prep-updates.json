@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "処方の調剤指示を省略した更新と一包化・包外の重複を防ぐ",
+  "summary": "処方の訂正や複製で、一包化・混合やコメントが入力の欠落で消えるのを防ぎます。同じ薬を一包化と包外の両方に指定できません。",
+  "details": [
+    "既存の指示を解除する場合は明示して保存します。混合番号の欠落で混合する薬の一部だけが外れる登録も止めます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_rp.py",
+    "tests/homecare/test_pharmacy_prep_integrity.py"
+  ]
+}

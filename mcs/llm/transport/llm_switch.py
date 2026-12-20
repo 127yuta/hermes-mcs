@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -21,6 +22,7 @@ ROOT = Path.home() / ".mcs-llm-switch"
 LABELS = ("ai.mcs.llamaserver", "ai.hermes.llamacpp")
 DOMAIN = f"gui/{os.getuid()}"
 RESERVE = 5 * 1024**3
+MIN_SLOT_CONTEXT = 16384
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
 
 
@@ -73,6 +75,14 @@ def read_profile(preset=None):
     return dict(settings, inkling=entry.pop("model"), **entry, preset=preset)
 
 
+def comparison_key(profile):
+    """Bind an aggregate to both configured model identities without exposing local paths."""
+    models = [profile.get("qwen"), profile.get("inkling")]
+    if not all(isinstance(model, str) and model.strip() for model in models) or models[0] == models[1]:
+        return None
+    return hashlib.sha256(json.dumps(models, ensure_ascii=True).encode()).hexdigest()
+
+
 def choose_profile(key):
     if any((ROOT / f).exists() for f in ("restore.json", "pending", "active")):
         raise Refused("return to Qwen first")
@@ -99,7 +109,7 @@ def selected_model(endpoint, default):
     return model
 
 
-def verified_backend():
+def verified_backend(*, require_idle=True):
     profile = read_profile()
     service = current()
     label = profile["label"]
@@ -110,7 +120,7 @@ def verified_backend():
             Path.home() / "Library/LaunchAgents" / (label + ".plist"))
     model = profile["inkling" if inkling else "qwen"]
     if (service[1] != path or selected_model(ENDPOINT, profile["qwen"]) != model
-            or not idle(model)):
+            or not (idle(model) if require_idle else model_matches(model))):
         raise Refused("stale or busy backend")
     return model
 
@@ -160,13 +170,23 @@ def probe(path):
         client.close()
 
 
-def idle(model):
+def model_matches(model):
     data = probe("/v1/models")["data"]
+    return len(data) == 1 and data[0]["id"] == model
+
+
+def sufficient_context(n_ctx):
+    """Share the token limit between the managed server check and its diagnostics."""
+    return type(n_ctx) is int and n_ctx >= MIN_SLOT_CONTEXT
+
+
+def idle(model):
+    if not model_matches(model):
+        return False
     slots = probe("/slots")
-    return (len(data) == 1 and data[0]["id"] == model
-            and isinstance(slots, list) and bool(slots)
-            and all(s.get("is_processing") is False and s.get("n_ctx", 0) >= 16384
-                    for s in slots))
+    return (isinstance(slots, list) and bool(slots)
+            and all(isinstance(s, dict) and s.get("is_processing") is False
+                    and sufficient_context(s.get("n_ctx")) for s in slots))
 
 
 def run(*args):
@@ -181,11 +201,20 @@ def current():
             if result.returncode != 113 and "Could not find service" not in result.stderr:
                 raise Refused("launchctl print failed")
             continue
-        path = re.search(r"(?m)^\s*path = (.+)$", result.stdout)
-        pid = re.search(r"(?m)^\s*pid = (\d+)$", result.stdout)
+        path = re.search(r"(?m)^([ \t]*)path = (.+)$", result.stdout)
         if not path:
             raise Refused("unknown service path")
-        found.append((label, Path(path[1]), int(pid[1]) if pid else None))
+        # Nested launchd coalitions have a state of their own. Only the
+        # service fields at the same depth as its plist describe the job.
+        indent = re.escape(path[1])
+        pids = re.findall(rf"(?m)^{indent}pid[ \t]*=[ \t]*(.*)$", result.stdout)
+        states = re.findall(rf"(?m)^{indent}state = (.+)$", result.stdout)
+        if not pids and states != ["not running"]:
+            raise Refused("unknown service state")
+        if pids and (len(pids) != 1 or not re.fullmatch("[1-9][0-9]*", pids[0])
+                     or "not running" in states):
+            raise Refused("invalid service pid")
+        found.append((label, Path(path[2]), int(pids[0]) if pids else None))
     if len(found) > 1:
         raise Refused("multiple registered services")
     return found[0] if found else None
@@ -231,8 +260,10 @@ def owns_port(pid):
             and all(os.getpgid(owner) == pid for owner in pids))
 
 
-def stop(label, path):
+def stop(label, path, *, stopped=None):
     service = current()
+    if stopped is not None and service != stopped:
+        raise Refused("stopped service changed")
     if not service:
         if not vacant():
             raise Refused("port occupied")
@@ -298,7 +329,7 @@ def preflight(profile):
     return args
 
 
-def switch(target, profile):
+def switch(target, profile, *, stopped=None):
     label = profile["label"]
     if label not in LABELS:
         raise Refused("unsupported launch agent")
@@ -310,6 +341,9 @@ def switch(target, profile):
     service = current()
     if service and (service[0] != label or service[1] not in (original, other)):
         raise Refused("unmanaged service")
+    if stopped is not None and (target != "qwen" or service != stopped
+                                or service[2] is not None or not vacant()):
+        raise Refused("cannot recover stopped service")
     retiring = ROOT / "retiring"
     if retiring.exists():
         old_group = int(retiring.read_text())
@@ -320,15 +354,19 @@ def switch(target, profile):
     models = {key: profile[key] for key in ("inkling", "qwen")}
     if not all(isinstance(v, str) and v.strip() for v in models.values()) or models["qwen"] == models["inkling"]:
         raise Refused("invalid model IDs")
+    if stopped is not None and not pending.exists() and (
+            (ROOT / "active").exists() != (prior == "inkling")
+            or selected_model(ENDPOINT, models["qwen"]) != models[prior]):
+        raise Refused("stopped service profile mismatch")
     if target == "inkling":
         args = preflight(profile)
         if pending.exists() or not service:
             raise Refused("recover with qwen first")
     if service and service[2] and (not owns_port(service[2]) or not idle(models[prior])):
         raise Refused("model mismatch, busy or incompatible slots")
-    if service and not service[2] and prior == target:
+    if service and not service[2] and prior == target and stopped is None:
         raise Refused("job not running")
-    if service and prior == target:
+    if service and prior == target and service[2]:
         publish(target, models[target])
         return
     if target == "inkling":
@@ -338,7 +376,7 @@ def switch(target, profile):
     paths = {"inkling": other, "qwen": original}
     pending.touch()
     try:
-        stop(label, paths[prior])
+        stop(label, paths[prior], stopped=stopped)
     except (Exception, KeyboardInterrupt):
         if current() == service and service and service[2] and owns_port(service[2]) and idle(models[prior]):
             publish(prior, models[prior])
@@ -392,15 +430,14 @@ def main():
         service = current()
         print("job:", service and service[1].name, "pending:", (ROOT / "pending").exists())
         return
-    profile = read_profile()
     if action == "check":
-        preflight(profile)
+        preflight(read_profile())
         print("local files ready")
         return
     with guard(ROOT / "operation"), guard(ROOT / "lock"):
         if (ROOT / "restore.json").exists():
             raise Refused("recover the benchmark first")
-        switch(action, profile)
+        switch(action, read_profile())
         print("ready:", action)
 
 

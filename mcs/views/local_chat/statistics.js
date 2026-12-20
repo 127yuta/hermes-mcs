@@ -7,9 +7,11 @@ function countLink(value, unit, place, open) {
   if (!(Number.isSafeInteger(value) && value > 0)) return text;
   return el("button", text, "text-button", {type: "button", "aria-label": `${place}（${text}）`, onclick: open});
 }
+const statsMonday = day => shiftDay(day, -(dayOf(day).getUTCDay() + 6) % 7);
+
 function visitsOverview(visits) {
   const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
-  for (const [period, row] of [["今日", visits.today], ["今週", visits.week], ["今月", visits.month]]) {
+  for (const [period, row] of [["今日", visits.today], ["今週（月〜日）", visits.week], ["今月", visits.month]]) {
     const cells = ["done", "planned", "cancelled"].map(key => el("td", observedCount(row?.[key], "")));
     body.append(el("tr", null, "", el("th", period, "", {scope: "row"}), ...cells));
   }
@@ -30,7 +32,7 @@ function visitsOverview(visits) {
   return card("訪問の数", [table, guide, overview], {actions: [jump]});
 }
 
-function staffOverview(load) {
+function staffOverview(load, date) {
   // The table compares each person with their own weekly guide only. The fixed 40-a-week check counts
   // a narrower set of visits, so it is listed under the table with its own basis, never in the same column.
   const {table, body} = rowTable(["職員", "今週の訪問", "週の目安"], {label: "職員別の実施と予定", className: "overview-table"});
@@ -42,13 +44,21 @@ function staffOverview(load) {
     }
     body.append(el("tr", null, "", name, total, el("td", observedCount(row.week_target))));
   }
-  const parts = [el("p", "今週に実施した訪問と、これからの予定を合計しています。", "hc-quiet"),
+  const monday = date && Number.isFinite(dayOf(date).valueOf()) ? statsMonday(date) : null;
+  const period = monday ? `${dayLabel(monday)}〜${dayLabel(shiftDay(monday, 6))}` : "今週（月曜〜日曜）";
+  const parts = [el("p", `${period}の実施と予定を訪問日で数えます。過ぎた日の予定も含みます。`, "hc-quiet"),
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
     el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
   const over = load.over_weekly_guide;
-  if (Array.isArray(over) && over.length) {
-    parts.push(el("p", "週40件の確認（対象の種類の訪問だけを数えた件数）: " +
-      over.map(person => `${person.name}（${observedCount(person.week_count)}）`).join("、"), "hc-caution"));
+  if (Array.isArray(over)) {
+    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
+    const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
+    parts.push(el("p", target ? `週40件の確認は${target}が対象です。予定チェックとは数え方が異なる場合があります。` :
+      "週40件の確認対象は未取得です。", "hc-quiet"));
+    if (over.length) parts.push(el("p", "週40件を超えた職員　" +
+      over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"), "hc-caution"));
+  } else if (load.items?.length) {
+    parts.push(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
   }
   return card("職員の負荷", parts);
 }
@@ -131,7 +141,7 @@ function overviewCards(data) {
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}),
+      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration)];
 }
 
@@ -279,7 +289,7 @@ function mcsStatsCards(data) {
 function periodReport(current) {
   const panel = el("section", null, "hc-period"), controls = el("div", null, "period-inputs");
   const output = el("div"), today = siteToday(), month = today.slice(0, 8) + "01";
-  const monday = shiftDay(today, -(dayOf(today).getUTCDay() + 6) % 7);
+  const monday = statsMonday(today);
   const fiscal = String(Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)) + "-04-01";
   const ranges = [["今月", month, today], ["先月", shiftDay(month, -1).slice(0, 8) + "01", shiftDay(month, -1)],
     ["今日", today, today], ["昨日", shiftDay(today, -1), shiftDay(today, -1)], ["今週", monday, today],
@@ -543,7 +553,7 @@ function renderPeriod(output, data, filter, detail = "") {
 function trendBinKeys(start, end, unit) {
   const keys = [];
   if (unit === "週") {
-    for (let day = shiftDay(start, -(dayOf(start).getUTCDay()+6)%7); day <= end && keys.length < 60; day = shiftDay(day, 7)) keys.push(day);
+    for (let day = statsMonday(start); day <= end && keys.length < 60; day = shiftDay(day, 7)) keys.push(day);
   } else if (unit === "月") {
     let cursor = start.slice(0,7);
     const last = end.slice(0,7);
@@ -586,7 +596,7 @@ function periodTrends(selectedSeries, currentSeries, period, seriesCoverage = {}
   const monthDay = day => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
   const draw = () => {
     const entry = entries[metric.value] || {counts: {}};
-    const keyOf = day => unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
+    const keyOf = day => unit.value === "週" ? statsMonday(day) :
       unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
     // The first and last calendar day of a bin.
     const spanOf = key => {

@@ -221,20 +221,20 @@ def delivered_members(db, card, *, legacy: bool) -> set:
         "WHERE missing.delivery_id=r.delivery_id AND missing.kind='body_part' "
         "AND missing.state!='delivered')")
     for r in db.execute(
-            f"""SELECT DISTINCT r.delivery_id, r.spec_json, m.shown
+            f"""SELECT r.delivery_id, m.shown, json_group_array(p.name) AS body_names
                FROM notification_renders r
                JOIN notification_render_parts p ON p.delivery_id=r.delivery_id
                LEFT JOIN notification_view_manifests m
                  ON m.manifest_id=r.manifest_id
                WHERE r.card_id=? AND p.kind='body_part' AND p.name {named}
-                 AND p.state='delivered' {complete}""", (card["card_id"],)):
+                 AND p.state='delivered' {complete}
+               GROUP BY r.delivery_id""", (card["card_id"],)):
         # Header/body-split plans identify each delivered post by name. The
         # shown set also includes face-only and deleted posts, so it cannot
         # prove that those posts rode an older combined thread body. Keep the
         # original membership rule for historical unsplit/legacy plans.
-        prior_spec = json.loads(r["spec_json"] or "{}")
-        manifest = (prior_spec.get("parts") or {}).get("manifest") or []
-        names = [p.get("name") or "" for p in manifest if p.get("kind") == "body_part"]
+        # Durable receipt names survive GC of the render's spec_json.
+        names = json.loads(r["body_names"])
         if not legacy and any(re.fullmatch(r"m:[1-9][0-9]*:header#1", name) for name in names):
             out.update(int(match[1]) for name in names
                        if (match := BODY_POST_KEY.fullmatch(name)))

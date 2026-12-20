@@ -207,11 +207,9 @@ def _profession_expansions(db, project_ids, now, th):
     for row in rows:
         if type(row["posted_at_ts"]) not in (int, float):
             continue
-        profession = " ".join(row["profession"].split())
-        if not profession:
-            continue
         target = current if row["posted_at_ts"] >= end else baseline
-        target[row["project_id"]].add(profession)
+        target[row["project_id"]].update(
+            " ".join(name.split()) for name in row["profession"].split(",") if name.strip())
     return {pid: sorted(current[pid] - baseline[pid]) if baseline[pid] else []
             for pid in pids}
 

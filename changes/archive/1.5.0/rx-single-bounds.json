@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "内服の1回量が1日量を超える入力を防ぐ",
+  "summary": "服用回数を書かない用法でも、1回量が1日量を超えるときは処方を保存できません。",
+  "details": [
+    "分数も丸めずに比べます。回数は推定しません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dosage.py",
+    "tests/homecare/test_pharmacy_dosage.py",
+    "tests/homecare/test_pharmacy_dosage_limits.py"
+  ]
+}

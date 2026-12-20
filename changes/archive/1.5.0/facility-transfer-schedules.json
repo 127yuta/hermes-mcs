@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "転居日の訪問を新しい入居先の予定表だけに掲載",
+  "summary": "退居日と次の入居日が同じ記録があると、双方の施設の予定表に同じ訪問が載り、ルートが以前の施設を指すことがありました。患者票と同じく、その日に入居を始めた施設を優先します。",
+  "upgrade": "追加操作は不要です。すでに出力した予定表は更新されません。該当する場合は転居日の予定を確認し、必要に応じて出力し直してください。",
+  "details": ["施設・ユニットの絞り込み、入居者数、巡回候補、訪問先、施設別の集計にも同じ規則を使います。次の入居が始まっていない場合、退居日は従来どおり入居期間に含みます。"],
+  "refs": ["mcs/homecare/core/homecare_facilities.py", "mcs/homecare/core/homecare_recipient_schedules.py", "mcs/homecare/core/homecare_rounds.py", "mcs/views/office_report_homecare.py"]
+}

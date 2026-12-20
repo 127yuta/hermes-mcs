@@ -127,6 +127,71 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     assert echo == 0 and len(quoted['patient_context']) == 2
 
 
+@pytest.mark.parametrize("variant", ["居室は101号。", "居室は １０１号。"])
+def test_known_quote_belongs_only_to_its_source_position_across_chunks(variant):
+    quote = "居室は１０１号。"
+    body = "本人の状況。" + quote + "\n\n" + "合成の記録。" * 520 + "\n\n家族の状況。" + variant
+    item = {"category": "living", "subject": "patient", "text": quote, "evidence": quote}
+    source = _source(body, [item])
+    requests = []
+
+    def empty(payload):
+        requests.append(payload)
+        return {"new": []}
+
+    saved, facts = {}, []
+    for _ in plan.scan_chunks(body):
+        previous = saved
+        saved = patient_context_scan.scan_source(source, previous, "w", answer_for=empty, clock=lambda: 1)
+        facts.extend(saved["facts"])
+    assert saved["complete"] and len(requests) > 1
+    assert requests[0]["known"] == [[1, "living", "patient", []]]
+    assert all(not payload["known"] for payload in requests[1:])
+    assert facts == plan.source_facts(source, [item], workday_id="w", discovery="new_report", found_at=1)
+    assert len(facts) == 1 and facts[0]["evidence_span"] == [body.index(quote), body.index(quote) + len(quote)]
+
+    # A real answer at the other position still has its own subject, span and ID.
+    def family(payload):
+        index = next(i for i, text in payload["units"] if text.strip() == variant)
+        return {"new": [{"u": [index], "category": "living", "subject": "family", "details": []}]}
+
+    retried = patient_context_scan.scan_source(source, previous, "w", answer_for=family, clock=lambda: 2)
+    fact, = retried["facts"]
+    assert fact["reported_subject"] == "family" and fact["id"] != facts[0]["id"]
+    assert fact["evidence_span"] == [body.index(variant), len(body)]
+    assert plan.validated_source_facts(source, [fact]) == [fact]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_split_does_not_reassign_a_crossing_or_ambiguous_original(ambiguous):
+    quote = "合成の記述。"
+    body = quote * 2
+    evidence = quote if ambiguous else body
+    item = {"category": "living", "subject": "patient", "text": evidence, "evidence": evidence}
+    source = _source(body, [item])
+
+    def answer(payload):
+        if len(payload["units"]) > 1:
+            raise ValueError("patient_context_length_stop")
+        assert not payload["known"]
+        return {"new": []}
+
+    def step(saved):
+        return patient_context_scan.scan_source(source, saved, "w", answer_for=answer, clock=lambda: 1)
+
+    split = step({})
+    first = step(split)
+    last = step(first)
+    assert not split["complete"] and first["chunk_span"] == [0, len(quote)]
+    assert last["complete"] and last["facts"] == [] and step(first) == last
+    if ambiguous:
+        assert first["facts"] == []
+    else:
+        fact, = first["facts"]
+        assert fact["evidence_span"] == [0, len(body)] and fact["discovery"] == "new_report"
+        assert plan.validated_source_facts(source, [fact]) == [fact]
+
+
 def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
     units = plan.scan_units(BODY)
     # LLM-extracted evidence may quote most of a sentence but not all of it (rule extraction quotes
@@ -449,3 +514,61 @@ def test_overview_without_a_facts_digest_stays_shown_after_a_new_scan_row(runtim
     # A row of the raised generation does not change the digest the earlier overview was bound to.
     assert state._prior_scan_contract(state._shown(led.db, 1)[1]['contract'])
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+
+
+@pytest.mark.parametrize('bad_group', [0, 1])
+def test_only_repair_the_original_summary_group_with_its_own_answer_index(bad_group):
+    source = _source('合成の管理者が服薬を支援。')
+    summary = '甲' * 19000
+    source['derived_summaries'] = [{'kind': 'extract_v1', 'text': summary}]
+    supported = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+                 'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}
+    unsupported = {'u': [0], 'category': 'living', 'subject': 'patient',
+                   'details': [{'key': 'value', 'value': '原文に無い値'}]}
+    initial, repairs = [], []
+
+    def answer(payload):
+        assert len(json.dumps(payload, ensure_ascii=False)) <= plan.MAX_PROMPT_CHARS
+        pages = payload['derived_summaries']
+        if 'rejected' in payload:
+            assert payload['rejected'] == [{'index': 2, 'reason': 'details_not_in_quote'}]
+            repairs.extend(pages)
+        else:
+            initial.append(pages)
+            if len(initial) - 1 == bad_group:
+                return {'new': [supported, supported, unsupported]}
+        return {'new': [supported]}
+
+    saved = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
+    assert len(initial) == 2
+    start = initial[bad_group][0]['span'][0]
+    for page in repairs:
+        assert page['length'] == len(summary)
+        assert page['span'] == [start, start + len(page['text'])]
+        start += len(page['text'])
+    assert start == initial[bad_group][-1]['span'][1]
+    assert saved['complete'] and saved['repairs'] == 1 and len(saved['facts']) == 1
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_length_stop_on_later_summary_keeps_grounded_pages_and_reports_gap(repair):
+    source = _source("合成の管理者が服薬を支援。")
+    source["derived_summaries"] = [{"kind": "extract_v1", "text": "甲" * 19000}]
+    good = {"u": [0], "category": "medication_management", "subject": "patient",
+            "details": [{"key": "medication_manager", "value": "合成の管理者"}]}
+    bad = {**good, "details": [{"key": "medication_manager", "value": "原文に無い値"}]}
+    calls = []
+
+    def answer(payload):
+        start = payload["derived_summaries"][0]["span"][0]
+        if repair and "rejected" not in payload:
+            return {"new": [bad]}
+        calls.append(start)
+        if start:
+            raise ValueError("patient_context_length_stop")
+        return {"new": [good]}
+
+    saved = patient_context_scan.scan_source(source, {}, "w", answer_for=answer, clock=lambda: 1)
+    assert len(calls) == 2 and calls[0] == 0 and calls[1] > 0
+    assert saved["complete"] and saved["dropped"]["truncated"] == 1
+    assert [fact["category"] for fact in saved["facts"]] == ["medication_management"]

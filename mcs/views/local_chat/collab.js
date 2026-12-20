@@ -37,15 +37,19 @@ function freshMessageDraft() {
   };
 }
 
-const collabState = {
-  tab: "notifications",
-  focusId: null,
+const COLLAB_NOTIF_DEFAULTS = Object.freeze({
+  notifShowPrefs: false,
   notifFilter: "all", // "all" | "unread" | "snoozed" | "bookmarked" | "dismissed"
   notifCategory: "",
   notifSeverity: "",
   notifQuery: "",
   notifSort: "newest", // "newest" | "oldest" | "severity"
-  notifShowPrefs: false,
+});
+
+const collabState = {
+  tab: "notifications",
+  focusId: null,
+  ...COLLAB_NOTIF_DEFAULTS,
   notifNextBefore: null,
   notifItems: [],
   msgChannel: "",
@@ -55,6 +59,7 @@ const collabState = {
   msgBookmarkedOnly: false,
   msgQuery: "",
   entryDrafts: new Map(),
+  pendingReplies: new Map(),
   msgDraft: freshMessageDraft(),
   msgDraftsByActor: new Map(),
   taskView: "mine",
@@ -77,6 +82,18 @@ function invalidateCollabList() {
   collabState.request++;
   try {collabState.listAbort?.abort();} catch {}
   collabState.listAbort = null;
+}
+
+// Searches, filters and selected records must not follow an operator change.
+// Drafts remain keyed by operator so the original author can resume editing.
+function resetCollabActor() {
+  invalidateCollabList();
+  collabState.focusId = null;
+  collabState.reloadList = null;
+  Object.assign(collabState, COLLAB_NOTIF_DEFAULTS);
+  resetMessageFilters();
+  resetTaskFilters();
+  getActorMessageDraft();
 }
 
 function beginCollabListFetch() {
@@ -310,9 +327,7 @@ function mountNotificationsTab(container) {
       onclick: () => {
         if (collabState.notifFilter === mode) return;
         collabState.notifFilter = mode;
-        collabState.notifNextBefore = null;
-        syncToolbarState();
-        loadList();
+        changeFilter();
       },
     });
     modeBtns.set(mode, btn);
@@ -320,18 +335,17 @@ function mountNotificationsTab(container) {
   }
 
   const catSelect = el("select", null, "",
-    new Option("すべての種別", ""),
+    new Option("全種別", ""),
     ...Object.entries(NOTIF_CATEGORIES).map(([k, v]) => new Option(v.label, k)),
   );
   catSelect.value = collabState.notifCategory;
   catSelect.onchange = () => {
     collabState.notifCategory = catSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
   const sevSelect = el("select", null, "",
-    new Option("すべての重要度", ""),
+    new Option("全重要度", ""),
     new Option("緊急", "urgent"),
     new Option("重要", "important"),
     new Option("通常", "normal"),
@@ -340,8 +354,7 @@ function mountNotificationsTab(container) {
   sevSelect.value = collabState.notifSeverity;
   sevSelect.onchange = () => {
     collabState.notifSeverity = sevSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
   const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
@@ -352,14 +365,10 @@ function mountNotificationsTab(container) {
   sortSelect.value = collabState.notifSort;
   sortSelect.onchange = () => {
     collabState.notifSort = sortSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
-  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", () => {
-    collabState.notifNextBefore = null;
-    loadList();
-  }, () => true);
+  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", changeFilter, () => true);
 
   const readAllBtn = notificationReadAllButton(() => loadList());
 
@@ -405,13 +414,36 @@ function mountNotificationsTab(container) {
     all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
+  // While the search is being composed or debounced, retire the old page and prevent
+  // a background refresh from re-enabling its read-all button. Undoing the edit reloads it.
+  let waitingForQuery = false;
+  function changeFilter() {
+    collabState.notifItems = [];
+    collabState.notifNextBefore = null;
+    listBox.replaceChildren();
+    filterMeta.hidden = urgent.hidden = true;
+    syncToolbarState();
+    waitingForQuery = search.input.value.trim() !== collabState.notifQuery;
+    if (!waitingForQuery) return loadList();
+    invalidateCollabList();
+    readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+  }
+  search.input.addEventListener("input", () => {
+    if (waitingForQuery || search.input.value.trim() !== collabState.notifQuery) changeFilter();
+  });
+
   async function loadList({append = false, moreBtn = null} = {}) {
-    if (!listBox.isConnected) return;
+    if (!listBox.isConnected || waitingForQuery) return;
+    if (append && (!collabState.notifNextBefore || !listBox.contains(moreBtn))) return;
+    const revision = listBox.notificationRevision;
+    if (deferNotificationRefresh(listBox, loadList, revision)) return;
     const {req, signal} = beginCollabListFetch();
     const actor = hc.actor;
-    if (!append) readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
     let progressBar = null;
     if (!append) {
+      readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+      collabState.notifNextBefore = null;
+      listBox.querySelector(".load-more")?.remove();
       if (listBox.querySelectorAll(".notif-item").length > 0) {
         progressBar = buildRevalidateBar("通知一覧を更新しています…");
         listBox.prepend(progressBar);
@@ -434,6 +466,7 @@ function mountNotificationsTab(container) {
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
+      if (deferNotificationRefresh(listBox, loadList, revision)) return;
       const fetched = notificationRows(data, actor, {sort: collabState.notifSort});
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
@@ -482,9 +515,7 @@ function mountNotificationsTab(container) {
               catSelect.value = "";
               sevSelect.value = "";
               search.input.value = "";
-              collabState.notifNextBefore = null;
-              syncToolbarState();
-              loadList();
+              changeFilter();
             },
           }),
         );
@@ -551,6 +582,7 @@ function mountNotificationsTab(container) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
+      if (deferNotificationRefresh(listBox, loadList, revision)) return;
       if (append) {
         setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
@@ -657,17 +689,22 @@ function buildReactionBar(message, reload) {
   return bar;
 }
 
+function collabSearchMatches(query, fields) {
+  // Match the API's literal SQLite LIKE per field, including its ASCII-only case folding.
+  const fold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+  const needle = fold(query.trim());
+  return fields.some(value => typeof value === "string" && fold(value).includes(needle));
+}
+
 function messageMatchesActiveFilters(msg) {
   if (collabState.msgChannel && msg.channel !== collabState.msgChannel) return false;
   if (collabState.msgMentionsOnly && !msg.mentioned_me) return false;
   if (collabState.msgUnackedOnly && (msg.author_staff_id === hc.actor || msg.acked_by_me)) return false;
   if (collabState.msgUnresolvedOnly && !(msg.needs_resolution && !msg.resolved)) return false;
   if (collabState.msgBookmarkedOnly && !msg.bookmarked) return false;
-  if (collabState.msgQuery) {
-    const q = collabState.msgQuery.toLowerCase();
-    const hay = `${msg.title || ""} ${msg.body || ""} ${msg.patient_name || ""}`.toLowerCase();
-    if (!hay.includes(q)) return false;
-  }
+  if (collabState.msgQuery && !collabSearchMatches(collabState.msgQuery, [
+    msg.title, msg.body, msg.patient_name, ...(msg.replies || []).map(reply => reply.body),
+  ])) return false;
   return true;
 }
 
@@ -691,6 +728,103 @@ function collabRecordLinks(item) {
         ? openLinkedMessage(item.project_id, item.mcs_message_id) : openLinkedPatient(item.project_id));
   }
   return controls;
+}
+
+// Replies and task notes can outlive their card. Only retry the original request,
+// with its original key and deadline, even when the operator edits the next draft.
+function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
+  const task = kind === "task", op = task ? "task.comment" : "message.create";
+  const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
+  const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
+  const current = () => hc.actor === actor && !closingSession && form.isConnected;
+  const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
+    if (current() && !review.hidden) return collabState.reloadList?.({reviewSlot: slot});
+  }});
+  const status = el("span", "", "state-note", {role: "status"});
+  const actions = retry.parentNode;
+  actions.prepend(status);
+  actions.append(review);
+  function sync() {
+    const sent = pending.get(slot);
+    submit.disabled = Boolean(sent);
+    submit.hidden = Boolean(sent?.notice);
+    retry.hidden = !sent?.key || Boolean(sent.busy);
+    retry.disabled = Boolean(sent?.busy);
+    review.hidden = !sent || Boolean(sent.busy || sent.key);
+  }
+  function finish(sent, notice) {
+    if (sent && input.value.trim() === sent) {
+      input.value = "";
+      reset();
+    }
+    status.textContent = notice || "";
+    sync();
+    if (notice && current() && (document.activeElement === document.body || form.contains(document.activeElement))) {
+      actions.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    }
+  }
+  const existing = pending.get(slot);
+  if (existing?.busy) existing.finish = finish;
+  finish(null, existing?.notice);
+  input.addEventListener("input", sync);
+  async function send(text, retrying = null) {
+    const previous = pending.get(slot);
+    if (!current() || previous?.busy || (previous && previous !== retrying)) return;
+    const at = retrying?.at ?? Date.now();
+    const key = retrying?.key || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
+    const body = task ? {task_id: id, body: text} : {values: {parent_id: id, body: text}};
+    if (key) body.request_key = key;
+    const attempt = {busy: true, finish};
+    pending.set(slot, attempt);
+    status.textContent = "";
+    setButtonBusy(submit, true, task ? "追加中…" : "送信中…");
+    sync();
+    try {
+      await hcPost(op, body, {quiet: true});
+    } catch (err) {
+      if (pending.get(slot) !== attempt) return;
+      pending.delete(slot);
+      let notice = err.message || (task ? "追記できませんでした。" : "返信できませんでした。");
+      if (err.code === "outcome_unknown" || (retrying && !err.requestKeyUnused)) {
+        const retryKey = key && !err.requestKeyUnused ? key : null;
+        notice = (task ? "メモの保存結果" : "返信の送信結果") + "が不明です。" +
+          (retryKey ? "最初の内容で再送できます。" : "");
+        pending.set(slot, retryKey ? {text, key: retryKey, at, notice} : {notice});
+      }
+      setButtonBusy(submit, false);
+      attempt.finish(null, notice);
+      return;
+    }
+    if (pending.get(slot) !== attempt) return;
+    pending.delete(slot);
+    setButtonBusy(submit, false);
+    const drafts = collabState.entryDrafts;
+    if (drafts.get(slot)?.trim() === text) drafts.delete(slot);
+    attempt.finish(text);
+    if (closingSession || hc.actor !== actor) return;
+    notifState.pollEtag = "";
+    broadcastNotifSync();
+    pollNotifications({force: true});
+    await onSaved(text);
+  }
+  retry.onclick = () => {
+    const sent = pending.get(slot);
+    if (!current() || !sent?.key || retry.disabled || sent.busy) return;
+    const elapsed = Date.now() - sent.at;
+    if (elapsed < 0 || elapsed > RESEND_WINDOW_MS) {
+      const notice = "再送の期限が切れました。";
+      pending.set(slot, {notice});
+      finish(null, notice);
+      return;
+    }
+    return send(sent.text, sent);
+  };
+  bindCtrlEnterSubmit(input, form);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!submit.disabled && text) return send(text);
+  };
 }
 
 function buildMessageCard(msg, handlers) {
@@ -751,12 +885,15 @@ function buildMessageCard(msg, handlers) {
   const reactionBar = buildReactionBar(msg, () => reloadCard());
 
   const ackNames = (msg.acks || []).map(a => staffName(a.staff_id, a.name)).join("、");
-  const ackSummary = el("p", msg.ack_count
-    ? `確認済み ${msg.ack_count}名（${ackNames}）`
-    : "確認済み 0名", "hc-quiet");
+  const ackSummary = msg.ack_count === 0 ? null : el("p", msg.ack_count
+    ? `確認済み ${msg.ack_count}名${ackNames ? "（" + ackNames + "）" : ""}`
+    : "確認状況は未取得です", "hc-quiet");
 
   // Thread replies section (declared before actionRow so "引用返信" can target replyInput directly)
   const replies = msg.replies || [];
+  const participants = msg.channel === "direct"
+    ? new Set([msg.author_staff_id, ...(msg.mentions || []).map(m => m.staff_id)])
+    : null;
   const defaultOpen = Boolean(focused || (replies.length > 0 && replies.length <= 4));
   const thread = el("details", null, "collab-thread", {
     open: preserveThreadOpen != null ? Boolean(preserveThreadOpen) : defaultOpen,
@@ -871,7 +1008,16 @@ function buildMessageCard(msg, handlers) {
       onCreated: () => reloadCard(),
     }),
   });
-  actionRow.append(quoteBtn, pinBtn, bmBtn, taskFromMsgBtn);
+  const extraId = "collab-message-actions-" + msg.message_id;
+  const extras = el("div", null, "card-actions collab-message-extras", {id: extraId, hidden: true}, pinBtn, bmBtn);
+  const more = el("button", null, "text-button", icon("more"), el("span", "その他"), {
+    type: "button", "aria-controls": extraId, "aria-expanded": "false", "aria-label": "その他の操作",
+    onclick: () => {
+      extras.hidden = !extras.hidden;
+      more.setAttribute("aria-expanded", String(!extras.hidden));
+    },
+  });
+  actionRow.append(quoteBtn, taskFromMsgBtn, more);
 
   if (msg.author_staff_id === hc.actor) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
@@ -913,7 +1059,7 @@ function buildMessageCard(msg, handlers) {
         bIn.focus();
       },
     });
-    actionRow.append(editBtn);
+    extras.append(editBtn);
   }
 
   if (msg.author_staff_id === hc.actor || hc.staffAdmin) {
@@ -930,7 +1076,7 @@ function buildMessageCard(msg, handlers) {
         }
       },
     });
-    actionRow.append(archiveBtn);
+    extras.append(archiveBtn);
   }
 
   for (const rep of replies) {
@@ -946,6 +1092,8 @@ function buildMessageCard(msg, handlers) {
       repActions.append(el("button", "編集", "text-button", {
         type: "button",
         onclick: () => {
+          const existing = repBodyWrap.querySelector("textarea");
+          if (existing) return existing.focus();
           const rf = el("form", null, "collab-edit-form");
           const rb = el("textarea", null, "", {rows: "2", maxlength: "2000", required: true, value: rep.body});
           const rs = el("button", null, "button button-primary", el("span", "保存"), {type: "submit"});
@@ -953,7 +1101,7 @@ function buildMessageCard(msg, handlers) {
             type: "button",
             onclick: () => leaveEditors(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true})), {closing: true}),
           });
-          rf.append(attachMentionAutocomplete(rb), el("div", null, "card-actions", rs, rc));
+          rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
           const resetRepEdit = guardForm(rf, "返信の編集");
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = async ev => {
@@ -997,75 +1145,13 @@ function buildMessageCard(msg, handlers) {
 
   const replySubmit = el("button", null, "button", el("span", "返信を送信"), {type: "submit"});
   const replyResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
-  replyForm.append(attachMentionAutocomplete(replyInput), mentionQuickBar(replyInput),
+  replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
-  const resetReply = guardForm(replyForm, "メッセージの返信");
-  let uncertainReply = null;
-  let replyInFlight = false;
-  const syncReplyButtons = () => {
-    // A keyed uncertain send owns the form until the same key resolves it: sending different
-    // content with a new key would lose the only handle that can confirm or deduplicate it.
-    const keyed = Boolean(uncertainReply && uncertainReply.key);
-    replySubmit.disabled = replyInFlight || keyed;
-    replyResend.hidden = !keyed;
-  };
-  replyInput.addEventListener("input", syncReplyButtons);
-  const sendReply = async (sentBody, reuseKey = null) => {
-    const startedAt = Date.now();
-    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("message.create") ? newRequestKey() : null);
-    const body = key ? {values: {parent_id: msg.message_id, body: sentBody}, request_key: key}
-      : {values: {parent_id: msg.message_id, body: sentBody}};
-    replyInFlight = true;
-    setButtonBusy(replySubmit, true, "送信中…");
-    replyResend.disabled = true;
-    try {
-      await hcPost("message.create", body, {quiet: true});
-      uncertainReply = null;
-      if (replyInput.value.trim() === sentBody) replyInput.value = "";
-      resetReply();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
-    } catch (err) {
-      setButtonBusy(replySubmit, false);
-      replyResend.disabled = false;
-      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainReply = {body: sentBody, key: key && !err.requestKeyUnused ? key : null,
-          at: uncertainReply?.at ?? startedAt};
-        status.textContent = uncertainReply.key
-          ? "返信の送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。"
-          : "返信の送信結果を確認できません。画面を更新して確認してください。";
-      } else {
-        if (err.requestKeyUnused) uncertainReply = null;
-        status.textContent = err.message || "返信できませんでした";
-      }
-    } finally {
-      replyInFlight = false;
-      syncReplyButtons();
-    }
-  };
-  replyResend.onclick = () => {
-    if (!uncertainReply?.key || replyResend.disabled || replyInFlight) return;
-    if (Date.now() - uncertainReply.at > RESEND_WINDOW_MS) {
-      uncertainReply = null;
-      status.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
-      syncReplyButtons();
-      return;
-    }
-    sendReply(uncertainReply.body, uncertainReply.key);
-  };
-  bindCtrlEnterSubmit(replyInput, replyForm);
-  replyForm.onsubmit = async event => {
-    event.preventDefault();
-    if (replySubmit.disabled) return;
-    const sentBody = replyInput.value.trim();
-    if (!sentBody) return;
-    await sendReply(sentBody);
-  };
+  bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
+    kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
-  card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, status, thread].filter(Boolean));
+  card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, extras, status, thread].filter(Boolean));
   return card;
 }
 
@@ -1238,12 +1324,9 @@ function taskMatchesActiveFilters(task) {
     if (!allowed) return false;
   }
   if (collabState.taskBookmarkedOnly && !task.bookmarked) return false;
-  if (collabState.taskQuery) {
-    const q = collabState.taskQuery.toLowerCase();
-    const checks = (task.checklist || []).map(i => i.text || "").join(" ");
-    const hay = `${task.title || ""} ${task.detail || ""} ${task.patient_name || ""} ${task.assignee_name || ""} ${checks}`.toLowerCase();
-    if (!hay.includes(q)) return false;
-  }
+  if (collabState.taskQuery && !collabSearchMatches(collabState.taskQuery, [
+    task.title, task.detail, task.patient_name, task.assignee_name, ...(task.checklist || []).map(item => item.text),
+  ])) return false;
   return true;
 }
 
@@ -1429,6 +1512,7 @@ function buildTaskCard(task, handlers) {
     chip(`優先度: ${TASK_PRIORITIES[task.priority] || task.priority}`, prioTone),
     task.overdue ? chip("期限超過", "warn") : task.due_today ? chip("本日締切", "info") : null,
     task.due_date ? chip(`期限 ${dayLabel(task.due_date)}${task.due_time ? " " + task.due_time : ""}`, task.overdue ? "warn" : "muted") : null,
+    task.visit ? chip(taskVisitLabel(task.visit), task.visit.status === "cancelled" ? "warn" : "muted") : null,
     task.checklist_total > 0 ? chip(`手順 ${task.checklist_done}/${task.checklist_total}`, task.checklist_done === task.checklist_total ? "done" : "info") : null,
     task.bookmarked ? chip("しおり", "info") : null,
     task.source_message_id ? el("button", `元の連絡: ${task.source_message_label || `#${task.source_message_id}`}`, "chip chip-muted", {
@@ -1643,69 +1727,9 @@ function buildTaskCard(task, handlers) {
   const commentResend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
     el("div", null, "card-actions", commentBtn, commentResend));
-  const resetComment = guardForm(commentForm, "タスクの経過メモ");
-  let uncertainComment = null;
-  let commentInFlight = false;
-  const syncCommentButtons = () => {
-    // A keyed uncertain save owns the form until the same key resolves it; see the reply form.
-    const keyed = Boolean(uncertainComment && uncertainComment.key);
-    commentBtn.disabled = commentInFlight || keyed;
-    commentResend.hidden = !keyed;
-  };
-  commentInput.addEventListener("input", syncCommentButtons);
-  const sendComment = async (sentComment, reuseKey = null) => {
-    const startedAt = Date.now();
-    const key = reuseKey || (hc.meta?.request_key_ops?.includes?.("task.comment") ? newRequestKey() : null);
-    const body = key ? {task_id: task.task_id, body: sentComment, request_key: key}
-      : {task_id: task.task_id, body: sentComment};
-    commentInFlight = true;
-    setButtonBusy(commentBtn, true, "追加中…");
-    commentResend.disabled = true;
-    try {
-      await hcPost("task.comment", body, {quiet: true});
-      uncertainComment = null;
-      if (commentInput.value.trim() === sentComment) commentInput.value = "";
-      resetComment();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      await patchCard(null, {forceCommentsOpen: true, sentCommentText: sentComment});
-    } catch (err) {
-      setButtonBusy(commentBtn, false);
-      commentResend.disabled = false;
-      if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
-        uncertainComment = {body: sentComment, key: key && !err.requestKeyUnused ? key : null,
-          at: uncertainComment?.at ?? startedAt};
-        statusLine.textContent = uncertainComment.key
-          ? "経過メモの保存結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
-          : "経過メモの保存結果を確認できません。画面を更新して確認してください。";
-      } else {
-        if (err.requestKeyUnused) uncertainComment = null;
-        statusLine.textContent = err.message || "追記できませんでした";
-      }
-    } finally {
-      commentInFlight = false;
-      syncCommentButtons();
-    }
-  };
-  commentResend.onclick = () => {
-    if (!uncertainComment?.key || commentResend.disabled || commentInFlight) return;
-    if (Date.now() - uncertainComment.at > RESEND_WINDOW_MS) {
-      uncertainComment = null;
-      statusLine.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
-      syncCommentButtons();
-      return;
-    }
-    sendComment(uncertainComment.body, uncertainComment.key);
-  };
-  bindCtrlEnterSubmit(commentInput, commentForm);
-  commentForm.onsubmit = async event => {
-    event.preventDefault();
-    if (commentBtn.disabled) return;
-    const sentComment = commentInput.value.trim();
-    if (!sentComment) return;
-    await sendComment(sentComment);
-  };
+  bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
+    kind: "task", id: task.task_id,
+    onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
   commentBox.append(commentList, commentForm);
 
   card.append(...[head, detailNode, editSlot, checklist.node, doneNote, actions, statusLine, commentBox].filter(Boolean));
@@ -1926,7 +1950,16 @@ function mountHandoverTab(container) {
 
 // ---------- Patient sheet and today ----------
 
-function patientCollabCard(patient, current) {
+function readPatientCollab(patient) {
+  if (!notifEnabled() || !scopeAllowsPatient(patient)) return null;
+  const actor = hc.actor;
+  const result = patientApi("hc/patient-collab", {actor, patient});
+  // A failed or superseded sheet may never mount the card that handles this rejection.
+  result.catch(() => {});
+  return {actor, result};
+}
+
+function patientCollabCard(patient, current, initialRead = null) {
   if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body");
   let loadSeq = 0;
@@ -1937,10 +1970,14 @@ function patientCollabCard(patient, current) {
       body.replaceChildren(operatorPrompt());
       return;
     }
-    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected;
+    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected &&
+      notifEnabled() && scopeAllowsPatient(patient.patient_id);
     body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
     try {
-      const data = await api("hc/patient-collab", {actor, patient: patient.patient_id});
+      const read = seq === 1 && initialRead?.actor === actor ? initialRead : readPatientCollab(patient.patient_id);
+      initialRead = null;
+      if (!read) return;
+      const data = await read.result;
       if (!active()) return;
       if (data.patient_id !== patient.patient_id ||
           ![data.messages, data.tasks].every(items => Array.isArray(items) && items.every(item => item.patient_id === patient.patient_id))) {

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "施設の入居者数と今後の入居予定を分けて表示",
+  "summary": "同じ方の転室予定を入居者数に重ねて数えないようにしました。施設とユニットごとに、入居中の人数と入居予定の件数を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "退去の確認画面では、入居予定の居室と現在の居室を区別します。",
+    "最終日を登録済みの入居情報を変更するときは、確認画面にその日付も表示します。"
+  ],
+  "refs": ["mcs/views/local_chat/facilities.js", "mcs/views/local_chat/facility_residents.js"]
+}

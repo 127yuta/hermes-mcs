@@ -108,6 +108,28 @@ def test_drug_search_opens_modal_then_answers_reference_hits(led, tmp_path):
     assert none["items"] == [] and none["empty"].startswith("一致する候補はありません")
 
 
+def test_product_code_is_searchable_but_not_shown_in_search_or_post(monkeypatch):
+    import notify_drug_views
+
+    name = "架空製品錠5mg"
+    product = drug_map.Entry("mhlw:medicine:900000001", "product", name, (name, "900000001", "別名5mg"))
+    private = drug_map.Entry("fiction-5", "product", "架空別製品5mg")
+    dictionary = drug_map.DrugMap("fiction", "a" * 64, drug_map.Source("見本", "", "", "test"),
+        {drug_map.fold(name): (product,), drug_map.fold(private.display): (private,)})
+    monkeypatch.setattr(drug_map, "active_dictionary", lambda db, cfg: (dictionary, "active"))
+    for query in ("900000001", "９０００００００１", product.id):
+        view = notify_drug_views.drug_search_view(None, {}, 1, query)
+        assert view["title"] == "💊 薬剤の検索"
+        assert view["items"] == [{"project_id": 1, "text": "・架空製品錠5mg（製品）"}]
+    view = notify_drug_views.drug_search_view(None, {}, 1, "5mg")
+    assert "「5mg」" in view["title"]
+    assert [item["text"] for item in view["items"]] == [
+        "・架空別製品5mg（製品・fiction-5）", "・架空製品錠5mg（製品）\n　一致した別名: 別名5mg"]
+    ref = dict(dictionary.resolve(name), dict_id=dictionary.dict_id, dict_sha256=dictionary.sha256)
+    assert notify_drug_views._candidate_line(ref, True) == "\n　→ 候補: 架空製品錠5mg（製品）"
+    assert ref["cands"][0]["code"] == product.id
+
+
 def test_drug_search_refuses_a_dictionary_that_is_not_the_active_generation(led, tmp_path):
     spec = _drug_card(led)
     cfg = _dictionary(tmp_path, led, activate=False)

@@ -126,3 +126,35 @@ def test_an_unknown_recipient_is_not_found_and_rows_are_append_only(world):
                       "DELETE FROM schedule_handovers WHERE handover_id=?"):
         with pytest.raises(Exception, match="append_only"):
             db.execute(statement, (first["handover_id"],))
+
+
+def test_a_new_issue_needs_its_own_handover_record(world, monkeypatch):
+    db, actor, pid = world
+    month, day = _month(), homecare_visits.site_today()
+    _visit(db, actor, pid, day, "10:00")
+    monkeypatch.setattr(handovers.time, "time", lambda: 100.0)
+    handovers.record(db, REGISTRY, _values(pid, month, day), actor=actor)
+    monkeypatch.setattr(handovers.time, "time", lambda: 200.0)
+    recipient_schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor)
+    assert handovers.changed_after_handover(db, REGISTRY, month)["unrecorded_count"] == 1
+    monkeypatch.setattr(handovers.time, "time", lambda: 300.0)
+    latest = handovers.record(db, REGISTRY, _values(pid, month, day), actor=actor)
+    assert handovers.changed_after_handover(db, REGISTRY, month)["unrecorded_count"] == 0
+    handovers.reverse(db, latest["handover_id"], actor=actor)
+    assert handovers.changed_after_handover(db, REGISTRY, month)["unrecorded_count"] == 1
+
+
+def test_schedule_changes_follow_absence_today_not_at_month_end(world, monkeypatch):
+    import homecare_absences
+    db, actor, pid = world
+    day = "2028-01-10"
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: day)
+    month = day[:7]
+    handovers.record(db, REGISTRY, _values(pid, month, day), actor=actor)
+    _visit(db, actor, pid, "2028-01-20", "10:00")
+    homecare_absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": day,
+                                  "ended_on": "2028-01-14"}, actor=actor)
+    homecare_absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2028-01-31"}, actor=actor)
+    assert handovers.changed_after_handover(db, REGISTRY, month)["changed"] == []
+    day = "2028-01-15"
+    assert [r["recipient_id"] for r in handovers.changed_after_handover(db, REGISTRY, month)["changed"]] == [pid]

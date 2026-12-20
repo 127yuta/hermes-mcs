@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "事業所の無効な設定を未設定に戻せるように修正",
+  "summary": "「要再設定」と表示された事業所名や座標など、空欄にできる項目に「未設定に戻す」を追加しました。選択せずに空欄のままにした項目は、ほかの設定を保存しても変わりません。",
+  "upgrade": "ケアボードを再読み込みしてください。",
+  "details": ["未設定に戻す操作にも管理者権限、変更内容の確認、理由の入力が必要です。"],
+  "refs": ["mcs/views/local_chat/settings.js", "tests/views/local_chat_dom_checks.js"]
+}

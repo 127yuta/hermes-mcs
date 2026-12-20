@@ -93,13 +93,17 @@ def _sql_value(db, expression, value):
     return db.execute(f"SELECT {expression} FROM (SELECT ? AS c)", (value,)).fetchone()[0]
 
 
-def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled):
+@pytest.mark.parametrize("encoding", ["UTF-8", "UTF-16le", "UTF-16be"])
+def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled, encoding):
     db = sqlite3.connect(":memory:")
+    db.execute(f"PRAGMA encoding='{encoding}'")
+    db.execute("CREATE TABLE sample(value TEXT)")
     text = _text()
+    plain_bytes = len(text.encode(encoding))
     stored = artifact_content.encode(KIND, text)
     declared = len(text.encode("utf-8"))
     assert _sql_value(db, artifact_content.stored_bytes_sql("c"), stored) == declared
-    assert _sql_value(db, artifact_content.stored_bytes_sql("c"), text) == declared
+    assert _sql_value(db, artifact_content.stored_bytes_sql("c"), text) == plain_bytes
     assert _sql_value(db, artifact_content.encoded_sql("c"), stored) == 1
     assert _sql_value(db, artifact_content.encoded_sql("c"), text) == 0
     unsafe = artifact_content.unsafe_sql
@@ -108,8 +112,8 @@ def test_sql_bounds_count_the_declared_length_of_compressed_values(enabled):
     assert _sql_value(db, unsafe("c", declared - 1), stored) == 1
     assert _sql_value(db, unsafe("c", 10**9), stored[:4] + b"00000x0001" + stored[14:]) == 1
     # TEXT keeps the byte-length and embedded NUL checks.
-    assert _sql_value(db, unsafe("c", declared), text) == 0
-    assert _sql_value(db, unsafe("c", declared - 1), text) == 1
+    assert _sql_value(db, unsafe("c", plain_bytes), text) == 0
+    assert _sql_value(db, unsafe("c", plain_bytes - 1), text) == 1
     assert _sql_value(db, unsafe("c", 10**9), "a\x00b") == 1
     assert _sql_value(db, unsafe("c", 10**9), b"\x00plain") == 1
     assert _sql_value(db, unsafe("c", 10), None) == 0
@@ -201,6 +205,39 @@ def test_migration_skips_a_row_rewritten_concurrently_and_leaves_unreadable_rows
         assert stats["unreadable"] == 1 and _rows(led)[kept] == ("blob", broken)
     finally:
         led.close()
+
+
+def test_migration_keeps_unreadable_legacy_text_and_continues(enabled):
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind TEXT, content TEXT)")
+        malformed = b"\xff" * 2048
+        db.execute("INSERT INTO artifacts VALUES(1,?,CAST(? AS TEXT))", (KIND, malformed))
+        db.execute("INSERT INTO artifacts VALUES(2,?,?)", (KIND, _text()))
+        db.commit()
+        batch = artifact_content.migrate_batch(db, [KIND])
+        assert batch["unreadable"] == batch["rewritten"] == 1
+        assert batch["done"] and batch["next_after_id"] == 2
+        assert db.execute("SELECT typeof(content),CAST(content AS BLOB) FROM artifacts WHERE artifact_id=1").fetchone() == (
+            "text", malformed)
+        assert artifact_content.decode(db.execute("SELECT content FROM artifacts WHERE artifact_id=2").fetchone()[0]) == _text()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-16be"])
+def test_migration_uses_the_database_encoding_for_cast_text(enabled, encoding):
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute(f"PRAGMA encoding='{encoding}'")
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind TEXT, content TEXT)")
+        db.execute("INSERT INTO artifacts VALUES(1,?,?)", (KIND, _text()))
+        db.commit()
+        assert artifact_content.migrate_batch(db, [KIND])["rewritten"] == 1
+        assert artifact_content.migrate_batch(db, [KIND], decode_rows=True)["rewritten"] == 1
+        assert db.execute("SELECT content FROM artifacts").fetchone() == (_text(),)
+    finally:
+        db.close()
 
 
 class _CountingDb:

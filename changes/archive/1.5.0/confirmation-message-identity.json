@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "同じ会話の別の返信を担当や対応済みとして扱わない",
+  "summary": "担当を引き受けたあとに届いた別の返信まで、担当ありとして緊急の再通知が止まる問題を修正しました。",
+  "details": [
+    "担当登録時に表示されていた投稿と、確認時の表示履歴を個別に照合します。",
+    "電話などでの対応は対象の投稿にだけ反映し、その投稿の再通知を止めます。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/notify/notify_urgent.py",
+    "mcs/views/confirmation_view.py",
+    "tests/notify/test_notify_urgent.py",
+    "tests/views/test_confirmation_view.py"
+  ]
+}

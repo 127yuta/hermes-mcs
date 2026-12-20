@@ -14,6 +14,7 @@ import pharmacy_copy as copying
 import pharmacy_module
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -30,6 +31,10 @@ def _staff_and_patient(db, registry):
     return actor, pid
 
 
+def _confirmed(dose):
+    return line("合成薬A", amount=dose.removesuffix("mg"), unit="mg", usage="合成の朝食後", days=14)
+
+
 def _fresh_ledger(path):
     db = homecare_store.connect(path, REGISTRY.modules)
     actor, pid = _staff_and_patient(db, REGISTRY)
@@ -37,7 +42,7 @@ def _fresh_ledger(path):
         for issued, dose in FIXTURE_LINES:
             prescriptions.create_tx(db, {"patient_id": pid, "issued_on": issued, "institution": "合成病院",
                                          "prescription_kind": "regular",
-                                         "lines": [{"drug_name": "合成薬A", "dose": dose, "usage": "朝食後", "days": 14}]},
+                                         "lines": [_confirmed(dose)]},
                                     actor=actor)
     return db, actor, pid
 
@@ -95,13 +100,13 @@ def test_the_same_scenario_on_a_fresh_and_a_migrated_ledger(tmp_path):
                                "diff", actor=old_actor, expected_digest=info["digest"])
     assert "処方元が記録されていないため" in record["text"], "the copied text itself carries the honest limit"
 
-    # the recourse: re-saving the legacy rows links them to their source (the diff evidence of an
-    # unlinked prescription names only itself, so the re-save walks the patient's whole history), and then
+    # Re-entering each old row with a confirmed code and dose links it to its source. The diff evidence of an
+    # unlinked prescription names only itself, so the correction walks the patient's whole history. Then the
     # scenario answers exactly as on a fresh ledger — same items, same state, same copied text
     for legacy in prescriptions.for_patient(migrated, old_pid):
         current = prescriptions.prescription(migrated, legacy["prescription_id"])
         prescriptions.update(migrated, current["prescription_id"],
-                             {"lines": [dict(line) for line in current["lines"]]},
+                             {"lines": [_confirmed(dict(FIXTURE_LINES)[current["issued_on"]])], "prep_groups": [], "mixes": []},
                              expected_version=current["version"], actor=old_actor)
     fixed_sheet, fixed_diff, fixed_record = _scenario(migrated, old_pid, old_actor)
     assert fixed_diff["state"] == fresh_diff["state"] == "ok"

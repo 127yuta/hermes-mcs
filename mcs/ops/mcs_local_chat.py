@@ -1289,13 +1289,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, query = found
-        if route in FILES or (self.server.tailnet_host and route in local_chat_assets.BUNDLES):
+        if route in FILES or route in local_chat_assets.BUNDLES:
             if self.server.tailnet_host and self.user is None:
                 # static assets are part of the authenticated surface in resident mode
                 self._send(403)
                 return
             data, mime, headers = local_chat_assets.content(
-                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []))
+                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []), bundled=True)
             etag = dict(headers).get("ETag")
             if etag and etag_matches(self.headers.get("If-None-Match"), etag):
                 self._send(304, b"", mime, tuple(h for h in headers if h[0] != "Content-Encoding"))

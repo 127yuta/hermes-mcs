@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "全患者MCS検索で添付の文字を検索できなかった理由を表示",
+  "summary": "添付OCRが無効なときや、設定や記録を確認できないときは、本文だけを検索したことが分かります。本文に一致がない場合も、未検索の添付まで確認したとは表示しません。",
+  "upgrade": "追加の操作は不要です。検索対象の権限やOCRの設定は変わりません。",
+  "details": ["添付の文字を検索できなかった場合は未検索の件数を0件とせず、理由を示します。"],
+  "refs": ["mcs/views/local_chat_view.py", "mcs/views/local_chat/summary.js", "tests/views/test_search_all_ocr.py"]
+}

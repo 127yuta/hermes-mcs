@@ -7,8 +7,19 @@ function reportState(report) {
   if (report.status === "draft") return "下書き";
   return report.provided_on ? "提供を記録済み" : "確定 ・ 提供の記録なし";
 }
-function reportOverview(report, data) {
-  return [rxPatient(report.patient_id), ["対象", reportRef(report)],
+function reportVisitLabel(visit) {
+  return [VISIT_STATUS[visit.status], longDay(visit.visit_date), visit.start_time && `予定開始 ${visit.start_time}`,
+    visitActualText(visit), `訪問番号 ${visit.visit_id}（第${visit.version}版）`].filter(Boolean).join(" ・ ");
+}
+function reportVisitCheck(doc) {
+  return doc.visit ? {expected_visit_version: doc.visit.version} : {};
+}
+function reportOverview(report, data, doc) {
+  // A report can be re-read without refreshing the chart heading.
+  const name = doc?.fields.find(([key]) => key === "患者")?.[1];
+  const patient = name ? ["患者", ledgerIdentity(name, report.patient_id)] : rxPatient(report.patient_id);
+  return [patient, ["対象", reportRef(report)],
+    ...(doc?.visit ? [["現在の訪問", reportVisitLabel(doc.visit)]] : []),
     ["宛先", [data.kinds[report.recipient_kind], report.recipient || "名称未入力"].join(" ・ ")]];
 }
 function reportField(key, label, type, choices) {
@@ -62,7 +73,8 @@ function reportDraft(patientId, data, records, reload) {
     if (existing) fields.push(["同じ記録と区分", `作成済み ${existing}件 ・ 新しい報告を追加します`]);
     return action.submit({op: "pharmacy/report.draft",
       body: {patient_id: patientId, record_id: record.record_id, expected_record_version: record.version,
-        expected_visit_version: record.visit_version, recipient_kind: who, recipient},
+        expected_visit_version: record.visit_version, expected_report_count: existing, recipient_kind: who, recipient},
+      staleNotice: "訪問や記録、報告の件数が変わったため、下書きは追加していません。画面を読み直して、同じ宛先の報告がないか確認してください。",
       review: {title: "この内容で報告を作りますか？", fields, controls: [pharmacyRecordContents(record)],
         description: "宛先と本文は作成後に変更できません。元の記録を後から訂正しても、報告には反映されません。送信は行いません。",
         accept: "下書きを作成"}, saved: "報告の下書きを作成しました。", clearDraft: reset});
@@ -90,7 +102,8 @@ function newReport(patientId, data, read, reload) {
   load();
   return area;
 }
-function provisionForm(report, data, reload) {
+function provisionForm(report, data, doc, reload) {
+  const overview = reportOverview(report, data, doc);
   const form = el("form", null, "pharmacy-note-form report-form", {noValidate: true});
   const issues = formProblems(form);
   const action = recordActions("提供の記録", () => leaveEditors(form, reload));
@@ -101,7 +114,7 @@ function provisionForm(report, data, reload) {
   note.input.rows = 2;
   note.input.maxLength = data.note_limit;
   note.node.append(el("small", `${data.note_limit}字まで`, "hc-quiet"));
-  form.append(rxPatientHeading(report.patient_id), el("p", "実際に提供した方法と日付を選んでください。この操作で送信は行いません。", "hc-quiet"), issues.summary);
+  form.append(el("p", overview[0][1], "rx-person"), el("p", "実際に提供した方法と日付を選んでください。この操作で送信は行いません。", "hc-quiet"), issues.summary);
   action.controls.append(el("div", null, "note-group", method.node, date.node), note.node,
     el("button", "提供の記録を確認", "button button-primary", {type: "submit"}));
   form.append(action.box);
@@ -114,8 +127,10 @@ function provisionForm(report, data, reload) {
     if (!date.input.value || !date.input.validity.valid) problems.push({input: date.input, text: "提供した日を今日までの日付で入力してください。"});
     if (issues.show(problems)) return;
     const values = {provided_method: method.input.value, provided_on: date.input.value, provided_note: note.input.value.trim()};
-    return action.submit({op: "pharmacy/report.provided", body: {id: report.report_id, expected_version: report.version, values},
-      review: {title: "提供したことを記録しますか？", fields: [...reportOverview(report, data),
+    return action.submit({op: "pharmacy/report.provided",
+      body: {id: report.report_id, expected_version: report.version, ...reportVisitCheck(doc), values},
+      staleNotice: "訪問か報告が変わりました。提供の記録は保存していません。画面を読み直して確認してください。",
+      review: {title: "提供したことを記録しますか？", fields: [...overview,
         ["提供した方法", data.methods[values.provided_method]], ["提供した日", values.provided_on], ["メモ", values.provided_note]],
         description: "記録後は上書きできません。相手への送信や受け取りの確認は行いません。",
         accept: "提供を記録"}, saved: "報告を提供したことを記録しました。", clearDraft: reset});
@@ -125,29 +140,43 @@ function provisionForm(report, data, reload) {
 async function readReportDocument(report) {
   const {document: doc} = await api("hc/pharmacy/report-document",
     {id: report.report_id, patient_id: report.patient_id, version: report.version});
+  const visit = doc?.visit;
   if (!doc?.fields?.length || doc.patient_id !== report.patient_id || doc.report_id !== report.report_id ||
       doc.record_id !== report.record_id || doc.version !== report.version || doc.status !== report.status ||
+      (visit !== undefined && (!Number.isSafeInteger(visit?.visit_id) || visit.visit_id < 1 ||
+        !Number.isSafeInteger(visit.version) || visit.version < 1 || !isDayValue(visit.visit_date) || !Object.hasOwn(VISIT_STATUS, visit.status))) ||
       Boolean(doc.watermark) !== (report.status === "draft") || !Number.isInteger(doc.source_version)) {
     throw new Error("対象の報告を確認できません。画面を読み直してください。");
   }
   return doc;
 }
-function reportDetails(report, data, doc, reload) {
+function reportDetails(report, data, doc, reload, reread) {
   const box = el("div", null, "note-confirm");
   const text = () => el("div", null, "pharmacy-record-text", kv(doc.fields));
-  const warning = "元の訪問記録と内容が異なります。ここには下書きを作った時点の内容を表示しています。";
+  const currentInfo = "患者名と事業所の注記は、報告を開いた時点の情報です。";
+  const warning = "元の訪問記録と内容が異なります。本文は下書き作成時の内容です。";
+  if (doc.visit) box.append(el("p", `現在の訪問　${reportVisitLabel(doc.visit)}`, doc.visit.status === "done" ? "hc-quiet" : "hc-caution"));
   if (doc.source_changed) box.append(el("p", warning + " 訂正後の内容を使う場合は、新しく報告を作ってください。", "hc-caution"));
-  box.append(text());
+  box.append(el("p", currentInfo, "hc-quiet"), text());
   if (report.status === "draft") {
-    const action = recordActions("報告の確定", reload);
+    const action = recordActions("報告の確定", reread);
     const decide = el("button", "報告を確定する", "button", {type: "button"});
     decide.onclick = () => {
       if (!rxProfession()) return;
       return action.submit({op: "pharmacy/report.confirm",
-        body: {id: report.report_id, expected_version: report.version, expected_record_version: doc.source_version},
-        review: {title: "この報告を確定しますか？", fields: reportOverview(report, data),
-          controls: [text()], description: (doc.source_changed ? warning + " " : "") + "確定しても相手には送信されません。",
-          accept: "報告を確定"}, saved: "報告を確定しました。宛先への送信は行っていません。"});
+        body: {id: report.report_id, expected_version: report.version, expected_record_version: doc.source_version,
+          ...reportVisitCheck(doc),
+          ...(doc.digest ? {expected_digest: doc.digest} : {})},
+        review: {title: "この報告を確定しますか？", fields: reportOverview(report, data, doc),
+          controls: [text()], description: (doc.source_changed ? warning + " " : "") + currentInfo + "確定しても相手には送信されません。",
+          accept: "報告を確定"},
+        staleNotice: "報告は確定していません。画面を読み直し、訪問の日時と状態、患者名、事業所の注記、訪問記録を確認してください。",
+        onResult: async () => {
+          // Refresh the list after a save, but re-read just this report after a conflict.
+          action.controls.disabled = true;
+          showNotice("報告を確定しました。宛先への送信は行っていません。", "done");
+          await refreshAfterWrite(reload);
+        }});
     };
     action.controls.append(restrictToActor(decide, rxProfession));
     box.append(restrictToActor(el("p", "報告の確定は薬剤師が行います。", "hc-quiet"), () => !rxProfession()), action.box);
@@ -157,16 +186,22 @@ function reportDetails(report, data, doc, reload) {
     print.onclick = async () => {
       if (print.disabled) return;
       print.disabled = true;
+      const actor = hc.actor;
       result.textContent = "書面を読み込んでいます…";
       try {
         const fresh = await readReportDocument(report);
-        if (!box.isConnected) return;
+        if (!box.isConnected || box.closest("details")?.open === false || actor !== hc.actor) {
+          result.replaceChildren();
+          return;
+        }
+        if (Object.keys(doc.visit || fresh.visit || {}).some(key => fresh.visit?.[key] !== doc.visit?.[key]))
+          throw new Error("訪問が変わりました。日時と状態を読み直してください。");
         if (fresh.source_version !== doc.source_version || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
-          throw new Error("元の記録か氏名が変わりました。画面を読み直してください。");
+          throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。内容を読み直してください。");
         result.replaceChildren();
         pharmacyDocument(fresh, print);
       } catch (error) {
-        if (box.isConnected) result.replaceChildren(readProblem("書面を開けませんでした。", error, reload));
+        if (box.isConnected) result.replaceChildren(readProblem("書面を開けませんでした。", error, reread || reload));
       } finally {
         print.disabled = false;
       }
@@ -193,13 +228,13 @@ function reportEntry(report, data, reload) {
       const updated = [`第${report.version}版`, `作成　${postTime(report.created_at)}`];
       if (report.confirmed_at) updated.push(`確定　${postTime(report.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + report.confirmed_by}`);
       body.replaceChildren(el("p", updated.join(" ・ "), "hc-quiet"));
-      const contents = () => reportDetails(report, data, doc, reload);
+      const contents = () => reportDetails(report, data, doc, reload, read);
       if (report.provided_on) {
         body.append(kv([["提供日", report.provided_on], ["方法", data.methods[report.provided_method]], ["メモ", report.provided_note]]));
       }
       if (report.status === "confirmed" && !report.provided_on) {
         const panels = new Map([
-          ["read", ["報告の内容", contents]], ["provided", ["提供したことを記録", () => provisionForm(report, data, reload)]],
+          ["read", ["報告の内容", contents]], ["provided", ["提供したことを記録", () => provisionForm(report, data, doc, reload)]],
         ]);
         recordTasks(body, `報告 ${report.report_id}`, "pharmacy-note", panels, "read", reload);
       } else body.append(contents());

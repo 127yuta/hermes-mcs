@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "一般名コードと製品コードの取り違えを防止",
+  "summary": "一般名欄に製品のYJコードが入っている場合に登録を止めます。",
+  "details": [
+    "一般名処方マスタが示す末尾ZZZを確認します。9文字目に英字を使った例外コードにも対応します。",
+    "コードの形式を確認するだけで、未照合の薬品を照合済みにはしません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "tests/homecare/test_pharmacy_rx_products.py"
+  ]
+}

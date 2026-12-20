@@ -4,7 +4,9 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from message_observations import METADATA_SHADOW_BACKOFF_S, only_field_errors_sql
+from message_observations import METADATA_SHADOW_BACKOFF_S, observation_timestamp, only_field_errors_sql
+from stamp_instance import (INSTANCE_KIND as INSTANCE_KIND, LOCAL_CONFIRMATION as LOCAL_CONFIRMATION,
+                            instance_metadata as instance_metadata)
 
 REACTION_ACTORS_TTL_S = 24 * 3600
 
@@ -86,8 +88,8 @@ def reaction_actor_summaries(db, message_ids, *, now=None) -> dict:
     except sqlite3.OperationalError:     # tables absent on a pre-22-F db
         return out
     for mid, f in fetches.items():
-        out[mid].update(complete_at=f[0], checked_at=f[1])
-    complete = [mid for mid in ids if mid in fetches and fetches[mid][0] is not None]
+        out[mid].update(complete_at=observation_timestamp(f[0]), checked_at=observation_timestamp(f[1]))
+    complete = [mid for mid in ids if out[mid]["complete_at"] is not None]
     changed, unread = {}, set()
     if complete:
         # The single form stops at a failed read and leaves state not_fetched; the batch keeps that per post.
@@ -117,20 +119,23 @@ def reaction_actor_summaries(db, message_ids, *, now=None) -> dict:
             unread = set(complete)
         try:
             for mid, seen in () if unread else _rows_in(
-                    db, "SELECT message_id,json_extract(content,'$.reactions.observed_at') FROM ("
+                    db, "SELECT message_id,CASE WHEN json_type(content,'$.reactions.observed_at') IN ('integer','real') "
+                    "THEN json_extract(content,'$.reactions.observed_at') END FROM ("
                     "SELECT message_id,content,ROW_NUMBER() OVER (PARTITION BY message_id "
                     "ORDER BY checked_at DESC,source='capture' DESC) AS newest FROM message_metadata "
                     "WHERE message_id IN ({ids}) AND " + only_field_errors_sql("last_error") + " AND json_valid(content) "
                     "AND json_type(content,'$.reactions.value')='array') WHERE newest=1", complete):
-                changed[mid] = seen is not None and seen > fetches[mid][0]
+                # An undated aggregate cannot establish freshness for this post's retained actor list.
+                changed[mid] = observation_timestamp(seen) is None or seen > out[mid]["complete_at"]
         except sqlite3.OperationalError:
             unread = set(complete)
     for mid, f in fetches.items():
         if mid in unread:
             continue
-        if f[2] is not None:
+        at = out[mid]["complete_at"]
+        if f[2] is not None or (f[0] is not None and at is None):
             out[mid]["state"] = "failed"
-        elif f[0] is not None:
-            out[mid]["state"] = ("stale" if changed.get(mid, False) or f[0] <= now - REACTION_ACTORS_TTL_S
+        elif at is not None:
+            out[mid]["state"] = ("stale" if changed.get(mid, False) or at <= now - REACTION_ACTORS_TTL_S
                                  else "complete")
     return out

@@ -943,3 +943,19 @@ def test_history_failed_half_page_never_publishes_partial_observation():
     batch = Adapter().fetch_history(1,0,max_pages=3)
     assert batch.messages == [] and batch.pages == 0 and batch.page_observations == []
     assert batch.error.kind == 'schema_error' and not batch.reached
+
+
+def test_latest_read_still_retries_short_response():
+    calls = []
+
+    def worker(payload, **kwargs):
+        calls.append(payload["url"])
+        if len(calls) < 3:
+            raise mcs_adapter.WorkerError("network_error", retryable=True)
+        return {"status": 200, "headers": {}, "body": "e30="}
+
+    adapter = mcs_adapter.MCSAdapter(worker=worker)
+    adapter._token = "synthetic"
+    adapter._sleep_bounded = lambda _: None
+    assert adapter.fetch_latest(1)["message_id"] is None
+    assert len(calls) == 3 and len(set(calls)) == 1

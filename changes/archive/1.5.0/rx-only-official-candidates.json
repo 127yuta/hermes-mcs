@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "用法候補を公式用法の検索に統一",
+  "summary": "事業所の番号やかなから公式用法を検索できます。事業所の設定とCSV取込は番号・検索語・かなの3項目だけを扱い、用法の文字から時点や回数を推定しません。",
+  "details": [
+    "用法の候補に前の処方の自由記載を混ぜません。登録には処方入力画面で正式な用法か未収載時の原文指定を選びます。",
+    "既存の設定に付いていた内訳はデータベースに残し、処方入力に転記しません。90日間に同じ記載があった処方数を一覧に表示します。"
+  ],
+  "upgrade": "画面を開いたまま更新した場合は、読み直してください。従来の3列のCSVは引き続き使えます。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_usage_presets.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_usage_presets.js"
+  ]
+}

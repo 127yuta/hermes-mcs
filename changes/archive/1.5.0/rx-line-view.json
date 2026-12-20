@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "処方を1行だけ写す前に服用時点と調剤指示を確認",
+  "summary": "同じ薬が複数行にあるときも、選択ボタンと確認画面で服用時点・回数・間隔・1日量と、一包化や混合などの印を確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "1行の確認には、ほかの薬名、混合比、グループのメモを表示しません。処方全体の確認では、写しに含まれない薬ごとのコメントを省きます。処方履歴では引き続き確認できます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom_checks.js"]
+}

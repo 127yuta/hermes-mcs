@@ -255,3 +255,26 @@ def test_the_priority_set_needs_a_readable_home_care_ledger_and_is_reused(db, mo
         raise sqlite3.OperationalError('synthetic')
     monkeypatch.setattr(homecare_visit_priority, 'read_visit_projects', broken)
     assert selection._priority_projects(SimpleNamespace(db=db), 100.0) is None
+
+
+def test_priority_cache_expires_at_site_midnight(db, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import homecare_visit_priority
+    import patient_context_refresh_selection as selection
+    from site_time import JST
+
+    midnight = datetime(2026, 3, 11, tzinfo=JST).timestamp()
+    reads = []
+
+    def read(root, now, ledger_db):
+        reads.append(now)
+        return frozenset({1 if now < midnight else 2}), 'ok'
+
+    monkeypatch.setattr(homecare_visit_priority, 'priority_projects', read)
+    ledger = SimpleNamespace(db=db)
+    assert selection._priority_projects(ledger, midnight - 1) == {1}
+    assert selection._priority_projects(ledger, midnight) == {2}
+    assert selection._priority_projects(ledger, midnight + 1) == {2}
+    assert reads == [midnight - 1, midnight]

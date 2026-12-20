@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import homecare_api
 import homecare_catalog
+import homecare_links
 import homecare_modules
 import homecare_records
 import homecare_registry
@@ -114,12 +115,28 @@ class PatientInitialReadsTest(unittest.TestCase):
                 self.read("patient", params)
 
     def test_contact_sources_still_respect_scope_and_are_logged_after_unlinking(self):
+        homecare_links.link(self.db, 1, 22, actor=self.actor)
         self.db.execute(
             "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
             "organization,linked_by,linked_at) VALUES(1,22,50,'staff','合成 他職種','看護師','合成 訪問室',?,1)",
             (self.actor,))
         params = {"patient": "1", "register": "1"}
-        for scope, subject in (({11}, None), ({22}, (22, [22]))):
+        homecare_links.unlink(self.db, 1, 22, actor=self.actor)
+        for scope in ({11}, {22}):
+            answer = self.read("patient", params, allowed=scope)
+            self.assertTrue(answer["clinical_restricted"])
+            self.assertNotIn("register", answer)
+            self.assertNotIn("合成 他職種", repr(answer))
+            self.assertIsNone(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer))
+
+        answer = self.read("patient", params)
+        self.assertIn("合成 他職種", repr(answer))
+        self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer), (22, [22]))
+
+        # A different active room restores patient access. The old contact still
+        # requires its own source in scope, even when no MCS history is visible.
+        homecare_links.link(self.db, 1, 11, actor=self.actor)
+        for scope, subject in (({11}, None), ({11, 22}, (22, [22]))):
             answer = self.read("patient", params, allowed=scope)
             self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer), subject)
             self.assertEqual("合成 他職種" in repr(answer), subject is not None)

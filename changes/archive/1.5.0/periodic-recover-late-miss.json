@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "あとから未配送が確定した定期まとめの投稿を次回に引き継ぐ",
+  "summary": "後のまとめを作成したあとで配送失敗が確定した投稿も、次回のまとめに含めます。",
+  "details": [
+    "一部でも送ったものや配送結果が不明なものは自動で送り直しません。後のまとめですでに取り上げた投稿も除きます。",
+    "配送結果はまとめて照会します。通知の時間と宛先は変わりません。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/notify/notify_periodic_summary.py",
+    "tests/notify/test_notify_periodic_summary.py"
+  ]
+}

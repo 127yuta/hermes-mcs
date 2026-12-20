@@ -12,14 +12,15 @@ function summaryDayLabel(ts) {
   const near = summaryDay(ts) === summaryDay(now) ? "今日" : summaryDay(ts) === summaryDay(now - 86400) ? "昨日" : "";
   return near ? `${near}　${label}` : label;
 }
-function summaryOpen(entry) {
+function summaryOpen(entry, hit = null) {
   const id = mcsIds(entry), name = entry.name || "名前未登録";
-  const post = entry.message_id != null, action = post ? "元の投稿を開く" : "タイムラインを開く";
+  const post = entry.message_id != null;
+  const action = isOcrHit(hit) ? `添付の${hit.page}ページを開く` : post ? "元の投稿を開く" : "タイムラインを開く";
   const who = el("button", name, "text-button summary-who");
   who.type = "button";
   who.title = action;
   who.setAttribute("aria-label", `${name}（${id}）${action}${post ? " " + entry.message_id : ""}`);
-  who.onclick = () => (post ? openLinkedMessage(entry.project_id, entry.message_id) : openMcs(entry.project_id)).catch(fail);
+  who.onclick = () => (post ? openLinkedMessage(entry.project_id, entry.message_id, null, hit) : openMcs(entry.project_id)).catch(fail);
   return el("span", null, "summary-person", who, el("small", id));
 }
 // A section's icon as a badge: the icon alone is shown, and the section's full name is its tooltip and its spoken name.
@@ -215,100 +216,113 @@ function searchCoverageText(coverage) {
   if (coverage.scan_interrupted) parts.push("時間内に終わらなかった範囲");
   if (coverage.rooms_incomplete) parts.push(`取得が完了していない部屋${coverage.rooms_incomplete}件`);
   if (coverage.body_unavailable) parts.push(`本文を取得できていない投稿${coverage.body_unavailable}件`);
-  if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
+  if (coverage.ocr_skipped === "disabled") parts.push("添付OCRは設定で無効");
+  else if (coverage.ocr_skipped === "settings") parts.push("添付OCRの設定を確認できません");
+  else if (coverage.ocr_skipped) parts.push("添付OCRの記録を参照できません");
+  else if (coverage.ocr_pending) parts.push(`OCRで検索できない添付${coverage.ocr_pending}件`);
   return parts.length ? `検索できていない部分があります（${parts.join("、")}）。` : "";
 }
 
-function summarySearchAllSection(current) {
-  const box = el("section", null, "summary-tool summary-search-all");
-  const input = el("input", null, "search-input", {type: "search", placeholder: "キーワード（例: 発熱、処方変更）", "aria-label": "全患者MCS検索キーワード"});
+// The submitted term owns both its result list and its retry. Editing invalidates them immediately.
+function summarySearchSection(current, {title, className, placeholder, help, empty, route, params, render}) {
+  const box = el("section", null, `summary-tool ${className}`);
+  const input = el("input", null, "search-input", {type: "search", placeholder, "aria-label": title + "キーワード"});
   const submit = el("button", "検索", "button button-primary", {type: "submit"});
   const form = el("form", null, "summary-tool-bar", input, submit);
-  const body = el("div", null, "summary-tool-body", el("p", "閲覧範囲内の全患者のMCS投稿と添付OCRから検索します。", "hc-quiet"));
-  let seq = 0;
-  async function runSearch() {
-    const turn = ++seq;
-    const q = input.value.trim();
-    if (!q) {
-      body.replaceChildren(el("p", "検索キーワードを入力してください。", "hc-quiet", {role: "status"}));
-      return;
-    }
-    body.replaceChildren(el("p", "検索しています…", "hc-quiet", {role: "status"}));
-    let data;
-    try {data = await api("search-all", scopeParams({q}));} catch (error) {
-      if (current() && seq === turn) body.replaceChildren(readProblem("全患者MCS検索に失敗しました。", error, runSearch));
-      return;
-    }
-    if (!current() || seq !== turn) return;
-    const items = data?.items || [];
-    const coverage = searchCoverageText(data?.coverage);
-    if (!items.length) {
-      const incomplete = coverage || data?.truncated;
-      const nodes = [el("p", incomplete
-        ? "検索できた範囲では一致する投稿・OCR記録は見つかりませんでした。"
-        : "一致する投稿・OCR記録は見つかりませんでした。", "empty")];
-      if (data?.truncated) {
-        nodes.push(el("p", data?.scan_interrupted ? "時間内に検索が終わらなかったため、結果は一部です。" : "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
-      }
-      if (coverage) nodes.push(el("p", coverage, "hc-quiet", {role: "status"}));
-      body.replaceChildren(...nodes);
-      return;
-    }
-    const list = el("ul", null, "summary-rows");
-    for (const item of items) {
-      const badge = chip(item.source === "attachment_ocr" ? "添付OCR" : "投稿", item.source === "attachment_ocr" ? "info" : "");
-      const who = summaryOpen({project_id: item.project_id, message_id: item.message_id, name: item.patient_name});
-      const meta = el("span", [item.sender_name, item.page != null ? `p.${item.page}` : ""].filter(Boolean).join(" · "), "hc-quiet");
-      list.append(el("li", null, "summary-row", badge, el("time", postTime(item.posted_at_ts), "summary-time"), who, meta, el("span", item.excerpt || "", "summary-text")));
-    }
-    const note = el("p", `${items.length}件表示${data.truncated ? "（上限に達したため一部のみ表示）" : ""}`, "hc-quiet", {role: "status"});
-    body.replaceChildren(...(coverage ? [note, el("p", coverage, "hc-quiet", {role: "status"}), list] : [note, list]));
+  const note = text => el("p", text, "hc-quiet", {role: "status"});
+  const body = el("div", null, "summary-tool-body", note(help));
+  let seq = 0, composing = false, controller;
+  function invalidate() {
+    ++seq;
+    controller?.abort();
+    controller = null;
   }
-  form.onsubmit = event => {event.preventDefault(); runSearch();};
-  box.append(el("h2", "全患者MCS検索"), form, body);
+  input.addEventListener("compositionstart", () => {composing = true;});
+  input.addEventListener("compositionend", () => {composing = false;});
+  input.oninput = () => {
+    invalidate();
+    body.replaceChildren(note(input.value.trim() ? "「検索」を押すと結果を表示します。" : help));
+  };
+  async function runSearch() {
+    if (composing || !current()) return;
+    invalidate();
+    const turn = seq, q = input.value.trim();
+    if (!q) {body.replaceChildren(note(empty)); return;}
+    if (Array.from(q).length > 500) {body.replaceChildren(note("検索語は500文字以内で入力してください。")); return;}
+    const valid = () => current() && seq === turn && input.value.trim() === q;
+    controller = globalThis.AbortController ? new AbortController() : null;
+    body.replaceChildren(note("検索しています…"));
+    let data;
+    try {data = await api(route, params(q), {signal: controller?.signal});} catch (error) {
+      if (valid()) body.replaceChildren(readProblem(title + "に失敗しました。", error, runSearch));
+      return;
+    }
+    if (valid()) render(body, data);
+  }
+  form.onsubmit = event => {event.preventDefault(); return runSearch();};
+  box.append(el("h2", title), form, body);
   return {box};
 }
 
-function summaryDrugSearchSection(current) {
-  const box = el("section", null, "summary-tool summary-drug-search");
-  const input = el("input", null, "search-input", {type: "search", placeholder: "薬品名・一般名・コード", "aria-label": "薬剤辞書検索キーワード"});
-  const submit = el("button", "検索", "button button-primary", {type: "submit"});
-  const form = el("form", null, "summary-tool-bar", input, submit);
-  const body = el("div", null, "summary-tool-body", el("p", "承認済みの薬剤辞書・同梱マスターから検索します。", "hc-quiet"));
-  let seq = 0;
-  async function runSearch() {
-    const turn = ++seq;
-    const q = input.value.trim();
-    if (!q) {
-      body.replaceChildren(el("p", "検索する薬名を入力してください。", "hc-quiet", {role: "status"}));
-      return;
+function summarySearchAllSection(current) {
+  return summarySearchSection(current, {
+    title: "全患者MCS検索", className: "summary-search-all", placeholder: "キーワード（例: 発熱、処方変更）",
+    help: "閲覧範囲内の全患者のMCS投稿を検索します。添付OCRが有効な場合は、読み取った文字も検索します。",
+    empty: "検索キーワードを入力してください。", route: "search-all", params: q => scopeParams({q}),
+    render: renderSummarySearchAll,
+  });
+}
+
+function renderSummarySearchAll(body, data) {
+  const items = data?.items || [];
+  const coverage = searchCoverageText(data?.coverage);
+  if (!items.length) {
+    const incomplete = coverage || data?.truncated;
+    const nodes = [el("p", incomplete
+      ? "検索できた範囲では一致する投稿・OCR記録は見つかりませんでした。"
+      : "一致する投稿・OCR記録は見つかりませんでした。", "empty")];
+    if (data?.truncated) {
+      nodes.push(el("p", data?.scan_interrupted ? "時間内に検索が終わらなかったため、結果は一部です。" : "上限に達したため、結果は一部です。", "hc-quiet", {role: "status"}));
     }
-    body.replaceChildren(el("p", "薬剤を検索しています…", "hc-quiet", {role: "status"}));
-    let data;
-    try {data = await api("drug-search", {q});} catch (error) {
-      if (current() && seq === turn) body.replaceChildren(readProblem("薬剤辞書検索に失敗しました。", error, runSearch));
-      return;
-    }
-    if (!current() || seq !== turn) return;
-    const nodes = [];
-    for (const line of data?.head || []) nodes.push(el("p", line, "hc-quiet"));
-    const items = data?.items || [];
-    if (!items.length) {
-      nodes.push(el("p", data?.empty || "一致する候補はありません。", "empty"));
-    } else {
-      const list = el("ul", null, "summary-rows");
-      for (const item of items) {
-        const line = item.text || [item.name, item.generic_name, item.code, item.unit].filter(Boolean).join(" ／ ");
-        list.append(el("li", null, "summary-row", el("span", line, "summary-text")));
-      }
-      nodes.push(list);
-      if (data?.more) nodes.push(el("p", `ほか ${data.more}件`, "hc-quiet"));
-    }
+    if (coverage) nodes.push(el("p", coverage, "hc-quiet", {role: "status"}));
     body.replaceChildren(...nodes);
+    return;
   }
-  form.onsubmit = event => {event.preventDefault(); runSearch();};
-  box.append(el("h2", "薬剤辞書検索"), form, body);
-  return {box};
+  const list = el("ul", null, "summary-rows");
+  for (const item of items) {
+    const badge = chip(item.source === "attachment_ocr" ? "添付OCR" : "投稿", item.source === "attachment_ocr" ? "info" : "");
+    const who = summaryOpen({project_id: item.project_id, message_id: item.message_id, name: item.patient_name}, item);
+    const meta = el("span", [item.sender_name, item.page != null ? `p.${item.page}` : ""].filter(Boolean).join(" · "), "hc-quiet");
+    list.append(el("li", null, "summary-row", badge, el("time", postTime(item.posted_at_ts), "summary-time"), who, meta, el("span", item.excerpt || "", "summary-text")));
+  }
+  const note = el("p", `${items.length}件表示${data.truncated ? "（上限に達したため一部のみ表示）" : ""}`, "hc-quiet", {role: "status"});
+  body.replaceChildren(...(coverage ? [note, el("p", coverage, "hc-quiet", {role: "status"}), list] : [note, list]));
+}
+
+function summaryDrugSearchSection(current) {
+  return summarySearchSection(current, {
+    title: "薬剤辞書検索", className: "summary-drug-search", placeholder: "薬品名・一般名・コード",
+    help: "承認済みの薬剤辞書から検索します。", empty: "検索する薬名を入力してください。",
+    route: "drug-search", params: q => ({q}), render: renderSummaryDrugSearch,
+  });
+}
+
+function renderSummaryDrugSearch(body, data) {
+  const nodes = [];
+  for (const line of data?.head || []) nodes.push(el("p", line, "hc-quiet"));
+  const items = data?.items || [];
+  if (!items.length) {
+    nodes.push(el("p", data?.empty || "一致する候補はありません。", "empty"));
+  } else {
+    const list = el("ul", null, "summary-rows");
+    for (const item of items) {
+      const line = item.text || [item.name, item.generic_name, item.unit].filter(Boolean).join(" ／ ");
+      list.append(el("li", null, "summary-row", el("span", line, "summary-text")));
+    }
+    nodes.push(list);
+    if (data?.more) nodes.push(el("p", `ほか ${data.more}件あります。検索語を追加して絞り込んでください。`, "hc-quiet"));
+  }
+  body.replaceChildren(...nodes);
 }
 
 async function showSummaries() {

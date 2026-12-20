@@ -735,6 +735,20 @@ def test_context_freshness_splits_near_visits_and_open_follow_ups_from_the_other
     assert "それ以外の患者: 3人中 未更新1人、最長待機 40分" in out
 
 
+def test_context_freshness_counts_the_latest_saved_overview_under_either_name(home):
+    import patient_context_refresh_state as state
+
+    _patients(home, (11, 0, None, [60]), (12, 0, None, [90, 30]), (13, 0, 10, [60]), (14, 0, 90, [60]))
+    for pid, ago in [(11, 10), (12, 45), (13, 90), (14, 10)]:
+        add(home, state.LEGACY_KIND, ago=ago, project_id=pid, content={}, meta={"model": "local-synthetic"})
+    _homecare_visits(home, [(11, "1970-01-24", "planned"), (12, "1970-01-25", "planned")])
+    fresh = report(home)["context_freshness"]
+    assert fresh["priority"] == {"patients": 2, "stale": 1, "rate": 0.5, "longest_wait_s": 30 * 60}
+    assert fresh["other"] == {"patients": 2, "stale": 0, "rate": 0.0, "longest_wait_s": None}
+    assert fresh["never_made"] == 0
+    assert fresh["oldest_wait_s"] == 30 * 60
+
+
 def test_context_freshness_without_a_readable_home_care_ledger_keeps_every_patient_in_one_group(home):
     _patients(home, (11, 0, 100, [30]), (12, 0, 10, [60]))
     _followup(home, 12)
