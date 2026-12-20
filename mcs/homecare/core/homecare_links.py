@@ -4,6 +4,7 @@ The links are kept as an append-only history and shared by every profession modu
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 import time
 
 import patient_channels
@@ -479,7 +480,8 @@ def patients_clause(patients, column):
 
     The fragment starts with AND and is empty when ``patients`` is None (no filter); an empty set
     matches nothing. ``column`` is a fixed literal at the call sites, never request input.
-    Large scopes are chunked below the lowest SQLite bind limit of any build (999 pre-3.32)."""
+    Scopes beyond 500 patients switch to a single json bind — the only shape that actually stays
+    below SQLite's per-statement variable limit on any build."""
     if patients is None:
         return "", ()
     if not patients:
@@ -487,9 +489,10 @@ def patients_clause(patients, column):
     ids = sorted(patients)
     if len(ids) <= 500:
         return " AND " + column + " IN (" + ",".join("?" for _ in ids) + ") ", tuple(ids)
-    chunks = [ids[n:n + 500] for n in range(0, len(ids), 500)]
-    fragment = " OR ".join(column + " IN (" + ",".join("?" for _ in chunk) + ")" for chunk in chunks)
-    return " AND (" + fragment + ") ", tuple(ids)
+    # SQLite's variable limit counts every bind of the whole statement, so splitting IN clauses could
+    # never dodge it; one json array is a single bind however large the scope (the suggestions board
+    # already filters the same way). Small scopes keep the plain IN clause above.
+    return " AND " + column + " IN (SELECT value FROM json_each(?)) ", (json.dumps(ids),)
 
 
 def scope_clause(db, allowed, column):

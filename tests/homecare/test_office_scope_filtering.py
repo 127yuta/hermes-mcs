@@ -1,5 +1,6 @@
 """#1206: office-wide core reads drop out-of-scope patient rows in a restricted launch,
 while the whole office keeps every row — fully synthetic."""
+import sqlite3
 import time
 
 import pytest
@@ -280,6 +281,14 @@ def test_partial_rounds_are_read_only_and_carry_no_digest(world):
     office_row = _read(db, "rounds", {"date": TODAY}, None)["items"][0]
     assert "partial" not in office_row and office_row["visits_digest"], "事業所全体では従来どおり操作できる"
 
+    # 確認値を返さなくても、見える入居者の不在の注記は欠けない（一括操作の確認値だけを失う）
+    import homecare_absences
+    homecare_absences.create(db, {"patient_id": inside, "kind": "hospital", "started_on": TODAY}, actor=actor)
+    row = _read(db, "rounds", {"date": TODAY}, {11})["items"][0]
+    visible = [visit for visit in row["visits"] if visit["patient_id"] == inside]
+    assert visible[0]["absence_kind"] == "hospital", "見える入居者の不在は表示される"
+    assert row["visits_digest"] is None, "確認値は返さないまま"
+
 
 def test_partial_recipient_schedules_refuse_document_operations(world):
     """#1206: issuing or recording a handover confirms every row and the printed document carries
@@ -489,3 +498,18 @@ def test_patient_rows_annotate_launch_scope_only_in_restricted_launches(world):
     assert by_id[outside]["in_launch_scope"] is False
     office = _read(db, "patients", {}, None)["items"]
     assert all("in_launch_scope" not in row for row in office), "事業所全体の応答は変わらない"
+
+
+def test_patients_clause_stays_under_sqlite_bind_limit():
+    """#1206: SQLite's variable limit counts every bind of the whole statement, so splitting IN
+    clauses could never help; beyond 500 patients the clause switches to one json array."""
+    import homecare_links
+    clause, params = homecare_links.patients_clause({3, 5}, "patient_id")
+    assert len(params) == 2 and "json_each" not in clause, "小さい範囲は従来の IN 句"
+    clause, params = homecare_links.patients_clause(set(range(1, 800)), "patient_id")
+    assert len(params) == 1, "範囲がどれだけ大きくてもバインドは1つ"
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t(patient_id INTEGER)")
+    db.executemany("INSERT INTO t VALUES(?)", [(1,), (500,), (799,), (900,)])
+    rows = sorted(row[0] for row in db.execute("SELECT patient_id FROM t WHERE 1" + clause, params))
+    assert rows == [1, 500, 799], "json 経路でも範囲内だけに一致する"

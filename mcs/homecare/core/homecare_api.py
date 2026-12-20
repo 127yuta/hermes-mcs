@@ -1659,19 +1659,23 @@ def _require_full_recipient_view(db, ctx, recipient_type, recipient_id, month):
 def _write_handover_record(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else {}
-    _require_full_recipient_view(db, ctx, values.get("recipient_type"), values.get("recipient_id"), values.get("month"))
-    return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
-                                                expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
+    # The visibility check and the document operation share one snapshot: a link change cannot slip
+    # between them and leave an out-of-scope row in the confirmed schedule (#1206).
+    with transaction(db):
+        _require_full_recipient_view(db, ctx, values.get("recipient_type"), values.get("recipient_id"), values.get("month"))
+        return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
+                                                    expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_handover_reverse(db, body, op, ctx):
     actor = body.get("actor")
-    row = db.execute("SELECT recipient_type,recipient_id,month FROM schedule_handovers WHERE handover_id=?",
-                     (_id(body.get("id")),)).fetchone()
-    if row is not None:
-        _require_full_recipient_view(db, ctx, row["recipient_type"], row["recipient_id"], row["month"])
-    return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
-                                                 expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
+    with transaction(db):
+        row = db.execute("SELECT recipient_type,recipient_id,month FROM schedule_handovers WHERE handover_id=?",
+                         (_id(body.get("id")),)).fetchone()
+        if row is not None:
+            _require_full_recipient_view(db, ctx, row["recipient_type"], row["recipient_id"], row["month"])
+        return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
+                                                     expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_recipient_schedule_issue(db, body, op, ctx):
@@ -1680,10 +1684,12 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
     month = body.get("month") or ""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
-    _require_full_recipient_view(db, ctx, recipient_type, body.get("recipient_id"), month)
-    return {"issued": homecare_recipient_schedules.issue(
-        db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
-        expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
+    # The visibility check and the document generation share one snapshot (#1206).
+    with transaction(db):
+        _require_full_recipient_view(db, ctx, recipient_type, body.get("recipient_id"), month)
+        return {"issued": homecare_recipient_schedules.issue(
+            db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
+            expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_check_decision(db, body, op, ctx):

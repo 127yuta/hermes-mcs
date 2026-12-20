@@ -405,7 +405,10 @@ def for_day(db, round_date, *, facility_id=None, patients=None):
         # so its digest is never a filtered one that could only fail the round-wide check (#1206).
         if row["round_id"] in partial:
             row["partial"] = True
-        row["visits_digest"] = None if row["round_id"] in partial else _digest_with(row["visits"], absences)
+        # _digest_with also annotates each visible visit with its absence of the day; the partial
+        # round only loses the digest, never the absence care its residents need (#1206).
+        digest = _digest_with(row["visits"], absences)
+        row["visits_digest"] = None if row["round_id"] in partial else digest
     return rows
 
 
