@@ -996,7 +996,7 @@ else
                     # follows to the same bytes — may let the old path go.
                     if [ -f "$_mig_src" ] && [ ! -L "$_mig_src" ] && [ ! -L "$_mig_dst" ] \
                             && [ "$_mig_src" -ef "$_mig_dst" ] \
-                            && [ "$(ls -ld "$_mig_src" 2>/dev/null | awk '{print $2}')" -ge 2 ] 2>/dev/null; then
+                            && [ -n "$(find "$_mig_src" -prune -links +1 2>/dev/null)" ]; then
                         # A link kept for a server that still named the old
                         # path; it is released once that server no longer runs.
                         if [ "$_mig_keep_old" -eq 0 ]; then rm -f "$_mig_src"; fi
