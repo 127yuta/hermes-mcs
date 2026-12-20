@@ -22365,6 +22365,58 @@ async function checkPrescriptionSplitInstructions() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionEmptySharedFields() {
+  const h = rxWorkspaceHarness();
+  try {
+    for (const record of [null, rxPreviousRecord({period_confirmed_at: null})]) {
+      const form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      const grid = form.grid;
+      form.querySelector('[name="issued_on"]').value = "2026-12-19";
+      if (!record) h.type(form, "合成薬A", grid.rows()[0].inputs.drug_name);
+      const first = grid.rps()[0], extra = grid.insertRow(first);
+      const name = grid.pendingRow().inputs.drug_name;
+      h.type(form, "合成薬B", name);
+      const rp = grid.rpOf(name.closest(".rx-drug")), row = grid.rowsOf(rp)[0];
+      assert.ok(!grid.needsName(grid.insertRow(rp)));
+      h.type(form, "2026-12-20", form.querySelector('[name="start_all"]'));
+      h.type(form, "", name);
+      assert.ok(rp.startFromBand && !grid.needsName(row), "a start from the band alone leaves the rp spare");
+      assert.ok(!grid.needsName(extra), "an extra row shares the other drug's instructions");
+      for (const [key, value] of [["usage", "合成用法"], ["days", "7"], ["times", "3"], ["per_day", "2"],
+        ["interval_days", "2"], ["ended_on", "2026-12-24"], ["route", "intravenous"], ["administration", "合成指示"]]) {
+        rp.inputs[key].value = value;
+        assert.ok(grid.needsName(row), key);
+        rp.inputs[key].value = "";
+      }
+      const slot = rp.querySelector('[name="timing-morning"]');
+      slot.checked = true;
+      assert.ok(grid.needsName(row));
+      slot.checked = false;
+      h.type(form, "2026-12-21", rp.inputs.started_on);
+      assert.ok(grid.needsName(row), "a typed start now belongs to the rp");
+      h.type(form, "injection", rp.inputs.line_kind);
+      h.type(form, "intravenous", rp.inputs.route);
+      h.type(form, "合成薬B", name);
+      h.type(form, "合成指示", rp.inputs.administration);
+      h.type(form, "", name);
+      assert.ok(!grid.needsName(grid.rowsOf(rp)[1]), "only one drug name is required per set of shared fields");
+      const count = h.reviews.length;
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, count);
+      assert.ok(h.run("rxProblems")(form).some(issue => issue.input === name));
+      h.type(form, "合成薬B", name);
+      assert.ok(!grid.needsName(row));
+      const saved = grid.collect().lines.at(-1);
+      assert.equal(saved.route, "intravenous");
+      assert.equal(saved.administration, "合成指示");
+      assert.equal(saved.started_on, "2026-12-21");
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, count + 1);
+    }
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionKindDrafts() {
   const h = rxWorkspaceHarness();
   try {
@@ -23324,6 +23376,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSavedSourceIdentity", checkPrescriptionSavedSourceIdentity);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAllDoSources", checkPrescriptionAllDoSources);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEmptySharedFields", checkPrescriptionEmptySharedFields);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDrafts", checkPrescriptionKindDrafts);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSplitInstructions", checkPrescriptionSplitInstructions);

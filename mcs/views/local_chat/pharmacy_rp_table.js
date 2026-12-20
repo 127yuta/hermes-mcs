@@ -122,7 +122,13 @@ function rxGrid(record, options = {}) {
   // Only a spare row can disappear without the explicit row action. A saved drug may have had just a name.
   const spare = row => !row.recordedDrug && [...Object.values(row.inputs), ...Object.values(row.more)]
     .every(input => !input.value.trim() && !input.validity?.badInput);
-  grid.needsName = row => !row.inputs.drug_name.value.trim() && !spare(row);
+  grid.needsName = row => {
+    if (row.inputs.drug_name.value.trim()) return false;
+    if (!spare(row)) return true;
+    // A wholly unnamed rp would lose even its shared instructions. Flag just its first spare row.
+    const rp = grid.rpOf(row);
+    return Boolean(rp && rowsOf(rp)[0] === row && rowsOf(rp).every(spare) && rp.hasInstructions());
+  };
   grid.rps = rps;
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
@@ -470,6 +476,9 @@ function rxGrid(record, options = {}) {
     // ---- The breakdown of the usage: read from the text or filled from a candidate; a hand-typed value stays.
     const breakdown = [perDay, interval];
     const timingBoxes = timings.map(label => label.querySelector("input"));
+    rp.hasInstructions = () => [usage, days, times, perDay, interval, route, administration]
+      .some(input => input.value.trim() || input.validity?.badInput) || timingBoxes.some(box => box.checked) ||
+      (started.value && !rp.startFromBand) || (ended.value && !derived);
     const automatic = new Set(), manual = new Set();
     // A read is of the first dose and the usage together; the daily amount it filled is dropped when either changes.
     const readKey = text => `${named(rp)[0]?.inputs.dose.value.trim() ?? String(first.dose ?? "").trim()}\n${text}`;
