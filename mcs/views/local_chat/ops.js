@@ -162,7 +162,7 @@ function pollStampStatus(commandId, update, user) {
         return "done";
       }
       if (data.state === "unknown") {
-        update(data.state, "結果不明。再送せず「更新」で投稿のスタンプを確かめてください。");
+        expired("結果不明。再送せず、時間をおいて結果を再確認するか「更新」で投稿を確認してください。");
         return "done";
       }
       return data.state === "queued" ? "queued" : "failed";

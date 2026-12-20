@@ -10341,6 +10341,7 @@ async function checkLocalStampSend() {
     await press.onclick();
     assert.match(statusOf(box)[0].textContent, /結果不明/);
     assert.equal(press.disabled, true);
+    assert.equal(box.querySelectorAll(".stamp-recheck").length, 0, "a lost response has no receipt identifier");
     assert.equal(button(run("localStampControls")(row), "完了").disabled, true);
   }
   run("stampAttempts.clear()");
@@ -10385,7 +10386,7 @@ async function checkLocalStampSend() {
   const checks = [];
   sandbox.fetch = async (route, options) => {
     checks.push([route, options?.method || "GET"]);
-    return reply({state: checks.length === 1 ? "queued" : "confirmed"});
+    return reply({state: ["queued", "unknown", "confirmed"][checks.length - 1]});
   };
   const refreshed = run("localStampControls")(row);
   const retry = button(refreshed, "送信結果を再確認");
@@ -10396,6 +10397,9 @@ async function checkLocalStampSend() {
   assert.ok(press.disabled);
   await button(box, "送信結果を再確認").onclick();
   assert.equal(checks.length, 2);
+  assert.match(statusOf(box)[0].textContent, /結果不明/);
+  await button(box, "送信結果を再確認").onclick();
+  assert.equal(checks.length, 3);
   assert.ok(checks.every(([route, method]) => route.includes("stamp-status?id=11111111-1111-4111-8111-111111111111") && method === "GET"));
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");
   assert.ok(press.disabled);
