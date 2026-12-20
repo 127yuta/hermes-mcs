@@ -697,3 +697,38 @@ def test_damaged_source_is_reported_and_retried(world, monkeypatch):
     (live / sha).write_bytes(b"one")
     assert local_backup.daily_homecare_backup() is None
     assert (store / sha).read_bytes() == b"one"
+
+
+def test_unstored_files_precede_full_hash_rechecks(world, monkeypatch):
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    entries = sorted(_content(live, "x", data) for data in (b"one", b"two", b"three"))
+    store.mkdir(parents=True)
+    for sha, size in entries[:-1]:
+        (store / sha).write_bytes((live / sha).read_bytes())
+    with closing(sqlite3.connect(backups / "homecare-20261101.db")) as db:
+        db.execute("CREATE TABLE patient_files(sha256, size)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", entries)
+        db.commit()
+    clock = [0]
+    read = local_backup.homecare_content.read_verified
+
+    def charge_read(*args):
+        body = read(*args)
+        clock[0] += 1
+        return body
+
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_backup.homecare_content, "read_verified", charge_read)
+    counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert counts["copied"] == counts["prune_skipped"] == 1
+    assert counts["skipped_deadline"] == 2
+    assert (store / entries[-1][0]).read_bytes() == (live / entries[-1][0]).read_bytes()
+    broken, size = entries[0]
+    (store / broken).write_bytes(b"x" * size)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["copied"] == 1 and counts["present"] == 2
+    assert (store / broken).read_bytes() == (live / broken).read_bytes()

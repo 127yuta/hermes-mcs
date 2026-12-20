@@ -966,6 +966,22 @@ def _copy_one_file(sha, size, deadline):
         return "failed"
 
 
+def _files_to_check(names, deadline):
+    """Copy missing files before spending the remaining time rechecking existing bytes."""
+    present = []
+    for sha, size in names.items():
+        _check_backup_deadline(deadline)
+        try:
+            info = os.lstat(os.path.join(FILES_BACKUP_DIR, sha))
+        except OSError:
+            info = None
+        if info and stat.S_ISREG(info.st_mode) and info.st_size == size:
+            present.append((sha, size))
+        else:
+            yield sha, size
+    yield from present
+
+
 def daily_homecare_files_backup(*, deadline: float | None = None):
     """Copy the content files the newest home-care copy names, after the ledger copy; prune what no copy names.
 
@@ -990,7 +1006,7 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
             keep.update(names)
             if backup != backups[-1]:
                 continue
-            for index, (sha, size) in enumerate(names.items()):
+            for index, (sha, size) in enumerate(_files_to_check(names, deadline)):
                 outcome = _copy_one_file(sha, size, deadline)
                 if outcome == "skipped_deadline":
                     counts["skipped_deadline"] = len(names) - index
