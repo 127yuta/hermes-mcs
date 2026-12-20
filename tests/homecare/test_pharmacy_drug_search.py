@@ -222,3 +222,13 @@ def test_summary_catalog_search_counts_the_candidates_beyond_the_cut(tmp_path, m
     assert _codes(answer) == [_code(i) for i in range(20)]
     assert answer["more"] == 10
     assert all(set(item) == set(local_chat_view.DRUG_FIELDS) for item in answer["items"])
+
+
+def test_hidden_duplicate_blocks_only_within_current_search(db, search, tmp_path):
+    products = PRODUCTS[:19] + [("900000691", "見本錠zz 5mg"), ("900000692", "見本錠zz 5mg")]
+    cfg = _cfg(tmp_path, products)
+    page = search.search(db, cfg, "見本", today=TODAY)
+    assert page["more"] == 1
+    assert [item["code"] for item in page["items"] if item["ambiguous"]] == ["900000691"]
+    narrowed = search.search(db, cfg, "900000691", today=TODAY)
+    assert narrowed["items"][0]["ambiguous"] is False

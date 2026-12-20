@@ -211,3 +211,28 @@ def test_ranked_search_without_an_approved_dictionary_is_empty(tmp_path):
     cfg = _cfg(tmp_path, _products_document(STRENGTHS), approved=False)
     assert drug_catalog.search_page(cfg, "見本", preferred={"adopted": {"900000101"}}) == {
         "items": [], "more": 0}
+
+
+def test_general_name_does_not_spread_brand_aliases_across_products(tmp_path):
+    document = _source_document()
+    entry = document["entries"][1]
+    document["entries"] = [entry]
+    products = [{"medicine": f"9000000{n}", "name": f"合成錠5mg「社{n}」", "unit": "錠", "form_code": "1"}
+                for n in range(10, 31)]
+    entry["products"] = products
+    entry["source_codes"] = [{"medicine": p["medicine"], "drug_price": None, "general_name": "GEN000000001"}
+                             for p in products]
+    entry["aliases"] = [p["name"] for p in products] + ["合成固有別名"]
+    cfg = _cfg(tmp_path, document)
+    preferred = {"adopted": frozenset(p["medicine"] for p in products[:-1]), "recent": {}}
+    page = drug_catalog.search_page(cfg, products[-1]["name"], preferred=preferred)
+    assert _codes(page["items"]) == ["900000030"]
+    assert drug_catalog.search(cfg, "合成固有別名") == []
+    assert drug_catalog.search_page(cfg, entry["display"])["more"] == 1
+
+
+def test_exact_product_precedes_adopted_prefix_matches(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([("900000001", "合成錠「甲」"), ("900000002", "合成錠")]))
+    preferred = {"adopted": frozenset({"900000001"}), "recent": {}}
+    page = drug_catalog.search_page(cfg, "合成錠", preferred=preferred, limit=1)
+    assert _codes(page["items"]) == ["900000002"] and page["more"] == 1

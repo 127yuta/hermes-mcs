@@ -41,7 +41,7 @@ function rxDrugMarks(item) {
 function rxDrugChoice(item, id, items = []) {
   const option = id ? {role: "option", tabIndex: -1, "aria-selected": "false", id} : {};
   const key = rxDrugDisplayKey(item);
-  const ambiguous = items.some(other => other.code !== item.code && rxDrugDisplayKey(other) === key);
+  const ambiguous = item.ambiguous === true || items.some(other => other.code !== item.code && rxDrugDisplayKey(other) === key);
   const detail = [rxDrugDetail(item), ambiguous && RX_DRUG_AMBIGUOUS].filter(Boolean).join("　");
   return el("button", null, "text-button rx-choice", {type: "button", disabled: ambiguous, ...option},
     el("span", item.name, "rx-choice-name"), rxDrugMarks(item), el("span", detail, "rx-choice-sub"));

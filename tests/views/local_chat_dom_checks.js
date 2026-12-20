@@ -19605,6 +19605,19 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(other.dataset.code, "");
     assert.equal(other.querySelector(".rx-choices").children.length, 0);
 
+    // The server also sees a visually identical product beyond the page boundary.
+    type(otherName, "規格");
+    fire();
+    reads.at(-1)[2]({status: "active", items: [{...items[0], ambiguous: true}], more: 1});
+    await settle();
+    const boundary = other.querySelector(".rx-choices").children[0];
+    assert.equal(boundary.disabled, true);
+    boundary.onclick();
+    key(otherName, "ArrowDown");
+    key(otherName, "Enter");
+    assert.equal(other.dataset.code, "");
+    assert.equal(otherName.value, "規格");
+
     // Keep the code for matching, never put it in the candidate, the restored entry or the confirmation.
     type(otherName, "同名");
     fire();
@@ -19662,6 +19675,7 @@ async function checkPrescriptionDrugSearch() {
     sandbox.api = async (kind, params) => {
       if (kind === "hc/pharmacy/drug-search") {
         if (searchFails) throw new Error("offline");
+        if (params.q === "境界") return {items: [{...twins[0], ambiguous: true}], more: 1, status: "active", catalog_sha256: "b".repeat(64)};
         if (params.q === "同名") return {items: [...twins, {...twins[0], code: "900001003", form_code: "4"},
           {...twins[0], code: "900001004", generic_name: "別成分"}], status: "active", catalog_sha256: "b".repeat(64)};
         return {items: [{...items[1], adopted: saved}], status: "active", catalog_sha256: "b".repeat(64)};
@@ -19751,6 +19765,10 @@ async function checkPrescriptionDrugSearch() {
     assert.match(content(matches), /同名の薬/);
     assert.deepEqual([...matches.children].map(node => node.disabled), [true, true, false, false]);
     const beforeTwin = posts.length;
+    await matches.children[0].onclick();
+    assert.equal(posts.length, beforeTwin);
+    type(term, "境界"); fire(); await settle();
+    assert.equal(matches.children[0].disabled, true);
     await matches.children[0].onclick();
     assert.equal(posts.length, beforeTwin);
     type(term, "見本"); fire(); await settle();

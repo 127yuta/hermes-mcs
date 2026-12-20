@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 import time
+import unicodedata
 
 import pharmacy_prescriptions as prescriptions
 
@@ -11,7 +12,7 @@ RECENT_DAYS = 90
 RECENT_SECONDS = 300
 LIMIT = 20
 MAX_QUERY = 100
-FIELDS = ("code", "code_system", "name", "generic_name", "unit", "form_code", "adopted", "recent", "generic")
+FIELDS = ("code", "code_system", "name", "generic_name", "unit", "form_code", "adopted", "recent", "generic", "ambiguous")
 _clock = time.monotonic
 _RECENT: dict = {}  # (ledger file, first day) -> (read at, {official code: prescriptions using it})
 
@@ -63,14 +64,29 @@ def preferred(db, *, today=None):
     return {"adopted": adopted, "recent": dict(_recent(db, system, first_day, today.isoformat()))}
 
 
+_KANA = {n: n + 0x60 for n in range(ord("ぁ"), ord("ゖ") + 1)}
+_FORM_NAMES = {"1": "内用", "4": "注射", "6": "外用"}
+
+
+def _display_key(row):
+    """Mirror rxDrugDisplayKey for medicine codes, which are hidden in the picker."""
+    def normalize(value):
+        return "".join(unicodedata.normalize("NFKC", value).lower().split()).translate(_KANA)
+
+    product = row.product
+    detail = "・".join(filter(None, (product.unit, row.generic_name, _FORM_NAMES.get(product.form_code))))
+    return normalize(product.name), normalize(detail), row.generic is True
+
+
 def search(db, cfg, query, *, today=None, prescription=False):
-    """Up to 20 candidates ranked adopted, recent, then the rest, with the count beyond them and the dictionary state."""
+    """Up to 20 candidates ranked exact name, adopted, recent, then the rest, with the count beyond them and the dictionary state."""
     import drug_catalog
     import pharmacy_rx_products as products
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise ValueError("bad_request")
     try:
         page = drug_catalog.search_page(cfg, query, limit=LIMIT, preferred=preferred(db, today=today),
+                                        display_key=_display_key,
                                         exclude=products.excluded_medicines() if prescription else frozenset())
     except ValueError as exc:
         if str(exc) == "drug_catalog_query":

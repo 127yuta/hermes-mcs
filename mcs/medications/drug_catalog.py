@@ -1,6 +1,7 @@
 """在宅記録などから使う医薬品の共通入口（承認済み辞書の公式コードで検索・照会する）。"""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 import re
 from typing import NamedTuple
@@ -97,7 +98,9 @@ def _rows(dictionary) -> tuple:
     generic_names = _generic_names(dictionary)
     products, texts, codes = {}, {}, {}
     for entry in dictionary.entries.values():
-        aliases = {drug_map.fold(alias) for alias in entry.aliases}
+        # Multi-product entries pool brand names and kana without their owner.
+        # Only the general display is shared. Product name and kana come from the code below.
+        aliases = () if len(entry.products) > 1 else {drug_map.fold(alias) for alias in entry.aliases}
         own = entry.id.rsplit(":", 1)[-1].casefold() if entry.kind == "general_name" else None
         for product in _entry_products(entry):
             code = product.medicine
@@ -173,17 +176,18 @@ def _preferred(value) -> tuple[frozenset, dict] | None:
 
 
 def _search(cfg, query, limit, preferred, exclude=frozenset()):
-    """(dictionary, rows of this page, matches beyond it, ranks); ranked before the cut."""
+    """Return all eligible rows in rank order before pagination."""
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("drug_catalog_limit")
     words = _words(query)
     ranks = _preferred(preferred)
     dictionary, _ = _dictionary(cfg)
     if dictionary is None:
-        return None, [], 0, ranks
+        return None, [], ranks
     hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude and _matches(row, words)]
     if ranks is not None:
         adopted, recent = ranks
+        exact = drug_map.fold(query)
         heads = tuple(word for kind, word, _ in words if kind != "number")
 
         def rank(row):
@@ -191,9 +195,9 @@ def _search(cfg, query, limit, preferred, exclude=frozenset()):
             tier = 0 if code in adopted else 1 if code in recent else 2
             head = any(row.name.startswith(w) or row.kana.startswith(w) for w in heads)
             # stable: the default (name, code) order stays within each rank
-            return tier, -recent.get(code, 0) if tier == 1 else 0, not head
+            return row.name != exact, tier, -recent.get(code, 0) if tier == 1 else 0, not head
         hits.sort(key=rank)
-    return dictionary, hits[:limit], max(0, len(hits) - limit), ranks
+    return dictionary, hits, ranks
 
 
 def search(cfg, query, *, limit=20) -> list[dict]:
@@ -202,24 +206,30 @@ def search(cfg, query, *, limit=20) -> list[dict]:
     A text word matches a name, alias, generic name, kana or unit; a letter/digit word also
     the head of an official, drug-price or general-name code; a digits-only word only
     a number of the name or unit or, from four digits, a code head. Ordered by product name."""
-    dictionary, rows, _, _ = _search(cfg, query, limit, None)
-    return [_item(dictionary, row.product, row.generic_name) for row in rows]
+    dictionary, rows, _ = _search(cfg, query, limit, None)
+    return [_item(dictionary, row.product, row.generic_name) for row in rows[:limit]]
 
 
-def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset()) -> dict:
+def search_page(cfg, query, *, limit=20, preferred=None, exclude=frozenset(), display_key=None) -> dict:
     """``search`` with marks and the count beyond ``limit``, optionally ranked.
 
     ``preferred`` is None (the default order of ``search``) or a mapping with
     ``adopted`` (official codes) and ``recent`` (official code -> use count). Given
-    one, even empty, adopted come first, then recent by count, then the rest; within
+    one, exact product names come first, then adopted, recent by count and the rest; within
     each, a word at the head of the name or kana first. Apply excluded medicine
     codes and ranking before counting or cutting the page."""
-    dictionary, rows, more, ranks = _search(cfg, query, limit, preferred, exclude)
+    dictionary, rows, ranks = _search(cfg, query, limit, preferred, exclude)
     adopted, recent = ranks or (frozenset(), {})
-    return {"items": [{**_item(dictionary, row.product, row.generic_name),
-                       "generic": row.generic, "adopted": row.product.medicine in adopted,
-                       "recent": row.product.medicine in recent} for row in rows],
-            "more": more}
+    counts = Counter(map(display_key, rows)) if display_key else None
+    items = []
+    for row in rows[:limit]:
+        item = _item(dictionary, row.product, row.generic_name)
+        item.update(generic=row.generic, adopted=row.product.medicine in adopted,
+                    recent=row.product.medicine in recent)
+        if counts is not None:
+            item["ambiguous"] = counts[display_key(row)] > 1
+        items.append(item)
+    return {"items": items, "more": len(rows) - len(items)}
 
 
 def lookup_names(cfg, names) -> dict:
