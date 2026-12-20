@@ -203,6 +203,36 @@ def _split_repair(db, *, new_group='m:100', changed=False):
     return old, new
 
 
+def test_gc_keeps_face_only_root_out_of_split_reply_receipts(led):
+    import notify_card_maintenance
+    import notify_parts
+    from notify_testkit import _seed_thread
+
+    _seed_thread(led)
+    db = led.db
+    # Older cards could show a short root on the face and post only the long reply in the thread.
+    with db:
+        card_id, delivery = _render(db, [('body_part', 'delivered', None)] * 2)
+        db.execute('UPDATE notification_cards SET project_id=1, root_message_id=100, layout=3 WHERE card_id=?',
+                   (card_id,))
+        manifest = db.execute(
+            'INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,'
+            'presentation_generation,shown,created_at) VALUES(?,1,1,1,?,?)',
+            (card_id, '[100,101]', NOW)).lastrowid
+        db.execute('UPDATE notification_renders SET manifest_id=? WHERE delivery_id=?', (manifest, delivery))
+        db.execute("UPDATE notification_render_parts SET name=CASE idx WHEN 0 THEN 'm:101:header#1' "
+                   "ELSE 'm:101#1' END WHERE delivery_id=?", (delivery,))
+        _seal_body_plan(db, delivery, ['header', 'reply'], retain=True)
+    card = notify_scope.card_row(db, card_id)
+    assert notify_parts.delivered_members(db, card, legacy=False) == {101}
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
+    assert notify_scope.render_row(db, delivery)['spec_json'] is None
+    assert notify_parts.delivered_members(db, card, legacy=False) == {101}
+    # If the root grows too long for the face, it still needs its own thread post.
+    prior = notify_parts.prior_body_posts(db, card)
+    assert notify_parts._body_groups(db, card, [100, 101], prior) == [('m:100', [100]), ('m:101', [101])]
+
+
 def test_split_group_proof_survives_gc_without_body_or_replay(led):
     import notify_card_maintenance
     import notify_spool
