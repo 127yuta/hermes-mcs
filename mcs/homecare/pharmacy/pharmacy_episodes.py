@@ -84,8 +84,16 @@ def work_item(db, work_item_id):
     return _shape_work_item(db, row)
 
 
-def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, limit=PAGE_SIZE, offset=0):
+def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, limit=PAGE_SIZE, offset=0,
+               patients=None):
+    """Work items, newest first. ``patients`` limits the rows to those patients (None all, empty none) (#1206)."""
     clauses, args = [], []
+    if patients is not None:
+        if patients:
+            clauses.append("w.patient_id IN (" + ",".join("?" for _ in patients) + ")")
+            args.extend(sorted(patients))
+        else:
+            clauses.append("0")
     if patient_id is not None:
         clauses.append("w.patient_id=?")
         args.append(patient_id)

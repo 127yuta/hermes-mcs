@@ -306,8 +306,11 @@ def other_visits(db, created):
         (created["round_date"], created["round_id"], created["round_id"]))]
 
 
-def for_day(db, round_date, *, facility_id=None):
-    """Rounds on one day with their patient visits, unit first and then round order."""
+def for_day(db, round_date, *, facility_id=None, patients=None):
+    """Rounds on one day with their patient visits, unit first and then round order.
+
+    ``patients`` limits the child visits to those patients (None includes all, an empty scope none);
+    a round whose visits all leave the scope is dropped with them (#1206)."""
     if not records.calendar_date(round_date):
         raise ValueError("bad_request")
     params = [round_date]
@@ -332,6 +335,10 @@ def for_day(db, round_date, *, facility_id=None):
             f"WHERE v.round_id IN ({marks}) "
             "ORDER BY v.round_id,r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id", args):
         children[visit["round_id"]].append(dict(visit))
+    if patients is not None:
+        for round_id in children:
+            children[round_id] = [visit for visit in children[round_id] if visit["patient_id"] in patients]
+        rows = [row for row in rows if children[row["round_id"]]]
     absences = homecare_absences.active_on(
         db, round_date, [visit["patient_id"] for visits_of in children.values() for visit in visits_of])
     for row in rows:

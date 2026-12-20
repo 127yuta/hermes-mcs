@@ -173,12 +173,16 @@ def _read_recipient_schedule(db, params, ctx):
     month = params.get("month") or ""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
+    # recipient_id is the patient key in patient mode, which the central scan cannot see (#1206).
+    if recipient_type == "patient":
+        links.require_patient_scope(db, _id(params.get("recipient_id")), ctx.allowed)
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
     if params.get("preview") == "1":
         scope, actor = _ledger_scope(params)
         return homecare_recipient_schedules.preview(db, ctx.registry, recipient_type, _id(params.get("recipient_id")),
-                                                   month, scope=scope, actor=actor)
+                                                   month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
-                                                          _id(params.get("recipient_id")), month)}
+                                                          _id(params.get("recipient_id")), month, patients=inside)}
 
 
 def _read_meetings(db, params, ctx):
@@ -186,7 +190,8 @@ def _read_meetings(db, params, ctx):
 
 
 def _read_meetings_on(db, params, ctx):
-    return {"items": meetings.on_day(db, params.get("day") or "")}
+    return {"items": meetings.on_day(db, params.get("day") or "",
+                                     patients=links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_suggestions(db, params, ctx):
@@ -213,7 +218,14 @@ def _current_visit_source(patient_id, evidence, current):
             and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
 
 
-def _check_proposal_scope(db, params, ids):
+def _check_proposal_scope(db, params, ids, allowed):
+    """Refuse proposed patients the launch scope does not reach, then the display filter's own check.
+
+    The central scan cannot see the ``patients`` list key, so the launch scope is enforced here:
+    every proposed patient must be in scope, exactly as a direct ``patient`` key would be (#1206).
+    The display filter (all/mine/facility) is the screen's own narrowing and stays a ``bad_scope``."""
+    for patient_id in ids:
+        links.require_patient_scope(db, patient_id, allowed)
     scope, actor = _ledger_scope(params)
     if scope != "all" and not set(ids) <= homecare_scope.scope_patients(db, scope, actor=actor):
         raise ValueError("bad_scope")
@@ -224,7 +236,7 @@ def _read_visit_proposal(db, params, ctx):
     if params.get("origin_lat") and params.get("origin_lon"):
         origin = (float(params["origin_lat"]), float(params["origin_lon"]))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
-    _check_proposal_scope(db, params, ids)
+    _check_proposal_scope(db, params, ids, ctx.allowed)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
                                           _id(params.get("staff")), params.get("kind") or "",
                                           depart_time=params.get("depart_time") or "09:00", origin=origin)}
@@ -275,7 +287,8 @@ def _read_organization(db, params, ctx):
     result = {"contacts": homecare_organizations.contacts_of(db, org_id)}
     # The patient register needs a contact picker, never the organization's other patients.
     if params.get("contacts_only") != "1":
-        result["patients"] = homecare_organizations.patients_of(db, org_id)
+        result["patients"] = homecare_organizations.patients_of(db, org_id,
+                                                                patients=links.in_scope_patient_ids(db, ctx.allowed))
     return result
 
 
@@ -312,7 +325,12 @@ def _read_recipient_schedule_stale(db, params, ctx):
     month = params.get("month") or ""
     if not records.calendar_month(month):
         raise ValueError("bad_request")
-    return {"stale": homecare_recipient_schedules.stale(db, ctx.registry, month)}
+    found = homecare_recipient_schedules.stale(db, ctx.registry, month)
+    # The hash comparison itself stays office-wide; only the display of patient-type rows is scoped (#1206).
+    inside = links.in_scope_patient_ids(db, ctx.allowed)
+    if inside is not None:
+        found = [row for row in found if row["recipient_type"] != "patient" or row["recipient_id"] in inside]
+    return {"stale": found}
 
 
 def _read_free_slots(db, params, ctx):
@@ -421,7 +439,8 @@ def _read_history_patient(db, params, ctx):
 
 
 def _read_history_day(db, params, ctx):
-    return homecare_history.of_day(db, params.get("date") or "", offset=records.page_offset(params))
+    return homecare_history.of_day(db, params.get("date") or "", offset=records.page_offset(params),
+                                   patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _read_history_batch(db, params, ctx):
@@ -433,7 +452,7 @@ def _read_visits(db, params, ctx):
     if params.get("date"):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
-        items = visits.for_day(db, params["date"])
+        items = visits.for_day(db, params["date"], patients=links.in_scope_patient_ids(db, ctx.allowed))
         residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
         conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
         allergies = homecare_conditions.allergies_of(db, [row["patient_id"] for row in items])
@@ -472,7 +491,8 @@ def _ledger_scope(params):
 
 def _read_days(db, params, ctx):
     scope, actor = _ledger_scope(params)
-    patients = homecare_scope.visit_filter(db, scope, actor=actor)
+    patients = links.compose_scope(links.in_scope_patient_ids(db, ctx.allowed),
+                                   homecare_scope.visit_filter(db, scope, actor=actor))
     return {"days": visits.week(db, params.get("from"), patients=patients)}
 
 
@@ -613,21 +633,23 @@ def _read_identity_candidates(db, params, ctx):
 
 
 def _read_facilities(db, params, ctx):
-    return {"items": homecare_facilities.list_facilities(db)}
+    return {"items": homecare_facilities.list_facilities(db, patients=links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_facility_candidates(db, params, ctx):
-    return {"items": homecare_facilities.candidates(db)}
+    return {"items": homecare_facilities.candidates(db, patients=links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_schedule(db, params, ctx):
-    return homecare_schedule.for_day(db, params.get("date") or visits.site_today())
+    return homecare_schedule.for_day(db, params.get("date") or visits.site_today(),
+                                     patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _read_rounds(db, params, ctx):
     facility = params.get("facility")
     return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
-                                             facility_id=None if facility in (None, "") else _id(facility))}
+                                             facility_id=None if facility in (None, "") else _id(facility),
+                                             patients=links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_round_candidates(db, params, ctx):
@@ -698,7 +720,8 @@ def _read_files(db, params, ctx):
 
 def _read_notices(db, params, ctx):
     today = visits.site_today()
-    return homecare_notices.listing(db, ctx.registry, today, include_acked=params.get("acked") == "1")
+    return homecare_notices.listing(db, ctx.registry, today, include_acked=params.get("acked") == "1",
+                                    patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
 def _read_patients(db, params, ctx):
@@ -1281,7 +1304,8 @@ def _check_suggestion_patient(db, body, actor, row, allowed):
         if project is not None and (type(project) is not int or project not in allowed):
             raise homecare_store.Conflict("version_conflict")
     patient = row["patient_id"]
-    _check_proposal_scope(db, body, [patient])
+    # 書込み側の起動範囲は #1206 項目4（所有者の設計判断待ち）— ここでは従来どおり表示フィルタの検査だけを行う
+    _check_proposal_scope(db, body, [patient], None)
     if body.get("patient_version") is not None:
         current = db.execute("SELECT version FROM patients WHERE patient_id=?", (patient,)).fetchone()
         if not current or current["version"] != body["patient_version"]:
@@ -1373,8 +1397,9 @@ def _write_visit_proposal_confirm(db, body, op, ctx):
         if body.get("scope", "all") != "all":
             if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
                 raise records.InvalidFields(["items"])
+            # 書込み側の起動範囲は #1206 項目4（所有者の設計判断待ち）— 表示フィルタの検査だけを行う
             _check_proposal_scope(db, body, [_id(item.get("patient_id")) for item in proposal["items"]
-                                             if isinstance(item, dict)])
+                                             if isinstance(item, dict)], None)
         written = proposals.confirm_tx(db, ctx.registry, proposal, actor=actor,
                                        request_key=body.get("request_key"))
     return {"batch": written["batch"], "visits": written["visits"]}

@@ -133,9 +133,11 @@ def events_for_day(db, day):
         "WHERE event_date=? ORDER BY all_day DESC,start_time,event_id", (day,))]
 
 
-def for_day(db, day):
-    """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
-    return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
+def for_day(db, day, *, patients=None):
+    """Visits and staff events of one day; the screen merges them with the day's rounds by time.
+
+    ``patients`` limits the visit rows to those patients (staff events carry no patient data, #1206)."""
+    return {"visits": homecare_visits.for_day(db, day, patients=patients), "events": events_for_day(db, day)}
 
 
 def _blocks(registry, event_row, start_time):

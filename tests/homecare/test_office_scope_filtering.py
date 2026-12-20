@@ -1,0 +1,263 @@
+"""#1206: office-wide core reads drop out-of-scope patient rows in a restricted launch,
+while the whole office keeps every row — fully synthetic."""
+import time
+
+import pytest
+
+import homecare_api
+import homecare_catalog
+import homecare_links as links
+import homecare_meetings as meetings
+import homecare_records as records
+import homecare_store
+import homecare_visits as visits
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+TODAY = time.strftime("%Y-%m-%d", time.localtime())
+
+ROOMS = [{"project_id": 11, "patient_name": "合成 中", "project_type": "patient"},
+         {"project_id": 12, "patient_name": "合成 外", "project_type": "patient"},
+         {"project_id": 13, "patient_name": None, "project_type": "patient"}]
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                           actor=None, registry=REGISTRY)["staff_id"]
+    inside = records.create(db, "patient", {"name": "合成 中", "kana": "ゴウセイ ナカ", "phone": "0"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    outside = records.create(db, "patient", {"name": "合成 外", "kana": "ゴウセイ ソト", "phone": "0"},
+                             actor=actor, registry=REGISTRY)["patient_id"]
+    links.link(db, inside, 11, actor=actor)
+    links.link(db, outside, 12, actor=actor)
+    yield db, actor, inside, outside
+    db.close()
+
+
+def _read(db, route, params, allowed):
+    return homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed,
+                             mcs_patients=lambda: ROOMS)
+
+
+def _visit(db, actor, pid, day=TODAY):
+    return visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": day, "start_time": "09:00", "status": "planned"}, actor=actor)
+
+
+def test_day_visit_lists_drop_out_of_scope_rows(world):
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+    rows = _read(db, "visits", {"date": TODAY}, {11})["items"]
+    assert rows and all(row["patient_id"] == inside for row in rows)
+    office = _read(db, "visits", {"date": TODAY}, None)["items"]
+    assert {row["patient_id"] for row in office} == {inside, outside}
+    assert _read(db, "visits", {"date": TODAY}, {13})["items"] == []
+
+
+def test_days_overview_counts_only_in_scope_visits(world):
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+    days = {row["date"]: row for row in _read(db, "days", {"from": TODAY}, {11})["days"]}
+    assert days[TODAY]["planned"] == 1, "件数は範囲内の患者だけを数える"
+    office = {row["date"]: row for row in _read(db, "days", {"from": TODAY}, None)["days"]}
+    assert office[TODAY]["planned"] == 2
+
+
+def test_meetings_on_drop_out_of_scope_rows(world):
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        _meeting(db, actor, pid)
+    rows = _read(db, "meetings-on", {"day": TODAY}, {11})["items"]
+    assert rows and all(row["patient_id"] == inside for row in rows)
+    office = _read(db, "meetings-on", {"day": TODAY}, None)["items"]
+    assert {row["patient_id"] for row in office} == {inside, outside}
+
+
+def _meeting(db, actor, pid):
+    with homecare_store.transaction(db):
+        meetings.create_tx(db, REGISTRY, pid, {"meeting_date": TODAY, "kind": "core.discharge_conference",
+                                               "staff_ids": [actor]}, actor=actor)
+
+
+def test_history_day_drops_out_of_scope_entries(world):
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+    entries = _read(db, "history/day", {"date": TODAY}, {11})["items"]
+    assert entries, "entries exist for the day"
+    inside_visits = {row[0] for row in db.execute("SELECT visit_id FROM visits WHERE patient_id=?", (inside,))}
+    assert all(row["entity_id"] in inside_visits for row in entries)
+    office = _read(db, "history/day", {"date": TODAY}, None)["items"]
+    all_visits = {row[0] for row in db.execute("SELECT visit_id FROM visits")}
+    assert {row["entity_id"] for row in office} == all_visits
+
+
+def test_notices_drop_out_of_scope_rows(world):
+    db, actor, inside, outside = world
+    # 次の訪問のない患者は no_next_visit 通知に乗る — 両患者とも何も計画しない
+    listed = _read(db, "notices", {}, {11})
+    keys = [row["patient_id"] for row in listed["items"]]
+    assert inside in keys and outside not in keys
+    office = _read(db, "notices", {}, None)
+    assert {row["patient_id"] for row in office["items"]} == {inside, outside}
+    empty = _read(db, "notices", {}, {13})
+    assert empty["items"] == [] and empty["counts"]["high"] == 0
+
+
+def test_organization_patient_lists_are_filtered(world):
+    import homecare_organizations as organizations
+    db, actor, inside, outside = world
+    org = organizations.create(db, {"name": "合成 病院", "kind": "medical", "phone": "000"}, actor=actor)
+    org_id = org["organization_id"]
+    for pid in (inside, outside):
+        with homecare_store.transaction(db):
+            organizations.link_tx(db, {"patient_id": pid, "organization_id": org_id, "relation": "physician",
+                                       "started_on": TODAY}, actor=actor)
+    rows = _read(db, "organization", {"id": str(org_id)}, {11})["patients"]
+    assert [row["patient_id"] for row in rows] == [inside]
+    office = _read(db, "organization", {"id": str(org_id)}, None)["patients"]
+    assert {row["patient_id"] for row in office} == {inside, outside}
+
+
+def test_recipient_schedule_patient_mode_is_scope_guarded(world):
+    """#1206: recipient_id is the patient key in patient mode, invisible to the central scan."""
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    _visit(db, actor, inside)
+    answer = _read(db, "recipient-schedule", {"recipient_type": "patient", "recipient_id": str(inside),
+                                              "month": month}, {11})
+    assert answer["schedule"], "範囲内の患者は従来どおり読める"
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "recipient-schedule", {"recipient_type": "patient", "recipient_id": str(outside),
+                                         "month": month}, {11})
+
+
+def test_recipient_schedule_facility_mode_drops_out_of_scope_rows(world):
+    import homecare_recipient_schedules as recipient_schedules
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+        _visit(db, actor, pid)
+    rows = _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                            "month": month}, {11})["schedule"]
+    assert rows and all(row["resident"] == "合成 中" for row in rows), rows
+    office = _read(db, "recipient-schedule", {"recipient_type": "facility", "recipient_id": str(facility),
+                                              "month": month}, None)["schedule"]
+    assert {row["resident"] for row in office} == {"合成 中", "合成 外"}
+    # ハッシュ互換: 事業所全体の出力はフィルタなしのデータ層と一致する（byte 同一の約束）
+    unfiltered = recipient_schedules.rows(db, REGISTRY, "facility", facility, month)
+    assert office == unfiltered
+
+
+def test_recipient_schedule_stale_drops_out_of_scope_patient_rows(world):
+    db, actor, inside, outside = world
+    month = TODAY[:7]
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+        # ハッシュの合わない要約行を直接置き、両患者を stale に載せる（合成の発行済み状態）
+        output_id = db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                               "VALUES(0,?,'合成','{}','print','plain',0)", (actor,)).lastrowid
+        db.execute("INSERT INTO schedule_output_summaries(recipient_type,recipient_id,month,hash,output_id,at) "
+                   "VALUES('patient',?,?,'stale-seed',?,0)", (pid, month, output_id))
+    stale = _read(db, "recipient-schedule-stale", {"month": month}, {11})["stale"]
+    assert [row["recipient_id"] for row in stale] == [inside]
+    office = _read(db, "recipient-schedule-stale", {"month": month}, None)["stale"]
+    assert {row["recipient_id"] for row in office} == {inside, outside}
+
+
+def _write(db, op, body):
+    return homecare_api.write(db, op, body, registry=REGISTRY, allowed=None, mcs_patients=lambda: ROOMS)
+
+
+def test_work_items_list_drops_out_of_scope_rows(world):
+    import pharmacy_episodes as episodes
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                             "visit_date": TODAY, "start_time": "09:00", "status": "planned"},
+                              actor=actor)
+        episode = episodes.create_episode(db, {"visit_id": visit["visit_id"], "accompanying": "unknown"}, actor=actor)
+        episodes.create_work_item(db, {"episode_id": episode["episode_id"], "kind": "entry", "title": "合成の記入"},
+                                  actor=actor)
+    rows = _read(db, "pharmacy/work-items", {}, {11})["items"]
+    assert rows and all(row["patient_id"] == inside for row in rows)
+    office = _read(db, "pharmacy/work-items", {}, None)["items"]
+    assert {row["patient_id"] for row in office} == {inside, outside}
+    assert _read(db, "pharmacy/work-items", {}, {13})["items"] == []
+
+
+def test_building_candidates_drop_out_of_scope_rows_and_guard_the_pair(world):
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        records.update(db, "patient", pid, {"address": "東京都合成区1-2-3"}, expected_version=1,
+                       actor=actor, registry=REGISTRY)
+    rows = _read(db, "pharmacy/building-candidates", {"patient": str(inside)}, {11})["candidates"]
+    assert rows == [], "範囲外の患者は候補に載らない"
+    office = _read(db, "pharmacy/building-candidates", {"patient": str(inside)}, None)["candidates"]
+    assert [row["patient_id"] for row in office] == [outside]
+    # candidate は中央の検査に見えない患者キー — 範囲外なら拒否
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "pharmacy/building-candidates", {"patient": str(inside), "candidate": str(outside)}, {11})
+    pair = _read(db, "pharmacy/building-candidates", {"patient": str(inside), "candidate": str(outside)}, None)
+    assert pair["pair"]["other"]["patient_id"] == outside
+    # requirements の候補一覧も同じ構造で絞られる
+    reqs = _read(db, "pharmacy/requirements", {"patient": str(inside), "month": TODAY[:7]}, {11})["requirements"]
+    assert reqs["building_candidates"] == []
+    office_reqs = _read(db, "pharmacy/requirements", {"patient": str(inside), "month": TODAY[:7]}, None)["requirements"]
+    assert [row["patient_id"] for row in office_reqs["building_candidates"]] == [outside]
+
+
+def test_rounds_drop_out_of_scope_child_visits(world):
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    round_id = db.execute("INSERT INTO visit_rounds(facility_id,round_date,created_at,updated_at) "
+                          "VALUES(?,?,0,0)", (facility, TODAY)).lastrowid
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+        visit = _visit(db, actor, pid)
+        db.execute("UPDATE visits SET round_id=? WHERE visit_id=?", (round_id, visit["visit_id"]))
+    rows = _read(db, "rounds", {"date": TODAY}, {11})["items"]
+    assert len(rows) == 1
+    children = rows[0]["visits"]
+    assert children and all(row["patient_id"] == inside for row in children), children
+    office = _read(db, "rounds", {"date": TODAY}, None)["items"][0]["visits"]
+    assert {row["patient_id"] for row in office} == {inside, outside}
+    # 範囲内に患者がいない起動では、子行のない回覧ごと落ちる
+    assert _read(db, "rounds", {"date": TODAY}, {13})["items"] == []
+
+
+def test_facilities_drop_out_of_scope_residents(world):
+    db, actor, inside, outside = world
+    facility = _write(db, "facility.create", {"values": {"name": "合成ホーム"}, "actor": actor})["record"]["facility_id"]
+    for pid in (inside, outside):
+        _write(db, "residency.start", {"values": {"patient_id": pid, "facility_id": facility, "started_on": TODAY},
+                                       "actor": actor})
+    rows = _read(db, "facilities", {}, {11})["items"]
+    assert len(rows) == 1
+    residencies = rows[0]["residencies"]
+    assert {row["name"] for row in residencies} == {"合成 中"}, rows[0]
+    assert rows[0]["residents"] == 1, "件数も見える行と一致する"
+    office = _read(db, "facilities", {}, None)["items"][0]
+    assert {row["name"] for row in office["residencies"]} == {"合成 中", "合成 外"}
+    assert office["residents"] == 2
+
+
+def test_visit_proposal_refuses_patients_outside_the_launch_scope(world):
+    """#1206: the patients list key is invisible to the central scan; the launch scope is enforced
+    on every proposed patient, separately from the display filter."""
+    db, actor, inside, outside = world
+    for pid in (inside, outside):
+        _visit(db, actor, pid)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visit-proposal", {"day": TODAY, "patients": f"{inside},{outside}", "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "visit-proposal", {"day": TODAY, "patients": str(outside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
+    answer = _read(db, "visit-proposal", {"day": TODAY, "patients": str(inside), "kind": "pharmacy.home_visit", "staff": str(actor)}, {11})
+    assert "proposal" in answer

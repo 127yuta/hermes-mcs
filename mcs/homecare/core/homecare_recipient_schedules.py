@@ -7,6 +7,7 @@
 import hashlib
 import time
 
+import homecare_links as links
 import homecare_outputs as outputs
 import homecare_records as records
 import homecare_scope
@@ -52,17 +53,19 @@ def _rows_for_patient(db, registry, patient_id, year_month):
     return rows
 
 
-def _rows_for_facility(db, registry, facility_id, year_month):
+def _rows_for_facility(db, registry, facility_id, year_month, *, patients=None):
     start, end = records.month_bounds(year_month)
     rows = []
+    clause, scope_values = links.patients_clause(patients, "v.patient_id")
     # 訪問の日にその施設に入居している入居者だけ（#562 の入居の読取り）。他の施設の入居者は載らない。
     for row in db.execute(
             "SELECT DISTINCT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS resident_name,p.patient_id "
             "FROM visits v JOIN patients p USING(patient_id) "
             "JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.facility_id=? "
             "AND r.started_on<=v.visit_date AND coalesce(r.ended_on,'9999-12-31')>=v.visit_date "
-            "WHERE v.visit_date>=? AND v.visit_date<=? "
-            "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time", (facility_id, start, end)):
+            "WHERE v.visit_date>=? AND v.visit_date<=?" + clause + " "
+            "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time",
+            (facility_id, start, end) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["resident_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
                      "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
@@ -76,19 +79,20 @@ def _hash(rows):
     return hashlib.sha256(";;".join(parts).encode()).hexdigest()[:24]
 
 
-def _rows_for_organization(db, registry, organization_id, year_month):
+def _rows_for_organization(db, registry, organization_id, year_month, *, patients=None):
     """The visits of patients with a current relation to the organization; ended relations are not listed."""
     start, end = records.month_bounds(year_month)
     rows = []
+    clause, scope_values = links.patients_clause(patients, "v.patient_id")
     for row in db.execute(
             "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS patient_name "
             "FROM visits v JOIN patients p USING(patient_id) "
             "WHERE v.visit_date>=? AND v.visit_date<=? AND EXISTS ("
             "SELECT 1 FROM patient_organizations l JOIN organizations o USING(organization_id) "
             "WHERE l.patient_id=v.patient_id AND l.organization_id=? AND o.active=1 AND l.ended_on IS NULL "
-            "AND l.started_on<=v.visit_date AND l.started_on<=?) "
+            "AND l.started_on<=v.visit_date AND l.started_on<=?)" + clause + " "
             "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time,v.visit_id",
-            (start, end, organization_id, visits.site_today())):
+            (start, end, organization_id, visits.site_today()) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["patient_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
                      "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
@@ -96,13 +100,16 @@ def _rows_for_organization(db, registry, organization_id, year_month):
     return rows
 
 
-def rows(db, registry, recipient_type, recipient_id, year_month):
+def rows(db, registry, recipient_type, recipient_id, year_month, *, patients=None):
+    """The recipient's schedule rows. ``patients`` limits the rows to those patients (None includes all,
+    an empty scope none): the facility and organization modes list many patients' visits, and the filter
+    runs inside the query so the row shape — which the staleness hash covers — does not change (#1206)."""
     if recipient_type == "patient":
         return _rows_for_patient(db, registry, recipient_id, year_month)
     if recipient_type == "facility":
-        return _rows_for_facility(db, registry, recipient_id, year_month)
+        return _rows_for_facility(db, registry, recipient_id, year_month, patients=patients)
     if recipient_type == "organization":
-        return _rows_for_organization(db, registry, recipient_id, year_month)
+        return _rows_for_organization(db, registry, recipient_id, year_month, patients=patients)
     raise ValueError("bad_request")
 
 
@@ -119,13 +126,14 @@ def recipient(db, recipient_type, recipient_id):
     return dict(found)
 
 
-def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=None, scope="all", actor=None):
+def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=None, scope="all", actor=None,
+            patients=None):
     """Bound the UI confirmation to the exact schedule, recipient and last issue/handover, without saving names."""
     if scope != "all" and (recipient_type != "patient" or
                            recipient_id not in homecare_scope.scope_patients(db, scope, actor=actor)):
         raise Conflict("version_conflict")
     target = recipient(db, recipient_type, recipient_id)
-    built = rows(db, registry, recipient_type, recipient_id, year_month)
+    built = rows(db, registry, recipient_type, recipient_id, year_month, patients=patients)
     key = (recipient_type, recipient_id, year_month)
     issued = db.execute("SELECT output_id,hash,at FROM schedule_output_summaries "
                         "WHERE recipient_type=? AND recipient_id=? AND month=?", key).fetchone()

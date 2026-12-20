@@ -4,6 +4,7 @@
 連絡先をファイルとして外へ出す経路は作らない（#724）。電話番号は画面で発信のリンクにする。"""
 import time
 
+import homecare_links as links
 import homecare_records as records
 from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
@@ -291,8 +292,12 @@ def of_patient(db, patient_id):
     return rows
 
 
-def patients_of(db, organization_id):
-    """Patients whose relation has no recorded end date, independent of today's date."""
+def patients_of(db, organization_id, *, patients=None):
+    """Patients whose relation has no recorded end date, independent of today's date.
+
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206)."""
+    clause, scope_values = links.patients_clause(patients, "p.patient_id")
     return [dict(row) for row in db.execute(
         "SELECT l.link_id,l.relation,p.patient_id,p.name FROM patient_organizations l JOIN patients p USING(patient_id) "
-        "WHERE l.organization_id=? AND l.ended_on IS NULL ORDER BY p.name", (organization_id,))]
+        "WHERE l.organization_id=? AND l.ended_on IS NULL" + clause + " ORDER BY p.name",
+        (organization_id,) + scope_values)]

@@ -86,25 +86,13 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None):
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
 def _scope_clause(db, allowed, column):
-    """SQL fragment and its values limiting ``column`` to the launch scope's patients (#1206).
-
-    The fragment starts with AND and is empty for the whole office; an empty in-scope set matches
-    nothing. ``column`` is a fixed literal at the call sites, never request input."""
-    inside = homecare_links.in_scope_patient_ids(db, allowed)
-    if inside is None:
-        return "", ()
-    if not inside:
-        return " AND 0 ", ()
-    return " AND " + column + " IN (" + ",".join("?" for _ in inside) + ") ", tuple(sorted(inside))
+    """The launch scope's SQL fragment, shared with the core in ``homecare_links.scope_clause``."""
+    return homecare_links.scope_clause(db, allowed, column)
 
 
 def _drop_out_of_scope(db, allowed, *row_lists):
-    """Remove every row of a patient outside the launch scope; the whole office keeps all rows."""
-    inside = homecare_links.in_scope_patient_ids(db, allowed)
-    if inside is None:
-        return
-    for rows in row_lists:
-        rows[:] = [row for row in rows if row["patient_id"] in inside]
+    """Row filtering by the launch scope, shared with the core in ``homecare_links.drop_out_of_scope``."""
+    homecare_links.drop_out_of_scope(db, allowed, *row_lists)
 
 
 def _read_requirements(db, params, ctx):
@@ -112,13 +100,17 @@ def _read_requirements(db, params, ctx):
     if params.get("office_lat") and params.get("office_lon"):
         office = (float(params["office_lat"]), float(params["office_lon"]))
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
-                                               params.get("month") or "", office=office)}
+                                               params.get("month") or "", office=office,
+                                               patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_building_candidates(db, params, ctx):
+    # ``candidate`` is a patient key the central scan cannot see; guard it explicitly (#1206).
     if "candidate" in params:
+        homecare_links.require_patient_scope(db, _id(params["candidate"]), ctx.allowed)
         return {"pair": requirements.building_pair(db, _id(params.get("patient")), _id(params["candidate"]))}
-    return {"candidates": requirements.building_candidates(db, _id(params.get("patient")))}
+    return {"candidates": requirements.building_candidates(db, _id(params.get("patient")),
+                                                           patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))}
 
 
 def _read_filing(db, params, ctx):
@@ -523,7 +515,8 @@ def _read_work_items(db, params, ctx):
             patient_id=_optional_id(params.get("patient")),
             episode_id=_optional_id(params.get("episode")),
             status=params.get("status") or None,
-            assignee=_optional_id(params.get("assignee")), limit=limit, offset=offset)
+            assignee=_optional_id(params.get("assignee")), limit=limit, offset=offset,
+            patients=homecare_links.in_scope_patient_ids(db, ctx.allowed))
     return page(fetch, params, size=50)
 
 
