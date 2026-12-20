@@ -153,6 +153,7 @@ function receiveAddress() {
 function cancelResume(signedOut = false) {
   if (signedOut && personalLoginAttempt) {
     personalLoginAttempt.cancelled = true;
+    personalLoginAttempt.controller?.abort();
     personalLoginAttempt = null;
     token.readOnly = false;
   } else if (!resumeCheck) return;
@@ -224,7 +225,8 @@ function checkRestoredLogin() {
 }
 globalThis.addEventListener?.("pageshow", event => {if (event.persisted) checkRestoredLogin();});
 globalThis.addEventListener?.("online", () => {
-  if (resumeCheck?.offline) checkRestoredLogin();
+  if (personalLoginAttempt) personalLoginAttempt.reconnected = true;
+  else if (resumeCheck?.offline) checkRestoredLogin();
   else if (resumeCheck && keyBusy) resumeCheck.reconnected = true;
 });
 // A sign-out can cancel an outstanding check. A tab message cannot grant access.
@@ -472,16 +474,31 @@ function encoded(value) {
   return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function exchange(step, body, csrf) {
+async function exchange(step, body, csrf, attempt = null) {
   const headers = {"Content-Type": "application/json"};
   if (csrf) headers["X-MCS-CSRF"] = csrf;
   const options = {method: "POST", mode: "cors", redirect: "error",
     credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
     headers, body: JSON.stringify(body), signal: globalThis.AbortSignal?.timeout?.(30000)};
   if (step !== "begin" && step !== "finish") throw Error("passkey");
-  const response = step === "begin" ? await fetch("api/hc/passkey.begin", options)
-    : await fetch("api/hc/passkey.finish", options);
-  const data = await response.json();
+  const timeout = options.signal;
+  const controller = attempt?.controller;
+  const expire = () => controller.abort(timeout.reason);
+  if (controller) {
+    timeout?.addEventListener("abort", expire);
+    options.signal = controller.signal;
+  }
+  let response, data;
+  try {
+    response = step === "begin" ? await fetch("api/hc/passkey.begin", options)
+      : await fetch("api/hc/passkey.finish", options);
+    data = await response.json();
+  } catch (error) {
+    if (attempt && step === "begin" && !response && !attempt.cancelled) attempt.offline = true;
+    throw error;
+  } finally {
+    if (controller) timeout?.removeEventListener("abort", expire);
+  }
   if (!response.ok) throw Object.assign(Error("passkey"), {code: data.error});
   return data;
 }
@@ -507,10 +524,12 @@ function noKeyHint(creating) {
 
 async function usePasskey(action, code) {
   if (keyBusy) return;
+  const previousCheck = resumeCheck;
   resumeCheck = null;
   const creating = action === "register";
   // A logout from another tab can arrive before WebAuthn starts or while it is open.
-  const attempt = personalLoginAttempt = mode === "personal" && !creating ? {} : null;
+  const attempt = personalLoginAttempt = mode === "personal" && !creating
+    ? {controller: globalThis.AbortController ? new AbortController() : null} : null;
   const csrf = creating && !shared ? verifiedSession?.csrf : null;
   const primary = creating && shared ? button : passkey;
   const label = primary.textContent;
@@ -519,7 +538,7 @@ async function usePasskey(action, code) {
   message.textContent = notice.textContent = "";
   primary.textContent = "本人確認を待っています…";
   try {
-    const {publicKey} = await exchange("begin", {action, code}, csrf);
+    const {publicKey} = await exchange("begin", {action, code}, csrf, attempt);
     if (attempt?.cancelled) return;
     started = true;
     publicKey.challenge = bytes(publicKey.challenge);
@@ -527,7 +546,9 @@ async function usePasskey(action, code) {
       publicKey.user.id = bytes(publicKey.user.id);
       for (const item of publicKey.excludeCredentials || []) item.id = bytes(item.id);
     }
-    const key = creating ? await navigator.credentials.create({publicKey}) : await navigator.credentials.get({publicKey});
+    const options = {publicKey};
+    if (attempt?.controller) options.signal = attempt.controller.signal;
+    const key = creating ? await navigator.credentials.create(options) : await navigator.credentials.get(options);
     if (attempt?.cancelled) return;
     const reply = key.response;
     const credential = {type: key.type, id: key.id, attachment: key.authenticatorAttachment, clientDataJSON: encoded(reply.clientDataJSON)};
@@ -536,7 +557,7 @@ async function usePasskey(action, code) {
       userHandle: reply.userHandle && encoded(reply.userHandle)});
     primary.textContent = creating ? "登録しています…" : "ログインを確認しています…";
     submitted = true;
-    const result = await exchange("finish", {credential, remember: !shared && byId("remember").checked}, csrf);
+    const result = await exchange("finish", {credential, remember: !shared && byId("remember").checked}, csrf, attempt);
     if (attempt?.cancelled) return;
     if (creating && result.registered === true) {
       token.value = "";
@@ -581,6 +602,11 @@ async function usePasskey(action, code) {
     if (!resuming && !attempt?.cancelled) {
       keyBusy = primary.disabled = alternate.disabled = token.readOnly = false;
       if (!primary.hidden) primary.textContent = label;
+      // Restore only the prior automatic session check. Never replay a passkey request.
+      if (attempt?.offline && previousCheck) {
+        resumeCheck = {said: previousCheck.said, offline: true, reconnected: false};
+        if (attempt.reconnected) checkRestoredLogin();
+      }
     }
   }
 }
