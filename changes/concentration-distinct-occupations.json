@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "記録集中の判定で兼職を職種ごとに数える",
+  "summary": "兼職の人が投稿した場合も、過去と直近で同じ単位で職種を比べます。職種の並び順や組み合わせだけで、新たに関わった職種と誤判定しません。",
+  "details": [
+    "空白と同じ職種の重複を除きます。平常時の職種が分からない場合は、従来どおり投稿数だけで判定します。"
+  ],
+  "upgrade": "追加の操作は不要です。",
+  "refs": [
+    "mcs/signals/signal_detectors.py",
+    "tests/signals/test_mcs_signals.py",
+    "docs/development/DEVELOPMENT.md"
+  ]
+}
