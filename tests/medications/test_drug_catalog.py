@@ -236,3 +236,24 @@ def test_exact_product_precedes_adopted_prefix_matches(tmp_path):
     preferred = {"adopted": frozenset({"900000001"}), "recent": {}}
     page = drug_catalog.search_page(cfg, "合成錠", preferred=preferred, limit=1)
     assert _codes(page["items"]) == ["900000002"] and page["more"] == 1
+
+
+@pytest.mark.parametrize("name", ["合成錠1（5mg）", "合成錠１　５ｍｇ", "合成錠1 ( 5mg )"])
+def test_separate_numbers_do_not_form_an_adopted_exact_match(tmp_path, name):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000001", name), ("900000002", "合成錠15mg"), ("900000003", "合成錠15mg")]))
+    page = drug_catalog.search_page(cfg, "合成錠１５ｍｇ", preferred={"adopted": ["900000001"]},
+                                    display_key=lambda row: row.product.name, limit=1)
+    assert _codes(page["items"]) == ["900000002"]
+    assert page["items"][0]["ambiguous"] and page["more"] == 1
+    for query in ("5mg", "５", "合成錠1（5mg）", "合成錠1 5mg"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
+
+
+def test_grouped_strength_requires_complete_thousands(tmp_path):
+    cfg = _cfg(tmp_path, _products_document([
+        ("900000001", "合成錠１，５００．０mg"), ("900000002", "合成錠1,50mg")]))
+    for query in ("1500mg", "1,500", "１５００"):
+        assert _codes(drug_catalog.search(cfg, query)) == ["900000001"]
+    assert drug_catalog.search(cfg, "150mg") == []
+    assert drug_catalog.search(cfg, "500") == []

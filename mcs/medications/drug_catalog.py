@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 import re
+import unicodedata
 from typing import NamedTuple
 
 import drug_map
@@ -64,6 +65,18 @@ _CODE_HEAD_DIGITS = 4
 _INDEX: list = [None, ()]
 
 
+_NUMBER_BREAK = re.compile(r"(?<=[0-9])[()・\s]+(?=[0-9])")
+_GROUPED = re.compile(r"(?<![0-9.,])[0-9]{1,3}(?:,[0-9]{3})+(?![0-9,])")
+
+
+def _search_fold(text: str) -> str:
+    """Keep adjacent numbers distinct before spelling normalization removes separators."""
+    text = unicodedata.normalize("NFKC", text)
+    text = _NUMBER_BREAK.sub("\x00", text)
+    text = _GROUPED.sub(lambda match: match[0].replace(",", ""), text)
+    return drug_map.fold(text)
+
+
 def _decimal(number: str) -> str:
     """Ignore trailing fractional zeros without rounding or rewriting codes."""
     return number.rstrip("0").rstrip(".") if "." in number else number
@@ -100,7 +113,7 @@ def _rows(dictionary) -> tuple:
     for entry in dictionary.entries.values():
         # Multi-product entries pool brand names and kana without their owner.
         # Only the general display is shared. Product name and kana come from the code below.
-        aliases = () if len(entry.products) > 1 else {drug_map.fold(alias) for alias in entry.aliases}
+        aliases = () if len(entry.products) > 1 else {_search_fold(alias) for alias in entry.aliases}
         own = entry.id.rsplit(":", 1)[-1].casefold() if entry.kind == "general_name" else None
         for product in _entry_products(entry):
             code = product.medicine
@@ -111,11 +124,11 @@ def _rows(dictionary) -> tuple:
     for code, product in products.items():
         hint = hints.rows.get(code) if hints is not None else None
         price = hint[0].casefold() if same_edition and hint else ""
-        kana = drug_map.fold(hint[1]) if same_edition and hint else ""
-        name = drug_map.fold(product.name)
-        unit = drug_map.fold(product.unit)
+        kana = _search_fold(hint[1]) if same_edition and hint else ""
+        name = _search_fold(product.name)
+        unit = _search_fold(product.unit)
         generic_name = generic_names.get(code)
-        words = texts[code] | {name, unit, kana, drug_map.fold(generic_name or "")}
+        words = texts[code] | {name, unit, kana, _search_fold(generic_name or "")}
         rows.append(_Row(product, generic_name, name, kana,
                          _SEP.join(sorted(_text_key(w) for w in words if w)),
                          frozenset(_decimal(n) for n in _NUMBER.findall(name + _SEP + unit)),
@@ -129,11 +142,11 @@ def _rows(dictionary) -> tuple:
 
 def _words(query) -> tuple:
     """Keep the folded word for code/head matches and its numeric key for text matches."""
-    if not drug_map.valid_text(query) or not drug_map.fold(query):
+    if not drug_map.valid_text(query) or not _search_fold(query):
         raise ValueError("drug_catalog_query")
     words = []
     for part in query.split():
-        word = drug_map.fold(part)
+        word = _search_fold(part)
         if word and all(word != w for _, w, _ in words):
             kind = ("number" if _NUMBER.fullmatch(word)
                     else "code" if _CODE_WORD.fullmatch(word) else "text")
@@ -187,7 +200,7 @@ def _search(cfg, query, limit, preferred, exclude=frozenset()):
     hits = [row for row in _rows(dictionary) if row.product.medicine not in exclude and _matches(row, words)]
     if ranks is not None:
         adopted, recent = ranks
-        exact = drug_map.fold(query)
+        exact = _search_fold(query)
         heads = tuple(word for kind, word, _ in words if kind != "number")
 
         def rank(row):
