@@ -705,6 +705,18 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 4px; }
 .rx-entry-info { margin: 4px 0 8px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .rx-patient-caution { margin: 0 0 8px; padding: 8px 10px; border-inline-start: 4px solid var(--warn-ink); background: var(--warn-bg); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Use the available desktop width for the seven columns in prescription reviews. */
+.action-review:has(.rx-table) { width: min(66rem, calc(100% - 24px)); }
+@container review (min-width: 50rem) {
+  .action-review:has(.rx-table) .kv { grid-template-columns: repeat(2, minmax(4em, max-content) minmax(0, 1fr)); }
+  .action-review:has(.rx-table) .kv dt { max-width: 12em; }
+}
+@media screen and (min-width: 981px) {
+  .action-review .rx-table :is(th, td):nth-child(3) { width: 14%; }
+  .action-review .rx-table :is(th, td):nth-child(4) { width: 22%; }
+  .action-review .rx-table :is(th, td):nth-child(6) { width: 16%; }
+  .action-review .rx-table :is(th, td):nth-child(7) { width: 7%; }
+}
 .rx-table { font-size: var(--fs-sm); }
 .rx-table th, .rx-table td { padding: 4px 6px; }
 .rx-table td:nth-child(2) { font-weight: 550; }
@@ -1422,7 +1434,6 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-keys { margin: 0; font-size: var(--fs-xs); }
 /* The rail: the next step first, then what changes and what comes after. */
 .rx-next { display: grid; gap: 7px; padding: 11px 13px; border: 1px solid var(--info-line); border-radius: var(--radius); background: var(--info-bg); color: var(--info-ink); }
-.rx-next h2 { font-size: var(--fs); margin: 0; }
 .rx-next p { margin: 0; font-size: var(--fs-sm); }
 .rx-next .button-primary { min-height: 44px; font-size: var(--fs); }
 .rx-next-text.hc-caution { color: var(--warn-ink); }

@@ -234,10 +234,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
   const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
-  const nextText = el("p", "", "rx-next-text");
+  const nextText = el("p", "", "rx-next-text hc-caution");
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"});
   const after = el("div", null, "rx-after");
-  const next = el("section", null, "rx-next", el("h2", "次にすること"), nextText, save, message);
+  const next = el("section", null, "rx-next", el("h2", "次にすること", "sr-only"), nextText, save, message);
   const rail = el("aside", null, "rx-rail", {"aria-label": "処方の確認"}, next, outlook, after);
   // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
   const caution = ledgerPatient(patientId)?.caution_note;
@@ -265,8 +265,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const count = held();
     nextText.textContent = blocked ? "入力はこの画面に残しています。ここからは再登録できません。" :
       count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
-      current ? "直したら確かめて保存します。" : "入れ終えたら確かめて登録します（Ctrl+Enter）。";
-    nextText.className = blocked || count ? "rx-next-text hc-caution" : "rx-next-text";
+      "";
+    nextText.hidden = !nextText.textContent;
     save.disabled = busy || blocked || count > 0;
     for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked;
   };
@@ -670,7 +670,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: accept(),
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
-        description: "剤ごとの薬剤、用量、用法、日数と服用期間を確かめてください。",
       });
       const unchanged = form.isConnected && actor === hc.actor && before === JSON.stringify(values());
       if (!choice || !unchanged) {
