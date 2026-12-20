@@ -281,7 +281,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const turn = ++previewTurn, input = values();
     if (!input.issued_on || !input.lines.length) {outlook.replaceChildren(); return;}
     try {
-      const body = {values: {...input, patient_id: patientId}, ...(current ? {id: current.prescription_id} : {})};
+      // Sent as a save would be: a correction names its record and never the patient (the update contract).
+      const body = current ? {id: current.prescription_id, values: input} : {values: {...input, patient_id: patientId}};
       const {ok, data} = await csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf);
       if (turn !== previewTurn || !form.isConnected) return;
       if (!ok) {outlookFailed(); return;}
