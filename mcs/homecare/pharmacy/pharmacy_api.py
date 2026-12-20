@@ -10,6 +10,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_supply
 import pharmacy_usage as usage_rules
+import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
@@ -350,6 +351,19 @@ def _read_adopted_drugs(db, params, ctx):
     return adopted.listing(db, drug_search.config())
 
 
+def _read_usage_presets(db, params, ctx):
+    return usage_presets.listing(db)
+
+
+def _read_usage_candidates(db, params, ctx):
+    # A usage field's candidates: the patient's previous, the office's frequent, then the presets (#1084 design 3.7).
+    return usage_presets.candidates(db, params.get("q"), patient_id=_optional_id(params.get("patient_id")),
+                                    code_system=params.get("code_system") or None,
+                                    drug_code=params.get("drug_code") or None,
+                                    rp_index=_optional_id(params.get("rp_index")),
+                                    exclude_id=_optional_id(params.get("exclude_id")))
+
+
 def _copy_selection(params):
     position = params.get("position")
     return _id(params.get("id")), params.get("format"), None if position in (None, "") else _id(position)
@@ -507,6 +521,8 @@ READS = {
     "sources": homecare_registry.read(_read_sources),
     "drug-search": homecare_registry.read(_read_drug_search),
     "adopted-drugs": homecare_registry.read(_read_adopted_drugs),
+    "usage-presets": homecare_registry.read(_read_usage_presets),
+    "usage-candidates": homecare_registry.read(_read_usage_candidates),
     "cooperation/enrollment": homecare_registry.read(_read_cooperation_enrollment),
     "cooperation/enrollments": homecare_registry.read(_read_cooperation_enrollments),
     "cooperation/profile": homecare_registry.read(_read_cooperation_profile),
@@ -698,54 +714,6 @@ def _usage_preview(db, body, op, ctx):
     return _read_usage(db, body, ctx)
 
 
-def _comparison_preview(db, body, op, ctx):
-    """The typed lines compared with the patient's comparison partner. Nothing here is stored.
-
-    A prescription being edited is compared with its own partner — the same pairing the saved
-    comparison will use. Anything else starts from the patient's newest comparable prescription,
-    and the answer always names the partner so the screen never compares silently."""
-    patient_id = _id(body.get("patient"))
-    lines = prescriptions.draft_lines(body.get("lines"))
-    institution = body.get("institution") or ""
-    if not isinstance(institution, str) or len(institution) > 100:
-        raise InvalidFields(["institution"])
-    department = body.get("department") or ""
-    if not isinstance(department, str) or len(department) > 60:
-        raise InvalidFields(["department"])
-    issued = body.get("issued_on") or None
-    if issued is not None and not calendar_date(issued):
-        raise InvalidFields(["issued_on"])
-    kind = body.get("prescription_kind") or ""
-    if kind not in ("", "regular", "temporary"):
-        raise InvalidFields(["prescription_kind"])
-    exclude = body.get("exclude")
-    basis = None
-    state = None
-    if exclude not in (None, ""):
-        current = prescriptions.prescription(db, _id(exclude))
-        if current["patient_id"] != patient_id:
-            raise ValueError("not_found")
-        # the pairing follows what a save would make of the record: the entered spelling resolves
-        # its source again (-1 for one no record has yet — a save would create it, so nothing earlier
-        # shares it), and the entered issue day and kind place the record in the ordering. Comparing
-        # with the pre-edit values instead would show a difference the save never asks about.
-        source_id = sources.find(db, institution, department)
-        if source_id is None and sources.fold_of(institution, department):
-            source_id = -1
-        subject = {**current, "institution": institution, "department": department,
-                   "issued_on": issued or current["issued_on"], "source_id": source_id,
-                   "prescription_kind": kind or current["prescription_kind"]}
-        selection = copying.select_comparison(db, subject)
-        basis, state = selection["previous"], selection["state"]
-    elif kind == "temporary":
-        # A temporary prescription never joins the comparison chain — the same answer the save gives.
-        state = "temporary"
-    else:
-        basis = copying.preview_partner(db, patient_id, institution, department, before=issued or None)
-    rows = copying.compare_lines(basis["lines"], lines, generics=copying.generic_resolver()) if basis else []
-    return {"rows": rows, "basis": copying.reference(basis), "state": state}
-
-
 def _write_prescription_create(db, body, op, ctx):
     """A registration; with ``confirm_periods`` a pharmacist's registration and confirmation in one transaction.
 
@@ -783,7 +751,7 @@ def _write_prescription_preview(db, body, op, ctx):
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
-            "differences": copying.compare_lines(previous["lines"], draft["lines"]) if previous else []}
+            "differences": copying.compare_course(previous["lines"], draft["lines"]) if previous else []}
 
 
 def _write_prescription_update(db, body, op, ctx):
@@ -898,6 +866,42 @@ def _write_adopted_drug_import(db, body, op, ctx):
                                            actor=ctx.actor)}
 
 
+def _usage_preset_values(body):
+    return {field: body[field] for field in usage_presets.FIELDS if field in body}
+
+
+def _write_usage_preset_create(db, body, op, ctx):
+    return {"record": usage_presets.create(db, _usage_preset_values(body), actor=ctx.actor)}
+
+
+def _write_usage_preset_update(db, body, op, ctx):
+    return {"record": usage_presets.update(db, _id(body.get("id")), _usage_preset_values(body),
+                                           expected_version=body.get("expected_version"), actor=ctx.actor)}
+
+
+def _write_usage_preset_remove(db, body, op, ctx):
+    return {"record": usage_presets.remove(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                           actor=ctx.actor)}
+
+
+def _write_usage_preset_restore(db, body, op, ctx):
+    return {"record": usage_presets.restore(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                            actor=ctx.actor)}
+
+
+def _write_usage_preset_reorder(db, body, op, ctx):
+    return {"record": usage_presets.reorder(db, body.get("ids"), body.get("digest"), actor=ctx.actor)}
+
+
+def _usage_preset_preview(db, body, op, ctx):
+    """What an import of the CSV lines would write; nothing is saved (the import repeats the check)."""
+    return usage_presets.preview(db, body.get("lines"))
+
+
+def _write_usage_preset_import(db, body, op, ctx):
+    return {"record": usage_presets.import_rows(db, body.get("rows"), body.get("digest"), actor=ctx.actor)}
+
+
 def _write_prescription_restore(db, body, op, ctx):
     actor = ctx.actor
     return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
@@ -974,7 +978,6 @@ WRITES = {
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create),
     "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update),
     "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
-    "comparison.preview": homecare_registry.write(_comparison_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
                                                     idempotent=True),
@@ -998,6 +1001,14 @@ WRITES = {
     "adopted-drug.preview": homecare_registry.write(_adopted_drug_preview, actor="none", transactional=False,
                                                    idempotent=True),
     "adopted-drug.import": homecare_registry.write(_write_adopted_drug_import),
+    "usage-preset.create": homecare_registry.write(_write_usage_preset_create),
+    "usage-preset.update": homecare_registry.write(_write_usage_preset_update),
+    "usage-preset.remove": homecare_registry.write(_write_usage_preset_remove),
+    "usage-preset.restore": homecare_registry.write(_write_usage_preset_restore),
+    "usage-preset.reorder": homecare_registry.write(_write_usage_preset_reorder),
+    "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,
+                                                   idempotent=True),
+    "usage-preset.import": homecare_registry.write(_write_usage_preset_import),
     "episode.create": homecare_registry.write(_write_episode_create),
     "episode.update": homecare_registry.write(_write_episode_update),
     "work_item.create": homecare_registry.write(_write_work_item_create),

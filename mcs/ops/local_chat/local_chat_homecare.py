@@ -1027,6 +1027,8 @@ _READ_FIELDS = {
     "staff-security": frozenset({"actor", "staff_id"}),
     "staff-offboarding": frozenset({"actor", "staff_id"}),
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
+    # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
+    "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id"}),
 }
 
 
