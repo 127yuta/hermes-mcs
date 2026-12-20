@@ -16,6 +16,24 @@ SPEC.loader.exec_module(sw)
 _idle = sw.idle
 
 
+class RegistrationTests(unittest.TestCase):
+    def test_stopped_requires_unambiguous_service_state(self):
+        def registration(fields):
+            body = "\tpath = /fixture.plist\n" + fields + "\tresource coalition = {\n\t\tstate = active\n\t}\n"
+            replies = [Mock(returncode=0, stdout=body), Mock(returncode=113)]
+            with patch.object(sw, "run", side_effect=replies):
+                return sw.current()
+
+        tag = sw.LABELS[0], Path("/fixture.plist")
+        self.assertEqual(registration("\tstate = not running\n"), (*tag, None))
+        self.assertEqual(registration("\tstate = running\n\tpid = 43\n"), (*tag, 43))
+        for fields in ("", "\tstate = waiting\n", "\tstate = running\n",
+                       "\tstate = not running\n\tpid = 58\n", "\tpid = 0\n", "\tpid = ?\n",
+                       "\tstate = not running\n\tstate = running\n", "\tpid = 1\n\tpid = 2\n"):
+            with self.subTest(fields=fields), self.assertRaises(sw.Refused):
+                registration(fields)
+
+
 class SwitchTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -48,7 +66,7 @@ class SwitchTests(unittest.TestCase):
             if fail and model == "Inkling":
                 raise sw.Refused("failed")
 
-        def stop(label, path):
+        def stop(label, path, *, stopped=None):
             self.assertEqual(self.job[:2], (label, path))
             self.events.append("stop")
             self.job = None
@@ -64,6 +82,43 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(self.events, ["stop", "start Inkling", "stop", "start Qwen"])
         self.assertEqual(self.original.read_bytes(), self.before)
         self.assertFalse((sw.ROOT / "active").exists())
+
+    def test_restore_stopped_registration(self):
+        spec = importlib.util.spec_from_file_location(
+            "restore_test", Path(__file__).resolve().parents[2] / "scripts/evaluation/compare_local_backends.py")
+        bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bench)
+        journal = sw.ROOT / "restore.json"
+
+        def simulate(*args):
+            if args[1] == "bootout":
+                self.job = None
+            elif args[1] == "bootstrap":
+                self.job = self.label, Path(args[-1]), 45
+            else:
+                self.fail("unexpected command")
+            return Mock(returncode=0)
+
+        sw.run.side_effect = simulate
+        for path in (self.original, self.other):
+            self.job = self.label, path, None
+            if path == self.other:
+                sw.publish("inkling", "Inkling")
+            journal.write_text(json.dumps(dict(original="qwen", model="Qwen")))
+            with patch.object(sw, "vacant", return_value=False), self.assertRaises(sw.Refused):
+                bench.restore(sw, self.profile)
+            self.assertTrue(journal.exists())
+            self.assertEqual(self.job, (self.label, path, None))
+            with patch.object(sw, "vacant", return_value=True):
+                bench.restore(sw, self.profile)
+            self.assertEqual(self.job, (self.label, self.original, 45))
+            self.assertFalse(journal.exists())
+
+    def test_stopped_registration_rechecked_before_bootout(self):
+        stopped = self.label, self.original, None
+        with self.assertRaises(sw.Refused):
+            sw.stop(self.label, self.original, stopped=stopped)
+        sw.run.assert_not_called()
 
     def test_rollback(self):
         with self.assertRaisesRegex(sw.Refused, "restored"):

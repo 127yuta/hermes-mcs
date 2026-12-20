@@ -195,11 +195,20 @@ def current():
             if result.returncode != 113 and "Could not find service" not in result.stderr:
                 raise Refused("launchctl print failed")
             continue
-        path = re.search(r"(?m)^\s*path = (.+)$", result.stdout)
-        pid = re.search(r"(?m)^\s*pid = (\d+)$", result.stdout)
+        path = re.search(r"(?m)^([ \t]*)path = (.+)$", result.stdout)
         if not path:
             raise Refused("unknown service path")
-        found.append((label, Path(path[1]), int(pid[1]) if pid else None))
+        # Nested launchd coalitions have a state of their own. Only the
+        # service fields at the same depth as its plist describe the job.
+        indent = re.escape(path[1])
+        pids = re.findall(rf"(?m)^{indent}pid[ \t]*=[ \t]*(.*)$", result.stdout)
+        states = re.findall(rf"(?m)^{indent}state = (.+)$", result.stdout)
+        if not pids and states != ["not running"]:
+            raise Refused("unknown service state")
+        if pids and (len(pids) != 1 or not re.fullmatch("[1-9][0-9]*", pids[0])
+                     or "not running" in states):
+            raise Refused("invalid service pid")
+        found.append((label, Path(path[2]), int(pids[0]) if pids else None))
     if len(found) > 1:
         raise Refused("multiple registered services")
     return found[0] if found else None
@@ -245,8 +254,10 @@ def owns_port(pid):
             and all(os.getpgid(owner) == pid for owner in pids))
 
 
-def stop(label, path):
+def stop(label, path, *, stopped=None):
     service = current()
+    if stopped is not None and service != stopped:
+        raise Refused("stopped service changed")
     if not service:
         if not vacant():
             raise Refused("port occupied")
@@ -312,7 +323,7 @@ def preflight(profile):
     return args
 
 
-def switch(target, profile):
+def switch(target, profile, *, stopped=None):
     label = profile["label"]
     if label not in LABELS:
         raise Refused("unsupported launch agent")
@@ -324,6 +335,9 @@ def switch(target, profile):
     service = current()
     if service and (service[0] != label or service[1] not in (original, other)):
         raise Refused("unmanaged service")
+    if stopped is not None and (target != "qwen" or service != stopped
+                                or service[2] is not None or not vacant()):
+        raise Refused("cannot recover stopped service")
     retiring = ROOT / "retiring"
     if retiring.exists():
         old_group = int(retiring.read_text())
@@ -334,15 +348,19 @@ def switch(target, profile):
     models = {key: profile[key] for key in ("inkling", "qwen")}
     if not all(isinstance(v, str) and v.strip() for v in models.values()) or models["qwen"] == models["inkling"]:
         raise Refused("invalid model IDs")
+    if stopped is not None and not pending.exists() and (
+            (ROOT / "active").exists() != (prior == "inkling")
+            or selected_model(ENDPOINT, models["qwen"]) != models[prior]):
+        raise Refused("stopped service profile mismatch")
     if target == "inkling":
         args = preflight(profile)
         if pending.exists() or not service:
             raise Refused("recover with qwen first")
     if service and service[2] and (not owns_port(service[2]) or not idle(models[prior])):
         raise Refused("model mismatch, busy or incompatible slots")
-    if service and not service[2] and prior == target:
+    if service and not service[2] and prior == target and stopped is None:
         raise Refused("job not running")
-    if service and prior == target:
+    if service and prior == target and service[2]:
         publish(target, models[target])
         return
     if target == "inkling":
@@ -352,7 +370,7 @@ def switch(target, profile):
     paths = {"inkling": other, "qwen": original}
     pending.touch()
     try:
-        stop(label, paths[prior])
+        stop(label, paths[prior], stopped=stopped)
     except (Exception, KeyboardInterrupt):
         if current() == service and service and service[2] and owns_port(service[2]) and idle(models[prior]):
             publish(prior, models[prior])

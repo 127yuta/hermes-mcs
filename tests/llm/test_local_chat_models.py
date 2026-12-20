@@ -194,7 +194,7 @@ class RoundTripTests(unittest.TestCase):
 
         for ctx in (patch.object(sw, "ROOT", self.root), patch.object(sw, "preflight"),
                     patch.object(sw, "switch", side_effect=switch),
-                    patch.object(sw, "current", return_value=True),
+                    patch.object(sw, "current", return_value=("managed", self.root, 42)),
                     patch.object(sw, "verified_backend", side_effect=lambda: self.settings[self.active]),
                     patch.object(bench, "measure", side_effect=measure),
                     patch.object(bench.shutil, "disk_usage", return_value=Mock(free=10**11)),

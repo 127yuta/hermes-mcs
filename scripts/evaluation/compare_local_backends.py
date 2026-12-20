@@ -173,14 +173,19 @@ def restore(sw, settings):
         raise sw.Refused("restore profile changed")
     with sw.guard(sw.ROOT / "lock"):
         # A cancelled or timed-out request can still be decoding.
-        if sw.current() and not (sw.ROOT / "pending").exists():
+        service = sw.current()
+        stopped = service is not None and service[2] is None
+        if stopped:
+            sw.switch("qwen", settings, stopped=service)
+        elif service and not (sw.ROOT / "pending").exists():
             sw.wait(lambda: sw.verified_backend() in (settings["inkling"], settings["qwen"]), 90)
             if sw.verified_backend() == settings[original]:
                 journal.unlink()
                 return
         if original == "inkling" and ((sw.ROOT / "pending").exists() or not sw.current()):
             sw.switch("qwen", settings)
-        sw.switch(original, settings)
+        if not stopped or original == "inkling":
+            sw.switch(original, settings)
         if sw.verified_backend() != settings[original]:
             raise sw.Refused("restore not verified")
         journal.unlink()
