@@ -500,8 +500,9 @@ function rxGrid(record, options = {}) {
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
-    // Only this workspace knows which dates it filled. Keep that distinction across row operations and saves.
-    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent, chosenKind});
+    // Keep automatic dates and manual breakdown choices across row operations and saves.
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent,
+      chosenKind, manualNames: new Set([...manual].map(input => input.name))});
     rp.adopt = state => {
       // Some PRN presets have no explicit kind in their text. A split keeps the same selected usage.
       chosenKind = state.chosenKind;
@@ -509,6 +510,12 @@ function rxGrid(record, options = {}) {
       rp.startFromBand = state.startFromBand;
       derived = Boolean(state.endDerived && ended.value);
       rp.periodWarning.textContent = state.warning;
+      // An empty number or an unchecked timing may have been cleared intentionally.
+      for (const input of [...breakdown, ...timingBoxes]) {
+        if (!state.manualNames.has(input.name)) continue;
+        automatic.delete(input);
+        manual.add(input);
+      }
     };
     // A start typed here is the rp's own: the band changes only a start it filled (the band sets the value without an event).
     started.addEventListener("input", () => {rp.startFromBand = false;});
@@ -1011,7 +1018,16 @@ function rxGrid(record, options = {}) {
   // An rp has one kind and one injection instruction. Check before detaching any row:
   // otherwise moving it back cannot recover the shared instruction of a removed rp.
   function canCombine(from, target, rows) {
-    if (!rows.some(row => row.inputs.drug_name.value.trim())) return true;
+    // Removing the last row also removes its shared controls. A partial number or date has no value to copy.
+    if (rows.length === rowsOf(from).length) {
+      const incomplete = Object.values(from.inputs).find(input => !input.hidden && input.validity?.badInput);
+      if (incomplete) {
+        if (from.detail.contains(incomplete)) from.detail.revealField();
+        options.message?.(`${incomplete.getAttribute("aria-label")}を最後まで入力してから薬剤を移してください。`);
+        return false;
+      }
+    }
+    if (!target || !rows.some(row => row.inputs.drug_name.value.trim())) return true;
     const injection = from.kind === "injection" || target.kind === "injection";
     if (injection && ["route", "administration"].some(key =>
         from.inputs[key].value.trim() !== target.inputs[key].value.trim())) {
@@ -1055,7 +1071,7 @@ function rxGrid(record, options = {}) {
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
-    if (target && !canCombine(rp, target, [row])) return;
+    if (!canCombine(rp, target, [row])) return;
     if (target) target.checkDaily(row, rp.dailyBasis());
     if (!target) {
       const next = rpBody([{...rp.values()}]);

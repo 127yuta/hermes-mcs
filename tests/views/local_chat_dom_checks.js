@@ -22333,6 +22333,52 @@ async function checkPrescriptionRowReadKept() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionMoveKeepsBreakdown() {
+  const h = rxWorkspaceHarness();
+  try {
+    const open = (separate = false, prn = false) => h.run("rxForm")(1, {patient_id: 1, prescription_id: 27,
+      version: 2, issued_on: "2026-12-01", lines: [1, 2].map(i => ({drug_name: "合成薬" + i, rp_no: separate ? i : 1,
+        dose: "1錠", line_kind: prn ? "prn" : "regular", kind_source: "manual", usage_read: "rule",
+        usage: prn ? "頓用" : "隔日 1日1回 朝食後", timings: prn ? [] : ["morning"], per_day: prn ? null : 1,
+        interval_days: prn ? null : 2, days: prn ? null : 7, times: prn ? 3 : null}))}, () => {});
+    h.writes["pharmacy/usage.preview"] = () => ({ok: true, data: {read: {...h.emptyRead, line_kind: "regular",
+      timings: ["morning"], per_day: 1, interval_days: 2}}});
+    for (const split of [true, false]) {
+      const form = open(), grid = form.grid, rp = grid.rps()[0], row = grid.rows()[1];
+      const morning = rp.querySelector('[name="timing-morning"]');
+      morning.checked = false;
+      morning.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      h.type(form, "", rp.inputs.per_day);
+      h.type(form, "", rp.inputs.interval_days);
+      if (split) grid.split(row); else grid.moveRow(row, null);
+      const before = h.updated().length;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      const lines = h.updated()[before][1].values.lines;
+      assert.deepEqual(lines.map(line => [line.rp_no, line.timings, line.per_day, line.interval_days]),
+        [[1, [], null, null], [2, [], null, null]], "a dose reread cannot refill a deliberately cleared breakdown");
+    }
+
+    for (const [op, key] of [["new", "days"], ["move", "started_on"], ["join", "times"],
+      ["join", "ended_on"], ["move", "per_day"], ["new", "interval_days"]]) {
+      const form = open(true, key === "times"), grid = form.grid, [target, source] = grid.rps();
+      const row = grid.rows()[1], input = source.inputs[key];
+      const previous = input.value;
+      input.validity = {valid: false, badInput: true};
+      h.type(form, "", input);
+      const move = () => op === "join" ? grid.joinPrevious(source) : grid.moveRow(row, op === "new" ? null : target);
+      move();
+      assert.equal(grid.rpOf(row), source, op + " cannot discard a partially typed " + key);
+      assert.ok(content(form).includes(input.getAttribute("aria-label") + "を最後まで"));
+      if (source.detail.contains(input)) assert.equal(source.detail.hidden, false);
+      input.validity = {valid: true, badInput: false};
+      h.type(form, previous, input);
+      move();
+      assert.notEqual(grid.rpOf(row), source, "correcting the incomplete field allows the operation");
+    }
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionSplitInstructions() {
   const h = rxWorkspaceHarness();
   try {
@@ -23456,6 +23502,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionEmptySharedFields", checkPrescriptionEmptySharedFields);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDrafts", checkPrescriptionKindDrafts);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMoveKeepsBreakdown", checkPrescriptionMoveKeepsBreakdown);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSplitInstructions", checkPrescriptionSplitInstructions);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDailyCount", checkPrescriptionDailyCount);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
