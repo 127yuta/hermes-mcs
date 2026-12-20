@@ -93,6 +93,68 @@ function rxMenu(form) {
   return {show, close, key, isOpen: () => Boolean(open)};
 }
 
+// A change of use can leave valid-looking instructions from the previous selection.
+// Compare the actual remaining fields, not an edit flag: a correction or undo can resolve the question.
+function rxInstructionReview(rp, hasDrug) {
+  const {usage, form} = rp.inputs;
+  const button = el("button", "前の指示を引き継ぐ", "text-button hc-caution", {type: "button"});
+  button.hidden = true;
+  const panel = rp.directions.supplements.panel;
+  panel.after(button);
+  const key = () => {
+    const selected = rp.directions.selected();
+    return selected && usage.value === selected.name ? {form: form.value, code: selected.code, name: selected.name} : null;
+  };
+  const fields = replacement => {
+    const v = rp.values();
+    const entries = [...v.timings.map(time => ["timing", time]), ["interval", v.interval_days],
+      ["route", v.route], ["administration", v.administration],
+      ...v.direction.supplements.map(({kind, text}) => [kind, text])];
+    if (!rp.directions.selected()?.per_day) entries.push(["count", v.per_day]);
+    if (replacement) entries.push(["usage", v.usage], ["days", v.days], ["times", v.times]);
+    return entries.filter(([, value]) => value).map(entry => JSON.stringify(entry));
+  };
+  let original = key(), instructions = null, removed = null;
+  const check = () => {
+    const current = key();
+    const same = current && current.code === original?.code && current.name === original.name &&
+      (!original.form || current.form === original.form);
+    if (same) instructions = null;
+    else if (original && !instructions) instructions = fields(false);
+    const remains = (prior, replacement) => prior?.length && fields(replacement).some(value => prior.includes(value));
+    const changed = current && remains(instructions, false);
+    // A partial edit can temporarily hide every match. Keep the baseline until confirmation or undo.
+    if (current && (!original || same || !instructions?.length)) {
+      original = current;
+      instructions = null;
+    }
+    const pending = current && (changed || remains(removed, true)) && hasDrug();
+    if (pending && button.hidden) {
+      if (rp.directions.supplements.fields.length) panel.open = true;
+      rp.expand(true);
+    }
+    button.hidden = !pending;
+    return pending ? button : null;
+  };
+  button.onclick = () => {
+    if (!check()) return;
+    original = key();
+    instructions = removed = null;
+    button.hidden = true;
+    rxNotify(button, {byStaff: true});
+    usage.focus();
+  };
+  // Observe committed choices directly, and updates to the dynamically added supplement fields.
+  for (const control of [usage, form, panel, rp.detail]) control.addEventListener("input", check);
+  rp.checkInstructions = check;
+  rp.rememberInstructions = () => {removed = fields(true);};
+  rp.reviewState = () => ({original, instructions, removed});
+  rp.restoreReview = state => {
+    ({original, instructions, removed} = state);
+    check();
+  };
+}
+
 // The rp table. ``options.patientId`` asks for usage candidates; ``options.changed`` is told of every change.
 function rxGrid(record, options = {}) {
   const table = el("table", null, "rx-grid", {"aria-label": "処方の剤と薬剤"});
@@ -277,7 +339,12 @@ function rxGrid(record, options = {}) {
       const form = grid.rpOf(row)?.inputs.form;
       return form && !form.value ? form : row.inputs.amount;
     };
-    row.drugChanged = () => {if (row.line.mix_no) drawPreparation();};
+    row.wasNamed = Boolean(row.inputs.drug_name.value.trim());
+    row.drugChanged = () => {
+      if (row.inputs.drug_name.value.trim()) row.wasNamed = true;
+      if (row.line.mix_no) drawPreparation();
+      grid.rpOf(row)?.checkInstructions();
+    };
     row.inputs.drug_name.addEventListener("input", () => {
       showName();
       row.drugChanged();
@@ -377,7 +444,6 @@ function rxGrid(record, options = {}) {
       });
     };
     op.onclick = () => openRpMenu(rp, usage);
-    let lastForm = initial;
     const applyKind = () => {
       const value = form.value;
       rp.kind = RX_EP_KINDS[value] || "";
@@ -393,10 +459,6 @@ function rxGrid(record, options = {}) {
     };
     for (const input of [usage, perDay]) input.addEventListener("input", applyKind);
     form.addEventListener("input", () => {
-      if (lastForm && lastForm !== form.value) {
-        for (const row of rowsOf(rp)) row.checkAmount("剤形を変更");
-      }
-      lastForm = form.value;
       applyKind();
       if ((form.value !== "5" && !routeBox.hidden) || (form.value !== "9" && !formNameBox.hidden)) expand(true);
       rp.refreshPeriod();
@@ -458,12 +520,13 @@ function rxGrid(record, options = {}) {
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
     rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent,
-      direction: directions.save()});
+      direction: directions.save(), review: rp.reviewState()});
     rp.adopt = state => {
       rp.startFromBand = state.startFromBand;
       derived = Boolean(state.endDerived && ended.value);
       rp.periodWarning.textContent = state.warning;
       if (state.direction.selected?.name === usage.value) directions.restore(state.direction);
+      rp.restoreReview(state.review);
     };
     rp.hasInstructions = () => [form, formName, usage, days, times, perDay, interval, route, administration]
       .some(input => input.value.trim() || input.validity?.badInput) || timingBoxes.some(box => box.checked) ||
@@ -483,6 +546,7 @@ function rxGrid(record, options = {}) {
       started_on: started.value || null, ended_on: ended.value || null,
       route: route.value, administration: administration.value.trim(),
     });
+    rxInstructionReview(rp, () => named(rp).length > 0);
     const prepPending = hide => {
       usageRow.hidden = hide;
       for (const row of rowsOf(rp)) {
@@ -577,6 +641,7 @@ function rxGrid(record, options = {}) {
     const rpIndex = rps().indexOf(rp);
     const shared = rp.values(), state = rp.carry();
     row.remove();
+    if (row.wasNamed && !named(rp).length) rp.rememberInstructions();
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
       if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
@@ -611,7 +676,10 @@ function rxGrid(record, options = {}) {
       rp.adopt(removed.state);
       removed.rp.after(rp);
       if (free && !removed.rp.hasInstructions()) removeRp(removed.rp);
-    } else if (free) removed.placeholder.remove();
+    } else {
+      if (free) removed.placeholder.remove();
+      if (!named(rp).length) rp.restoreReview(removed.state.review);
+    }
     if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
@@ -629,6 +697,8 @@ function rxGrid(record, options = {}) {
       return false;
     }
     if (!target) return true;
+    const carry = from.checkInstructions();
+    if (carry) {carry.focus(); return false;}
     const given = from.values(), to = target.values();
     if (!from.hasInstructions() && rows.every(row => !row.hasAmount())) return true;
     if (given.direction.form !== to.direction.form) {

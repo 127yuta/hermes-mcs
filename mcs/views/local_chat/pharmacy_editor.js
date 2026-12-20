@@ -190,6 +190,8 @@ function rxProblems(form, serverFields = []) {
       mark(get("ended_on"), "終了日には開始日以降の日付を入力してください。");
     }
     if (!named.length) return;
+    const carry = rp.checkInstructions();
+    if (carry) mark(carry, "前の指示を確認してください。");
     const form = get("form").value;
     if (!form) mark(get("form"), "剤形を選んでください。");
     const direction = rp.values().direction;

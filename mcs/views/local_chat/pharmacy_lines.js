@@ -369,26 +369,39 @@ function rxLineRow(line = {}) {
   row.portions = portions;
   const update = rxAmountDetails(row, id, detail, extra);
   row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
+  // Keep the last accepted basis on the medicine through a blank form, move or undo.
+  let acceptedForm = "", pendingChange = "";
+  const amountWarning = () => {
+    const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
+    changed.textContent = pendingChange || (changedForm ? "剤形を変更" : "");
+    check.hidden = !changed.textContent;
+    row.amountCheck = check.hidden ? null : confirm;
+  };
   row.checkAmount = reason => {
     if (!row.hasAmount()) return;
-    changed.textContent = reason;
-    check.hidden = false;
-    row.amountCheck = confirm;
+    pendingChange = reason;
+    amountWarning();
   };
   confirm.onclick = () => {
-    row.amountCheck = null;
-    check.hidden = true;
+    pendingChange = "";
+    if (row.epForm) acceptedForm = row.epForm;
+    amountWarning();
     rxNotify(amount, {byStaff: true});
     amount.focus();
   };
   const amountFields = [amount, unit, potency, single, ...portions, standard, conversion];
   for (const input of [...amountFields, comment]) input.addEventListener("input", () => {
     if (input === unit) row.masterUnitFilled = false;
+    if (input !== comment && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {
+      row.checkAmount("剤形を変更");
+    }
     update();
   });
   row.showBasis = (form, count) => {
     row.dailyCount = Number(count) || 0;
     row.epForm = form || "";
+    if (!row.hasAmount() || !acceptedForm) acceptedForm = row.epForm;
+    amountWarning();
     const text = RX_EP_BASIS(row.epForm);
     basis.textContent = text;
     amount.setAttribute("aria-label", row.drugLabel + " " + text);

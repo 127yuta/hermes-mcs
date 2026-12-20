@@ -22729,6 +22729,13 @@ async function checkPrescriptionDoseKeepsChosenTimings() {
     changed.inputs.usage.focus(); h.type(edit, evening.code); h.press(edit, "Enter"); await settle();
     assert.equal(changed.values().direction.code, evening.code);
     assert.deepEqual([...changed.values().timings], ["morning"], "selecting a code never silently rewrites manual timings");
+    const retained = changed.checkInstructions();
+    assert.ok(retained && !retained.hidden && !changed.detail.hidden);
+    await edit.onsubmit({preventDefault() {}}); await settle();
+    assert.match(content(edit.querySelector(".form-problems")), /前の指示を確認/);
+    assert.equal(h.updated().length, before);
+    assert.equal(h.reviews.length, reviews);
+    retained.onclick();
     h.writes["pharmacy/prescription.preview"] = body => {
       assert.deepEqual(body.values.lines[0].timings, ["morning"]);
       assert.equal(body.values.lines[0].direction.code, evening.code);
@@ -23085,7 +23092,8 @@ async function checkPrescriptionSplitInstructions() {
     assert.equal(rowEdit.inputs.amount.value, "10");
     assert.ok(h.run("rxProblems")(edit).some(issue => issue.input === rpEdit.inputs.route));
     h.type(edit, "5", kind);
-    rowEdit.amountCheck.onclick();
+    assert.ok(!rowEdit.amountCheck, "restoring the original form and amount cancels the basis check");
+    assert.equal(rpEdit.checkInstructions(), null);
     await save(edit);
     assert.equal(h.reviews.at(-1).accept, "変更を保存");
     const restored = h.updated()[before][1].values.lines[0];
@@ -23610,6 +23618,140 @@ async function checkUsagePresetsReviewConcurrentEdit() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionCarryInstructions() {
+  const h = rxWorkspaceHarness();
+  try {
+    const ear = {code: "2G71000000000000", name: "１日１回　点耳", site: 2, forms: ["3", "6", "9"], per_day: 1};
+    const eye = {...ear, code: "2H71000000000000", name: "１日１回　点眼"};
+    const line = rxElectronicLine("合成液", {entry: ear, form: "3", unit: "本", supplements: [{kind: "6", text: "右耳"}]});
+    const record = lines => rxPreviousRecord({lines, rp_numbers: lines.map(() => 1), mixes: [], prep_groups: [], effective_source_id: 31});
+    const open = async (source, copy = false) => {
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const form = h.run("rxForm")(1, copy ? null : source, () => {});
+      await settle();
+      if (copy) {await form.querySelector(".rx-do").onclick(); await settle();}
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      return form;
+    };
+    const pick = async (form, entry, rp = rxRps(form)[0]) => {
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([entry]);
+      rp.inputs.usage.focus();
+      h.type(form, entry.code, rp.inputs.usage);
+      h.press(form, "Enter");
+      await settle();
+      assert.equal(rp.values().direction.code, entry.code);
+    };
+    const blocked = (form, rp) => {
+      const button = rp.checkInstructions();
+      assert.ok(button && !button.hidden && !rp.detail.hidden);
+      assert.ok(h.run("rxProblems")(form).some(issue => issue.input === button));
+      return button;
+    };
+    for (const copy of [false, true]) {
+      const form = await open(record([line]), copy), rp = rxRps(form)[0];
+      assert.equal(rp.checkInstructions(), null);
+      await pick(form, eye);
+      blocked(form, rp);
+      assert.equal(rp.values().direction.supplements[0].text, "右耳");
+      assert.ok(rp.directions.supplements.panel.open);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, 0);
+      await pick(form, ear);
+      assert.equal(rp.checkInstructions(), null, "returning to the original does not require approval");
+      await pick(form, eye);
+      h.type(form, "右眼", rp.directions.supplements.fields[0].input);
+      assert.equal(rp.checkInstructions(), null);
+      assert.equal(form.grid.collect().lines[0].direction.supplements[0].text, "右眼");
+    }
+    const oral = rxElectronicLine("合成錠", {amount: "3"});
+    const dosage = await open(record([oral])), row = dosage.grid.rows()[0], kind = rxRps(dosage)[0].inputs.form;
+    h.type(dosage, "", kind);
+    assert.ok(!row.amountCheck, "a blank form cannot approve a new amount basis");
+    h.type(dosage, "2", kind);
+    assert.ok(row.amountCheck && h.run("rxProblems")(dosage).some(issue => issue.input === row.amountCheck));
+    h.type(dosage, "1", kind);
+    assert.ok(!row.amountCheck);
+    h.type(dosage, "2", kind);
+    row.amountCheck.onclick();
+    assert.ok(!row.amountCheck);
+    h.type(dosage, "", kind);
+    h.type(dosage, "1", kind);
+    h.type(dosage, "5", row.inputs.amount);
+    h.type(dosage, "2", kind);
+    assert.ok(row.amountCheck, "a new amount is not covered by returning to a previous basis");
+    const same = {...oral, interval_days: 2, timings: ["morning"]};
+    const form = await open(record([same])), grid = form.grid, rp = rxRps(form)[0];
+    grid.removeRow(grid.rows()[0]);
+    grid.undo();
+    assert.equal(rp.checkInstructions(), null);
+    grid.removeRow(grid.rows()[0]);
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial();
+    await rxFillLine(h, form, rxElectronicLine("合成別薬", {drug_code: "690000002"}));
+    blocked(form, rp).onclick();
+    assert.equal(rp.checkInstructions(), null);
+    assert.equal(grid.collect().lines[0].interval_days, 2);
+    assert.equal(grid.collect().lines[0].timings[0], "morning");
+    const evening = {...RX_TEST_AM, code: "1011040000000000", name: "１日１回夕食後　服用"};
+    {
+      const edit = await open(record([line])), group = rxRps(edit)[0];
+      await pick(edit, eye);
+      const site = group.directions.supplements.fields[0].input;
+      h.type(edit, "右", site);
+      assert.ok(!group.checkInstructions());
+      h.type(edit, "右耳", site);
+      blocked(edit, group);
+    }
+    {
+      const fresh = h.run("rxForm")(1, null, () => {}), group = rxRps(fresh)[0];
+      h.type(fresh, "合成液", fresh.grid.rows()[0].inputs.drug_name);
+      await pick(fresh, ear);
+      h.type(fresh, "右耳", group.directions.supplements.fields[0].input);
+      await pick(fresh, eye);
+      h.type(fresh, "3", group.inputs.form);
+      blocked(fresh, group);
+    }
+    {
+      const edit = await open(record([same])), group = rxRps(edit)[0];
+      h.type(edit, "", edit.grid.rows()[0].inputs.drug_name);
+      edit.grid.removeRow(edit.grid.rows()[0]);
+      h.type(edit, "合成別薬", edit.grid.rows()[0].inputs.drug_name);
+      blocked(edit, group);
+    }
+    {
+      const edit = await open(record([oral])), group = rxRps(edit)[0];
+      await pick(edit, RX_TEST_AM);
+      edit.grid.removeRow(edit.grid.rows()[0]);
+      h.type(edit, "合成別薬", edit.grid.rows()[0].inputs.drug_name);
+      await pick(edit, evening);
+      h.type(edit, "3", group.inputs.days);
+      assert.ok(!group.checkInstructions());
+    }
+    {
+      const fresh = h.run("rxForm")(1, null, () => {}), group = rxRps(fresh)[0];
+      const first = fresh.grid.rows()[0];
+      h.type(fresh, "1", group.inputs.form);
+      h.type(fresh, "", group.inputs.form);
+      h.type(fresh, "3", first.inputs.amount);
+      h.type(fresh, "1", group.inputs.form);
+      assert.ok(!first.amountCheck);
+    }
+    await pick(form, evening);
+    blocked(form, rp);
+    h.type(form, "", rp.inputs.interval_days);
+    blocked(form, rp);
+    rp.timingBoxes.find(box => box.name === "timing-morning").checked = false;
+    assert.equal(rp.checkInstructions(), null);
+    const split = await open(record([line, {...line, drug_name: "合成液B", drug_code: "690000002"}]));
+    await pick(split, eye);
+    split.grid.split(split.grid.rows()[1]);
+    const [a, b] = rxRps(split);
+    blocked(split, a).onclick();
+    assert.equal(split.grid.joinPrevious(b), false);
+    blocked(split, b).onclick();
+    assert.ok(split.grid.joinPrevious(b));
+  } finally {h.restore();}
+}
+
 // Design 3.8/3.9: the kind is decided from the master forms, else from the usage; the select appears only when neither
 // decides; a hand choice is marked and kept. The table says 内服, the select 内服（定時）.
 async function checkPrescriptionKindDecision() {
@@ -23682,6 +23824,8 @@ async function checkPrescriptionKindDecision() {
     h.type(form, "690000009", firstMedicine.inputs.drug_code);
     firstMedicine.amountCheck.onclick();
     secondMedicine.amountCheck.onclick();
+    assert.ok(rp.checkInstructions(), "the original morning timing is still attached");
+    rp.checkInstructions().onclick();
     h.review(options => {
       const carry = options.controls.map(node => node.querySelector('[name="carry_prep"]')).find(Boolean);
       assert.ok(carry?.required, "a manual kind does not bypass preparation review on a replacement");
@@ -24210,6 +24354,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsagePresets", checkPrescriptionUsagePresets);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionCarryInstructions", checkPrescriptionCarryInstructions);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionOldData", checkPrescriptionOldData);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport);
