@@ -21,7 +21,7 @@ import patient_channels
 import patient_channel_view
 from self_identity import is_self_message, own_station_ids
 from snapshot_access import table_exists
-from stamp_contract import STAMP_EMOJI
+from stamp_contract import STAMP_EMOJI, own_observation
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
 from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
@@ -695,7 +695,8 @@ class _PageReads:
         projects = sorted({row["project_id"] for row in rows})
         room_marks = ",".join("?" * len(projects))
         self.posts = {r["message_id"]: r for r in db.execute(
-            f"SELECT message_id,profession,organization,sender_id,content_hash FROM messages WHERE message_id IN ({marks})", ids)}
+            "SELECT m.message_id,m.profession,m.organization,m.sender_id,m.content_hash,p.is_archived "
+            f"FROM messages m LEFT JOIN patients p USING(project_id) WHERE m.message_id IN ({marks})", ids)}
         parents = sorted({row["parent_id"] for row in rows if row.get("parent_id")})
         # (room, message) of each parent that is stored in that room
         self.parents = {(r[0], r[1]) for r in db.execute(
@@ -815,6 +816,8 @@ def _message(view, row, reads):
     # The stamp approval must refer to this read, even if a newer snapshot is adopted before the click.
     result["generation_id"] = _generation_id(view)
     result["stamps"] = _stamps(metadata, actors)
+    if post["is_archived"]:
+        result["stamps"]["archived"] = True
     result["flags"] = flags(metadata, view._identity()[0])
     # True / False only on observed mentions and known own stations; None is "cannot tell", never "no".
     result["mention_own_station"] = mentions_own_station(metadata, reads.stations)
@@ -889,6 +892,7 @@ def _stamps(metadata, actors):
             "observed_at": metadata["reactions_observed_at"],
             "counts": None if counts is None else [{"emoji": emoji, "count": n} for emoji, n in counts.items()],
             "self": self_stamps(metadata) if observed else None,
+            "own_state": own_observation(metadata)["state"],
             "actors": {"state": actors.get("state") or "not_fetched",
                        "observed_at": complete_at if type(complete_at) in (int, float) else None,
                        "items": [{"emoji": STAMP_EMOJI.get(actor.get("reaction_type"), "❔"),

@@ -10579,6 +10579,8 @@ async function checkLocalStampControls() {
     assert.deepEqual(buttonTexts(notice), []);
   };
   unavailable({...post, stamps: {state: "observed", refresh_failed: true}}, /再取得に失敗/);
+  unavailable({...post, stamps: {state: "observed", own_state: "unknown", self: "👀🙆"}}, /自分のスタンプを特定できません/);
+  unavailable({...post, stamps: {state: "observed", own_state: "observed", archived: true}}, /アーカイブ済み/);
   unavailable({...observed, generation_id: null}, /取得時点/);
   const admin = run("hc.staffAdmin"), reader = run("hc.readOnly");
   try {

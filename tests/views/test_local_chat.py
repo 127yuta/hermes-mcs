@@ -1492,3 +1492,35 @@ def test_patient_header_grid_has_a_real_patient_list_track():
     assert '"list name meta refresh edit"' in css
     assert '"list name refresh edit" "meta meta meta meta"' in css
     assert "grid-template-columns: auto minmax(8rem, 20rem) minmax(0, 1fr) auto auto" in css
+
+
+def test_stamp_actions_use_same_own_observation_as_admission(tmp_path):
+    import stamp_write
+    from contextlib import closing
+    path = tmp_path / "ledger.db"
+    cases = [[], ["viewed"], ["viewed", "accepted"], ["future_kind"]]
+    with closing(ledger.Ledger(str(path))) as store:
+        with store.db as db:
+            db.executemany("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(?, '合成', ?)",
+                           [(1, 0), (2, 1)])
+            for mid, kinds in enumerate(cases, 1):
+                project = 2 if mid == 1 else 1
+                db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                           "VALUES(?,?,'full',?,'合成本文')", (mid, project, f"{mid:064x}"))
+                reactions = [{"type": kind, "count": 1, "self_reacted": True} for kind in kinds]
+                raw = json.dumps({"reactions": {"value": reactions, "observed_at": 1700000000}})
+                db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+                           "VALUES(?,'capture',?,1700000000)", (mid, raw))
+    snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    with closing(mcs_view.View(snapshot)) as view:
+        for mid in range(1, 5):
+            project = 2 if mid == 1 else 1
+            row = chat.response(snapshot, {1, 2}, "evidence", f"project={project}&message={mid}")["message"]
+            stamps = row["stamps"]
+            own, error = stamp_write.live_post_state(view.db, row)
+            assert stamps["state"] == "observed"
+            if mid == 1:
+                assert stamps["archived"] and error == "stamp_target_invalid"
+            else:
+                assert error is None
+                assert stamps["own_state"] == own["state"] == ("observed" if mid == 2 else "unknown")

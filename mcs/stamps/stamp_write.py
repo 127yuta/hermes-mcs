@@ -23,7 +23,7 @@ from message_observations import decode_metadata, get_message_metadata
 import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
-from stamp_contract import REACTION_LABELS, STAMP_EMOJI, normalize_reactions, options
+from stamp_contract import REACTION_LABELS, STAMP_EMOJI, options, own_observation as _own
 import stamp_contract
 import mcs_account
 
@@ -74,21 +74,6 @@ def enabled(cfg, actor=None):
     if not allowed:
         return False
     return actor is None or actor in allowed
-
-
-def _own(metadata):
-    at = metadata.get("reactions_observed_at")
-    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error")
-            or type(at) not in (int, float) or not math.isfinite(at) or at <= 0):
-        return {"type": None, "state": "unknown", "observed_at": None}
-    try:
-        rows = normalize_reactions(metadata.get("reactions"))
-    except ValueError:
-        return {"type": None, "state": "unknown", "observed_at": None}
-    own = [r["type"] for r in rows if r["self_reacted"]]
-    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
-        return {"type": None, "state": "unknown", "observed_at": at}
-    return {"type": own[0] if own else None, "state": "observed", "observed_at": at}
 
 
 def _latest(db, mid):

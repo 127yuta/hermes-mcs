@@ -1,4 +1,5 @@
 """Define MCS stamp tokens, aggregate validation and display vocabulary without I/O."""
+import math
 import re
 
 from mcs_util import positive, valid_text
@@ -50,6 +51,22 @@ def normalize_reactions(value) -> list[dict]:
         seen.add(reaction["type"])
         normalized.append({key: reaction[key] for key in ("type", "count", "self_reacted")})
     return normalized
+
+
+def own_observation(metadata):
+    """Resolve a single supported own reaction or an observed absence before offering a write."""
+    at = metadata.get("reactions_observed_at")
+    if (metadata.get("reactions_status") != "observed" or metadata.get("last_error")
+            or type(at) not in (int, float) or not math.isfinite(at) or at <= 0):
+        return {"type": None, "state": "unknown", "observed_at": None}
+    try:
+        rows = normalize_reactions(metadata.get("reactions"))
+    except ValueError:
+        return {"type": None, "state": "unknown", "observed_at": None}
+    own = [r["type"] for r in rows if r["self_reacted"]]
+    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
+        return {"type": None, "state": "unknown", "observed_at": at}
+    return {"type": own[0] if own else None, "state": "observed", "observed_at": at}
 
 
 ACTOR_FORMAT = re.compile(r"(?:discord:[^:\s]+|(?:slack|lineworks):[^:\s]+:[^:\s]+|homecare:[0-9]{1,19})")

@@ -87,9 +87,11 @@ function buildStampControls(row, room) {
       el("p", restriction.message, "state-note"));
   }
   let problem = "";
-  if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
+  if (row.stamps?.archived) problem = "アーカイブ済みの部屋にはスタンプを送信できません。";
+  else if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
   else if (row.stamps?.refresh_failed) problem = "スタンプの再取得に失敗しました。更新して状態を確認してください。";
   else if (row.stamps?.state !== "observed") problem = "スタンプの取得後に送信できます。";
+  else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
   else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
   const box = el("div", null, "stamp-picker"), options = el("details"), toggle = el("summary", "スタンプ");
