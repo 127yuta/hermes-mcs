@@ -21284,6 +21284,114 @@ async function checkPrescriptionRowReadKept() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionSplitInstructions() {
+  const h = rxWorkspaceHarness();
+  try {
+    const first = {rp_no: 1, usage: "1日1回 朝食後", dose: "1mL", line_kind: "injection", kind_source: "master",
+      usage_read: "rule", timings: ["morning"], per_day: 1, drug_name: "合成注射A", code_system: "mhlw_medicine",
+      drug_code: "900000001", total_quantity: 10, total_unit: "mL", route: "intravenous", administration: "合成指示"};
+    const second = {...first, drug_name: "合成注射B", drug_code: "900000002", total_quantity: 15};
+    const source = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    const open = async lines => {
+      const form = h.run("rxForm")(1, source(lines), () => {});
+      await settle();
+      return form;
+    };
+    const save = async form => {await form.onsubmit({preventDefault() {}}); await settle();};
+    h.writes["pharmacy/usage.preview"] = () => ({ok: true, data: {read: {...h.emptyRead, line_kind: "regular",
+      per_day: 1, timings: ["morning"]}}});
+    for (const action of ["split", "move", "remove", "copy"]) {
+      const copied = action === "copy";
+      if (copied) {
+        const record = source([first, second]);
+        h.answers["hc/pharmacy/prescriptions"] = {items: [record], previous: [record], more: false};
+      }
+      const form = copied ? h.run("rxForm")(1, null, () => {}) : await open([first, second]);
+      if (copied) {
+        await settle(); await form.querySelector(".rx-do").onclick(); await settle();
+        h.type(form, "2026-12-12", form.querySelector('[name="issued_on"]'));
+      }
+      const [a, b] = form.grid.rows();
+      if (action === "remove") form.grid.removeRow(a);
+      else if (action === "move") form.grid.moveRow(b, null);
+      else form.grid.split(b);
+      const posts = copied ? h.created : h.updated, before = posts().length;
+      await save(form);
+      const line = posts()[before][1].values.lines.at(-1);
+      assert.equal(line.rp_no, action === "remove" ? 1 : 2);
+      for (const key of ["drug_name", "drug_code", "line_kind", "kind_source", "usage", "route", "administration", "total_quantity", "total_unit"]) {
+        assert.equal(line[key], second[key], action + " " + key);
+      }
+    }
+    const tablet = {...first, drug_name: "合成錠C", drug_code: "900000003", dose: "1錠", line_kind: "regular",
+      route: "", administration: "", total_quantity: null, total_unit: ""};
+    for (const [a, b] of [[first, tablet], [tablet, first], [first, {...second, route: "subcutaneous"}],
+      [first, {...second, administration: "別の指示"}]]) {
+      const form = await open([a, {...b, rp_no: 2}]);
+      const before = JSON.stringify(form.grid.collect());
+      form.grid.joinPrevious(form.grid.rps()[1]);
+      assert.equal(JSON.stringify(form.grid.collect()), before);
+      assert.match(content(form), /薬剤を移していません/);
+      form.grid.moveRow(form.grid.rows()[1], form.grid.rps()[0]);
+      assert.equal(JSON.stringify(form.grid.collect()), before);
+    }
+    const compatible = await open([first, {...second, rp_no: 2}]);
+    compatible.grid.joinPrevious(compatible.grid.rps()[1]);
+    assert.equal(compatible.grid.rps().length, 1);
+    assert.equal(compatible.grid.collect().lines[1].total_quantity, 15);
+    const edit = await open([first]);
+    const kind = edit.grid.rps()[0].inputs.line_kind;
+    kind.hidden = false;
+    h.type(edit, "regular", kind);
+    h.review(() => false);
+    const before = h.updated().length;
+    await save(edit);
+    assert.equal(h.updated().length, before);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成注射A.*注射 → 内服.*経路 静脈.*投与方法 合成指示.*総量 10mL/);
+    assert.equal(h.reviews.at(-1).accept, "項目を外して保存");
+    h.type(edit, "injection", kind);
+    h.review(review => review.collect());
+    await save(edit);
+    assert.equal(h.reviews.at(-1).accept, "変更を保存");
+    const restored = h.updated().at(-1)[1].values.lines[0];
+    assert.equal(restored.route, first.route);
+    assert.equal(restored.administration, first.administration);
+    assert.equal(restored.total_quantity, first.total_quantity);
+    h.type(edit, "regular", edit.grid.rps()[0].inputs.line_kind);
+    await save(edit);
+    assert.equal(h.reviews.at(-1).accept, "項目を外して保存");
+    const changed = h.updated().at(-1)[1].values.lines[0];
+    assert.equal(changed.route, "");
+    assert.equal(changed.total_quantity, null);
+    // A selected PRN preset still applies when a new rp is split from a coded oral prescription.
+    h.answers["hc/pharmacy/drug-search"] = ({q}) => ({status: "active", more: 0, items: [{name: q,
+      code: q.endsWith("A") ? "610000001" : "610000002", code_system: "mhlw_medicine", unit: "錠", form_code: "1", adopted: true}]});
+    h.answers["hc/pharmacy/usage-candidates"] = {items: [{preset_id: 17, number: 17, text: "不眠時", line_kind: "prn",
+      per_day: null, timings: [], interval_days: null, source: "preset"}]};
+    const fresh = h.run("rxForm")(1, null, () => {});
+    await settle();
+    h.type(fresh, "2026-12-20", fresh.querySelector('[name="issued_on"]'));
+    const rp = fresh.grid.rps()[0];
+    for (const label of ["A", "B"]) {
+      const row = label === "A" ? fresh.grid.rows()[0] : fresh.grid.insertRow(rp);
+      row.inputs.drug_name.focus();
+      h.type(fresh, "合成薬" + label);
+      h.flush(); await settle();
+      h.press(fresh, "ArrowDown"); h.press(fresh, "Enter"); await settle();
+      h.type(fresh, "1錠", row.inputs.dose);
+    }
+    rp.inputs.usage.focus();
+    h.type(fresh, "17"); h.press(fresh, "Enter"); await settle();
+    h.type(fresh, "10", rp.inputs.times);
+    fresh.grid.split(fresh.grid.rows()[1]);
+    await save(fresh);
+    const split = h.created().at(-1)[1].values.lines[1];
+    assert.equal(split.line_kind, "prn");
+    assert.equal(split.times, 10);
+    assert.equal(split.total_quantity, 10);
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit, third pass) 2026-12-20: an rp whose drugs of two forms left its kind undecided decides it again, in
 // what is saved too, once a drug leaves it: taken out, moved to another or a new rp, split off; joined, it is undecided again.
 async function checkPrescriptionKindFollowsDrugMoves() {
@@ -22163,6 +22271,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAllDoSources", checkPrescriptionAllDoSources);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionRowReadKept", checkPrescriptionRowReadKept);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindFollowsDrugMoves", checkPrescriptionKindFollowsDrugMoves);
+  if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionSplitInstructions", checkPrescriptionSplitInstructions);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoValuesAfterSaving", checkPrescriptionAutoValuesAfterSaving);

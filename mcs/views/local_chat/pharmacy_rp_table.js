@@ -361,18 +361,19 @@ function rxGrid(record, options = {}) {
     const matchesMaster = row => row.line.kind_source === "master" &&
       row.line.drug_name === row.inputs.drug_name.value.trim() && (row.line.drug_code || "") === row.dataset.code &&
       (row.line.code_system || "") === row.dataset.system;
-    // A fresh dose reading cannot override a saved master decision when the form codes are absent.
-    const sameMaster = rows => rp.kindSource === "master" && rows.length && rows.length === lines.length &&
-      rows.every(row => row.readFrom === rp && matchesMaster(row)) && usage.value.trim() === (first.usage || "").trim();
+    // A split or removal changes the rp, but not the saved form of each remaining drug.
+    const sameMaster = rows => rp.kindSource === "master" && rows.length && rows.every(row =>
+      matchesMaster(row) && row.line.line_kind === rp.kind && (row.line.usage || "").trim() === usage.value.trim());
     rp.decide = () => {
       if (rp.kindSource === "manual") return;
       const rows = named(rp);
       const drugsNow = rows.map(row => ({code: row.dataset.code, form: row.dataset.form}));
-      const decided = rxDecideKind(drugsNow, rp.usageKind);
+      const unchanged = !chosenKind && sameMaster(rows);
+      const decided = rxDecideKind(drugsNow, unchanged && rp.kind === "prn" ? "prn" : rp.usageKind);
       // Saved lines may lack a form code. Their recorded kind only describes those same drugs.
       const known = drugsNow.length > 0 && drugsNow.every(drug => drug.code && drug.form);
       const lostMaster = rp.kindSource === "master" && (!rows.length || !rows.every(matchesMaster));
-      if (!known && !chosenKind && sameMaster(rows)) return;
+      if (!known && unchanged) return;
       if (decided.kind || known || lostMaster || rp.kindSource === "usage") rp.setKind(decided.kind, decided.source);
       if (!rp.kind && (rp.read || known || lostMaster)) {kindSelect.hidden = false; applyKind();}
     };
@@ -430,8 +431,11 @@ function rxGrid(record, options = {}) {
     });
     for (const control of [started, days]) control.addEventListener("input", () => rp.refreshPeriod());
     // Only this workspace knows which dates it filled. Keep that distinction across row operations and saves.
-    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent});
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, warning: rp.periodWarning.textContent, chosenKind});
     rp.adopt = state => {
+      // Some PRN presets have no explicit kind in their text. A split keeps the same selected usage.
+      chosenKind = state.chosenKind;
+      if (chosenKind) rp.usageKind = chosenKind;
       rp.startFromBand = state.startFromBand;
       derived = Boolean(state.endDerived && ended.value);
       rp.periodWarning.textContent = state.warning;
@@ -898,17 +902,37 @@ function rxGrid(record, options = {}) {
     removed.row.inputs.drug_name.focus();
     rxNotify(removed.row.inputs.drug_name);
   };
+  // An rp has one kind and one injection instruction. Check before detaching any row:
+  // otherwise moving it back cannot recover the shared instruction of a removed rp.
+  function canCombine(from, target, rows) {
+    if (!rows.some(row => row.inputs.drug_name.value.trim())) return true;
+    const injection = from.kind === "injection" || target.kind === "injection";
+    if (injection && ["route", "administration"].some(key =>
+        from.inputs[key].value.trim() !== target.inputs[key].value.trim())) {
+      options.message?.("投与経路や投与方法が異なるため、薬剤を移していません。注射の指示を確認してください。");
+      return false;
+    }
+    const recorded = rows.some(row => row.recordedDrug) || named(target).some(row => row.recordedDrug);
+    const hasTotal = rows.some(row => row.inputs.total_quantity.value || row.inputs.total_unit.value);
+    if (from.kind !== target.kind && ((recorded && from.kind && target.kind) || hasTotal || from.inputs.times.value)) {
+      options.message?.("区分が異なるため、薬剤を移していません。両方の剤の区分を確認してください。");
+      return false;
+    }
+    return true;
+  }
   // Join an rp onto the one before it: the earlier rp's usage and period win.
   grid.joinPrevious = rp => {
     const list = rps(), at = list.indexOf(rp);
-    if (at < 1) return;
-    const target = list[at - 1];
+    if (at < 1) return false;
+    const target = list[at - 1], rows = rowsOf(rp);
+    if (!canCombine(rp, target, rows)) return false;
     const basis = rp.dailyBasis();
-    for (const row of rowsOf(rp)) {target.checkDaily(row, basis); target.insertBefore(row, target.usageRow);}
+    for (const row of rows) {target.checkDaily(row, basis); target.insertBefore(row, target.usageRow);}
     rp.remove();
     target.applyKind();
     target.drugsChanged();
     edited();
+    return true;
   };
   // Rows from this one down become a new rp with the same usage.
   grid.split = row => {
@@ -925,6 +949,7 @@ function rxGrid(record, options = {}) {
   };
   grid.moveRow = (row, target) => {
     const rp = grid.rpOf(row);
+    if (target && !canCombine(rp, target, [row])) return;
     if (target) target.checkDaily(row, rp.dailyBasis());
     if (!target) {
       const next = rpBody([{...rp.values()}]);
@@ -987,7 +1012,7 @@ function rxGrid(record, options = {}) {
   grid.saved = ({lines, prep_groups, mixes}) => {
     // Match collect's order, skipping empty rps. Never infer automatic dates or totals from saved values.
     const bodies = rps().filter(rp => named(rp).length);
-    const periods = bodies.map(rp => rp.carry());
+    const states = bodies.map(rp => rp.carry());
     const rows = bodies.flatMap(named);
     const saved = lines.map((line, index) => {
       const {form, adopted, masterUnit} = rows[index].dataset;
@@ -996,7 +1021,7 @@ function rxGrid(record, options = {}) {
     grid.load(saved, prep_groups, mixes);
     allRows().forEach((row, index) => {row.totalAuto = rows[index].totalAuto;});
     rps().forEach((rp, index) => {
-      rp.adopt(periods[index]);
+      rp.adopt(states[index]);
       rp.autoTotal();
     });
   };
@@ -1056,7 +1081,7 @@ function rxGrid(record, options = {}) {
   // Joined, an rp's own fields are gone: the focus goes to the usage of the rp it joined when it came from them.
   function joinInto(rp, back) {
     const target = rps()[rps().indexOf(rp) - 1];
-    grid.joinPrevious(rp);
+    if (!grid.joinPrevious(rp)) {back?.focus(); return;}
     // The field it came from went with the rp (its usage row) unless it was a drug, which moved into the target.
     (back && !rp.contains(back) ? back : target?.inputs.usage)?.focus();
   }

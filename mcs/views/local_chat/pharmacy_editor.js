@@ -183,7 +183,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
   const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;}, leave: () => note.focus(),
-    message: text => {message.textContent = text;}, advance: target => advance(target),
+    message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   const menu = rxMenu(form);
@@ -571,6 +571,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return fields;
   }
 
+  // A deliberate change of kind can remove fields the new kind cannot store. The new
+  // prescription table cannot show what is going away, so name it in the same review.
+  function removedInstructions(rows, input) {
+    const fields = [];
+    rows.forEach((row, index) => {
+      const was = row.line, line = input.lines[index];
+      if (!was.drug_name || was.line_kind === line.line_kind) return;
+      const lost = [];
+      if (was.line_kind === "injection") lost.push(...rxAdministration(was));
+      if (was.total_quantity != null && !RX_TOTAL_KINDS.includes(line.line_kind)) {
+        lost.push("総量 " + rxQuantity(was.total_quantity, was.total_unit));
+      }
+      const count = rxLineCount(was);
+      if (count && (was.line_kind === "prn") !== (line.line_kind === "prn")) lost.push(count);
+      if (!lost.length) return;
+      const change = `${RX_LINE_KINDS[was.line_kind] || "未定"} → ${RX_LINE_KINDS[line.line_kind] || "未定"}`;
+      fields.push([`剤${line.rp_no}で外す項目`, `${was.drug_name}（${change}）　${lost.join(" ／ ")}`]);
+    });
+    return fields;
+  }
+
   // ---- Saving.
   const lock = state => {
     busy = state;
@@ -610,19 +631,25 @@ function rxForm(patientId, record, onSaved, options = {}) {
       grid.rps().filter(rp => grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim())).forEach((rp, index) => {
         if (rp.periodWarning.textContent) details.push([`剤${index + 1}の期間`, rp.periodWarning.textContent]);
       });
+      const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+      const removed = removedInstructions(rows, input);
+      details.push(...removed);
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
       const confirmable = !current && rxProfession() && input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
+      const accept = () => {
+        if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
+        return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
+      };
       const controls = [rxTable(input.lines, input)];
       if (box) {
         box.onchange = () => {
           const send = box.closest?.("form")?.querySelector(".button-primary");
-          if (send) send.textContent = box.checked ? "登録して服用期間を確定" : "処方を登録";
+          if (send) send.textContent = accept();
         };
         controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")),
           el("p", "下の表の服用期間で確定します。あとから日数や日付を変えると、確定し直しになります。", "hc-quiet"));
       }
-      const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
       const carried = carriedPrep(rows, input);
       const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
       if (carry) {
@@ -641,7 +668,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       choice = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
-        accept: current ? "変更を保存" : box ? "登録して服用期間を確定" : "処方を登録",
+        accept: accept(),
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked},
         description: "剤ごとの薬剤、用量、用法、日数と服用期間を確かめてください。",
       });
