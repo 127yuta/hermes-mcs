@@ -64,7 +64,9 @@ def test_master_lookup_preserves_the_official_name_and_keeps_history_out(db, mon
         for mode in ({}, {"master": "1"}):
             assert not _read(db, q="旧記録", **mode, **params)["items"]
             assert _read(db, q="", **mode, **params) == _read(db, q="")
-            scoped = pharmacy_api.read(db, "usage-candidates", {**mode, **params}, registry=REGISTRY, allowed=set())
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                pharmacy_api.read(db, "usage-candidates", {**mode, **params}, registry=REGISTRY, allowed=set())
+            scoped = pharmacy_api.read(db, "usage-candidates", mode, registry=REGISTRY, allowed=set())
             assert scoped == _read(db, q="")
     finally:
         db.set_trace_callback(None)

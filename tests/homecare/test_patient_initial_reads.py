@@ -104,13 +104,13 @@ class PatientInitialReadsTest(unittest.TestCase):
         def failed(*args):
             raise sqlite3.OperationalError("synthetic")
 
-        with patch.dict(pharmacy_api.READS, {"care-plans": homecare_registry.read(failed)}):
+        with patch.dict(pharmacy_api.READS, {"care-plans": homecare_registry.read(failed, subject="patient")}):
             data = self.read("patient", params)
         self.assertNotIn("pharmacy/care-plans", data["register"])
         self.assertIn("pharmacy/coverages", data["register"])
         self.assertIn("visits", data["register"])
         self.assertIn("pharmacy/care-plans", self.read("patient", params)["register"])
-        with patch.dict(pharmacy_api.READS, {"care-plans": homecare_registry.read(failed, actor="required")}):
+        with patch.dict(pharmacy_api.READS, {"care-plans": homecare_registry.read(failed, actor="required", subject="patient")}):
             with self.assertRaisesRegex(RuntimeError, "invalid_initial_read"):
                 self.read("patient", params)
 

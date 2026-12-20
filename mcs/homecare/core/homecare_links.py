@@ -7,7 +7,7 @@ from collections import defaultdict
 import time
 
 import patient_channels
-from homecare_records import get, require_actor
+from homecare_records import get, record_id, require_actor
 from patient_name_search import patient_name_key
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
@@ -472,6 +472,24 @@ def require_patient_scope(db, patient_id, allowed):
     """Refuse a patient outside the launch scope with the fixed ``project_not_allowed``."""
     if positive(patient_id) and not patient_in_scope(db, patient_id, allowed):
         raise ValueError("project_not_allowed")
+
+
+def require_params_in_scope(db, allowed, mapping):
+    """Refuse every direct patient reference outside the launch scope in one request's params or body (#1147).
+
+    The central guard the read dispatches apply by the route's declared subject: an out-of-scope
+    ``patient``/``patient_id`` answers ``project_not_allowed`` before the handler's own validation runs,
+    however the rest of the request is shaped. Ids that are missing or malformed are skipped — the
+    endpoint's own validation answers those. Endpoints that name their patient indirectly (a prescription
+    or visit id) resolve and check in their handler with ``require_row_patient_scope``."""
+    if allowed is None or not isinstance(mapping, dict):
+        return
+    for key in ("patient", "patient_id"):
+        try:
+            patient_id = record_id(mapping.get(key))
+        except ValueError:
+            continue
+        require_patient_scope(db, patient_id, allowed)
 
 
 def require_row_patient_scope(db, table, key, row_id, allowed):
