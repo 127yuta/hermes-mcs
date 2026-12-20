@@ -21302,6 +21302,30 @@ async function checkPrescriptionDoKeepsTyping() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionUndoAfterMove() {
+  const h = rxWorkspaceHarness();
+  try {
+    for (const [field, value] of [["days", "21"], ["administration", "粉砕"]]) {
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      const grid = form.grid;
+      const a = await rxFillLine(h, form, rxElectronicLine("合成錠A"));
+      const rp = grid.rpOf(a), b = grid.insertRow(rp, a);
+      await rxFillLine(h, form, rxElectronicLine("合成錠B", {drug_code: "690000002"}), b);
+      h.type(form, "7", rp.inputs.days);
+      grid.removeRow(a);
+      h.type(form, value, rp.inputs[field]);
+      grid.moveRow(b, null);
+      assert.ok(!rp.isConnected);
+      grid.undo();
+      assert.equal(grid.rpOf(a).inputs.days.value, "7");
+      assert.equal(grid.rpOf(a).inputs.administration.value, "");
+      assert.equal(grid.rpOf(b).inputs[field].value, value);
+      assert.ok(grid.undoBar.hidden);
+    }
+  } finally {h.restore();}
+}
+
 // Review (CodeRabbit) 2026-12-20: a daily amount the usage read filled is dropped when the dose changes and read again on
 // the save, a typed one stays; a kind the master can no longer decide is asked for, never kept from before.
 async function checkPrescriptionDailyAndKind() {
@@ -24559,6 +24583,7 @@ async function main() {await checkDeviceGuide(); await checkStaffVisitAssignment
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionKindEstimateNote", checkPrescriptionKindEstimateNote);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUsageKindLeaves", checkPrescriptionUsageKindLeaves);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionAutoTotalFollowsRp", checkPrescriptionAutoTotalFollowsRp);
+  if (pharmacyLoaded) await collectCheck("checkPrescriptionUndoAfterMove", checkPrescriptionUndoAfterMove);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionUndoDropsFilledDaily", checkPrescriptionUndoDropsFilledDaily);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionTotalBadInput", checkPrescriptionTotalBadInput);
   if (pharmacyLoaded) await collectCheck("1084-2 checkPrescriptionDoAfterSave", checkPrescriptionDoAfterSave);

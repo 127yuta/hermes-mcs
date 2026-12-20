@@ -670,7 +670,7 @@ function rxGrid(record, options = {}) {
     undoBar.hidden = true;
     undoBar.replaceChildren();
     let rp = removed.rp;
-    const different = rp.isConnected && JSON.stringify(rp.values()) !== JSON.stringify(removed.shared);
+    const different = JSON.stringify(rp.values()) !== JSON.stringify(removed.shared);
     const free = removed.placeholder?.isConnected && spare(removed.placeholder);
     if (different) {
       // A different form can turn a day into a single dose. Restore a separate Rp
@@ -678,7 +678,7 @@ function rxGrid(record, options = {}) {
       rp = rpBody([removed.shared]);
       rowsOf(rp)[0].remove();
       rp.adopt(removed.state);
-      removed.rp.after(rp);
+      if (removed.rp.isConnected) removed.rp.after(rp);
       if (free && !removed.rp.hasInstructions()) removeRp(removed.rp);
     } else {
       if (free) removed.placeholder.remove();
