@@ -3087,3 +3087,17 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .is-loading:not(:empty)::before, .collab-progress-track, .btn-spinner, .is-entering, .is-updated { animation: none; }
   .collab-progress-track { width: 100%; transform: none; opacity: 0.45; }
 }
+
+.stamp-operators { scroll-margin-top: 1rem; }
+.stamp-operators > summary { cursor: pointer; padding-block: 12px; font-weight: 600; }
+.stamp-operators .state-note:empty { display: none; }
+.stamp-operator-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+.stamp-operator-row .button { min-height: 44px; }
+.stamp-operator-detail { display: inline-block; max-width: 100%; }

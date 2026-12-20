@@ -145,6 +145,7 @@ KNOWN_ERROR_CODES = frozenset({
     "slack_setup_state_unverified", "slack_setup_summary_profile_unverified", "slack_setup_system_channel_invalid", "slack_setup_unverified", "slack_setup_worker_pending", "slack_socket_stopped", "slack_worker_not_ready", "slack_worker_start_failed", "slack_worker_stopped",
     "snapshot_changed", "snapshot_hot_journal", "snapshot_lock_unverified", "snapshot_schema", "snapshot_time_unrepresentable", "snapshot_upgrade_required", "source_hash_missing", "source_incomplete",
     "source_json", "source_missing", "source_shape", "spec_archive_conflict", "spend_changed", "sqlite_runtime_unsafe", "stage_order_required", "stage_prerequisites_unverified",
+    "stamp_account_required", "stamp_config_invalid", "stamp_operator_invalid", "stamp_operator_limit", "stamp_operator_unchanged",
     "stage_reason_invalid", "stale_plan", "standalone_credentials_invalid", "standalone_destination_invalid", "standalone_everyone_role_forbidden", "standalone_generation_changed", "standalone_grants_invalid", "standalone_interactive_not_selected",
     "standalone_restart_busy", "standalone_restart_request_unverified", "standalone_scope_invalid", "standalone_service_path_invalid", "standalone_service_platform_unsupported", "standalone_status_unavailable", "standalone_transport_invalid", "stat_not_exportable",
     "stat_or_preset_required", "state_unverified", "static_snapshot_required", "status_fields_invalid", "status_too_large", "summary_artifact_invalid", "summary_identity_invalid", "summary_repair_reference_invalid",

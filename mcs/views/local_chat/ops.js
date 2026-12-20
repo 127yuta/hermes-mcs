@@ -60,14 +60,39 @@ function renderStampAttempt(box, attempt) {
   status.hidden = false;
 }
 
+function canManageStampOperators() {
+  return opsAvailable() && hc.officeWide === true && hc.staffAdmin === true && !closingSession;
+}
+
+function stampHelp(restriction) {
+  const note = el("p", restriction.message, "state-note");
+  if (["not_operator", "sending_disabled"].includes(hc.stamps) && canManageStampOperators()) {
+    const user = hc.user;
+    note.append(el("button", "スタンプ送信者の設定を開く", "text-button", {type: "button", onclick: async () => {
+      if (user !== hc.user || !canManageStampOperators()) return;
+      await setScreen("office", {section: "settings"});
+      const panel = document.querySelector(".stamp-operators");
+      if (!panel || user !== hc.user || !canManageStampOperators()) return;
+      panel.open = true;
+      panel.querySelector("summary").focus();
+      panel.scrollIntoView({block: "start"});
+    }}));
+  }
+  return note;
+}
+
 function stampRestriction() {
   if (!hc.resident) return {cause: "端末用画面", message: "端末用の画面では送信できません。書き込みが有効なケアボードに職員としてログインしてください。"};
   if (hc.readOnly) return {cause: "閲覧専用", message: "閲覧専用のため、スタンプは書き込み可能なケアボードで送信してください。"};
   if (!hc.user) return {cause: "ログインが必要", message: "スタンプ送信には職員のログインが必要です。"};
   if (hc.stamps === true) return null;
   if (hc.stamps === "intake_unavailable") return {cause: "取込設定を確認", message: "スタンプの送信準備ができていません。管理者に取込設定の確認を依頼してください。"};
-  if (hc.stamps === "not_operator") return {cause: "操作者未登録", message: "スタンプの操作者に登録されていません。管理者に職員IDを伝えてください。"};
-  if (hc.stamps === "sending_disabled") return {cause: "送信設定を確認", message: "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。"};
+  if (hc.stamps === "not_operator") return {cause: "操作者未登録", message: canManageStampOperators() ?
+    "事業所の設定でスタンプ送信者に登録できます。" :
+    `管理者に自分の職員ID（${hc.user.staff_id}）を伝えて、登録を依頼してください。`};
+  if (hc.stamps === "sending_disabled") return {cause: "送信設定を確認", message: canManageStampOperators() ?
+    "事業所の設定で送信者とMCSアカウントの設定状況を確認してください。" :
+    "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。"};
   return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を読み直してください。"};
 }
 
@@ -162,13 +187,13 @@ function buildStampControls(row, room) {
     const reason = restriction ? `（${restriction.cause}）` : "";
     const summary = el("summary", `スタンプ ${issue.cause}・送信不可${reason}`);
     const details = el("details", null, "stamp-unavailable stamp-read-problem", summary,
-      el("p", restriction?.message || issue.message, "state-note"));
+      restriction ? stampHelp(restriction) : el("p", issue.message, "state-note"));
     details.dataset.stampReadProblem = "1";
     return details;
   }
   if (restriction) {
     return el("details", null, "stamp-unavailable", el("summary", `スタンプ送信不可（${restriction.cause}）`),
-      el("p", restriction.message, "state-note"));
+      stampHelp(restriction));
   }
   let problem = "";
   if (row.stamps?.archived) problem = "アーカイブ済みの部屋にはスタンプを送信できません。";

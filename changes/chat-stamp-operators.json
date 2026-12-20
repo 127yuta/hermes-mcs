@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "ケアボードでスタンプ送信者を登録・解除",
+  "summary": "管理者は事業所の設定から、MCSスタンプを送信できる職員を選べます。登録と解除には確認と理由の入力が必要です。登録済みの職員はこれまでどおり、スタンプを1回押して送信・切り替え・取り消しができます。",
+  "upgrade": "既存の送信者と共有アカウントはそのまま使えます。送信停止中に職員を登録しても、送信は再開しません。",
+  "details": ["標準の職員台帳を使い、閲覧制限のない書き込み可能な常駐画面の管理者に限定します。保存時に管理権限、職員、設定の版を再確認し、既存の設定変更経路に記録します。"],
+  "refs": ["mcs/ops/local_chat/local_chat_stamp_operators.py", "mcs/stamps/stamp_operator_settings.py", "mcs/views/local_chat/settings.js"]
+}
