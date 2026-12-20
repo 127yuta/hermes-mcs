@@ -8,6 +8,7 @@ import homecare_links
 import homecare_records
 import homecare_store
 import patient_channels
+from mcs_contract import valid_id
 from patient_name_search import patient_name_key
 
 
@@ -48,6 +49,29 @@ def _review_channels(db, rows, charts, *, registry, generation, allowed):
     return known, by_chart
 
 
+def _review_charts(db, rows, charts, allowed):
+    """Only a complete scope for the witnesses can replace an earlier observation."""
+    saved = defaultdict(set)
+    for chart, project in db.execute("SELECT karte_id,project_id FROM mcs_chart_reviews"):
+        saved[chart].add(project)
+    disputes = defaultdict(set)
+    for chart, members in patient_channels.chart_index(rows).items():
+        if chart not in charts:
+            for row in members:
+                if patient_channels.eligible(row) and valid_id(row["project_id"]):
+                    disputes[chart].add(row["project_id"])
+    for chart, witnesses in saved.items():
+        if allowed is not None and not witnesses.issubset(allowed):
+            disputes[chart].update(witnesses)
+        elif witnesses != disputes.get(chart):
+            db.execute("DELETE FROM mcs_chart_reviews WHERE karte_id=?", (chart,))
+            witnesses.clear()
+    for chart, witnesses in disputes.items():
+        db.executemany("INSERT INTO mcs_chart_reviews(karte_id,project_id) VALUES(?,?)",
+                       ((chart, project) for project in witnesses - saved[chart]))
+    return homecare_links.review_projects(db, rows)
+
+
 def sync(db, rows, *, registry, generation, allowed=None):
     """Apply a complete published snapshot within the launch scope, without reassigning a room.
 
@@ -59,6 +83,7 @@ def sync(db, rows, *, registry, generation, allowed=None):
     result = {"created": 0, "rooms": 0, "deferred": deferred}
     with homecare_store.transaction(db):
         known, by_chart = _review_channels(db, rows, charts, registry=registry, generation=generation, allowed=allowed)
+        pending = _review_charts(db, rows, charts, allowed)
         if not charts:
             return result
         held = homecare_links.holds(db)
@@ -81,13 +106,18 @@ def sync(db, rows, *, registry, generation, allowed=None):
                 continue
             new = [row for row in members if row["project_id"] not in known]
             ids = set(previous.values()) | {row["project_id"] for row in members}
-            if (any(row["project_id"] in held for row in members)
+            linked = [row for project in ids for row in active.get(project, ())]
+            needs_patient = not linked and ids.isdisjoint(history)
+            if (not pending.isdisjoint(ids)
+                    or any(row["project_id"] in held for row in members)
+                    or needs_patient and not ids.issubset(row["project_id"] for row in members)
+                    # A standalone staff link confirms a room, not its current chart.
+                    # Even adopting it alone could silently widen it on a later sync.
+                    or any(active.get(row["project_id"]) for row in new)
                     or new and (not held.keys().isdisjoint(ids) or allowed is not None and not ids.issubset(allowed))):
                 # A new sibling cannot be validated against a hidden or disputed room.
                 result["deferred"] += 1
                 continue
-            linked = [row for project in ids for row in active.get(project, ())]
-            needs_patient = not linked and ids.isdisjoint(history)
             if not new and not needs_patient:
                 continue
             if (len({row["patient_id"] for row in linked}) > 1

@@ -92,7 +92,10 @@ def test_the_migration_only_adds_three_null_columns_and_keeps_existing_rows(tmp_
     schema = _schema_besides_visits(old)
     old.close()
 
-    migrated = homecare_store.connect(path, REGISTRY.modules)
+    # Compare only the schema change under test. Later migrations add their own tables.
+    _, name, sql, _ = entries[number - 1]
+    (folder / name).write_text(sql)
+    migrated = homecare_store.connect(path, [dataclasses.replace(core, migrations=folder), *others])
     try:
         assert [tuple(row) for row in migrated.execute(
             f"SELECT {','.join(columns)} FROM visits ORDER BY visit_id")] == before

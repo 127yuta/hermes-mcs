@@ -346,7 +346,7 @@ def _patient_rooms(db, sources):
     Automatic registration supports display. Only staff-confirmed sources may change pharmacy records.
     """
     rooms = {}
-    confirmed = homecare_links.confirmed_sources(db)
+    confirmed = homecare_links.confirmed_sources(db, rooms=sources)
     for row in homecare_links.current_rows(db, rooms=sources):
         if row["kind"] == "patient_room" and (row["patient_id"], row["project_id"]) in confirmed:
             rooms.setdefault(row["project_id"], []).append(row["patient_id"])

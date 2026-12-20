@@ -229,8 +229,20 @@ class CooperationChannelsTest(unittest.TestCase):
         for attempt in (1, 2):
             with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
                 homecare_mcs_import.sync(db, self.sources(), registry=REGISTRY, generation="test")
-                self.assertEqual(homecare_links.projects_of(db, patient), [11, 22])
+                self.assertEqual(homecare_links.projects_of(db, patient), [22] if attempt == 1 else [11, 22])
                 self.assertEqual(homecare_links.confirmed_sources(db), {(patient, 22)})
+                if attempt == 1:
+                    self.assertFalse(importing._patient_rooms(db, self.sources()))
+                    held = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
+                    self.assertEqual(held["relinked"], 0)
+                    details = homecare_api.read(db, "patient", {"patient": str(patient)},
+                                                registry=REGISTRY, mcs_patients=self.sources)
+                    body = {"actor": actor, "patient": patient, "project": 22, "confirm_current": True,
+                            "expected_room": details["mcs"]["confirm_revision"],
+                            "expected_history": details["history"][0]["link_id"],
+                            "expected_patient_version": details["patient"]["version"]}
+                    homecare_api.write(db, "link", body, registry=REGISTRY, allowed=None, mcs_patients=self.sources)
+                self.assertEqual(importing._patient_rooms(db, self.sources()), {22: patient})
                 outcome = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                 self.assertEqual(outcome["relinked"], int(attempt == 1))
                 self.assertEqual([tuple(row) for row in db.execute(
@@ -261,6 +273,25 @@ class CooperationChannelsTest(unittest.TestCase):
         with self.ledger:
             self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
         return patient
+
+    def test_an_unpinned_room_needs_review_of_the_chart_before_attaching_posts(self):
+        patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
+                                          actor=self.staff, registry=REGISTRY)["patient_id"]
+        homecare_links.link(self.hc, patient, 22, actor=self.staff)
+        review = self.review(patient)
+        self.chart(72)
+        self.post(1)
+        self.assertEqual(self.scan()["unlinked"], 1)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.confirm(review)
+        self.chart(71)
+        self.confirm(review)
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.chart(72)
+        self.assertFalse(importing._patient_rooms(self.hc, self.sources()))
+        self.assertEqual(self.scan()["relinked"], 0)
+        self.assertEqual(self.events(), [(1, None, "unlinked", 72)])
 
     def test_personal_room_without_chart_turning_shared_does_not_update_the_patient(self):
         patient = self.turn_personal_room_into_group()

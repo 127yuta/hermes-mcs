@@ -317,6 +317,51 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(len(records.patient_list(self.db)), 2)
         self.assertIsNone(links.project_of(self.db, manual))
 
+    def test_manual_link_pins_only_the_selected_room_before_first_import(self):
+        actor = self.staff()
+        for project, op in ((11, "link"), (22, "link.bulk")):
+            patient = self.manual(actor, f"合成 {project}")
+            item = {"patient": patient, "project": project}
+            rows = [room(project, chart=project), room(project + 1, "patient", chart=project)]
+            body = item if op == "link" else {"rows": [item]}
+            homecare_api.write(self.db, op, {"actor": actor, **body}, registry=REGISTRY,
+                               allowed=None, mcs_patients=lambda: rows)
+            self.assertEqual(links.projects_of(self.db, patient), [project])
+            saved = self.db.execute("SELECT karte_id,project_type,registered_patient_id "
+                                    "FROM mcs_patient_channels WHERE project_id=?", (project,)).fetchone()
+            self.assertEqual(tuple(saved), (project, "medical", None))
+            moved = room(project, chart=project + 100)
+            self.assertIn(project, links.unavailable_sources(self.db, rooms=[moved], allowed={project}))
+            self.assertEqual(self.sync(moved)["deferred"], 1)
+            self.assertEqual(links.holds(self.db)[project], "identity_changed")
+            self.assertIsNone(links.patient_of(self.db, project))
+
+    def test_unregistered_dispute_cannot_expand_a_standalone_decision(self):
+        actor = self.staff()
+        patient = self.manual(actor, "合成 花子")
+        rows = [room(11), room(22, "patient", name="合成 別人")]
+        self.assertEqual(self.sync(*rows)["deferred"], 1)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            homecare_api.write(self.db, "link", {"actor": actor, "patient": patient, "project": 11},
+                               registry=REGISTRY, allowed=None, mcs_patients=lambda: rows)
+        # A pre-existing decision has no saved chart identity.
+        links.link(self.db, patient, 11, actor=actor)
+        moved = room(11, chart=91)
+        for snapshot in ([moved], [moved, room(33, "patient", chart=91)]):
+            self.assertEqual(self.sync(*snapshot)["deferred"], 1)
+            self.assertEqual(links.projects_of(self.db, patient), [11])
+            self.assertIsNone(links.patient_of(self.db, 33))
+
+    def test_unregistered_pair_requires_both_names_to_be_checked_together(self):
+        self.sync(room(11, name=None), room(22, "patient", name=None))
+        rows = [room(11), room(22, "patient", name="合成 別人")]
+        for project in (11, 22):
+            result = homecare_mcs_import.sync(self.db, rows, registry=REGISTRY, generation="partial",
+                                              allowed={project})
+            self.assertEqual(result, {"created": 0, "rooms": 0, "deferred": 1})
+        self.assertEqual(self.sync(*rows)["deferred"], 1)
+        self.assertEqual(records.patient_list(self.db), [])
+
     def test_unnamed_pair_waits_for_a_name_on_either_side(self):
         rows = [room(1, name=" "), room(2, "patient", name=None)]
         self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 2, "deferred": 1})
@@ -659,7 +704,8 @@ class PatientImportTest(unittest.TestCase):
             homecare_mcs_import.sync(db, [room(1), room(2, chart=91), room(3, "patient")],
                                      registry=REGISTRY, generation="next")
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM patient_mcs_links")], before)
-            self.assertEqual(links.patient_of(db, 3), 1)
+            self.assertEqual(links.patient_of(db, 1), 1)
+            self.assertIsNone(links.patient_of(db, 3))
             self.assertIsNone(links.patient_of(db, 2))
             self.assertEqual(len(records.patient_list(db)), 2)
 

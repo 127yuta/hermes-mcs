@@ -57,8 +57,29 @@ def holds(db):
     return dict(db.execute("SELECT project_id,hold_reason FROM mcs_patient_channels WHERE hold_reason IS NOT NULL"))
 
 
+def review_projects(db, rooms=()):
+    """Return disputed project IDs, including visible peers of a disputed chart."""
+    if not db.execute("PRAGMA table_info(mcs_chart_reviews)").fetchone():
+        return set()
+    charts = set()
+    projects = set()
+    for chart, project in db.execute("SELECT karte_id,project_id FROM mcs_chart_reviews"):
+        charts.add(chart)
+        projects.add(project)
+    projects.update(row["project_id"] for row in rooms if row.get("karte_id") in charts)
+    return projects
+
+
 def require_available(db, projects, *, rooms=None):
     """Neither a preview nor a staff decision may attach an unresolved source."""
+    if rooms is not None:
+        # A disputed chart may have no saved channel yet. Check the same visible
+        # peers as import before accepting even a single-room confirmation.
+        identified, _ = patient_channels.charts(rooms)
+        for chart, peers in patient_channels.chart_index(rooms).items():
+            if chart not in identified and any(
+                    row["project_id"] in projects and patient_channels.eligible(row) for row in peers):
+                raise Conflict("version_conflict")
     if not unavailable_sources(db, rooms=rooms, allowed=projects).isdisjoint(projects):
         raise Conflict("version_conflict")
 
@@ -108,9 +129,9 @@ def _expanded(active, channels):
 
 def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None, decisions=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
-    held = set(holds(db))
     if rooms is None and mcs_db is not None:
         rooms = patient_channels.rooms(mcs_db, allowed, project=project)
+    held = set(holds(db)) | review_projects(db, rooms or ())
     if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
         if project is not None:
@@ -143,7 +164,7 @@ def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_P
     return [row for row in rows if row["project_id"] not in held]
 
 
-def confirmed_sources(db, *, patient_id=None):
+def confirmed_sources(db, *, patient_id=None, rooms=()):
     """The exact patient / source pairs seen in the latest active staff confirmation."""
     clause = "" if patient_id is None else "WHERE patient_id=?"
     params = () if patient_id is None else (patient_id,)
@@ -153,8 +174,17 @@ def confirmed_sources(db, *, patient_id=None):
         JOIN (SELECT max(link_id) AS link_id FROM patient_mcs_links {clause} GROUP BY patient_id) latest USING(link_id)
         {join}
         WHERE l.action='link' AND l.kind='patient_room'""", params)
-    return {(patient, project) for patient, original, extra in rows
-            for project in (original, extra) if project is not None}
+    pairs = {(patient, project) for patient, original, extra in rows
+             for project in (original, extra) if project is not None}
+    # A decision made before chart IDs were available proves the room, not a later chart.
+    # Keep the historic decision intact. A new confirmation pins a currently observed identity.
+    charted = {row["project_id"] for row in rooms if patient_channels.valid_id(row.get("karte_id"))}
+    if not charted or not pairs:
+        return pairs
+    pinned = set()
+    if _has_channels(db):
+        pinned = {row[0] for row in db.execute("SELECT project_id FROM mcs_patient_channels")}
+    return {(patient, project) for patient, project in pairs if project not in charted or project in pinned}
 
 
 def current(db, *, allowed=None):
@@ -248,8 +278,26 @@ def patient_of(db, project_id):
     return patients[0] if len(patients) == 1 else None
 
 
+def _remember_channel(db, project_id, rooms):
+    """Pin only the selected room from this decision's snapshot, never a later import."""
+    if db.execute("SELECT 1 FROM mcs_patient_channels WHERE project_id=?", (project_id,)).fetchone():
+        return
+    charts, _ = patient_channels.charts(rooms)
+    for chart, members in charts.items():
+        for row in members:
+            if row["project_id"] != project_id:
+                continue
+            # Joining a saved sibling would silently expand the reviewed scope.
+            if db.execute("SELECT 1 FROM mcs_patient_channels WHERE karte_id=?", (chart,)).fetchone():
+                raise Conflict("version_conflict")
+            db.execute("""INSERT INTO mcs_patient_channels
+                          (project_id,karte_id,project_type,created_at) VALUES(?,?,?,?)""",
+                       (project_id, chart, row["project_type"], time.time()))
+            return
+
+
 def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room",
-            reviewed=(), confirm_current=False):
+            reviewed=(), confirm_current=False, rooms=()):
     """The checked patient-MCS link inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("link write outside transaction")
@@ -265,10 +313,12 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     if confirm_current:
         # Keep the original anchor even if the medical side arrived second.
         current = next(iter(_active(db, patient_id=patient_id)[1]), None)
-        checked = confirmed_sources(db, patient_id=patient_id)
+        checked = confirmed_sources(db, patient_id=patient_id, rooms=rooms)
         if (not reviewed or kind != "patient_room" or not current or current["kind"] != kind
                 or current["project_id"] not in projects or all((patient_id, pid) in checked for pid in projects)):
             raise Conflict("version_conflict")
+        if rooms and _has_channels(db):
+            _remember_channel(db, project_id, rooms)
         _record(db, patient_id, current["project_id"], "link", actor, "MCSの対応付けを確認", kind, reviewed)
         return
     if _active(db, patient_id=patient_id)[1]:
@@ -276,6 +326,8 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     _, same_project = _active(db, projects=projects)
     if kind == "patient_room" and same_project or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
         raise Conflict("already_linked")
+    if kind == "patient_room" and rooms and _has_channels(db):
+        _remember_channel(db, project_id, rooms)
     _record(db, patient_id, project_id, "link", actor, reason, kind, reviewed)
 
 
