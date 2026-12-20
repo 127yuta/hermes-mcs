@@ -10520,6 +10520,13 @@ async function checkPrescriptionCopyShortcut() {
   // comment; the issue date and the periods are entered again, and the reception is this one's.
   if (vm.runInContext("typeof rxDraftFrom", sandbox) !== "function") return;
   const h = rxWorkspaceHarness();
+  const copyLine = h.run("rxLineLabel");
+  for (const source of [{days: 10}, {times: 10}]) {
+    const line = {drug_name: "合成薬", line_kind: "prn", ...source};
+    assert.ok(copyLine(line, 0).endsWith("10回分"));
+    assert.ok(content(h.run("rxTable")([line])).includes("10回分"));
+  }
+  assert.ok(copyLine({drug_name: "合成薬", line_kind: "regular", days: 3}, 0).endsWith("3日分"));
   const realNow = h.run("Date.now");
   try {
     h.run("Date.now = () => Date.UTC(2026, 11, 19, 1, 42, 30)");

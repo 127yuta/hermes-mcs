@@ -4,6 +4,11 @@
 // entry where a mistake reaches the patient. Narrow screens keep reading and correction. Every create path carries
 // the `rx-create-entry` CSS gate, which reacts to rotation live in both directions.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
+function rxLineCount(line) {
+  const prn = line.line_kind === "prn" || Boolean(line.times);
+  const count = prn ? line.times ?? line.days : line.days;
+  return count ? `${count}${prn ? "回分" : "日分"}` : "";
+}
 // The read view of the lines: one row per drug, the rp number first; an as-needed count reads as 回分.
 function rxTable(lines, rpNumbers = null) {
   // One 服用期間 column holds both dates, so the headings match the cells.
@@ -15,7 +20,7 @@ function rxTable(lines, rpNumbers = null) {
     // Each cell names its field, which phones show in place of the hidden column headings.
     const period = rxPeriodText(line.started_on, line.ended_on);
     const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
-    const amount = line.line_kind === "prn" || line.times ? (line.times ? `${line.times}回分` : "") : line.days ? `${line.days}日分` : "";
+    const amount = rxLineCount(line);
     const total = line.total_quantity != null ? `総量 ${line.total_quantity}${line.total_unit || ""}` : "";
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     [first ? `剤${numbers[position]}` : "", line.drug_name, line.dose, line.usage, [amount, total].filter(Boolean).join(" ／ "), period, kind].forEach((value, column) => {
@@ -118,7 +123,7 @@ function rxComparisonLabel(other, state) {
   return reasons[state] || "比べる前回の処方はありません。";
 }
 function rxLineLabel(line, i) {
-  return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, line.days ? `${line.days}日分` : ""].filter(Boolean).join(" ・ ");
+  return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, rxLineCount(line)].filter(Boolean).join(" ・ ");
 }
 function rxCopyButtons(rx, reload) {
   const actions = recordActions("処方を写す", reload);
