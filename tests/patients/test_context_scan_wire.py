@@ -449,3 +449,37 @@ def test_overview_without_a_facts_digest_stays_shown_after_a_new_scan_row(runtim
     # A row of the raised generation does not change the digest the earlier overview was bound to.
     assert state._prior_scan_contract(state._shown(led.db, 1)[1]['contract'])
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+
+
+@pytest.mark.parametrize('bad_group', [0, 1])
+def test_only_repair_the_original_summary_group_with_its_own_answer_index(bad_group):
+    source = _source('合成の管理者が服薬を支援。')
+    summary = '甲' * 19000
+    source['derived_summaries'] = [{'kind': 'extract_v1', 'text': summary}]
+    supported = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+                 'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}
+    unsupported = {'u': [0], 'category': 'living', 'subject': 'patient',
+                   'details': [{'key': 'value', 'value': '原文に無い値'}]}
+    initial, repairs = [], []
+
+    def answer(payload):
+        assert len(json.dumps(payload, ensure_ascii=False)) <= plan.MAX_PROMPT_CHARS
+        pages = payload['derived_summaries']
+        if 'rejected' in payload:
+            assert payload['rejected'] == [{'index': 2, 'reason': 'details_not_in_quote'}]
+            repairs.extend(pages)
+        else:
+            initial.append(pages)
+            if len(initial) - 1 == bad_group:
+                return {'new': [supported, supported, unsupported]}
+        return {'new': [supported]}
+
+    saved = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
+    assert len(initial) == 2
+    start = initial[bad_group][0]['span'][0]
+    for page in repairs:
+        assert page['length'] == len(summary)
+        assert page['span'] == [start, start + len(page['text'])]
+        start += len(page['text'])
+    assert start == initial[bad_group][-1]['span'][1]
+    assert saved['complete'] and saved['repairs'] == 1 and len(saved['facts']) == 1
