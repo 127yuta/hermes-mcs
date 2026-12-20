@@ -1360,16 +1360,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   for (const item of confirmationChips(row)) footer.append(item);
-  const stampNotes = detailed && row.stamps ? stampDetail(row.stamps) : [];
-  const stampLine = row.stamp_line && chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted");
-  const actors = row.stamps?.actors, actorWarning = actorStates()[actors?.state];
-  const foldActors = row.stamps?.state === "observed" && row.stamps.counts?.length &&
-    (actorWarning || actors?.state === "complete") &&
-    (stampLine && actors.items?.length || stampNotes.length && ["stale", "complete"].includes(actors.state));
-  if (foldActors) {
-    if (actorWarning) footer.append(chip(`押した人 ${actorWarning}`, "warn"));
-    if (row.stamps.refresh_failed) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
-  } else if (stampLine) footer.append(stampLine);
+  const stampNotes = postStampNotes(row, detailed, footer);
   if (row.stamps?.self) {
     const mine = chip("自分のスタンプ ", "info");
     mine.classList.add("stamp-mine");
@@ -1384,9 +1375,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const stamp = localStampControls(row, room), request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
-  if (foldActors) content.append(el("details", null, "post-note stamp-actors",
-    el("summary", "押した人", null, ...row.stamps.counts.map(({emoji, count}) => stampValue(emoji, count))), stampLine, ...stampNotes));
-  else content.append(...stampNotes);
+  content.append(...stampNotes);
   article.append(content); return article;
 }
 function confirmationActor(actor) {
@@ -1478,18 +1467,55 @@ function observedChanges(row) {
   return chips;
 }
 const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});
-function stampDetail(stamps) {
-  // Who pressed which stamp, and whether that list is complete, current, failed or not fetched.
-  const lines = [];
-  const actors = stamps.actors || {};
-  if (stamps.state === "observed" && stamps.counts?.length) {
-    if (actors.state === "complete" || actors.state === "stale") {
-      const names = (actors.items || []).map(actor => `${actor.emoji} ${actor.name || "氏名不明"}${actor.profession ? `（${actor.profession}）` : ""}${actor.self ? "（自分）" : ""}`);
-      lines.push(el("p", `押した人${actors.state === "stale" ? "（古い情報）" : ""}: ${names.join(" / ") || "氏名の記録なし"}${actors.observed_at != null ? ` · ${postTime(actors.observed_at)} 時点` : ""}`, "post-note"));
-    } else lines.push(el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note"));
+function postStampNotes(row, detailed, footer) {
+  const stamps = row.stamps, actors = stamps?.actors;
+  const mismatch = actors?.count_mismatch;
+  if (stamps?.state !== "observed" || !(stamps.counts?.length || mismatch)) {
+    if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
+    return detailed && stamps ? stampDetail(stamps) : [];
   }
-  if (stamps.state === "invalid") lines.push(el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note"));
-  return lines;
+  // Counts and people are collected separately. Never imply that one observation dates both.
+  const warning = actorStates()[actors?.state];
+  if (warning) footer.append(chip(`押した人 ${warning}`, "warn"));
+  if (stamps.refresh_failed) footer.append(chip(`スタンプ 再${acquisitionLabel("fetch_failed")}`, "warn"));
+  if (mismatch) footer.append(chip("スタンプの内訳と記録が一致しません", "warn"));
+  const counts = stamps.counts.map(({emoji, count}) => stampValue(emoji, count));
+  const when = stamps.observed_at != null ? `${postTime(stamps.observed_at)} 時点` : "取得時刻不明";
+  const list = actors && (actors.state === "complete" || actors.state === "stale" || actors.observed_at != null);
+  if (!list) {
+    const summary = chip("スタンプ ", "muted");
+    summary.classList.add("post-primary");
+    summary.append(...counts, el("span", when));
+    footer.append(summary);
+    return [];
+  }
+  const heading = mismatch ? "別に取得した記録" : "押した人";
+  const summary = el("summary", heading, null, ...counts);
+  if (!counts.length) summary.append(el("span", "（スタンプなし）"));
+  const at = el("p", `件数の取得　${when}`, "post-note");
+  return [el("details", null, "post-note stamp-actors", summary, at,
+    ...stampDetail(stamps, {detailed, own: row.sender_self}))];
+}
+function stampDetail(stamps, {detailed = true, own = false} = {}) {
+  if (stamps.state === "invalid") return [el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note")];
+  const actors = stamps.actors || {};
+  if (stamps.state !== "observed" || !(stamps.counts?.length || actors.count_mismatch)) return [];
+  if (actors.state !== "complete" && actors.state !== "stale" && actors.observed_at == null) {
+    return [el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note")];
+  }
+  const warning = actorStates()[actors.state];
+  const when = actors.observed_at != null ? `　${postTime(actors.observed_at)} 時点` : "";
+  const head = el("p", `押した人${warning ? `（${warning}）` : ""}${when}`, "post-note");
+  const items = (actors.items || []).filter(actor => !own || !actor.self);
+  const shown = detailed ? items : items.slice(0, 12);
+  const names = el("div", null, "stamp-names");
+  for (const actor of shown) {
+    const label = (actor.name || "氏名不明") + (actor.profession ? `（${actor.profession}）` : "") + (actor.self ? "（自分）" : "");
+    names.append(el("span", null, "stamp-person", stampValue(actor.emoji), el("span", label)));
+  }
+  if (!shown.length) names.append(el("span", "氏名の記録なし"));
+  if (shown.length < items.length) names.append(el("span", `ほか${items.length - shown.length}人は「詳細・返信」で確認できます。`));
+  return [head, names];
 }
 // Every non-complete wording of stamp_format.thread_stamp_line / actor_line (not actor names such as 氏名不明).
 const stampIncomplete = {test: line => new RegExp(`^スタンプ ${acquisitionLabel("not_fetched")}|再${acquisitionLabel("fetch_failed")}|押した人 (?:${acquisitionLabel("not_fetched")}|${acquisitionLabel("fetch_failed")}|古い情報)|取得状態不明`).test(line)};

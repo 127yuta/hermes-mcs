@@ -1091,13 +1091,13 @@ async function checkMcsData() {
   assert.match(plain, /@自分宛て/); assert.doesNotMatch(plain, /ピン留め|ブックマーク/);
   assert.match(plain, /変更を検知（取得側の観測 /); assert.doesNotMatch(plain, /削除を観測/);
   assert.match(plain, /自分のスタンプ\s+いいね/);
-  assert.match(detailed, /押した人（古い情報）: 👍 合成 医師/);
+  assert.match(detailed, /押した人（古い情報）[\s\S]*いいね[\s\S]*合成 医師/);
   assert.equal(texts(run("urgencyChips")({level: "low", label: null, review_label: null})), "");
   const complete = run("post")({...row, stamp_line: "スタンプ 👍1",
     stamps: {...row.stamps, actors: {...row.stamps.actors, state: "complete"}}}, true);
   const names = complete.querySelector(".stamp-actors");
   assert.ok(!names.open);
-  assert.match(content(names), /押した人: 👍 合成 医師/);
+  assert.match(content(names), /押した人[\s\S]*いいね[\s\S]*合成 医師/);
   for (const detail of [true, false]) {
     const stale = run("post")({...row, stamp_line: "スタンプ 👍1 合成 医師 · 押した人 古い情報",
       stamps: {...row.stamps, refresh_failed: true}}, detail);
@@ -1107,6 +1107,23 @@ async function checkMcsData() {
     assert.doesNotMatch(status, /合成 医師/);
     assert.match(status, /押した人 古い情報/);
     assert.match(status, /スタンプ 再取得失敗/);
+  }
+  for (const detailed of [false, true]) {
+    for (const counts of [[], [{emoji: "🙏", count: 1}]]) {
+      const mixed = run("post")({...row, sender_self: false, stamps: {...row.stamps, counts, observed_at: 1793491200,
+        actors: {...row.stamps.actors, observed_at: 1793498400, state: "complete", count_mismatch: true}}}, detailed);
+      const list = mixed.querySelector(".stamp-actors");
+      assert.ok(list && !list.open);
+      assert.match(content(mixed.querySelector(".post-footer")), /内訳と記録が一致しません/);
+      assert.match(content(list), /件数の取得[\s\S]*09:00[\s\S]*押した人[\s\S]*11:00[\s\S]*合成 医師/);
+      assert.equal(list.querySelector("summary").querySelectorAll(".stamp-image").length, counts.length);
+      if (!counts.length) assert.match(content(list.querySelector("summary")), /スタンプなし/);
+    }
+    const missing = run("post")({...row, stamps: {...row.stamps, self: "", actors: {state: "not_fetched"},
+      observed_at: 1793491200}}, detailed);
+    const footer = missing.querySelector(".post-footer");
+    assert.ok(footer.querySelector(".stamp-good"));
+    assert.match(content(footer), /押した人 未取得[\s\S]*いいね[\s\S]*09:00/);
   }
   const sourcePost = run("post")(row);
   const disclosure = sourcePost.querySelector(".chip-urgent"), reason = sourcePost.querySelector(".urgency-reasons");

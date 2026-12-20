@@ -1,6 +1,7 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
+from collections import Counter
 import hashlib
 import hmac
 import json
@@ -811,11 +812,15 @@ def _message(view, row, reads):
     metadata = {**row["message_metadata"], "own_post": own}
     # Who pressed each stamp, for every post as on the chat thread (one's own post counts others only).
     actors = row.get("reaction_actors") or reads.actors[mid]
-    result["stamp_line"] = (thread_stamp_line(metadata, actors)
-                            if stamp_counts(metadata) != {} or metadata["last_error"] else "")
+    stamps = _stamps(metadata, actors)
+    result["stamps"] = stamps
+    # A later actor fetch can reflect a different count. Keep the captured totals and the separately
+    # dated list, without attaching those names to the capture's observation time.
+    mismatch = stamps["actors"].get("count_mismatch")
+    result["stamp_line"] = (thread_stamp_line(metadata, {**actors, "actors": []} if mismatch else actors)
+                            if stamps["counts"] != [] or metadata["last_error"] or mismatch else "")
     # The stamp approval must refer to this read, even if a newer snapshot is adopted before the click.
     result["generation_id"] = _generation_id(view)
-    result["stamps"] = _stamps(metadata, actors)
     if post["is_archived"]:
         result["stamps"]["archived"] = True
     result["flags"] = flags(metadata, view._identity()[0])
@@ -888,19 +893,26 @@ def _stamps(metadata, actors):
     observed = metadata["reactions_status"] == "observed"
     actors = actors or {}
     complete_at = actors.get("complete_at")
+    names = {"state": actors.get("state") or "not_fetched",
+             "observed_at": complete_at if type(complete_at) in (int, float) else None,
+             "items": []}
+    if names["observed_at"] is not None:
+        names["items"] = [{"emoji": STAMP_EMOJI.get(actor.get("reaction_type"), "❔"),
+                           "name": actor.get("name") if isinstance(actor.get("name"), str) else None,
+                           "profession": actor.get("profession") if isinstance(actor.get("profession"), str) else None,
+                           "self": actor.get("self") is True}
+                          for actor in actors.get("actors") or []]
+        if observed and names["state"] != "not_fetched":
+            # Match the scope of stamp_counts: your own reaction is shown separately on your posts.
+            listed = Counter(item["emoji"] for item in names["items"]
+                             if not (metadata.get("own_post") and item["self"]))
+            if listed != counts:
+                names["count_mismatch"] = True
     return {"state": metadata["reactions_status"], "refresh_failed": bool(metadata["last_error"]),
             "observed_at": metadata["reactions_observed_at"],
             "counts": None if counts is None else [{"emoji": emoji, "count": n} for emoji, n in counts.items()],
             "self": self_stamps(metadata) if observed else None,
-            "own_state": own_observation(metadata)["state"],
-            "actors": {"state": actors.get("state") or "not_fetched",
-                       "observed_at": complete_at if type(complete_at) in (int, float) else None,
-                       "items": [{"emoji": STAMP_EMOJI.get(actor.get("reaction_type"), "❔"),
-                                  "name": actor.get("name") if isinstance(actor.get("name"), str) else None,
-                                  "profession": actor.get("profession") if isinstance(actor.get("profession"), str)
-                                  else None, "self": actor.get("self") is True}
-                                 for actor in actors.get("actors") or []]
-                       if type(complete_at) in (int, float) else []}}
+            "own_state": own_observation(metadata)["state"], "actors": names}
 
 
 def _urgency(details):

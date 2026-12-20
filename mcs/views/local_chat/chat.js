@@ -336,9 +336,19 @@ function chatFoldTiers(content, compact = false) {
   const labels = states.children.length ? ["状態・確認"] : [];
   if (commands) {
     // One direct path to stamps at every density, including replies.
-    const direct = [".stamp-picker", ".stamp-unavailable"];
-    if (!compact) direct.unshift(".chat-save", ".chat-reviewed-toggle");
-    for (const selector of direct) {
+    if (!compact) {
+      const tools = el("span", null, "chat-quick-tools");
+      for (const selector of [".chat-save", ".chat-reviewed-toggle"]) {
+        const node = commands.querySelector(selector);
+        if (node) tools.append(node);
+      }
+      if (tools.children.length) {
+        const notice = [...keep.children].find(node => node.classList.contains("chip"));
+        if (notice) notice.before(tools);
+        else keep.append(tools);
+      }
+    }
+    for (const selector of [".stamp-picker", ".stamp-unavailable"]) {
       const node = commands.querySelector(selector);
       if (node) keep.append(node);
     }

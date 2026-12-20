@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -294,6 +295,76 @@ class ChatPageReadsTest(unittest.TestCase):
             self.assertEqual(set(page), {1, 3})
             self.assertIsNot(page[1], page[3])
             self.assertEqual(page[1], message_observations.get_message_metadata(db, 1))
+
+
+class ChatStampReadsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "messages.db"
+        now = int(time.time()) - 60
+        cls.fetched_at = now + 30
+
+        def capture(count, *, own=False, at=now):
+            values = [{"type": "viewed", "count": count, "self_reacted": own}] if count else []
+            return json.dumps({"reactions": {"value": values, "observed_at": at}})
+
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.execute("INSERT INTO patients(project_id,patient_name,project_type) VALUES(11,'合成 試験','medical')")
+                self_identity.record_station_staff(db, [{"staff_id": 8, "is_self": True}, {"staff_id": 7}])
+                db.executemany("INSERT INTO messages(message_id,project_id,parent_id,sender_id,posted_at_ts,"
+                               "body_text,body_state,content_hash) VALUES(?,11,?,?,?,'合成 本文','full',printf('%064x',?))",
+                               [(mid, 1 if mid == 2 else None, 8 if mid in (4, 5) else 7, now + mid, mid)
+                                for mid in range(1, 8)])
+                db.executemany("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES(?,?,?,?)", [
+                    (1, "capture", capture(1), now), (1, "shadow", capture(2, at=now + 20), now + 20),
+                    (2, "capture", capture(1), now), (2, "shadow", capture(1, at="invalid"), now + 20),
+                    (3, "capture", capture(1), now), (4, "capture", capture(2, own=True), now),
+                    (5, "capture", capture(1, own=True), now), (6, "capture", capture(0), now),
+                    (7, "capture", capture(1), now)])
+            other = {"actor_id": 9, "name": "合成甲", "reaction_type": "viewed"}
+            me = {"actor_id": 8, "name": "合成本人", "reaction_type": "viewed"}
+            for mid, actors in enumerate(([other, other | {"actor_id": 10, "name": "合成乙"}], [other], [other],
+                                          [me, other], [me], [other], [other | {"reaction_type": "good"}]), 1):
+                store.save_reaction_actors(mid, actors, True, now=cls.fetched_at)
+            with store.db as db:
+                db.execute("UPDATE message_reaction_actor_fetch SET complete_at='invalid' WHERE message_id=3")
+        cls.view = mcs_view.View(ledger.publish_snapshot(str(path), str(path.parent / "snapshots")))
+        cls.addClassCleanup(cls.view.close)
+
+    def test_invalid_stamp_times_do_not_drop_other_posts_or_replies(self):
+        for project in (None, 11):
+            page = chat.chats(self.view, {11}, project=project)
+            rows = {item["message_id"]: item for item in page["items"]}
+            self.assertEqual(set(rows), {1, 3, 4, 5, 6, 7})
+            self.assertEqual(rows[1]["stamps"]["actors"]["state"], "complete")
+            self.assertEqual(rows[3]["stamps"]["actors"], {"state": "failed", "observed_at": None, "items": []})
+            reply, = page["replies"]
+            self.assertEqual(reply["body_text"], "合成 本文")
+            self.assertEqual(reply["reply_card"]["parent_id"], 1)
+            self.assertEqual(reply["stamps"]["actors"]["state"], "stale")
+            self.assertEqual(reply["stamps"]["actors"]["observed_at"], self.fetched_at)
+            self.assertEqual(reply["stamps"]["actors"]["items"][0]["name"], "合成甲")
+
+    def test_count_and_names_are_combined_only_for_matching_stamp_sets(self):
+        page = chat.chats(self.view, {11}, project=11)
+        rows = {item["message_id"]: item for item in page["items"]}
+        for mid in (1, 6, 7):  # increased, previously empty, or same total but a different stamp
+            self.assertTrue(rows[mid]["stamps"]["actors"]["count_mismatch"])
+            self.assertNotIn("合成甲", rows[mid]["stamp_line"])
+            self.assertIn("時点", rows[mid]["stamp_line"])
+        self.assertIn("👀1", rows[1]["stamp_line"])
+        self.assertEqual(rows[1]["stamps"]["counts"], [{"emoji": "👀", "count": 1}])
+        self.assertEqual(len(rows[1]["stamps"]["actors"]["items"]), 2)
+        self.assertEqual(rows[1]["stamps"]["actors"]["observed_at"], self.fetched_at)
+        self.assertNotIn("count_mismatch", rows[4]["stamps"]["actors"])
+        self.assertIn("合成甲", rows[4]["stamp_line"])
+        self.assertNotIn("合成本人", rows[4]["stamp_line"])
+        self.assertNotIn("count_mismatch", rows[5]["stamps"]["actors"])
+        self.assertEqual(rows[5]["stamp_line"], "")
+        self.assertEqual(rows[5]["stamps"]["self"], "👀")
 
 
 def _feed_layout(root, rooms, per_room, attachments):
