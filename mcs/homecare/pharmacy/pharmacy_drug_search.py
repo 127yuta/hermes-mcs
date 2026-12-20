@@ -54,7 +54,7 @@ def preferred(db, *, today=None):
     if today is None:
         import homecare_visits  # deferred: the site's calendar day only matters for the recent window
         today = date.fromisoformat(homecare_visits.site_today())
-    first_day = (today - timedelta(days=RECENT_DAYS)).isoformat()
+    first_day = (today - timedelta(days=RECENT_DAYS - 1)).isoformat()  # today is the 90th day
     return {"adopted": adopted, "recent": dict(_recent(db, system, first_day))}
 
 

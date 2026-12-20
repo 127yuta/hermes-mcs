@@ -93,6 +93,7 @@ def test_adopted_then_recent_by_count_then_the_rest_and_adopted_stay_first_past_
     for _ in range(3):
         _prescribe(db, actor, patient, [_code(27)], days_ago=10)
     _prescribe(db, actor, patient, [_code(25), _code(25)], days_ago=89)
+    _prescribe(db, actor, patient, [_code(26)], days_ago=90)              # today and the 89 days before are the 90 days
     _prescribe(db, actor, patient, [_code(26)], days_ago=91)              # outside the 90 days
     _prescribe(db, actor, patient, [_code(23)], days_ago=5, system="demo")  # another code system
     voided = _prescribe(db, actor, patient, [_code(24)], days_ago=3)

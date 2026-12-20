@@ -150,44 +150,6 @@ def _clean_line(line, bad, where):
     return row
 
 
-def _blank_value(value):
-    if value is None or value is False:
-        return True
-    if isinstance(value, str):
-        return not value.strip()
-    if isinstance(value, (list, tuple, dict)):
-        return not value
-    return False
-
-
-def _empty_input_line(line):
-    """A row the input carries nothing in: known keys only, and every one of them blank."""
-    return isinstance(line, dict) and all(key in LINE_FIELDS for key in line) \
-        and all(_blank_value(value) for value in line.values())
-
-
-def draft_lines(lines):
-    """The validated lines of a prescription still being composed; nothing here is stored.
-
-    A row without any input drops out — a form's untouched placeholder row is not content. Every other
-    row answers to the same schema a save answers to, and the error fields count the rows as sent,
-    so the form can mark the very row it shows."""
-    if not isinstance(lines, list):
-        raise InvalidFields(["lines"])
-    bad = []
-    rows = []
-    if len(lines) > MAX_LINES:
-        bad.append(f"lines.{MAX_LINES + 1}")
-    else:
-        for index, line in enumerate(lines, 1):
-            if _empty_input_line(line):
-                continue
-            rows.append(_clean_line(line, bad, f"lines.{index}"))
-    if bad:
-        raise InvalidFields(bad)
-    return rows
-
-
 def _line(row):
     # Every reader goes through here, so an old as-needed count reads as a count everywhere (copy, differences, review).
     return rp.prn_times({**dict(row), "timings": json.loads(row["timings"] or "[]"),
@@ -289,9 +251,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         origin = prescription(db, copied_from)
         require_same_version(origin, expected_source_version, optional=True)
         if origin["patient_id"] != row["patient_id"]:
-            # Across patients only a wrong-patient void's re-entry, never a quiet move.
-            if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":
-                raise ValueError("copy_not_allowed")
+            # Never across patients (#1084): a wrong-patient void is entered again for the right patient.
+            raise ValueError("copy_not_allowed")
     row["entry_method"] = "copy" if copied_from is not None else "manual"
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
