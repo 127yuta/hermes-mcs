@@ -52,9 +52,23 @@ function rxRpNumbers(lines) {
   });
 }
 // ``{amount, unit}`` of a plain dose such as 「1錠」 or 「0.5 錠」; null for anything else (pharmacy_rp.dose_amount).
-function rxDoseAmount(dose) {
-  const match = String(dose || "").normalize("NFKC").trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*([^\s0-9.]{1,10})$/);
-  return match ? {amount: Number(match[1]), unit: match[2]} : null;
+const RX_PLAIN_UNITS = new Set("錠 包 枚 カプセル mg g mL ml 単位 本 瓶 袋 μg mcg 滴 管 個".split(" "));
+function rxDoseAmount(dose, count = 1, checkUnit = null) {
+  if (!Number.isInteger(count) || count < 1 || count > 999 || !dose || dose.length > 60) return null;
+  const match = String(dose).normalize("NFKC").trim()
+    .match(/^([0-9]+)(?:\.([0-9]+))?\s*([^\s0-9.]{1,10})$/u);
+  if (!match || (checkUnit === null ? !RX_PLAIN_UNITS.has(match[3]) : match[3] !== checkUnit)) return null;
+  // Multiply decimal digits first; rounding to seven places used to erase small totals.
+  const fraction = match[2] || "";
+  const digits = BigInt(match[1] + fraction) * BigInt(count);
+  const amount = Number(`${digits}e-${fraction.length}`);
+  return amount > 0 || checkUnit ? {amount, unit: match[3]} : null;
+}
+function rxKeepsPrnTotal(row, count, total, unit) {
+  const old = row.line, line = rxDrugValues(row);
+  return row.recordedDrug && old.line_kind === "prn" && old.times === count &&
+    old.total_quantity === total && old.total_unit === unit &&
+    ["drug_name", "code_system", "drug_code", "dose"].every(key => (old[key] || "") === (line[key] || ""));
 }
 const rxNumber = value => String(value ?? "").trim() === "" ? null : Number(value);
 // A value changed by the screen tells the form it changed, as typing would (dirty tracking and problems listen).

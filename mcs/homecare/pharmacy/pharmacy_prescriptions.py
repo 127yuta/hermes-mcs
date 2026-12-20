@@ -1,6 +1,7 @@
 """The pharmacy module's prescription history: a prescription and its drug lines, versioned and audited."""
 from __future__ import annotations
 
+from collections import Counter
 import json
 import math
 import re
@@ -31,7 +32,7 @@ _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
 
 
-def _clean(db, values):
+def _clean(db, values, *, previous=()):
     bad = unknown_fields(values, FIELDS)
     row = {"institution": text_field(values, bad, "institution", 100),
            "department": text_field(values, bad, "department", 60),
@@ -60,8 +61,10 @@ def _clean(db, values):
     elif len(lines) > MAX_LINES:
         bad.append(f"lines.{MAX_LINES + 1}")
         lines = []
+    # There are no stable line ids. Match each saved quantity at most once, even across Rp reordering.
+    previous_totals = Counter(rp.total_identity(line) for line in previous if line["times"] and line["total_quantity"] is not None)
     for index, line in enumerate(lines, 1):
-        cleaned.append(_clean_line(line, bad, f"lines.{index}"))
+        cleaned.append(_clean_line(line, bad, f"lines.{index}", previous_totals))
     if not bad:
         bad.extend(rp.rp_errors(cleaned))
     groups, mixes = [], []
@@ -78,7 +81,7 @@ def _line_value(line, field, blank):
     return blank if value in (None, "") else value
 
 
-def _clean_line(line, bad, where):
+def _clean_line(line, bad, where, previous_totals):
     if not isinstance(line, dict) or any(key not in LINE_FIELDS for key in line):
         bad.append(where)
         return {}
@@ -155,7 +158,7 @@ def _clean_line(line, bad, where):
     # An as-needed count sent as days (the screen before the rp form) is read by the same rule as a stored one.
     row = rp.prn_times(row)
     if not errors:
-        errors.extend(rp.kind_errors(row))
+        errors.extend(rp.kind_errors(row, previous_totals))
     bad.extend(f"{where}.{field}" for field in errors)
     return row
 
@@ -334,7 +337,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
     _check_carry_over(before, values)
-    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, previous=before["lines"])
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
@@ -404,13 +407,15 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     has yet (a save would create it, so no earlier prescription shares it)."""
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
+    before = None
     if prescription_id is not None:
         if "patient_id" in values or "copied_from" in values:
             raise InvalidFields(["values"])
         before = prescription(db, prescription_id)
         _check_carry_over(before, values)
         values = {field: before[field] for field in FIELDS} | values
-    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"},
+                              previous=before["lines"] if before else ())
     _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                        expected_previous_key=expected_previous_key)
     source_id = sources.find(db, row["institution"], row["department"])

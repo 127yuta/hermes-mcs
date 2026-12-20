@@ -127,8 +127,9 @@ function rxProblems(form, serverFields = [], askDate = false) {
         else if (total.validity?.valid === false || !(Number(total.value) > 0)) mark(total, "総量は0より大きい数で入力してください。");
         else if (!unit) mark(row.inputs.total_unit, "総量の単位を入力してください。");
         else if (kind === "prn") {
-          const dose = rxDoseAmount(row.inputs.dose.value), count = Number(get("times").value);
-          if (dose?.unit === unit && count > 0 && Math.abs(Number(total.value) - dose.amount * count) > 1e-6) {
+          const count = Number(get("times").value), calculated = rxDoseAmount(row.inputs.dose.value, count, unit.normalize("NFKC"));
+          if (calculated && Number(total.value) !== calculated.amount &&
+              !(grid.record?.prescription_id && rxKeepsPrnTotal(row, count, Number(total.value), unit))) {
             mark(total, "総量が1回量×回数と一致しません。");
           }
         }

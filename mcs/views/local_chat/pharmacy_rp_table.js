@@ -310,7 +310,7 @@ function rxGrid(record, options = {}) {
       if (event?.rxFilled) return;
       row.unitEntered = Boolean(unit.value.trim());
       // A unit edit cannot convert a previously calculated number to the new unit.
-      if (row.totalAuto && unit.value.trim() !== rxDoseAmount(row.inputs.dose.value)?.unit) {
+      if (row.totalAuto && unit.value.trim().normalize("NFKC") !== rxDoseAmount(row.inputs.dose.value)?.unit) {
         total.value = "";
         row.totalAuto = false;
         row.parts.auto.textContent = "";
@@ -843,9 +843,9 @@ function rxGrid(record, options = {}) {
           row.parts.auto.textContent = "";
           continue;
         }
-        const dose = rxDoseAmount(row.inputs.dose.value), count = Number(times.value);
-        if (rp.kind !== "prn" || !dose || !Number.isInteger(count) || count < 1 || count > 999 ||
-            (row.unitEntered && unit.value.trim() !== dose.unit)) {
+        const calculated = rxDoseAmount(row.inputs.dose.value, Number(times.value));
+        if (rp.kind !== "prn" || !calculated ||
+            (row.unitEntered && unit.value.trim().normalize("NFKC") !== calculated.unit)) {
           if (row.totalAuto) {
             total.value = "";
             if (!row.unitEntered) unit.value = "";
@@ -854,9 +854,8 @@ function rxGrid(record, options = {}) {
           row.parts.auto.textContent = "";
           continue;
         }
-        // The server takes a total within 1e-6 of the count times the dose; 1e-7 only trims the float noise.
-        total.value = String(Math.round(dose.amount * count * 1e7) / 1e7);
-        if (!row.unitEntered) unit.value = dose.unit;
+        total.value = String(calculated.amount);
+        if (!row.unitEntered) unit.value = calculated.unit;
         row.totalAuto = true;
         row.parts.auto.textContent = "回数×1回量";
       }

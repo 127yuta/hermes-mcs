@@ -20656,7 +20656,7 @@ async function checkPrescriptionPeriodFollows() {
   } finally {h.restore();}
 }
 
-// Review 2026-12-20: an as-needed total is the count times the dose to the server's precision (1e-6), and an old line
+// Review 2026-12-20: an as-needed total is the decimal product of the count and dose, and an old line
 // opens without a total the screen made up.
 async function checkPrescriptionPrnTotal() {
   const h = rxWorkspaceHarness();
@@ -20679,6 +20679,41 @@ async function checkPrescriptionPrnTotal() {
     assert.equal(total.value, "1", "a total typed by hand stays");
     assert.match(h.run("rxProblems")(form).find(issue => issue.input === total).text, /1回量×回数/);
 
+    const precise = h.run("rxForm")(1, old, () => {});
+    await settle();
+    const line = precise.grid.rows()[0].inputs, times = precise.grid.rps()[0].inputs.times;
+    h.type(precise, "3", times);
+    for (const [input, expected] of [["0.00000001mg", 3e-8], ["0.00000002mg", 6e-8], ["0.33333333g", 0.99999999],
+      ["０．１ｍｇ", 0.3], ["1.5 mL", 4.5]]) {
+      h.type(precise, input, line.dose);
+      assert.equal(Number(line.total_quantity.value), expected, input);
+      assert.ok(!h.run("rxProblems")(precise).some(issue => issue.input === line.total_quantity));
+    }
+    for (const unclear of ["1錠まで", "1錠／回", "1錠と半錠", "1mg/kg", "1錠以下", "0錠"]) {
+      h.type(precise, unclear, line.dose);
+      assert.equal(line.total_quantity.value, "", unclear);
+      assert.equal(line.total_unit.value, "");
+    }
+    h.type(precise, "1mg", line.dose);
+    h.type(precise, "ｍｇ", line.total_unit);
+    assert.equal(line.total_quantity.value, "3");
+    h.type(precise, "9", line.total_quantity);
+    assert.ok(h.run("rxProblems")(precise).some(issue => issue.input === line.total_quantity));
+    h.type(precise, "1組", line.dose);
+    h.type(precise, "組", line.total_unit);
+    assert.ok(h.run("rxProblems")(precise).some(issue => issue.input === line.total_quantity),
+      "an explicit total in a matching unit is still checked even without automatic completion");
+
+    const rounded = {...old, lines: [{...old.lines[0], dose: "0.33333333g", times: 3, total_quantity: 1, total_unit: "g"}]};
+    for (const id of [12, null]) {
+      const edit = h.run("rxForm")(1, {...rounded, prescription_id: id}, () => {});
+      await settle();
+      const inputs = edit.grid.rows()[0].inputs;
+      const mismatch = () => h.run("rxProblems")(edit).some(issue => issue.input === inputs.total_quantity);
+      assert.equal(mismatch(), !id, "a historical total can be kept only in its original prescription");
+      h.type(edit, "別の合成散", inputs.drug_name);
+      assert.ok(mismatch());
+    }
     const changing = h.run("rxForm")(1, null, () => {});
     await settle();
     const body = changing.grid.rps()[0], drug = changing.grid.rows()[0];
@@ -21957,7 +21992,12 @@ async function checkPrescriptionAfterSaving() {
     const asNeeded = await open({...line, drug_name: "合成薬B", drug_code: "610000002", usage: "不眠時", line_kind: "prn",
       dose: "1錠", times: 10, per_day: null, timings: [], total_unit: "錠", route: "", administration: ""});
     h.type(asNeeded, "2錠", asNeeded.grid.rows()[0].inputs.dose);
+    const updates = h.updated().length;
     await submit(asNeeded);
+    assert.equal(h.updated().length, updates, "a stored total of 10 cannot cover 2 tablets ten times");
+    h.type(asNeeded, "20", asNeeded.grid.rows()[0].inputs.total_quantity);
+    await submit(asNeeded);
+    assert.equal(h.updated().length, updates + 1);
     const prn = h.updated().at(-1)[1].values.lines[0];
     assert.equal(prn.line_kind, "prn");
     assert.equal(prn.times, 10);

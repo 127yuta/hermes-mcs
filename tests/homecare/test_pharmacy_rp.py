@@ -214,8 +214,49 @@ def test_dose_amounts_are_read_only_when_plain():
     assert pharmacy_rp.dose_amount("1錠") == (1.0, "錠")
     assert pharmacy_rp.dose_amount("0.5 錠") == (0.5, "錠")
     assert pharmacy_rp.dose_amount("２カプセル") == (2.0, "カプセル")
-    for unreadable in ("", "1〜2錠", "適量", "1錠 朝", None):
+    for unreadable in ("", "1〜2錠", "適量", "1錠 朝", "1錠まで", "1錠以下", "1錠／回", "1錠と半錠",
+                       "1錠/日", "1mg/kg", "1mg/mL", "0錠", None):
         assert pharmacy_rp.dose_amount(unreadable) is None
+
+
+@pytest.mark.parametrize("dose, unit, exact, wrong", [
+    ("0.00000001mg", "mg", 3e-8, 1e-7), ("0.33333333g", "g", 0.99999999, 1),
+    ("０．１ｍｇ", "mg", 0.3, 0.300001), ("1mg", "ｍｇ", 3, 9), ("1㎎", "㎎", 3, 9), ("1組", "組", 3, 9),
+])
+def test_prn_total_uses_decimal_product_and_equivalent_units(ledger, dose, unit, exact, wrong):
+    db, actor, pid = ledger
+    line = _prn_line("合成薬", 1, dose=dose, times=3, total_unit=unit, total_quantity=wrong)
+    with pytest.raises(records.InvalidFields) as exc:
+        rx.create(db, _new(pid, [line]), actor=actor)
+    assert "lines.1.total_quantity" in exc.value.fields
+    saved = rx.create(db, _new(pid, [{**line, "total_quantity": exact}]), actor=actor)
+    assert saved["lines"][0]["total_quantity"] == exact
+    assert saved["lines"][0]["total_unit"] == unit
+
+
+def test_legacy_prn_total_stays_with_the_same_drug_and_cannot_be_duplicated(ledger):
+    db, actor, pid = ledger
+    original = _prn_line("合成薬", 1, dose="0.33333333g", times=3, total_unit="g", total_quantity=0.99999999,
+                         code_system="mhlw_medicine", drug_code="900000001")
+    other = {**original, "drug_code": "900000002"}
+    key = rx.create(db, _new(pid, [original, other]), actor=actor)["prescription_id"]
+    with homecare_store.transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET total_quantity=1 WHERE prescription_id=? AND position=1", (key,))
+    old, current = rx.prescription(db, key)["lines"]
+    values = {"lines": [current, old], "prep_groups": [], "mixes": [], "note": "合成訂正"}
+    assert rx.draft(db, values, prescription_id=key)["lines"][1]["total_quantity"] == 1
+    saved = rx.update(db, key, values, actor=actor, expected_version=1)
+    assert saved["lines"][1]["total_quantity"] == 1
+    for lines in ([old, old], [{**old, "drug_code": other["drug_code"]}], [{**old, "drug_name": "別の合成薬"}],
+                  [{**old, "dose": "0.33333332g"}], [{**old, "times": 4}], [{**old, "total_quantity": 1.0000001}]):
+        changed = {**values, "lines": lines}
+        with pytest.raises(records.InvalidFields):
+            rx.draft(db, changed, prescription_id=key)
+        with pytest.raises(records.InvalidFields):
+            rx.update(db, key, changed, actor=actor, expected_version=saved["version"])
+    with pytest.raises(records.InvalidFields):
+        rx.create(db, _new(pid, [old]), actor=actor)
+    assert rx.prescription(db, key) == saved
 
 
 # ---- 2.5・2.7: 旧データの読み方と、保存での書き直し ----
