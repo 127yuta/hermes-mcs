@@ -149,6 +149,7 @@ def test_fixture_generation_is_deterministic():
 
 def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp_path):
     import common_testkit
+    import homecare_api
     import homecare_testkit
 
     db = homecare_testkit.connect(tmp_path / "homecare.db")
@@ -173,6 +174,28 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
 
         data = loaded["data"]
         expected = data["expected"]
+
+        def rooms():
+            return [dict(row) for row in ledger_db.db.execute(
+                "SELECT project_id,project_type,patient_name,group_name,fetch_state,fetch_reason "
+                "FROM patients ORDER BY project_id")]
+
+        def header(ref):
+            project = homecare_testkit.room_project_id(ref, data)
+            return homecare_api.read(db, "linked", {"project": str(project), "header": "1"},
+                                     registry=homecare_testkit.REGISTRY, mcs_patients=rooms)
+
+        listed = rooms()
+        assert len(listed) == 5 and all(row["fetch_state"] == "pending" for row in listed)
+        assert {row["group_name"] for row in listed if row["project_type"] == "group"} == {
+            facility["name"] for facility in data["facilities"]}
+        assert header("facility_group:FAC-SYN-A") == {"kind": "facility_group", "residents": 16}
+        assert header("facility_group:FAC-SYN-G") == {"kind": "facility_group", "residents": 11}
+        for link in data["resident_room_links"]:
+            room = header(link["room_ref"])
+            assert room["kind"] == "patient_room"
+            assert room["patient"]["patient_id"] == loaded["patient_ids"][link["resident_id"]]
+
         homecare_testkit.apply_source_events(ledger_db, data)
         assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 86
 
@@ -193,6 +216,11 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
             assert stored[project_id] == ("incomplete", reason)
         posted_room = homecare_testkit.room_project_id("facility_group:FAC-SYN-A", data)
         assert stored[posted_room][1] is None
+        assert stored[homecare_testkit.room_project_id("resident_room:R001", data)] == ("pending", None)
+        assert header("resident_room:R020") == {"kind": "patient_room", "patient": None}
+        assert header("facility_group:FAC-SYN-G") == {"kind": "facility_group", "residents": 11}
+        assert [(row["project_id"], row["patient_name"], row["group_name"]) for row in rooms()] == [
+            (row["project_id"], row["patient_name"], row["group_name"]) for row in listed]
     finally:
         ledger_db.close()
         db.close()
