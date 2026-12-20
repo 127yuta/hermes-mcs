@@ -14,6 +14,7 @@ import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
 import pharmacy_staff
+import pharmacy_usage_master
 
 FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note", "lines",
           "prep_groups", "mixes")
@@ -337,25 +338,35 @@ def _rp_form(record):
     return any(line["rp_no"] is not None for line in record["lines"]) or bool(record["prep_groups"] or record["mixes"])
 
 
+def _supplied(line, field):
+    if field in line:
+        return True
+    # A fixed official frequency is always restored from the validated code in directions.clean.
+    if field == "per_day" and isinstance(line.get("direction"), dict):
+        entry = pharmacy_usage_master.get(line["direction"].get("code"))
+        return bool(entry and entry["per_day"])
+    return False
+
+
 def _check_line_fields(previous, lines):
-    """A retained drug must carry its 0020 fields even without an Rp number.
+    """Retained drugs must carry preparation instructions and electronic schedule details.
 
     Lines have no stable id. Count explicit fields per drug and kind, allowing for added, removed or
     reordered rows. Never transfer a missing instruction to another line. An explicit blank clears it.
     """
-    fields = ("times", "route", "administration",
-              "pack_exclusion", "pack_exclusion_note", "kind_source")
+    fields = ("times", "route", "administration", "pack_exclusion", "pack_exclusion_note", "kind_source")
     for name, kind in {(line["drug_name"], line["line_kind"]) for line in previous}:
         old = [line for line in previous if line["drug_name"] == name and line["line_kind"] == kind]
-        required = {field for field in fields if any(line[field] for line in old)}
-        if not required:
-            continue
+        # Historical inferences are not instructions to apply to a newly transcribed prescription.
+        electronic = [line for line in old if line["direction"]]
+        required = {field: sum(bool(line[field]) for line in old) for field in fields}
+        required.update({field: sum(bool(line[field]) for line in electronic)
+                         for field in ("timings", "per_day", "interval_days")})
         sent = [line for line in lines if isinstance(line, dict) and isinstance(line.get("drug_name"), str)
                 and line["drug_name"].strip() == name and line.get("line_kind", kind) == kind]
         removed = max(0, len(old) - len(sent))
-        for field in required:
-            supplied = sum(field in line or (field == "times" and line.get("days") is not None) for line in sent)
-            if supplied + removed < sum(bool(line[field]) for line in old):
+        for field, count in required.items():
+            if count > removed and sum(_supplied(line, field) for line in sent) < count - removed:
                 raise ValueError("stale_client")
 
 

@@ -189,3 +189,30 @@ def test_copy_and_update_need_explicit_clear_of_details(desk):
     raw = _values(pid, line("合成甲", days=14, amount="4")) | {"copied_from": key}
     clear = rx.create(db, raw, expected_source_version=1, actor=actor)["lines"][0]
     assert clear["dosage"]["portions"] == [] and clear["direction"]["supplements"] == []
+
+
+def test_copy_and_update_require_an_explicit_schedule_when_previously_recorded(desk):
+    db, actor, pid = desk
+    original = line(days=14, per_day=2, timings=["morning", "evening"], interval_days=2)
+    source = rx.create(db, _values(pid, original), actor=actor)
+    key = source["prescription_id"]
+    for field in ("timings", "per_day", "interval_days"):
+        incomplete = {k: v for k, v in original.items() if k != field}
+        patch = {"lines": [incomplete], "prep_groups": [], "mixes": []}
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.draft(db, patch, prescription_id=key)
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.update(db, key, patch, expected_version=1, actor=actor)
+        with pytest.raises(ValueError, match="stale_client"):
+            rx.create(db, {**_values(pid, incomplete), "copied_from": key}, expected_source_version=1, actor=actor)
+    assert rx.prescription(db, key) == source
+    clear = dict(original, timings=[], per_day=None, interval_days=None)
+    copied = rx.create(db, {**_values(pid, clear), "copied_from": key}, expected_source_version=1, actor=actor)
+    saved = copied["lines"][0]
+    assert saved["timings"] == [] and saved["per_day"] is None and saved["interval_days"] is None
+    # Reusing a master entry with a fixed count always supplies that count, even without a second copy.
+    fixed = line(days=14, usage="１日３回朝昼夕食後　服用", code="1013044400000000")
+    first = rx.create(db, _values(pid, fixed), actor=actor)
+    values = {"lines": [fixed], "prep_groups": [], "mixes": []}
+    corrected = rx.update(db, first["prescription_id"], values, expected_version=1, actor=actor)
+    assert corrected["lines"][0]["per_day"] == 3
