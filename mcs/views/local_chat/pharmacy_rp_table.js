@@ -258,6 +258,7 @@ function rxGrid(record, options = {}) {
         el("fieldset", null, "rx-detail-group", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
         routeBox, drugs, usageRead)));
     detail.hidden = true;
+    detail.revealField = () => {detail.hidden = false;};
     usageRow.hidden = pending;
     rp.append(usageRow, detail);
     rp.usageRow = usageRow;
