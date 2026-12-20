@@ -479,6 +479,28 @@ def test_standalone_moves_pinned_models_once_the_hermes_registration_is_gone(tmp
     assert not any(c.startswith('curl') and 'huggingface.co' in c for c in _calls(stub))
 
 
+@pytest.mark.parametrize('link', ['directory', 'file'])
+def test_standalone_keeps_a_model_reached_through_a_symlink(tmp_path, link):
+    """A mode directory (or model file) that is a symlink to the other mode's
+    copy is the same bytes, not a second hard link: the migration must never
+    release the old path, which is the only real file."""
+    home, hermes_home, stub, env = _world(tmp_path)
+    _split_production_settings(home, runtime_mode='standalone')
+    models = hermes_home / 'models'
+    models.mkdir(parents=True)
+    source = models / 'Qwen3.5-9B-Q4_K_M.gguf'
+    source.write_text('stub-model-bytes\n')
+    target = home / '.mcs' / 'models'
+    if link == 'directory':
+        target.symlink_to(models, target_is_directory=True)
+    else:
+        target.mkdir(parents=True)
+        (target / source.name).symlink_to(source)
+    result = _run(env, None, '--no-plugin', '--no-services', '--no-recovery')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert source.read_text() == 'stub-model-bytes\n'
+
+
 def test_split_runtime_switch_refuses_unconfigured_target_before_software(tmp_path):
     import provider_settings
 
