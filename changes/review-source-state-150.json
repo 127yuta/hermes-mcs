@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "否定された服薬量や訂正前の測定値を要約や経過から除外",
+  "summary": "服用を否定した記載や、現在の服用量かどうか判断できない記載は、量だけを抜き出さずに原文を残します。別の投稿で訂正・撤回された測定値や、根拠の一部を確認できなくなった測定値は経過から除きます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["元の記載は確認事項に残し、訂正前、撤回済み、根拠未確認を区別します。根拠を確認できる過去の測定値は引き続き経過に表示します。"],
+  "refs": ["mcs/views/patient_review_view.py", "mcs/views/patient_context_view.py", "mcs/patients/observation_series.py", "mcs/views/local_chat/chat_patient.js"]
+}

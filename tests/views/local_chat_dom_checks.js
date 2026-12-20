@@ -6294,6 +6294,12 @@ async function checkChatPatientReview() {
     assert.equal(summary(preview), "残薬 3包");
     assert.equal(summary({...preview, assertion: "negated"}), "記載箇所");
     assert.equal(summary({...preview, category: "observations"}), "記載箇所");
+    assert.equal(summary({...preview, summary_allowed: false}), "記載箇所");
+    for (const [revision_state, label] of [["retracted", "撤回済み"], ["corrected", "訂正前"], ["source_withdrawn", "根拠未確認"]]) {
+      const revised = {...preview, revision_state};
+      assert.equal(summary(revised), "記載箇所");
+      assert.ok(sandbox.reviewContext(revised).includes(label));
+    }
     assert.match(content(detail), /合成の注意/);
     assert.match(content(detail), /測定記録を取得できません/);
     assert.match(content(detail), /50出典/);

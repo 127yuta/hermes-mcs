@@ -134,7 +134,10 @@ function reviewContext(row) {
     }
     const time = row.temporal || {};
     const period = time.period || row.temporality;
-    if (period === "past" || row.view_bucket === "history") parts.push("過去");
+    if (row.revision_state === "retracted") parts.push("撤回済み");
+    else if (row.revision_state === "corrected") parts.push("訂正前");
+    else if (row.revision_state === "source_withdrawn") parts.push("根拠未確認");
+    else if (period === "past" || row.view_bucket === "history") parts.push("過去");
     if (period === "future" || period === "planned") parts.push("予定");
     if (time.unknown) parts.push("時点未確認");
     if (time.negated || row.mention?.negated || row.assertion === "negated") parts.push("否定");
@@ -160,7 +163,8 @@ function reviewPostSummary(row) {
   // only by reviewMeasurementEntry, after the original and the date were checked.
   const fields = (row.details || []).filter(d => d.label && typeof d.value === "string" &&
     d.value && quote.includes(d.value) && !["value", "unit"].includes(d.key));
-  const excluded = row.unverified || row.mention?.unverified || row.mention?.negated ||
+  const excluded = row.summary_allowed === false || row.revision_state || row.unverified ||
+    row.mention?.unverified || row.mention?.negated ||
     row.temporal?.negated || row.assertion === "negated" || row.category === "observations";
   const preview = excluded ? [] : fields.slice(0, 2).map(d => d.label + " " + d.value);
   const excerpt = el("details", null, "review-excerpt", el("summary", preview.join("　") || "記載箇所"),

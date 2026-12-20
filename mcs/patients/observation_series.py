@@ -79,7 +79,8 @@ def _subject(item):
 
 def _unsafe(item):
     temporal = item.get("temporal")
-    if item.get("unverified") is True or item.get("negated") is True:
+    # A corrected or withdrawn field also invalidates siblings sharing its heading.
+    if item.get("revision_state") or item.get("unverified") is True or item.get("negated") is True:
         return True
     if isinstance(temporal, dict) and (temporal.get("unknown") is True or temporal.get("negated") is True
                                        or temporal.get("period") not in (None, "current", "past")):

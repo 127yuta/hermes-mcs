@@ -217,3 +217,47 @@ def test_measurements_keep_multiple_values_on_one_ocr_page(context_db, monkeypat
     assert {row["label"] for row in result["items"]} == {"体温", "体重"}
     assert all((row["message_id"], row["attachment_id"], row["page"], row["day"])
                == (9, 7, 2, "2026-10-01") for row in result["items"])
+
+
+@pytest.mark.parametrize("quote,period", [
+    ("本人は架空薬を2錠服用していません。", "current"),
+    ("本人は以前、架空薬を2錠服用していました。", "past"),
+    ("架空薬を2錠", None),
+])
+def test_review_withholds_dose_without_affirmed_current_context(quote, period):
+    temporal = {"period": period, "negated": False} if period else {}
+    row = patient_review_view._row(1, {
+        "message_id": 1, "category": "medication_management", "subject": "patient",
+        "quote": quote, "temporal": temporal,
+        "details": [{"key": "actual_dose", "value": "2錠", "evidence": quote}],
+    })
+    assert row["details"] == [] and row["summary_allowed"] is False
+    assert row["quote"] == quote and row["temporal"] == temporal
+
+
+@pytest.mark.parametrize("kind,state", [
+    ("retracts", "retracted"), ("corrects", "corrected"), ("source_withdrawn", "source_withdrawn"),
+])
+def test_review_excludes_only_superseded_measurements(context_db, monkeypatch, kind, state):
+    from test_observation_series_view import seed
+
+    _empty_replies(monkeypatch)
+    monkeypatch.setattr(patient_context_view, "_evidence_key", lambda *args: None)
+    seed(context_db, 8, "本人は2026-10-01の空腹時の採血 Cr 1.0 mg/dL。")
+    seed(context_db, 9, "本人は2026-10-01の空腹時の採血 Cr 1.2 mg/dL。", value="1.2")
+    ev = patient_context_view.evidence(context_db.db, 1, cfg={})
+    relation = {"type": kind, "source_fact_id": "new", "target_fact_id": "old"}
+    if kind == "source_withdrawn":
+        relation.update(source_fact_id="old", target_fact_id=None)
+    facts = [{**item, "id": "old" if item["message_id"] == 8 else "new", "project_id": 1,
+              "relations": [relation], "view_bucket": "history"}
+             for item in ev["items"] if item["message_id"] in (8, 9) and item["category"] == "observations"]
+    monkeypatch.setattr(patient_context_refresh, "context_view_read",
+                        lambda *args, **kwargs: ({"facts": facts}, ev["coverage"]["inference"]))
+    out = patient_review_view.review(context_db.db, 1, cfg={})
+    assert [row["message_id"] for row in out["measurements"]["items"]] == [9]
+    assert out["measurements"]["total"] == 1
+    history = {row["message_id"]: row for row in out["sections"][-1]["items"]}
+    assert history[8]["revision_state"] == state and "1.0" in history[8]["quote"]
+    assert history[9]["revision_state"] is None
+    assert not history[8]["summary_allowed"]

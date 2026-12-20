@@ -9,7 +9,7 @@ import sqlite3
 
 from clinical_dates import written_day
 from mcs_queries import JST
-from patient_context import DETAIL_LABELS, LABELS
+from patient_context import DETAIL_LABELS, LABELS, noncurrent_detail
 from patient_observation_view import _assertion_key
 import patient_context_view as views
 
@@ -66,6 +66,14 @@ def _stamp(ts):
 
 
 def _details(item):
+    temporal = item.get("temporal") or {}
+    mention = item.get("mention") or {}
+    if (item.get("revision_state") or item.get("unverified") or item.get("negated")
+            or mention.get("unverified") or mention.get("negated") or item.get("assertion") == "negated"
+            or temporal.get("unknown") or temporal.get("negated") or temporal.get("period") not in (None, "current")
+            or item.get("view_bucket") not in (None, "current")):
+        return []
+    quote = item.get("quote") or ""
     rows = []
     for detail in item.get("details") or []:
         if not isinstance(detail, dict):
@@ -73,13 +81,22 @@ def _details(item):
         key, value = detail.get("key"), detail.get("value")
         if not isinstance(key, str) or value in (None, ""):
             continue
+        if item.get("category") == "medication_management":
+            evidence = detail.get("evidence")
+            if (not isinstance(value, str) or not isinstance(evidence, str) or value not in evidence
+                    or quote.count(value) != 1 or len(quote) > _TEXT_LIMIT
+                    or noncurrent_detail(quote, evidence, value, key=key, subject=item.get("subject"))):
+                return []
+            if key in ("actual_dose", "actual_frequency") and (
+                    temporal.get("period") != "current" or temporal.get("negated") is not False):
+                return []
         label = DETAIL_LABELS.get(key, (key,))[0]
         rows.append({"key": key, "label": label, "value": _bounded(value, _DETAIL_LIMIT)})
     return rows
 
 
 _CONTEXT_FIELDS = ("subject", "reported_subject", "temporal", "temporality", "assertion",
-                   "mention", "view_bucket", "evidence_span")
+                   "mention", "view_bucket", "evidence_span", "revision_state")
 _SOURCE_FIELDS = ("parent_message_id", "source_key", "attachment_id", "page", "source_artifact_id")
 
 
@@ -107,6 +124,7 @@ def _identity(project_id, item):
 def _row(project_id, item):
     text = _bounded(item.get("quote"))
     message = _post_id(item)
+    details = _details(item)
     mention = item.get("mention") or {}
     return {
         "id": _identity(project_id, item),
@@ -116,7 +134,8 @@ def _row(project_id, item):
         "category": item.get("category"),
         "category_label": LABELS.get(item.get("category"), (item.get("category") or "記載",))[0],
         "text": text,
-        "details": _details(item),
+        "details": details,
+        "summary_allowed": bool(details) and item.get("category") != "observations",
         "source": _source_line(item, message),
         "text_kind": "quote",
         "quote": text,
