@@ -11005,10 +11005,13 @@ async function checkStampRefresh() {
     assert.ok(button(picker(), "いいね").disabled);
     assert.ok(button(picker(), "送信結果を再確認"));
     receipt = {state: "confirmed"};
+    button(picker(), "送信結果を再確認").focus();
     await button(picker(), "送信結果を再確認").onclick(); await a1Flush();
+    assert.equal(document.activeElement, picker(), "removing the receipt button retains focus on the replacement card");
     assert.ok(button(picker(), "いいね").disabled, "still displaying the previous choice");
     own = "👍"; generation = "published";
-    await run("refreshChatDeck()"); await a1Flush();
+    await run("pollSnapshotGeneration()"); await a1Flush();
+    assert.equal(run("state.generation"), "published");
     assert.equal(picker().querySelector(".stamp-cancel").dataset.stampKind, "good");
     assert.equal(writes, 5, "rechecking a result must not post it again");
     const cancel = button(picker(), "取り消し");

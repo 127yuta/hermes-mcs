@@ -43,7 +43,7 @@ function renderStampAttempt(box, attempt) {
   if (recheck) {
     const check = el("button", "送信結果を再確認", "text-button stamp-recheck", {type: "button"});
     check.onclick = () => {
-      if (!check.disabled && stampAttempts.get(box.dataset.stampKey) === attempt) return recheck();
+      if (!check.disabled && stampAttempts.get(box.dataset.stampKey) === attempt) return recheck(box);
     };
     status.append(check);
   }
@@ -204,7 +204,7 @@ function syncStampAttempt(box) {
 
 async function sendLocalStamp(row, kind, label, box, room) {
   const key = box.dataset.stampKey, user = hc.user;
-  const column = box.closest(".chat-col-posts"), top = column?.scrollTop;
+  let source = box, top = box.closest(".chat-col-posts")?.scrollTop;
   const current = () => box.isConnected &&
     (room ? channelIds(room).includes(row.project_id) : inCurrentChannel(row.project_id)) &&
     !stampRestriction();
@@ -223,17 +223,24 @@ async function sendLocalStamp(row, kind, label, box, room) {
     if (status === "confirmed" || status === "unknown") {
       attempt.observation = {generation: row.generation_id, self: previous, at: row.stamps.observed_at};
     }
-    if (recheck) stampRechecks.set(attempt, recheck);
+    if (recheck) stampRechecks.set(attempt, picker => {
+      // The receipt button disappears while checking. Follow the copy that was
+      // pressed, even when the original card has already been replaced.
+      source = picker;
+      top = picker.closest(".chat-col-posts")?.scrollTop;
+      picker.focus({preventScroll: true});
+      return recheck();
+    });
     if (attempt.locked) stampAttempts.set(key, attempt);
     else stampAttempts.delete(key);
-    const copies = new Set([box, ...document.querySelectorAll(".stamp-picker")]);
+    const copies = new Set([box, source, ...document.querySelectorAll(".stamp-picker")]);
     for (const copy of copies) {
       if (copy.dataset.stampKey !== key) continue;
       if (attempt.observation) syncStampAttempt(copy);
       else renderStampAttempt(copy, attempt);
     }
-    if (status === "confirmed" && column && hc.mode === "chats") {
-      followConfirmedStamp(box, {attempt, user, top});
+    if (status === "confirmed" && top != null && hc.mode === "chats") {
+      followConfirmedStamp(source, {attempt, user, top});
     }
   };
   box.focus({preventScroll: true});
