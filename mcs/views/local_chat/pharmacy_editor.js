@@ -552,24 +552,80 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The original document, shown only when asked for (design 3.16).
   let originalTurn = 0;
-  originalButton.onclick = async () => {
+  originalButton.setAttribute("aria-expanded", "false");
+  const loadOriginal = async () => {
     const turn = ++originalTurn;
-    if (!original.hidden) {original.hidden = true; original.replaceChildren(); originalButton.textContent = "原本を開く"; return;}
-    original.hidden = false;
-    originalButton.textContent = "原本を閉じる";
+    const currentPanel = () => form.isConnected && turn === originalTurn && !original.hidden;
+    const samePatient = () => {
+      if (!currentPanel()) return false;
+      const person = ledgerPatient(patientId);
+      if (hc.patient === patientId && person && opened?.patient_id === patientId && person.name === opened.name) return true;
+      original.replaceChildren(el("p", RX_PATIENT_CHANGED, "state-note", {role: "alert"}));
+      return false;
+    };
+    if (!samePatient()) return;
     original.replaceChildren(el("p", "原本を探しています…", "hc-quiet", {role: "status"}));
     try {
-      const data = await api("hc/files", {patient: patientId});
-      // Only the panel still open from this press takes the answer.
-      if (!form.isConnected || turn !== originalTurn || original.hidden) return;
-      const documents = (data.items || []).filter(row => row.kind === "document").slice(0, 5);
-      const person = ledgerPatient(patientId) || {patient_id: patientId, name: ""};
-      original.replaceChildren(...(documents.length ? documents.map(row => el("p", null, "rx-original-file",
-        el("span", [row.title, row.created_at ? fmt(row.created_at, {month: "numeric", day: "numeric"}) : ""].filter(Boolean).join("　")),
-        fileViewer(person, row))) : [el("p", "この患者の書類はまだありません。原本は患者のファイルから登録します。", "hc-quiet")]));
+      const {items} = await api("hc/files", {patient: patientId});
+      if (!samePatient()) return;
+      if (!Array.isArray(items) || items.some(row => row.patient_id !== patientId)) throw new Error();
+      const documents = items.filter(row => row.kind === "document" && row.withdrawn_at == null);
+      if (!documents.length) {
+        original.replaceChildren(el("p", "書類はありません。患者のファイルから登録できます。", "hc-quiet"));
+        return;
+      }
+      // Keep at most one page above the prescription. The list is metadata only; fileViewer opens the chosen file.
+      if (!canOpenPatientFiles()) {
+        original.replaceChildren(el("p", "原本を開くには職員としてログインしてください。", "hc-quiet"));
+        return;
+      }
+      const size = 5;
+      const registered = {year: "numeric", month: "numeric", day: "numeric"};
+      const show = offset => {
+        if (!samePatient()) return;
+        const files = documents.slice(offset, offset + size);
+        const rows = files.map(row => {
+          const name = row.taken_on ? `${row.title}　作成・撮影 ${row.taken_on}` : row.title;
+          const meta = `登録 ${fmt(row.added_at, registered)}　番号 ${row.file_id}`;
+          const view = fileViewer(opened, row);
+          view.setAttribute("aria-label", `${name}　${meta}　${view.textContent}`);
+          const open = view.onclick;
+          view.onclick = event => {
+            if (!samePatient() || !canOpenPatientFiles()) {event.preventDefault(); return;}
+            open?.(event);
+          };
+          return el("p", null, "rx-original-file", el("span", name), el("span", meta, "hc-quiet"), view);
+        });
+        original.replaceChildren(...rows);
+        const notice = sharedPdfNotice(files);
+        if (notice) original.append(el("p", notice, "hc-caution"));
+        if (documents.length <= size) return;
+        const end = offset + rows.length;
+        const range = rows.length === 1 ? String(end) : `${offset + 1}〜${end}`;
+        const page = (text, next, disabled) => el("button", text, "text-button", {type: "button", disabled, onclick: () => {
+          if (disabled || !currentPanel()) return;
+          show(next);
+          original.querySelector(".rx-original-file")?.querySelector("a, button")?.focus();
+        }});
+        original.append(el("div", null, "hc-inline",
+          page("新しい書類", offset - size, offset === 0),
+          el("span", `${range} / ${documents.length}件`, "hc-quiet", {role: "status"}),
+          page("古い書類", end, end === documents.length)));
+      };
+      show(0);
     } catch {
-      if (form.isConnected && turn === originalTurn && !original.hidden) original.replaceChildren(el("p", "原本を読み込めませんでした。", "state-note"));
+      if (samePatient()) original.replaceChildren(readProblem("原本を読み込めませんでした。", null, () => {
+        if (samePatient()) return loadOriginal();
+      }));
     }
+  };
+  originalButton.onclick = () => {
+    original.hidden = !original.hidden;
+    originalButton.setAttribute("aria-expanded", String(!original.hidden));
+    originalButton.textContent = original.hidden ? "原本を開く" : "原本を閉じる";
+    if (!original.hidden) return loadOriginal();
+    originalTurn++;
+    original.replaceChildren();
   };
 
   // ---- The screen's menu on the band and the heading.

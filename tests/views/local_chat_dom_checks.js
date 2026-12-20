@@ -21178,7 +21178,87 @@ async function checkPrescriptionRowsAreEdits() {
 // Review (CodeRabbit, second pass) 2026-12-20: a start typed into an rp stays when the band changes, even if it was the
 // band's date; a drug taken out or a source chosen while 前回Do reads is not overwritten; a used source is not offered
 // again; the original's button says what it does while the panel is open.
+async function checkPrescriptionOriginalPages() {
+  if (!pharmacyLoaded) return;
+  const h = rxWorkspaceHarness(), prior = {resident: h.model.resident, user: h.model.user};
+  try {
+    Object.assign(h.model, {resident: true, user: {staff_id: 1}});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const panel = form.querySelector(".rx-original"), open = form.querySelector(".rx-original-open");
+    const files = Array.from({length: 11}, (_, i) => ({patient_id: 1, file_id: 11 - i, kind: "document",
+      title: "合成処方箋", added_at: 1796000000, format: i === 5 ? "jpg" : "pdf"}));
+    files[0].taken_on = "2026-11-28";
+    const items = [{...files[0], kind: "photo", title: "別区分"}, {...files[0], withdrawn_at: 1, title: "取下済み"}, ...files];
+    const reads = () => h.reads.filter(([kind]) => kind === "hc/files").length;
+    const rows = () => panel.querySelectorAll(".rx-original-file");
+    assert.equal(panel.hidden, true);
+    assert.equal(reads(), 0);
+    let release;
+    h.answers["hc/files"] = () => new Promise(resolve => {release = resolve;});
+    const old = open.onclick();
+    await open.onclick();
+    h.answers["hc/files"] = {items};
+    await open.onclick();
+    release({items: []});
+    await old;
+    assert.equal(open.getAttribute("aria-expanded"), "true");
+    assert.equal(rows().length, 5);
+    assert.match(content(panel), /1〜5 \/ 11件/);
+    assert.doesNotMatch(content(panel), /別区分|取下済み|時刻未取得/);
+    assert.match(content(rows()[0]), /合成処方箋.*作成・撮影 2026-11-28.*登録 2026.*番号 11/s);
+    assert.match(rows()[0].querySelector("a").getAttribute("aria-label"), /番号 11/);
+    assert.match(rows()[1].querySelector("a").getAttribute("aria-label"), /番号 10/);
+    assert.match(rows()[0].querySelector("a").href, /file\?id=11$/);
+    const older = () => button(panel, "古い書類");
+    assert.equal(older().type, "button");
+    older().onclick();
+    assert.equal(rows().length, 5);
+    assert.match(content(rows()[0]), /番号 6[\s\S]*写真を見る/);
+    assert.equal(panel.querySelector("img"), null);
+    older().onclick();
+    assert.equal(rows().length, 1);
+    assert.match(content(panel), /11 \/ 11件/);
+    assert.equal(older().disabled, true);
+    button(panel, "新しい書類").onclick();
+    assert.match(content(panel), /6〜10 \/ 11件/);
+    assert.equal(reads(), 2);
+    await open.onclick();
+    assert.equal(rows().length, 0);
+    h.answers["hc/files"] = () => {throw new Error("合成の失敗");};
+    await open.onclick();
+    h.answers["hc/files"] = {items: [{...files[0], patient_id: 2, title: "別患者"}]};
+    await button(panel, "もう一度読み込む").onclick();
+    assert.doesNotMatch(content(panel), /別患者/);
+    h.answers["hc/files"] = {items};
+    await button(panel, "もう一度読み込む").onclick();
+    assert.equal(rows().length, 5);
+    h.model.patient = 2;
+    older().onclick();
+    assert.equal(rows().length, 0);
+    assert.match(content(panel), /患者情報を確認できません/);
+    await open.onclick();
+    h.model.patient = 1;
+    h.answers["hc/files"] = () => new Promise(resolve => {release = resolve;});
+    const pending = open.onclick();
+    h.model.patient = 2;
+    release({items});
+    await pending;
+    assert.equal(rows().length, 0);
+    assert.match(content(panel), /患者情報を確認できません/);
+    await open.onclick();
+    h.model.patient = 1;
+    h.model.user = null;
+    h.answers["hc/files"] = {items};
+    await open.onclick();
+    assert.match(content(panel), /ログイン/);
+    assert.equal(rows().length, 0);
+    assert.equal(h.posts.length, 0);
+  } finally {Object.assign(h.model, prior); h.restore();}
+}
+
 async function checkPrescriptionBandAndDo() {
+  await checkPrescriptionOriginalPages();
   const h = rxWorkspaceHarness();
   try {
     const form = h.run("rxForm")(1, null, () => {});
