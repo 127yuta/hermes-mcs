@@ -64,6 +64,16 @@ def test_the_next_run_follows_the_interval_and_the_daily_limit(db):
     assert next_line(db) == "次の作成予定: 03/11 00:00 以降（1日の作成回数の上限）"
 
 
+def test_late_fourth_generation_keeps_its_interval_across_midnight(db):
+    midnight = NOW + 12 * HOUR
+    for hours, key in ((10, "a"), (7, "b"), (4, "c"), (1, "d")):
+        generation(db, at=midnight - hours * HOUR, key=key)
+    for now in (midnight - 1, midnight):
+        view = notify_views.context_status_lines(db, 1, EV, now=now, history=False, next_run=True)
+        assert "次の作成予定: 03/11 02:00 以降（作成の間隔）" in view
+    assert quota.next_generation(db, 1, now=midnight + 2 * HOUR)["state"] == "open"
+
+
 def test_a_running_generation_and_an_unreadable_history_are_shown_as_such(db, monkeypatch):
     generation(db, at=NOW - 60, state="started")
     assert next_line(db) == "次の作成予定: 作成中"
