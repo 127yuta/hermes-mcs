@@ -221,6 +221,8 @@ def queue(handler, body):
                                   json.dumps(req, ensure_ascii=False).encode())
     except OSError:
         handler._audit("stamp", "ops.mcs_reaction_local", project_id=pid, outcome="enqueue_failed")
-        handler._error(503, "stamp_unavailable")
+        # Directory sync can fail after the rename, even after the consumer took the file.
+        # No error code: older clients treat a 5xx with one as a definite refusal and unlock.
+        handler._json(503, {"outcome": "unknown", "command_id": req["command_id"]})
         return
     handler._json(200, {"outcome": "queued", "command_id": req["command_id"]})

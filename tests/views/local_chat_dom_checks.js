@@ -10724,6 +10724,31 @@ async function checkLocalStampSend() {
     assert.equal(button(run("localStampControls")(row), "完了").disabled, true);
   }
   run("stampAttempts.clear()");
+  // An intake file may already have been consumed when directory sync fails.
+  const command = "11111111-1111-4111-8111-111111111111";
+  for (const [ok, id, checks] of [[false, command, 1], [false, "broken", 0], [true, command, 0]]) {
+    const routes = [];
+    let finish;
+    const receipt = new Promise(resolve => {finish = resolve;});
+    sandbox.fetch = async (route, options) => {
+      routes.push([route, options?.method || "GET"]);
+      if (route === "api/hc/stamp") return reply({outcome: "unknown", command_id: id}, ok, ok ? 200 : 503);
+      return receipt;
+    };
+    box = run("localStampControls")(row);
+    await button(box, "完了").onclick(); await settle();
+    assert.match(content(box), checks ? /受付結果を確認中/ : /結果不明/);
+    assert.doesNotMatch(content(box), /受理（送信待ち）|11111111/);
+    await button(box, "承知").onclick();
+    assert.equal(routes.length, 1 + checks);
+    assert.deepEqual(routes[0], ["api/hc/stamp", "POST"]);
+    if (checks) {
+      assert.deepEqual(routes[1], ["api/hc/stamp-status?id=" + command, "GET"]);
+      finish(reply({state: "confirmed"})); await settle();
+      assert.match(content(box), /完了を送信しました/);
+    }
+    run("stampAttempts.clear()");
+  }
   // A refusal the server answered is definite: the button comes back, and a second refusal replaces the note.
   box = run("localStampControls")(row); press = button(box, "感謝");
   sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);

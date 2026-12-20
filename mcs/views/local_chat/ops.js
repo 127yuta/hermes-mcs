@@ -213,7 +213,15 @@ async function sendLocalStamp(row, kind, label, box, room) {
   const body = {project_id: row.project_id, message_id: row.message_id, generation_id: row.generation_id, op, reason};
   if (kind) body.reaction_type = kind;
   const answer = await csrfPost("api/hc/stamp", body, hc.csrf);
-  if (answer.unknown || (answer.ok && !answer.data.command_id)) {
+  const {command_id: id, outcome} = answer.data;
+  const checkable = typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  // A sync failure may follow publication. Only read the original receipt, without claiming admission.
+  if (answer.unknown && answer.status === 503 && outcome === "unknown" && checkable) {
+    update("checking", "受付結果を確認中。再送しないでください。", true);
+    pollStampStatus(id, update, user);
+    return;
+  }
+  if (answer.unknown || (answer.ok && (!checkable || (outcome !== undefined && outcome !== "queued")))) {
     update("unknown", "結果不明。再送せず「更新」で投稿のスタンプを確かめてください。");
     return;
   }
@@ -222,7 +230,7 @@ async function sendLocalStamp(row, kind, label, box, room) {
     return;
   }
   update("queued", stampOutcomes.queued, true);
-  pollStampStatus(answer.data.command_id, update, user);
+  pollStampStatus(id, update, user);
 }
 
 function pollStampStatus(commandId, update, user) {

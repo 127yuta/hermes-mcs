@@ -2012,13 +2012,17 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert status == 400 and json.loads(data)["error"] == "stamp_own_changed"
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
-    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data) == {"error": "stamp_unavailable"}
     server.cmd_int = intake
     import notify_spool
     publish_file = notify_spool.publish_file
     monkeypatch.setattr(notify_spool, "publish_file",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
-    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    uncertain = json.loads(data)
+    assert status == 503 and uncertain["outcome"] == "unknown" and "error" not in uncertain
+    assert uncertain["command_id"] != answer["command_id"]
     monkeypatch.setattr(notify_spool, "publish_file", publish_file)
     entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
     assert [entry["outcome"] for entry in entries[-2:]] == ["submit", "enqueue_failed"]
@@ -2028,6 +2032,45 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
     assert set(intake.iterdir()) == before
+
+
+def test_resident_stamp_after_rename_error_keeps_one_checkable_command(server, tmp_path, monkeypatch):
+    import mcs_util
+    import safe_io
+
+    server.snapshot = tmp_path / "snapshot.db"
+    _stamp_snapshot(server.snapshot)
+    server.cmd_int = tmp_path / "cmd_int"
+    server.cmd_int.mkdir()
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, staff = enroll_session(server)
+    actor = f"homecare:{staff['staff_id']}"
+    cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [actor]}}
+    monkeypatch.setattr(mcs_util, "load_config", lambda *a, **k: cfg)
+    results = tmp_path / "cmd_results"
+    results.mkdir()
+    sync = safe_io.fsync_dir
+
+    def take_then_fail(path, **kwargs):
+        if Path(path) != server.cmd_int:
+            return sync(path, **kwargs)
+        # The consumer can take the command before the producer learns that syncing failed.
+        command, = server.cmd_int.glob("*.json")
+        command.rename(tmp_path / "consumed.json")
+        raise OSError("synthetic directory sync failure")
+
+    monkeypatch.setattr(safe_io, "fsync_dir", take_then_fail)
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted",
+            "reason": "合成の確認", "generation_id": "published-1"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    command = json.loads((tmp_path / "consumed.json").read_text())
+    cid = command["command_id"]
+    assert status == 503 and json.loads(data) == {"outcome": "unknown", "command_id": cid}
+    assert command["actor"] == actor and not list(server.cmd_int.iterdir())
+    (results / f"{cid}.json").write_text(json.dumps({"actor": actor, "project_id": 1, "stamp_state": "confirmed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={cid}", cookie=cookie)
+    assert status == 200 and json.loads(data) == {"state": "confirmed"}
 
 
 def test_resident_stamp_cancel_binds_to_displayed_post_and_own_stamp(tmp_path):
