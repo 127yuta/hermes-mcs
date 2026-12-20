@@ -323,14 +323,17 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     _write_lines(db, prescription_id, lines, prep)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    periods = ("started_on", "ended_on", "days")
-    if [[line[field] for field in periods] for line in before["lines"]] != [[line[field] for field in periods] for line in lines]:
+    if _periods(before["lines"]) != _periods(lines):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
+
+
+def _periods(lines):
+    return [(line["started_on"], line["ended_on"], line["days"], directions.spacing(line)) for line in lines]
 
 
 def _rp_form(record):

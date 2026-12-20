@@ -241,7 +241,7 @@ function rxProfession() {
 function rxConfirmation(patientId, record, onSaved, form, lock = null) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
-    area.append(el("p", "服用期間は確定済みです。日数や日付を変えると再度の確定が必要です。", "hc-quiet"));
+    area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
     return area;
   }
   const missing = record.lines.filter(line => !line.started_on).length;
@@ -904,7 +904,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           if (send) send.textContent = accept();
         };
         controls.unshift(el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）")),
-          el("p", "下の表の服用期間で確定します。あとから日数や日付を変えると、確定し直しになります。", "hc-quiet"));
+          el("p", "日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
       }
       const carried = carriedPrep(rows, input);
       const carry = carried.length ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;

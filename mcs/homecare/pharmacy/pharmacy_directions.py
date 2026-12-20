@@ -158,6 +158,13 @@ def _daily_count(entry, supplements, count, errors):
     return fixed or count
 
 
+def spacing(line):
+    """Return the recorded spacing that can change a dosing period. Do not infer dates from 181 text."""
+    days = line.get("interval_days") or 1
+    supplemental = (line.get("direction") or {}).get("supplements", ())
+    return days if days > 1 else None, tuple(item["text"] for item in supplemental if item["kind"] == "3")
+
+
 def dispensing_quantity(line):
     """101 counts days or administrations. For a total already given in 201 the multiplier is exactly one."""
     form = line["direction"]["form"]

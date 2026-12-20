@@ -91,6 +91,23 @@ def test_a_line_without_a_start_cannot_be_confirmed(db):
     assert prescriptions.prescription(db, rx["prescription_id"])["period_confirmed_by"] is None
 
 
+def test_changing_an_interval_or_alternate_day_instruction_requires_a_new_confirmation(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    drug = line(days=7, started_on="2026-11-21", interval_days=2)
+    made = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [drug]}, actor=actor)
+    key = made["prescription_id"]
+    for interval, supplemental in ((None, ""), (None, "奇数日"), (None, "偶数日"), (3, "")):
+        checked = prescriptions.confirm_periods(db, key, expected_version=made["version"], actor=actor, registry=REGISTRY)
+        unchanged = prescriptions.update(db, key, {"note": "合成メモ"}, expected_version=checked["version"], actor=actor)
+        assert unchanged["period_confirmed_at"] == checked["period_confirmed_at"]
+        drug["interval_days"] = interval
+        drug["direction"]["supplements"] = [{"kind": "3", "text": supplemental}] if supplemental else []
+        made = prescriptions.update(db, key, {"lines": [drug], "prep_groups": [], "mixes": []},
+                                    expected_version=unchanged["version"], actor=actor)
+        assert made["period_confirmed_by"] is None and made["period_confirmed_at"] is None
+
+
 def test_the_missing_start_and_period_end_reads(db):
     actor = _staff(db)
     patient = _patient(db, actor)

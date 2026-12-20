@@ -7,6 +7,7 @@ import datetime
 import json
 import statistics
 
+import pharmacy_directions
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 
@@ -18,12 +19,7 @@ _FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
 
 def _interval_without_end(line):
     """An interval or a 181 alternate-day instruction is not a count of consecutive calendar days."""
-    if line["ended_on"]:
-        return False
-    if (line.get("interval_days") or 1) > 1:
-        return True
-    direction = line.get("direction") or {}
-    return any(item["kind"] == "3" for item in direction.get("supplements", ()))
+    return not line["ended_on"] and any(pharmacy_directions.spacing(line))
 
 
 def _period_end(row):
