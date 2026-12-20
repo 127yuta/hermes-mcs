@@ -2585,6 +2585,72 @@ async function checkChatAlternationWithListAndBand() {
   }
 }
 
+async function checkChatRefreshPatientList() {
+  const saved = a1Saved(), byId = id => document.getElementById(id);
+  const snapshot = a1Run("({generation: state.generation, snapshotAt: state.snapshotAt, snapshotWarnings: state.snapshotWarnings})");
+  const search = byId("patient-search"), filter = byId("patient-filter");
+  const initial = [search.value, filter.value];
+  const row = id => ({project_id: id, patient_name: "合成 " + id, message_count: 1});
+  const calls = [];
+  let generation = "old", holdProbe, holdSearch;
+  try {
+    a1Run('pendingSnapshot(null); state.generation = "old"; state.snapshotAt = Date.now()/1000 - 9000; snapshotNote()');
+    await a1Open(async (kind, params) => {
+      if (kind === "generation") {
+        if (holdProbe) return holdProbe;
+        return {generation_id: generation, generated_at: Date.now() / 1000};
+      }
+      if (kind === "patients") {
+        calls.push({...params});
+        if (holdSearch) return holdSearch;
+        if (generation === "failed") throw new Error("synthetic");
+        return {items: [row(generation === "old" ? 11 : 22)], next_cursor: generation + "-cursor"};
+      }
+      return {items: [], replies: [], next_cursor: null};
+    });
+    await a1Run("refreshChatDeck()");
+    assert.equal(calls.length, 1, "initial load and unchanged generation need only one list read");
+    assert.equal(byId("directory-tools").querySelector(".stale-band").hidden, false);
+    search.value = "合成"; filter.value = "waiting";
+    let finish;
+    holdSearch = new Promise(resolve => {finish = resolve;});
+    const old = a1Run("previewMcsPatients()");
+    holdSearch = null;
+    generation = "new";
+    await a1Run("refreshChatDeck()");
+    assert.equal(calls.length, 3, "one list read for the new generation");
+    assert.equal(calls[2].q, "合成");
+    assert.equal(calls[2].filter, "waiting");
+    assert.equal(calls[2].cursor, null);
+    finish({items: [row(33)], next_cursor: "late"});
+    await old;
+    assert.equal(a1Run("state.patients[0].project_id"), 22);
+    assert.equal(a1Run("state.patientPage.cursor"), "new-cursor");
+    assert.equal(byId("directory-tools").querySelector(".stale-band").hidden, true);
+    generation = "failed";
+    await a1Run("refreshChatDeck()");
+    assert.equal(a1Run("state.patients.length"), 0);
+    assert.equal(a1Run("state.patientPage.cursor"), null);
+    assert.equal(byId("patients").querySelector(".patient"), null);
+    assert.match(content(byId("patients")), /取得できません/);
+    holdProbe = new Promise(resolve => {finish = resolve;});
+    a1Run("state.snapshotAt = Date.now()/1000 - 9000; snapshotNote()");
+    const pending = a1Run("refreshChatDeck()");
+    await a1Run('setScreen("today")');
+    finish({generation_id: "later", generated_at: Date.now() / 1000});
+    await pending;
+    assert.equal(a1Run("state.generation"), "failed", "a late probe cannot retime the next screen");
+    assert.equal(a1Run("pendingSnapshotGeneration?.generation_id"), "later");
+    assert.equal(byId("panel-view").querySelector(".stale-band").hidden, false);
+    assert.equal(calls.length, 4);
+  } finally {
+    [search.value, filter.value] = initial;
+    sandbox.__savedChatSnapshot = snapshot;
+    a1Run("pendingSnapshot(null); Object.assign(state, __savedChatSnapshot); delete globalThis.__savedChatSnapshot; snapshotNote()");
+    await a1Close(saved);
+  }
+}
+
 async function checkChatNewDiff() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.staff = []; hc.scope = "all"; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
@@ -19567,6 +19633,7 @@ async function collectCheck(name, check) {
 
 async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkChatScreen(); await checkChatCardTiers(); await checkChatCardDensity(); await checkChatChannelIdentity(); await checkChatNewDiff(); await checkChatReadWindow(); await checkChatLoader(); await checkChatRepliesContinuation(); await checkChatSavedTray(); await checkChatColumnNavigation(); await checkChatChangeKinds(); await checkChatPatientBrief(); await checkChatFilters(); await checkChatArrangement(); await checkChatVisitFlow(); await checkChatReviewFixes();
   await checkChatReviewedMarker();
+  await checkChatRefreshPatientList();
   await collectCheck("A4-1 checkChatChannelSeparation", checkChatChannelSeparation); await collectCheck("A4-2 checkChatAlternationWithListAndBand", checkChatAlternationWithListAndBand); await collectCheck("A4-3 checkChatMobileBreakpoint", checkChatMobileBreakpoint); await collectCheck("A4-4 checkChatActorSelect", checkChatActorSelect); await collectCheck("A4-5 checkChatDensityTruthTable", checkChatDensityTruthTable); await collectCheck("A4-6 checkChatFlowFromFacilityRounds", checkChatFlowFromFacilityRounds); await collectCheck("A4-7 checkChatMaximizeScopeAndEsc", checkChatMaximizeScopeAndEsc);
   await collectCheck("A1-1 checkChatA1ReviewFilter", checkChatA1ReviewFilter); await collectCheck("A1-2 checkChatA1PageAfterNewGeneration", checkChatA1PageAfterNewGeneration); await collectCheck("A1-3 checkChatA1CloseClosesDetail", checkChatA1CloseClosesDetail); await collectCheck("A1-4 checkChatA1ReadErrorSurvivesRedraw", checkChatA1ReadErrorSurvivesRedraw); await collectCheck("A1-5 checkChatA1PostLimitWithReplies", checkChatA1PostLimitWithReplies); await collectCheck("A1-6 checkChatA1OriginalDensityReturns", checkChatA1OriginalDensityReturns); await collectCheck("A1-7 checkChatA1TopReaderSeesNews", checkChatA1TopReaderSeesNews); await collectCheck("A1-8 checkChatA1ChangeRepeats", checkChatA1ChangeRepeats); await collectCheck("A1-9 checkChatA1FlowAtColumnLimit", checkChatA1FlowAtColumnLimit); await collectCheck("A1-10 checkChatA1FlowSharedRoom", checkChatA1FlowSharedRoom); await collectCheck("A1-11 checkChatA1SavedOpenerLabel", checkChatA1SavedOpenerLabel);
   await collectCheck("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient); await collectCheck("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice); await collectCheck("A2-1o checkChatA2OlderServerUsesList", checkChatA2OlderServerUsesList); await collectCheck("A2-1m checkChatA2MergeKeepsState", checkChatA2MergeKeepsState); await collectCheck("A2-1e checkChatA2FailedColumnYields", checkChatA2FailedColumnYields); await collectCheck("A2-1c checkChatA2CloseStaleColumn", checkChatA2CloseStaleColumn); await collectCheck("A2-1s checkChatA2StaleUnitNotTrusted", checkChatA2StaleUnitNotTrusted); await collectCheck("A2-2 checkChatA2ColumnStates", checkChatA2ColumnStates); await collectCheck("A2-3 checkChatA2ReplyAnchorNoParentSearch", checkChatA2ReplyAnchorNoParentSearch); await collectCheck("A2-4 checkChatA2InlineThreadsQueued", checkChatA2InlineThreadsQueued); await collectCheck("A2-4v checkChatA2VisitChangesQueued", checkChatA2VisitChangesQueued); await collectCheck("A2-5 checkChatA2LateReplies", checkChatA2LateReplies); await collectCheck("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom); await collectCheck("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit); await collectCheck("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups); await collectCheck("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote); await collectCheck("A2-16 checkChatA2CompareByUnit", checkChatA2CompareByUnit); await collectCheck("A2-16l checkChatA2CompareByUnit ledger", () => checkChatA2CompareByUnit("ledger")); await collectCheck("A2-16s checkChatA2CompareByUnit separated", () => checkChatA2CompareByUnit("separated")); await collectCheck("A2-16p checkChatA2CompareByUnit split", () => checkChatA2CompareByUnit("split")); await collectCheck("A2-16n checkChatA2CompareByUnit nounit", () => checkChatA2CompareByUnit("nounit")); await collectCheck("A2-16m checkChatA2CompareByUnit mixed", () => checkChatA2CompareByUnit("mixed"));

@@ -1579,14 +1579,24 @@ function chatReadColumn(cs, {page = false, replies = false, restart = false} = {
 async function refreshChatDeck() {
   // A generation published since the last periodic probe must be adopted before the columns read:
   // otherwise every answer is rejected as belonging to the generation the screen does not know yet.
+  const screen = hc.view;
   await checkSnapshotGeneration();
+  if (closingSession || hc.mode !== "chats" || screen !== hc.view) return;
   // The visit panels re-read with the posts: a cached answer would otherwise outlive the
   // refresh it was supposed to follow. Dropped first, so a generation change that forgets
   // state below and the redraw here start one read per open panel, not two.
   const visits = chatWorkspace.columns.map(key => chatColumn(key)).filter(cs => !cs.feed && cs.visitChanges);
   for (const cs of visits) chatStopVisitChanges(cs);
+  // The sidebar shares the deck's snapshot. Drop its old rows before the new timestamp is shown,
+  // then read the current search from page one, superseding any in-flight search or page.
+  const reloadList = pendingSnapshotGeneration && pendingSnapshotGeneration.generation_id !== state.generation;
+  if (reloadList) {
+    state.patients = [];
+    $("patients").replaceChildren();
+  }
   usePendingSnapshot();
   chatCheckEpoch();
+  const listed = reloadList ? previewMcsPatients() : null;
   for (const cs of visits) if (cs.el) syncChatVisitChanges(cs);
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
@@ -1599,6 +1609,7 @@ async function refreshChatDeck() {
       chatSetStale(cs, true);
     }
   }
+  return listed;
 }
 
 // ---------- saved posts: a session tray of references for later reads and comparison ----------
