@@ -493,8 +493,16 @@ def _approved(db, req):
         return False
 
 
+def _local_snapshot_due(db, req, state):
+    """A rejection can also leave the board showing a stale stamp from before the live check."""
+    if state == "confirmed":
+        return True
+    own = _own(get_message_metadata(db, req["message_id"]))
+    return own["state"] == "observed" and own["type"] != req["expected_own"]["type"]
+
+
 def _mark_local_confirmation(db, artifact_id):
-    """Report a confirmed local press on its receipt transaction, even without a notification card."""
+    """Publish the final local observation with its receipt, even without a notification card."""
     from notify_card_state import mark_snapshot_dirty
 
     # The receipt and the capture can both change in place. Only the instance's optional metadata
@@ -535,7 +543,10 @@ def _save_outcome(ledger, artifact_id, value, state, error=None):
                 receipt["stamp_account_check"] = value["stamp_account_check"]
             ledger.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                               (canonical(receipt).decode(), req["command_id"]))
-            if settled and state == "confirmed" and req["cmd"] == "ops.mcs_reaction_local":
+            # Only the first terminal transition marks this artifact. A retry of result
+            # publication must not schedule another copy of the same snapshot.
+            if (settled and req["cmd"] == "ops.mcs_reaction_local"
+                    and _local_snapshot_due(ledger.db, req, state)):
                 _mark_local_confirmation(ledger.db, artifact_id)
     return value
 

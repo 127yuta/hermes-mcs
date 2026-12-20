@@ -1211,6 +1211,55 @@ def test_local_execution_posts_once_and_proves_the_readback(scene):
     assert len(api.posts) == 1
 
 
+@pytest.mark.parametrize(("before", "after"), [(None, "viewed"), ("viewed", None)])
+def test_local_rejection_publishes_the_changed_own_stamp_once(scene, monkeypatch, before, after):
+    import notify_cards
+
+    ledger, cfg, root, api, _ = scene
+    _local_cfg(cfg)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *_: [])
+    _capture(scene, before)
+    request = _local_req(expected_own={"type": before, "observed_at": NOW})
+    if before is not None:
+        request["op"] = "cancel"
+        del request["reaction_type"]
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    notify_card_state.clear_snapshot_dirty(ledger, notify_card_state.snapshot_dirty(ledger))
+    path = str(root / "ledger.db")
+    previous = maintenance._content_signature(path)
+    api.own = after
+    assert _drain(scene)["rejected"] == 1
+    assert _receipt(scene, request)["stamp_error"] == "stamp_own_changed"
+    assert stamp_write.live_post_state(ledger.db, request)[0]["type"] == after
+    current = maintenance._content_signature(path)
+    assert current["command_receipts"] == previous["command_receipts"]
+    assert current["artifacts@local_confirmation"] > 0
+    assert not maintenance._interval_defers({"sig": previous, "published_at": NOW}, current, NOW + 1)
+    dirty = notify_card_state.snapshot_dirty(ledger)
+    assert dirty > 0
+    notify_card_state.clear_snapshot_dirty(ledger, dirty)
+    assert _apply(scene, request)["stamp_state"] == "rejected"
+    _drain(scene)
+    assert notify_card_state.snapshot_dirty(ledger) == 0
+    assert api.posts == []
+
+
+def test_local_rejection_without_a_changed_stamp_does_not_force_a_copy(scene, monkeypatch):
+    import notify_cards
+
+    ledger, cfg, _, api, _ = scene
+    _local_cfg(cfg)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *_: [])
+    request = _local_req()
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    notify_card_state.clear_snapshot_dirty(ledger, notify_card_state.snapshot_dirty(ledger))
+    api.account = 78
+    assert _drain(scene)["rejected"] == 1
+    assert _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
+    assert stamp_read.LOCAL_CONFIRMATION not in stamp_read.instance_metadata(ledger.db.execute)[1]
+    assert notify_card_state.snapshot_dirty(ledger) == 0 and api.posts == []
+
+
 def test_local_confirmation_refreshes_an_already_published_queue_without_reposting(scene, monkeypatch, tmp_path):
     import notify_cards
 
