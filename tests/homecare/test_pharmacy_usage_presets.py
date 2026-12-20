@@ -490,7 +490,9 @@ def test_routes_read_and_write_through_the_same_checks(db, presets):
     _prescribe(db, people["pharmacist"], patient, [_line("合成 前回の用法", code="D1")])
     found = pharmacy_api.read(db, "usage-candidates", {"q": "", "patient_id": str(patient), "code_system": "demo",
                                                        "drug_code": "D1", "rp_index": "1"}, registry=REGISTRY)
-    assert found["items"][0] == {"number": 102, "text": "合成 追加", "reading": ""}
+    assert found["items"][0] == {"number": 101, "text": "合成 変更", "reading": "ごうせいあさゆう"}
+    assert len(found["items"]) == 20 and found["more"] == 4
+    assert all(item["number"] != 102 for item in found["items"])  # 検索語なしでは並び順の末尾
     assert all(item["text"] != "合成 前回の用法" for item in found["items"])
     with pytest.raises(ValueError, match="bad_request"):
         pharmacy_api.read(db, "usage-candidates", {"q": "", "rp_index": "x"}, registry=REGISTRY)
