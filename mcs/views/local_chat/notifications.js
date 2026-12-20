@@ -817,6 +817,7 @@ function startNotificationCenter() {
   bindActivityWatchers();
   if (!notifEnabled() || notifState.actor !== hc.actor) {
     if (typeof collabState !== "undefined") {
+      collabState.notifQuery = "";
       collabState.notifItems = [];
       collabState.notifNextBefore = null;
     }

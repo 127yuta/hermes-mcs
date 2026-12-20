@@ -16456,6 +16456,47 @@ async function checkTenantCollabAndNotifications() {
       sandbox.Notification = prevNotif;
       sandbox.navigator = prevNav;
     }
+
+    // The inbox must retire its page before the debounced search starts, including during IME input.
+    const queries = [], writes = [];
+    sandbox.hcPost = async op => {writes.push(op);};
+    sandbox.api = async (kind, params) => {
+      if (kind !== "hc/notifications") return {new_items: []};
+      queries.push([params.actor, params.q]);
+      return {items: [{notification_id: 85, recipient_staff_id: params.actor, category: "message",
+        severity: "normal", title: "合成の通知", read: false}], next_before: 84, unread_total: 2};
+    };
+    await run('setScreen("collab", {section: "notifications"})');
+    await tick();
+    const search = panelView.querySelector(".collab-search-form").querySelector("input");
+    const readAll = panelView.querySelector(".notif-bulk");
+    assert.equal(readAll.disabled, false);
+    search.value = "合成";
+    search.listeners.input({});
+    await readAll.onclick();
+    assert.deepEqual(writes, []);
+    assert.equal(readAll.disabled, true);
+    assert.equal(panelView.querySelector(".notif-item"), null);
+    assert.equal(panelView.querySelector(".load-more"), null);
+    run("collabState.reloadList()");
+    assert.equal(queries.length, 1);
+    search.value = "";
+    search.listeners.input({});
+    await tick();
+    assert.equal(readAll.disabled, false);
+    search.listeners.compositionstart();
+    search.value = "合成患者";
+    search.listeners.input({isComposing: true});
+    assert.equal(readAll.disabled, true);
+    search.listeners.compositionend();
+    search.closest("form").onsubmit({preventDefault() {}});
+    await tick();
+    assert.deepEqual(queries.at(-1), [1, "合成患者"]);
+    run("hc.actor = 2; startNotificationCenter()");
+    await run('setScreen("collab", {section: "notifications"})');
+    await tick();
+    assert.deepEqual(queries.at(-1), [2, undefined]);
+    assert.equal(panelView.querySelector(".collab-search-form").querySelector("input").value, "");
   } finally {
     sandbox.api = prevApi;
     sandbox.hcPost = prevHcPost;

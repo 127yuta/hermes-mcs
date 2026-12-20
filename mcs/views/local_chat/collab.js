@@ -310,9 +310,7 @@ function mountNotificationsTab(container) {
       onclick: () => {
         if (collabState.notifFilter === mode) return;
         collabState.notifFilter = mode;
-        collabState.notifNextBefore = null;
-        syncToolbarState();
-        loadList();
+        changeFilter();
       },
     });
     modeBtns.set(mode, btn);
@@ -326,8 +324,7 @@ function mountNotificationsTab(container) {
   catSelect.value = collabState.notifCategory;
   catSelect.onchange = () => {
     collabState.notifCategory = catSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
   const sevSelect = el("select", null, "",
@@ -340,8 +337,7 @@ function mountNotificationsTab(container) {
   sevSelect.value = collabState.notifSeverity;
   sevSelect.onchange = () => {
     collabState.notifSeverity = sevSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
   const sortSelect = el("select", null, "", {"aria-label": "通知の並び替え"},
@@ -352,14 +348,10 @@ function mountNotificationsTab(container) {
   sortSelect.value = collabState.notifSort;
   sortSelect.onchange = () => {
     collabState.notifSort = sortSelect.value;
-    collabState.notifNextBefore = null;
-    loadList();
+    changeFilter();
   };
 
-  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", () => {
-    collabState.notifNextBefore = null;
-    loadList();
-  }, () => true);
+  const search = feedSearch("通知の件名・内容・患者名", "notifQuery", changeFilter, () => true);
 
   const readAllBtn = notificationReadAllButton(() => loadList());
 
@@ -405,8 +397,26 @@ function mountNotificationsTab(container) {
     all: "通知はまだありません。MCSの新着や事業所内の連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
+  // While the search is being composed or debounced, retire the old page and prevent
+  // a background refresh from re-enabling its read-all button. Undoing the edit reloads it.
+  let waitingForQuery = false;
+  function changeFilter() {
+    collabState.notifItems = [];
+    collabState.notifNextBefore = null;
+    listBox.replaceChildren();
+    filterMeta.hidden = urgent.hidden = true;
+    syncToolbarState();
+    waitingForQuery = search.input.value.trim() !== collabState.notifQuery;
+    if (!waitingForQuery) return loadList();
+    invalidateCollabList();
+    readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
+  }
+  search.input.addEventListener("input", () => {
+    if (waitingForQuery || search.input.value.trim() !== collabState.notifQuery) changeFilter();
+  });
+
   async function loadList({append = false, moreBtn = null} = {}) {
-    if (!listBox.isConnected) return;
+    if (!listBox.isConnected || waitingForQuery) return;
     const {req, signal} = beginCollabListFetch();
     const actor = hc.actor;
     if (!append) readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
@@ -482,9 +492,7 @@ function mountNotificationsTab(container) {
               catSelect.value = "";
               sevSelect.value = "";
               search.input.value = "";
-              collabState.notifNextBefore = null;
-              syncToolbarState();
-              loadList();
+              changeFilter();
             },
           }),
         );
