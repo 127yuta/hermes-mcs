@@ -357,6 +357,77 @@ def test_truncated_file_list_never_prunes_referenced_attachments(world, monkeypa
         assert all((store / sha).is_file() for sha, _ in refs)
 
 
+def test_old_manifest_timeout_preserves_files_and_prioritizes_the_newest_copy(world, monkeypatch):
+    import lzma
+
+    homecare, backups, _ = world
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    old = _content(store, "x", b"old")
+    new = _content(live, "x", b"new")
+    orphan = _content(store, "x", b"unreferenced")
+    for name, entry in (("homecare-20261101.db", old), ("homecare-20261102.db", new)):
+        with closing(sqlite3.connect(backups / name)) as db:
+            db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+            db.execute("INSERT INTO patient_files VALUES (?, ?)", entry)
+            db.commit()
+    plain = backups / "homecare-20261101.db"
+    compressed = backups / "homecare-20261101.db.xz"
+    compressed.write_bytes(lzma.compress(plain.read_bytes()))
+    plain.unlink()
+    manifest = backups / "homecare-20261101.db.files"
+    legacy = f"{old[0]} {old[1]}\n".encode()
+    manifest.write_bytes(legacy)
+    reads = []
+    read = lzma.LZMAFile.read
+
+    def expire_after_one_chunk(stream, size=-1):
+        reads.append(size)
+        return read(stream, size)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(local_backup, "COMPRESS_CHUNK", 1024)
+        clock.setattr(lzma.LZMAFile, "read", expire_after_one_chunk)
+        clock.setattr(local_backup, "monotonic", lambda: float(bool(reads)))
+        counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert reads == [1024] and counts["copied"] == 1
+    assert counts["skipped_deadline"] == counts["prune_skipped"] == 1
+    assert counts["pruned"] == counts["unreadable_copies"] == 0
+    assert manifest.read_bytes() == legacy and not list(backups.glob("probe-*"))
+    assert all((store / sha).is_file() for sha, _ in (new, old, orphan))
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["pruned"] == 1 and not (store / orphan[0]).exists()
+    assert manifest.read_bytes() != legacy and (store / old[0]).read_bytes() == b"old"
+
+
+def test_expired_manifest_scan_never_replaces_the_file_list_or_prunes(world, monkeypatch):
+    _, backups, _ = world
+    store = backups / "homecare_files"
+    store.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(store))
+    sha, size = _content(store, "x")
+    with closing(sqlite3.connect(backups / "homecare-20261101.db")) as db:
+        db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER)")
+        db.executemany("INSERT INTO patient_files VALUES (?, ?)", [(sha, size)] * 1000)
+        db.commit()
+    clock = [0]
+    stop_at = local_backup.sql_deadline.stop_at
+
+    def expire_during_query(db, deadline, **kwargs):
+        stop_at(db, deadline, **kwargs)
+        clock[0] = deadline
+
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_backup.sql_deadline, "stop_at", expire_during_query)
+    counts = local_backup.daily_homecare_files_backup(deadline=1)
+    assert counts["skipped_deadline"] == counts["prune_skipped"] == 1
+    assert counts["unreadable_copies"] == counts["pruned"] == 0
+    assert (store / sha).is_file() and not list(backups.glob("*.files"))
+
+
 def test_compressed_rotation_keeps_file_sidecar_and_references(world, monkeypatch, tmp_path):
     homecare, backups, _ = world
     files_live = tmp_path / "data" / "homecare_files"

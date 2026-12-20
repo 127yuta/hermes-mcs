@@ -545,6 +545,21 @@ def _read_compress_proof(xz_path: str) -> str | None:
     return None
 
 
+def _check_backup_deadline(deadline):
+    if deadline is not None and monotonic() >= deadline:
+        raise MaintenanceError("backup_deadline_exceeded")
+
+
+def _decoded_chunks(stream, deadline):
+    """Bound each rotation-copy decode, including temporary probes, by the same deadline."""
+    while True:
+        _check_backup_deadline(deadline)
+        chunk = stream.read(COMPRESS_CHUNK)
+        if not chunk:
+            return
+        yield chunk
+
+
 def _compressed_info(xz_path: str, deadline: float | None) -> tuple[str, int] | None:
     """Streaming (sha256, byte length) of the decoded bytes; None on corrupt
     or absent input. Raises backup_deadline_exceeded when the deadline
@@ -553,12 +568,7 @@ def _compressed_info(xz_path: str, deadline: float | None) -> tuple[str, int] | 
     total = 0
     try:
         with lzma.open(xz_path, "rb") as stream:
-            while True:
-                if deadline is not None and monotonic() >= deadline:
-                    raise MaintenanceError("backup_deadline_exceeded")
-                chunk = stream.read(COMPRESS_CHUNK)
-                if not chunk:
-                    break
+            for chunk in _decoded_chunks(stream, deadline):
                 h.update(chunk)
                 total += len(chunk)
     except (lzma.LZMAError, OSError, EOFError):
@@ -766,12 +776,7 @@ def decompress_rotation_copy(xz_path: str, dest: str, deadline: float | None = N
         written = 0
         try:
             with lzma.open(xz_path, "rb") as stream, open(tmp, "wb") as out:
-                while True:
-                    if deadline is not None and monotonic() >= deadline:
-                        raise MaintenanceError("backup_deadline_exceeded")
-                    chunk = stream.read(COMPRESS_CHUNK)
-                    if not chunk:
-                        break
+                for chunk in _decoded_chunks(stream, deadline):
                     written += len(chunk)
                     if written > size:
                         raise MaintenanceError("backup_compress_verify_failed")
@@ -817,19 +822,24 @@ FILES_BACKUP_DIR = os.path.join(HOME, "data", "backups", "homecare_files")
 HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
-def _file_rows(path):
+def _file_rows(path, deadline):
     """Read attachment references from a home-care snapshot."""
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as probe:
+    _check_backup_deadline(deadline)
+    timeout = 5.0 if deadline is None else max(0.0, min(5.0, deadline - monotonic()))
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout)) as probe:
+        if deadline is not None:
+            sql_deadline.stop_at(probe, deadline, clock=monotonic)
         return probe.execute("SELECT sha256,size FROM patient_files").fetchall()
 
 
-def _referenced_file_hashes(db_path):
+def _referenced_file_hashes(db_path, *, deadline=None):
     """The ``{sha256: size}`` every patient_files row of one home-care copy names; ``None`` when unreadable.
 
     Read once per copy and kept in a ``<copy>.files`` sidecar: the daily pass does not re-open
     a copy it already knows, and a copy whose sidecar is lost or malformed is simply read once more.
     Only well-formed hashes are returned, since each one becomes a file name in the backup store.
     """
+    _check_backup_deadline(deadline)
     sidecar = str(db_path) + ".files"
     if str(db_path).endswith(COMPRESS_SUFFIX):
         uncompressed_sidecar = str(db_path)[:-len(COMPRESS_SUFFIX)] + ".files"
@@ -844,6 +854,7 @@ def _referenced_file_hashes(db_path):
         if len(raw) == length and separator and header == hashlib.sha256(payload).hexdigest().encode("ascii"):
             known = {}
             for line in payload.decode("ascii").splitlines():
+                _check_backup_deadline(deadline)
                 sha, size = line.split()
                 if not valid_hash(sha) or not size.isdecimal() or sha in known:
                     raise ValueError("bad sidecar entry")
@@ -851,20 +862,25 @@ def _referenced_file_hashes(db_path):
             return known
     except (OSError, ValueError):
         pass
+    _check_backup_deadline(deadline)
     try:
         if str(db_path).endswith(COMPRESS_SUFFIX):
             with tempfile.TemporaryDirectory(prefix="probe-", dir=os.path.dirname(sidecar)) as work:
                 probe = Path(work) / "copy.db"
                 with lzma.open(db_path, "rb") as src, probe.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                rows = _file_rows(probe)
+                    for chunk in _decoded_chunks(src, deadline):
+                        dst.write(chunk)
+                rows = _file_rows(probe, deadline)
         else:
-            rows = _file_rows(Path(db_path))
+            rows = _file_rows(Path(db_path), deadline)
     except (OSError, EOFError, lzma.LZMAError, sqlite3.Error):
+        _check_backup_deadline(deadline)
         return None
+    _check_backup_deadline(deadline)
     referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
     payload = "".join(f"{sha} {size}\n" for sha, size in sorted(referenced.items())).encode("ascii")
     header = hashlib.sha256(payload).hexdigest().encode("ascii") + b"\n"
+    _check_backup_deadline(deadline)
     with suppress(OSError):
         atomic_write(sidecar, lambda out: out.write(header + payload), mode=0o600, tmp_prefix="files-", binary=True)
     return referenced
@@ -874,14 +890,14 @@ def _copy_one_file(sha, size, deadline):
     """Copy one content file into the backup store, verifying the copy's hash; skip when already there."""
     if not valid_hash(sha):
         return "failed"  # never a path part: a malformed name could leave the store
+    if deadline is not None and monotonic() >= deadline:
+        return "skipped_deadline"
     dest = os.path.join(FILES_BACKUP_DIR, sha)
     try:
         if os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == size:
             return "present"
     except OSError:
         pass
-    if deadline is not None and monotonic() > deadline:
-        return "skipped_deadline"
     source = os.path.join(HOMECARE_FILES_DIR, sha)
     if not os.path.isfile(source):
         return "missing_source"
@@ -904,17 +920,35 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
         return None
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
     os.chmod(FILES_BACKUP_DIR, 0o700)
-    copies = {backup: _referenced_file_hashes(backup) for backup in backups}
-    unreadable = sum(names is None for names in copies.values())
     counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
-              "unreadable_copies": unreadable, "prune_skipped": int(unreadable > 0)}
-    for sha, size in (copies[backups[-1]] or {}).items():
-        outcome = _copy_one_file(sha, size, deadline)
-        counts[outcome] = counts.get(outcome, 0) + 1
-    if unreadable:
-        # an unreadable copy may name files no other copy does: keep everything rather than guess
+              "unreadable_copies": 0, "prune_skipped": 0}
+    keep = set()
+    try:
+        # Copy the newest files first. Old manifests are needed only for pruning.
+        for backup in reversed(backups):
+            names = _referenced_file_hashes(backup, deadline=deadline)
+            if names is None:
+                counts["unreadable_copies"] += 1
+                continue
+            keep.update(names)
+            if backup != backups[-1]:
+                continue
+            for index, (sha, size) in enumerate(names.items()):
+                outcome = _copy_one_file(sha, size, deadline)
+                if outcome == "skipped_deadline":
+                    counts["skipped_deadline"] = len(names) - index
+                    counts["prune_skipped"] = 1
+                    return counts
+                counts[outcome] += 1
+        _check_backup_deadline(deadline)
+    except MaintenanceError as error:
+        if str(error) != "backup_deadline_exceeded":
+            raise
+        counts["skipped_deadline"] = 1
+    if counts["unreadable_copies"] or counts["skipped_deadline"]:
+        # A copy we could not check may be the only one naming a file.
+        counts["prune_skipped"] = 1
         return counts
-    keep = set().union(*copies.values())
     for entry in os.listdir(FILES_BACKUP_DIR):
         if entry.startswith("copy-") or entry in keep:
             continue
