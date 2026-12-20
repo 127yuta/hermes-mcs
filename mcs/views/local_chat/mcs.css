@@ -135,8 +135,13 @@ body[data-mode="chats"] #timeline {
 .chat-col-close .icon { width: 15px; height: 15px; }
 .chat-col-posts {
   position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: 2px 4px 12px 2px; scroll-padding-block-start: 6px;
+  padding: 2px 4px 12px 2px;
+  /* Keep focused controls and newly expanded originals below the sticky day heading. */
+  --day-line: calc(1.45 * var(--fs-xs));
+  scroll-padding-block-start: calc(var(--day-line) + 18px);
 }
+/* Leave room for the sender and patient when revealing a long post. */
+.chat-col-posts .post-original { scroll-margin-block-start: min(5.5rem, 12dvh); }
 .chat-previous { margin: 0 2px 6px; }
 .chat-previous > .state-note {
   margin: 0; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--warn-bg);
@@ -165,7 +170,7 @@ body[data-mode="chats"] #timeline .post:has(.reply-link[aria-expanded="true"]) {
   background: var(--bg); box-shadow: inset 3px 0 var(--accent), 0 1px 2px #102f3c0a;
 }
 body[data-mode="chats"] .date-divider {
-  position: sticky; top: 6px; z-index: 5; width: fit-content; margin: 16px auto 8px; padding: 3px 14px;
+  position: sticky; top: 6px; z-index: 5; width: fit-content; line-height: var(--day-line, 1.45); margin: 16px auto 8px; padding: 3px 14px;
   border-radius: 999px; background: var(--bg-soft); box-shadow: 0 0 0 1px var(--line);
   font-size: var(--fs-xs); font-weight: 650;
 }
